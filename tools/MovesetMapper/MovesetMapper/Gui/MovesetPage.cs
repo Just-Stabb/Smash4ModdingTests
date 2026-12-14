@@ -37,9 +37,23 @@ namespace MovesetMapper.Gui
         public readonly Label Result = new Label { AutoSize = true, Font = new Font(SystemFonts.DefaultFont, FontStyle.Bold) };
         public readonly TextBox Notes = new TextBox { Multiline = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, AcceptsReturn = true };
         public readonly PreviewPanel Preview = new PreviewPanel(true, true) { Dock = DockStyle.Fill };
+        // the motion rates
+        public readonly ListView RateList = new ListView { View = View.Details, FullRowSelect = true, HideSelection = false, Height = 92, Dock = DockStyle.Top, MultiSelect = false };
+        public readonly NumericUpDown RateFromBox = new NumericUpDown { Width = 60, Minimum = 0, Maximum = 100000 };
+        public readonly NumericUpDown RateValueBox = new NumericUpDown { Width = 64, Minimum = 0.001m, Maximum = 100, DecimalPlaces = 3, Increment = 0.25m, Value = 1 };
+        public readonly Button RateAdd = new Button { Text = "Add", Width = 50 }, RateAddAtPlayhead = new Button { Text = "Add at playhead", AutoSize = true },
+                               RateChange = new Button { Text = "Change", Width = 60 }, RateRemove = new Button { Text = "Remove", Width = 60 },
+                               RateFill = new Button { Text = "Fill from the clip's data", AutoSize = true };
+        public readonly ComboBox RatesFromBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 330 };
+        public const string RatesNone = "none / manual";
         readonly Panel editor = new Panel { Dock = DockStyle.Fill };
-        readonly Panel sourcePanel = new Panel { Dock = DockStyle.Top, Height = 360 };
+        readonly Panel sourcePanel = new Panel { Dock = DockStyle.Top, Height = 610 };
         public SlotInfo Current { get; private set; }
+        /// <summary>The game frame shown (60 a second; 0 .. the slot's Total - 1).</summary>
+        public int GameFrame { get; private set; }
+        /// <summary>The slot's timing (null: not a source slot with clips).</summary>
+        public SlotTiming Timing { get; private set; }
+        bool following;
         bool loading;
 
         public static readonly Color UndecidedBack = Color.FromArgb(255, 225, 225);
@@ -104,7 +118,8 @@ namespace MovesetMapper.Gui
             FirstBox.ValueChanged += (s, e) => TrimChanged((int)FirstBox.Value, -1);
             LastBox.ValueChanged += (s, e) => TrimChanged(-1, (int)LastBox.Value);
             Timeline.RangeChanged += (s, e) => TrimChanged(Timeline.First, Timeline.Last);
-            Timeline.CurrentChanged += (s, e) => UpdatePreview();
+            Timeline.CurrentChanged += (s, e) => TimelineClicked();
+            Timeline.Seek += SeekTo;
             clipsBox.Controls.Add(trimRow);
             clipsBox.Controls.Add(Timeline);
             clipsBox.Controls.Add(Pieces);
@@ -139,9 +154,43 @@ namespace MovesetMapper.Gui
             HeightOn.CheckedChanged += (s, e) => Edit(en => en.Height = HeightOn.Checked ? (double?)HeightBox.Value : null);
             HeightBox.ValueChanged += (s, e) => { if (!loading && !HeightOn.Checked) { loading = true; HeightOn.Checked = true; loading = false; } Edit(en => en.Height = (double)HeightBox.Value); };
 
-            var resultRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 26 };
+            var resultRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 40 };
+            Result.MaximumSize = new Size(540, 0);
             resultRow.Controls.Add(Result);
+
+            // ---- the motion rates
+            var ratesBox = new GroupBox { Text = "Motion rate (like ME_ANM_SPEED_SET: from a source frame on, the clips play this many times as fast)", Dock = DockStyle.Top, Height = 240 };
+            foreach (var c in new[] { "From frame", "Rate", "Origin" }) RateList.Columns.Add(c, c == "Origin" ? 250 : 80);
+            RateList.SelectedIndexChanged += (s, e) => RateSelected();
+            var r0 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30 };
+            r0.Controls.Add(new Label { Text = "Rates from:", AutoSize = true, Padding = new Padding(0, 6, 0, 0) });
+            r0.Controls.Add(RatesFromBox);
+            RatesFromBox.SelectedIndexChanged += (s, e) => RatesFromChanged();
+            var r1 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30 };
+            r1.Controls.Add(new Label { Text = "From:", AutoSize = true, Padding = new Padding(0, 6, 0, 0) });
+            r1.Controls.Add(RateFromBox);
+            r1.Controls.Add(new Label { Text = "rate:", AutoSize = true, Padding = new Padding(0, 6, 0, 0) });
+            r1.Controls.Add(RateValueBox);
+            r1.Controls.AddRange(new Control[] { RateAdd, RateChange, RateRemove });
+            var r2 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30 };
+            r2.Controls.AddRange(new Control[] { RateAddAtPlayhead, RateFill });
+            var rateHelp = new Label { Dock = DockStyle.Top, Height = 60, ForeColor = Color.DimGray, Text =
+                "Frames count as First / Last do (the clip's own numbers); with several clips they go on across the joined clips. " +
+                "The first row starts at the first frame; before any row the rate is 1. A fixed length keeps the rates' shape and " +
+                "scales every rate by one factor to fit it." };
+            RateAdd.Click += (s, e) => AddRate((int)RateFromBox.Value, (double)RateValueBox.Value);
+            RateAddAtPlayhead.Click += (s, e) => AddRateAtPlayhead();
+            RateChange.Click += (s, e) => ChangeRate();
+            RateRemove.Click += (s, e) => RemoveRate();
+            RateFill.Click += (s, e) => FillRatesFromData();
+            ratesBox.Controls.Add(rateHelp);
+            ratesBox.Controls.Add(r2);
+            ratesBox.Controls.Add(r1);
+            ratesBox.Controls.Add(RateList);
+            ratesBox.Controls.Add(r0);
+
             sourcePanel.Controls.Add(resultRow);
+            sourcePanel.Controls.Add(ratesBox);
             sourcePanel.Controls.Add(timing);
             sourcePanel.Controls.Add(clipsBox);
 
@@ -158,8 +207,9 @@ namespace MovesetMapper.Gui
             left.Controls.Add(head);
             var right = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 0, 0, 0) };
             var prevRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 26 };
-            prevRow.Controls.Add(new Label { Text = "Preview: the clip at the timeline's frame, the base at the same point (drag: turn, right-drag: move, wheel: zoom)", AutoSize = true, ForeColor = Color.DimGray, Padding = new Padding(0, 4, 0, 0) });
-            Preview.Tick += (s, e) => Advance();
+            prevRow.Controls.Add(new Label { Text = "Preview in game frames (60 a second): the clips as the slot plays them, the base at the same point (drag: turn, right-drag: move, wheel: zoom)", AutoSize = true, ForeColor = Color.DimGray, Padding = new Padding(0, 4, 0, 0) });
+            Preview.Advance += n => Advance(n);
+            Preview.Seek += SeekTo;
             Preview.Changed += (s, e) => UpdatePreview();
             right.Controls.Add(Preview);
             right.Controls.Add(prevRow);
@@ -314,8 +364,10 @@ namespace MovesetMapper.Gui
             Notes.Text = e == null ? "" : e.Notes ?? "";
             FillPieces(0);
             loading = false;
+            GameFrame = 0;
             UpdateEnabled();
             UpdateResult();
+            FillRates(-1);
             ShowPiece();
         }
 
@@ -368,15 +420,23 @@ namespace MovesetMapper.Gui
             if (redraw) UpdatePreview();
         }
 
+        static string Num(double d) { return d.ToString("0.##", CultureInfo.InvariantCulture); }
+
         void UpdateResult()
         {
             var e = Entry(false);
+            Timing = e != null && e.Use == "source" && e.Pieces.Any(p => p.Count > 0) ? main.Project.Timing(e, Current.Frames) : null;
+            if (Timing != null) GameFrame = Math.Max(0, Math.Min(GameFrame, Math.Max(0, Timing.Total - 1)));
             if (Current == null || e == null || e.Use == null) { Result.Text = Current == null ? "" : "Undecided: the builder will ask."; return; }
             if (e.Use == "base") { Result.Text = "The base's animation is kept (" + (Current.Frames ?? 0) + " frames)."; return; }
-            int src = e.Pieces.Sum(p => Math.Max(0, p.Count));
-            var n = e.ResultFrames(Current.Frames);
-            Result.Text = string.Format("Result: {0} frames ({1} from the clips{2}{3}){4}", n, src, e.Length == "base" ? ", re-timed to the base's " + Current.Frames :
-                e.Length == "frames" ? ", re-timed to " + e.LengthFrames : "", e.Hold > 0 ? ", +" + e.Hold + " held" : "",
+            if (Timing == null) { Result.Text = "Result: no clip yet."; return; }
+            var t = Timing;
+            bool rated = t.Rate.Any(r => Math.Abs(r - 1) > 1e-9);
+            string fps = string.Join(" / ", t.Fps.Distinct().Select(f => Num(f)));
+            string how = string.Format("{0} source frames at {1} fps{2} = {3} game frames", t.N, fps, rated ? " with the rates" : "", Num(t.D));
+            string fit = e.Length == "base" ? ", fitted to the base's " + t.Length + " (every rate x" + Num(t.D / Math.Max(1, t.Length)) + ")" :
+                         e.Length == "frames" ? ", fitted to " + t.Length + " (every rate x" + Num(t.D / Math.Max(1, t.Length)) + ")" : "";
+            Result.Text = string.Format("Result: {0} game frames at 60 fps ({1}{2}{3}){4}", t.Total, how, fit, t.Hold > 0 ? ", +" + t.Hold + " held" : "",
                 Current.Frames.HasValue ? "; the base motion has " + Current.Frames : "");
         }
 
@@ -394,7 +454,10 @@ namespace MovesetMapper.Gui
             if (Current == null) return;
             var e = Entry(true);
             e.Use = "source";
+            bool data = main.Project.RatesAreData(e);
             e.Pieces.Add(new Piece { Source = source, Clip = clip, First = first, Last = last });
+            main.Project.PiecesChanged(e, data);
+            FillRates(-1);
             loading = true;
             UseSource.Checked = true;
             loading = false;
@@ -409,7 +472,10 @@ namespace MovesetMapper.Gui
             var e = Entry(false);
             if (e == null || Pieces.SelectedIndices.Count == 0) return;
             int i = Pieces.SelectedIndices[0];
+            bool data = main.Project.RatesAreData(e);
             e.Pieces.RemoveAt(i);
+            main.Project.PiecesChanged(e, data);
+            FillRates(-1);
             FillPieces(i);
             Changed();
             ShowPiece();
@@ -421,9 +487,12 @@ namespace MovesetMapper.Gui
             if (e == null || Pieces.SelectedIndices.Count == 0) return;
             int i = Pieces.SelectedIndices[0], j = i + d;
             if (j < 0 || j >= e.Pieces.Count) return;
+            bool data = main.Project.RatesAreData(e);
             var p = e.Pieces[i];
             e.Pieces[i] = e.Pieces[j];
             e.Pieces[j] = p;
+            main.Project.PiecesChanged(e, data);
+            FillRates(-1);
             FillPieces(j);
             Changed();
         }
@@ -454,7 +523,71 @@ namespace MovesetMapper.Gui
             LastBox.Value = p != null ? Math.Min(LastBox.Maximum, Math.Max(0, p.Last)) : 0;
             FirstBox.Enabled = LastBox.Enabled = clip != null;
             loading = false;
+            // a piece picked in the list: the game frame where it starts (playback moving into a piece keeps its frame)
+            if (!following)
+            {
+                int ti = TimingPiece(p);
+                GameFrame = ti >= 0 ? Timing.GameFrameOf(Timing.JoinedOf(ti, p.First)) : 0;
+            }
             UpdatePreview();
+        }
+
+        /// <summary>A piece's index in the timing (-1: none).</summary>
+        int TimingPiece(Piece p) { return Timing == null || p == null ? -1 : Timing.Pieces.IndexOf(p); }
+
+        /// <summary>The game frames the slot plays (the base motion's when there is no clip).</summary>
+        public int TotalFrames
+        {
+            get { return Timing != null ? Math.Max(1, Timing.Total) : Current != null && Current.Frames.HasValue ? Math.Max(1, Current.Frames.Value) : 1; }
+        }
+
+        /// <summary>A click on the timeline: the first game frame that shows that clip frame.</summary>
+        void TimelineClicked()
+        {
+            if (loading) return;
+            int ti = TimingPiece(SelectedPiece);
+            if (ti >= 0) GameFrame = Timing.GameFrameOf(Timing.JoinedOf(ti, Timeline.Current));
+            else GameFrame = Math.Min(Timeline.Current, TotalFrames - 1);
+            UpdatePreview();
+        }
+
+        /// <summary>After a trim: the game frame of the timeline's frame.</summary>
+        void ShowAtTimeline()
+        {
+            int ti = TimingPiece(SelectedPiece);
+            GameFrame = ti >= 0 ? Timing.GameFrameOf(Timing.JoinedOf(ti, Timeline.Current)) : Math.Min(GameFrame, TotalFrames - 1);
+            UpdatePreview();
+        }
+
+        /// <summary>Shows a game frame (playback, the frame buttons, the keys): the piece it falls in is selected and the
+        /// timeline follows.</summary>
+        public void ShowGameFrame(int g)
+        {
+            GameFrame = Math.Max(0, Math.Min(TotalFrames - 1, g));
+            if (Timing != null)
+            {
+                var s = Timing.At(GameFrame);
+                if (s.Piece >= 0 && TimingPiece(SelectedPiece) != s.Piece)
+                {
+                    var e = Entry(false);
+                    int li = e.Pieces.IndexOf(Timing.Pieces[s.Piece]);
+                    if (li >= 0 && li < Pieces.Items.Count)
+                    {
+                        following = true;
+                        try { Pieces.Items[li].Selected = true; ShowPiece(); }
+                        finally { following = false; }
+                        return;
+                    }
+                }
+            }
+            UpdatePreview();
+        }
+
+        /// <summary>The frame buttons and keys: "home", "back", "forward", "end" (a game frame each).</summary>
+        public void SeekTo(string what)
+        {
+            int g = what == "home" ? 0 : what == "end" ? TotalFrames - 1 : what == "back" ? GameFrame - 1 : what == "forward" ? GameFrame + 1 : GameFrame;
+            ShowGameFrame(g);
         }
 
         void TrimChanged(int first, int last)
@@ -462,9 +595,13 @@ namespace MovesetMapper.Gui
             if (loading) return;
             var p = SelectedPiece;
             if (p == null) return;
+            var en = Entry(false);
+            bool data = main.Project.RatesAreData(en);
             if (first >= 0) p.First = first;
             if (last >= 0) p.Last = last;
             if (p.Last < p.First) { if (first >= 0) p.Last = p.First; else p.First = p.Last; }
+            main.Project.PiecesChanged(en, data);
+            FillRates(-1);
             loading = true;
             Timeline.First = p.First;
             Timeline.Last = p.Last;
@@ -478,26 +615,200 @@ namespace MovesetMapper.Gui
             it.SubItems[3].Text = p.First.ToString();
             it.SubItems[4].Text = p.Last.ToString();
             it.SubItems[5].Text = p.Count.ToString();
+            Changed(false);
+            ShowAtTimeline();
+        }
+
+        // ------------------------------------------------------------ the motion rates
+        /// <summary>Fills the rate list and the "Rates from" choices from the slot (select: the row to select, -1 none).</summary>
+        void FillRates(int select)
+        {
+            var e = Entry(false);
+            bool was = loading;
+            loading = true;
+            RateList.BeginUpdate();
+            RateList.Items.Clear();
+            if (e != null)
+                foreach (var r in e.Rates)
+                    RateList.Items.Add(new ListViewItem(new[] { r.From.ToString(), Num(r.Rate), r.Origin == null ? "yours" : "from " + r.Origin }));
+            RateList.EndUpdate();
+            if (select >= 0 && select < RateList.Items.Count) RateList.Items[select].Selected = true;
+            RatesFromBox.Items.Clear();
+            var sets = e == null ? new List<RateSet>() : main.Project.RateChoices(e);
+            foreach (var set in sets) RatesFromBox.Items.Add(set);
+            RatesFromBox.Items.Add(RatesNone);
+            object pick = RatesNone;
+            if (e != null && !string.IsNullOrEmpty(e.RatesFrom)) pick = sets.FirstOrDefault(x => x.Entry == e.RatesFrom) ?? (object)RatesNone;
+            RatesFromBox.SelectedItem = pick;
+            RatesFromBox.Enabled = sets.Count > 0;
+            RateFill.Enabled = sets.Count > 0;
+            loading = was;
+        }
+
+        void RateSelected()
+        {
+            if (loading) return;
+            var e = Entry(false);
+            if (e == null || RateList.SelectedIndices.Count == 0 || RateList.SelectedIndices[0] >= e.Rates.Count) return;
+            var r = e.Rates[RateList.SelectedIndices[0]];
+            loading = true;
+            RateFromBox.Value = Math.Max(RateFromBox.Minimum, Math.Min(RateFromBox.Maximum, r.From));
+            RateValueBox.Value = (decimal)Math.Max(0.001, Math.Min(100, r.Rate));
+            loading = false;
+        }
+
+        void RatesEdited(SlotEntry e, int select)
+        {
+            e.Rates.Sort((a, b) => a.From.CompareTo(b.From));
+            FillRates(select);
             Changed();
         }
 
+        /// <summary>Adds (or, at a frame that has one, replaces) a rate row: the user's own.</summary>
+        public void AddRate(int from, double rate)
+        {
+            var e = Entry(false);
+            if (e == null || Current == null || !(rate > 0)) return;
+            e.Rates.RemoveAll(r => r.From == from);
+            var row = new RateRow { From = from, Rate = rate };
+            e.Rates.Add(row);
+            e.Rates.Sort((a, b) => a.From.CompareTo(b.From));
+            RatesEdited(e, e.Rates.IndexOf(row));
+        }
+
+        /// <summary>A row at the source frame the playhead shows (the frame it is in), at the rate box's value.</summary>
+        public void AddRateAtPlayhead()
+        {
+            if (Timing == null) return;
+            var s = Timing.At(GameFrame);
+            AddRate((int)Math.Floor(s.Joined + 1e-9), (double)RateValueBox.Value);
+        }
+
+        void ChangeRate()
+        {
+            var e = Entry(false);
+            if (e == null || RateList.SelectedIndices.Count == 0) return;
+            var r = e.Rates[RateList.SelectedIndices[0]];
+            e.Rates.RemoveAll(x => x != r && x.From == (int)RateFromBox.Value);
+            r.From = (int)RateFromBox.Value;
+            r.Rate = (double)RateValueBox.Value;
+            r.Origin = null;
+            e.Rates.Sort((a, b) => a.From.CompareTo(b.From));
+            RatesEdited(e, e.Rates.IndexOf(r));
+        }
+
+        void RemoveRate()
+        {
+            var e = Entry(false);
+            if (e == null || RateList.SelectedIndices.Count == 0) return;
+            int i = RateList.SelectedIndices[0];
+            e.Rates.RemoveAt(i);
+            RatesEdited(e, Math.Min(i, e.Rates.Count - 1));
+        }
+
+        /// <summary>"Fill from the clip's data": the chosen set's rows again (the user's rows replaced, on purpose).</summary>
+        public void FillRatesFromData()
+        {
+            var e = Entry(false);
+            if (e == null) return;
+            var set = RatesFromBox.SelectedItem as RateSet;
+            if (!main.Project.FillRates(e, set != null ? set.Entry : null)) { main.SetStatus("The clips have no rate data (a sidecar .json with rate_sets)."); return; }
+            RatesEdited(e, -1);
+        }
+
+        void RatesFromChanged()
+        {
+            if (loading) return;
+            var e = Entry(false);
+            if (e == null) return;
+            var set = RatesFromBox.SelectedItem as RateSet;
+            if (set != null) main.Project.FillRates(e, set.Entry);
+            else { e.RatesFrom = ""; e.Rates.RemoveAll(r => r.Origin != null); }
+            RatesEdited(e, -1);
+        }
+
         // ------------------------------------------------------------ the preview
-        /// <summary>The base motion's frame shown with the timeline's: the same point of the trimmed piece (no piece:
-        /// the timeline is the base motion's).</summary>
+        /// <summary>The base motion's frame shown with the game frame: the same game frame when the length is the base's
+        /// (or there is no clip), else the same point of the slot (proportional).</summary>
         public float BaseFrame()
         {
-            var p = SelectedPiece;
-            var clip = p == null ? null : main.Project.Clip(p.Source, p.Clip);
             if (Current == null || !Current.Frames.HasValue || Current.Frames <= 0) return 0;
-            if (clip == null) return Math.Min(Timeline.Current, Current.Frames.Value - 1);
-            double u = p.Count > 1 ? (Timeline.Current - p.First) / (double)(p.Count - 1) : 0;
-            return (float)Math.Round(Math.Max(0, Math.Min(1, u)) * (Current.Frames.Value - 1));
+            int b = Current.Frames.Value;
+            var e = Entry(false);
+            if (Timing == null || (e != null && e.Length == "base")) return Math.Min(GameFrame, b - 1);
+            double u = TotalFrames > 1 ? GameFrame / (double)(TotalFrames - 1) : 0;
+            return (float)Math.Round(Math.Max(0, Math.Min(1, u)) * (b - 1));
+        }
+
+        /// <summary>The timeline's rate band, change markers, game-frame ticks, hit bars, playhead and readout.</summary>
+        void DecorateTimeline(TimingSample s)
+        {
+            Timeline.Segments.Clear();
+            Timeline.Changes.Clear();
+            Timeline.GameTicks.Clear();
+            Timeline.Hits.Clear();
+            Timeline.Cancels.Clear();
+            Timeline.Playhead = double.NaN;
+            var p = SelectedPiece;
+            int ti = TimingPiece(p);
+            var e = Entry(false);
+            if (Timing == null || ti < 0)
+            {
+                Timeline.Readout = string.Format("game frame {0} / {1}", GameFrame, TotalFrames - 1);
+                Timeline.Invalidate();
+                return;
+            }
+            var t = Timing;
+            int off = t.Offset[ti];
+            for (int j = off; j < off + p.Count; )
+            {
+                int k = j;
+                while (k + 1 < off + p.Count && Math.Abs(t.Rate[k + 1] - t.Rate[j]) < 1e-12) k++;
+                Timeline.Segments.Add(new[] { p.First + (j - off), p.First + (k - off) + 1.0, t.Rate[j] });
+                j = k + 1;
+            }
+            foreach (var r in e.Rates)
+            {
+                int j = r.From - t.J0 - off;
+                if (j >= 0 && j < p.Count) Timeline.Changes.Add(p.First + j);
+            }
+            for (int g = 0; g < t.Length && g < 4000; g++)
+            {
+                var gs = t.At(g);
+                if (gs.Piece == ti) Timeline.GameTicks.Add(gs.ClipFrame);
+            }
+            var clip = main.Project.Clip(p.Source, p.Clip);
+            double end = clip != null ? clip.Frames - 1 : p.Last;
+            // the hit frames: the hitboxes' own on .. off (both live), else the data's "hits" summary
+            var hits = main.Project.HitboxesFor(e, p).Select(h => new[] { h.On, Math.Min(end, h.Off) }).ToList();
+            if (hits.Count == 0) hits = main.Project.HitsFor(e, p).Select(h => new[] { h[0], Math.Min(end, h[1]) }).ToList();
+            foreach (var h in hits)
+            {
+                if (h[1] < p.First || h[0] > p.Last) continue;
+                double a = Math.Max(p.First, h[0]), b = Math.Min(p.Last, h[1]);
+                // from the first game frame showing frame a to the last one showing (part of) frame b
+                double jb = t.JoinedOf(ti, Math.Floor(b)) + 1;
+                int ga = t.GameFrameOf(t.JoinedOf(ti, a)), gb = jb > t.J0 + t.N - 1 ? t.Length - 1 : Math.Max(ga, t.GameFrameOf(jb) - 1);
+                Timeline.Hits.Add(Tuple.Create(a, b, ga == gb ? "g" + ga : "g" + ga + "-" + gb));
+            }
+            foreach (var c in main.Project.CancelsFor(e, p))
+                if (c.Item1 >= p.First && c.Item1 <= p.Last) Timeline.Cancels.Add(Tuple.Create(c.Item1, c.Item2));
+            if (s.Piece == ti) Timeline.Playhead = s.ClipFrame;
+            Timeline.Readout = string.Format("game frame {0} / {1}  |  source frame {2}{3}  |  x{4}", GameFrame, TotalFrames - 1, Num(s.ClipFrame),
+                s.Held ? " (held)" : "", Num(s.Rate * (e.Length == "source" ? 1 : t.Scale)));
+            Timeline.Invalidate();
         }
 
         public void UpdatePreview()
         {
             var proj = main.Project;
-            var p = SelectedPiece;
+            var e = Entry(false);
+            var sample = Timing != null ? Timing.At(GameFrame) : new TimingSample { Piece = -1, Rate = 1 };
+            var p = sample.Piece >= 0 ? Timing.Pieces[sample.Piece] : SelectedPiece;
+            double frame = sample.Piece >= 0 ? sample.ClipFrame : p != null ? Timeline.Current : 0;
+            if (sample.Piece >= 0 && sample.Piece == TimingPiece(SelectedPiece)) { bool was = loading; loading = true; Timeline.Current = (int)Math.Round(frame); loading = was; }
+            else if (Timing == null && p == null) { bool was = loading; loading = true; Timeline.Current = GameFrame; loading = was; }
+            DecorateTimeline(sample);
             FbxScene sc = null;
             FbxClip clip = null;
             if (p != null && proj.Scenes.TryGetValue(p.Source, out sc)) clip = sc.Clip(p.Clip);
@@ -505,15 +816,14 @@ namespace MovesetMapper.Gui
             float at = BaseFrame();
             string baseTitle = proj.Base == null ? "base (not loaded)" :
                 "base: " + proj.Base.Name + (Current != null && Current.Frames.HasValue ? " " + Current.Script + ", frame " + at : " (rest)");
-            string srcTitle = sc != null && clip != null ? string.Format("{0}: {1}, frame {2}", p.Source, p.Clip, Timeline.Current) : Current == null ? "" : "no source clip";
-            Preview.SetFps(clip != null ? clip.Fps : 60);
+            string srcTitle = sc != null && clip != null ? string.Format("{0}: {1}, frame {2}", p.Source, p.Clip, Num(frame)) : Current == null ? "" : "no source clip";
 
             // the 2D skeletons
             var flat = Preview.Flat;
             if (sc != null && clip != null)
             {
                 flat.LeftSkel.Title = srcTitle;
-                flat.LeftSkel.Pos = sc.BonePositions(clip, Timeline.Current);
+                flat.LeftSkel.Pos = sc.BonePositions(clip, frame);
                 flat.LeftSkel.Parent = sc.Bones.Select(b => b.BoneParent).ToArray();
                 flat.LeftSkel.Dim = new HashSet<int>(sc.Bones.Where(b => dropped.Contains(b.Name)).Select(b => b.BoneIndex));
             }
@@ -533,43 +843,52 @@ namespace MovesetMapper.Gui
 
             // the 3D views
             if (!Preview.Use3D) return;
+            var boxes = e != null && p != null && sc != null && clip != null ? proj.HitboxesFor(e, p) : new List<HitboxData>();
             RScene src;
             try
             {
-                if (sc != null && clip != null) src = proj.SourceScene(p.Source, p.Clip, Timeline.Current, null, dropped);
+                if (sc != null && clip != null)
+                {
+                    src = proj.SourceScene(p.Source, p.Clip, frame, null, dropped);
+                    var missing = new List<string>();
+                    src.Hitboxes.AddRange(proj.SourceHitboxes(p.Source, p.Clip, frame, boxes, missing));
+                    if (missing.Count > 0) src.Notes.Add("hitbox bones not in the clip: " + string.Join(", ", missing));
+                    var unsure = boxes.SelectMany(h => h.Unsure).Distinct().ToList();
+                    if (src.Hitboxes.Count > 0 && unsure.Count > 0) src.Notes.Add("hitboxes: size / shape not confirmed (the data's notes: the hitboxes box's tooltip)");
+                    Preview.HitboxNote = unsure.Count == 0 ? "The hitboxes of the clip's rate data (its sidecar .json), live on their frames." :
+                        "Not confirmed (the data's own notes):\n- " + string.Join("\n- ", unsure);
+                }
                 else { src = proj.RigScene3D(null, dropped); src.Notes.Add("the source model at rest"); }
             }
-            catch (Exception e) { src = new RScene(); src.Notes.Add("can't pose the source: " + e.Message); }
+            catch (Exception ex) { src = new RScene(); src.Notes.Add("can't pose the source: " + ex.Message); }
             src.Title = srcTitle;
             RScene bs = new RScene { Title = baseTitle };
             if (proj.Base != null)
             {
                 try { bs = proj.Base.Scene(Current != null && Current.Frames.HasValue ? Current : null, at); bs.Title = baseTitle; }
-                catch (Exception e) { bs.Notes.Add("can't pose the base: " + e.Message); }
+                catch (Exception ex) { bs.Notes.Add("can't pose the base: " + ex.Message); }
             }
             RScene mp = new RScene { Title = "mapped" };
             if (Preview.Mode == PreviewPanel.ShowAll && sc != null && clip != null)
             {
-                try { mp = Retarget.Mapped(proj, p.Source, p.Clip, Timeline.Current); }
-                catch (Exception e) { mp.Notes.Add("can't map: " + e.Message); }
+                try { mp = Retarget.Mapped(proj, p.Source, p.Clip, frame, boxes); }
+                catch (Exception ex) { mp.Notes.Add("can't map: " + ex.Message); }
                 mp.Title = "mapped: " + p.Clip + " on " + (proj.Base == null ? "?" : proj.Base.Name) + " (skeleton)";
             }
             Preview.SetScenes(src, bs, mp);
         }
 
-        /// <summary>Play: the next frame of the trimmed range (no clip: of the base motion); at its end, back to its
-        /// first frame with "loop", else stop.</summary>
-        public void Advance()
+        /// <summary>Play: n game frames on (the whole slot, every piece, with its rates; no clip: the base motion); at the
+        /// end, back to game frame 0 with "loop", else stop on the last frame.</summary>
+        public void Advance(int n = 1)
         {
-            int first = Timeline.RangeEnabled ? Timeline.First : 0, last = Timeline.RangeEnabled ? Timeline.Last : Timeline.Frames - 1;
-            if (Timeline.Current < first) Timeline.Current = first;
-            else if (Timeline.Current >= last)
+            int total = TotalFrames, g = GameFrame + Math.Max(1, n);
+            if (g > total - 1)
             {
-                if (Preview.LoopBox.Checked) Timeline.Current = first;
-                else { Preview.Playing = false; return; }
+                if (Preview.LoopBox.Checked) g = total <= 1 ? 0 : g % total;
+                else { Preview.Playing = false; g = total - 1; }
             }
-            else Timeline.Current = Timeline.Current + 1;
-            UpdatePreview();
+            ShowGameFrame(g);
         }
 
         // ------------------------------------------------------------ list actions

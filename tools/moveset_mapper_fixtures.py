@@ -22,7 +22,7 @@ Writes into OUTDIR:
                      concave pentagon; normals by polygon vertex, UVs index-to-direct; materials skin_mat (tex/skin.png,
                      a 2x2 PNG) and missing_mat (tex/missing.png, not there: drawn in its DiffuseColor); a rigid mesh
                      "Knuckle" on the hand with a GeometricTranslation), anims/wave.fbx (the skeleton only, one take),
-                     anims/wave@prop_rig.fbx + anims/wave.json (a companion skeleton's animation, visible frames 0-9,
+                     anims/wave@prop_rig.fbx + anims/wave.json (a companion skeleton's animation, visible frames 0-9; two rate sets with rates, hits and hitboxes,
                      as tools/xfbin_to_fbx.py writes them) and prop_model.fbx (the model that skeleton drives: triangles
                      only, every point clustered)
   base/testbase/     a Smash 4 fighter folder: model/body/c00/model.vbn (34 Smash-named bones), model.nud (two rigged
@@ -747,6 +747,23 @@ PROP_POINTS = [((-0.5, 5, 3), 'prop_root'), ((0.5, 5, 3), 'prop_root'), ((0.5, 9
                ((-0.5, 9, 3), 'prop_tip')]
 PROP_TRIS = [[0, 1, 2], [0, 2, 3]]
 SKIN_FRAME = 7          # the posed frame expected.json gives the skinned points at
+# wave.json's "rate_sets", as a converter writes them (tools/xfbin_to_fbx.py --prm, docs/xfbin-conversion.md): two
+# entries playing the clip; rates in the clip's own frames; hits; hitboxes (a sphere on the hand, frames 3 - 6; a capsule
+# along the arm in its own axes, 2 - 8; a box on the chest, Start - End; on and off frames both live)
+WAVE_RATE_SETS = [
+    {'entry': 'PL_ANM_WAVE_A', 'source': 'wave_prm.xfbin@wave_a 0x000100',
+     'rates': [{'from': 0, 'rate': 2.0}, {'from': 3, 'rate': 1.0}, {'from': 5, 'rate': 1.5}],
+     'hits': [{'hitbox': 0, 'from': 3, 'to': 6, 'damage': None}],
+     'hitboxes': [
+         {'id': 0, 'group': 0, 'on': 3, 'off': 6, 'bone': 'hand', 'offset': [0.0, 1.0, 0.0], 'shape': 'sphere',
+          'radius': 3.0, 'end': None, 'fields': {}, 'unsure': []},
+         {'id': 1, 'group': 1, 'on': 2, 'off': 8, 'bone': 'arm', 'space': 'bone', 'offset': [0.0, 0.0, 0.0],
+          'shape': 'capsule', 'radius': 1.5, 'end': [6.0, 0.0, 0.0], 'fields': {}, 'unsure': []},
+         {'id': 2, 'group': 2, 'on': 'Start', 'off': 'End', 'bone': 'chest', 'offset': [0.0, 5.0, 2.0], 'shape': 'box',
+          'half_size': [3.0, 4.0, 2.0], 'radius': None, 'end': None, 'fields': {}, 'unsure': []}]},
+    {'entry': 'PL_ANM_WAVE_B', 'source': 'wave_prm.xfbin@wave_b 0x000200',
+     'rates': [{'from': 0, 'rate': 1.0}, {'from': 10, 'rate': 3.0}],
+     'hits': [{'hitbox': 0, 'from': 12, 'to': 14, 'damage': None}], 'hitboxes': []}]
 
 
 def png_bytes(rows):
@@ -962,7 +979,8 @@ def write_skinned(root):
     write_binary(os.path.join(d, 'anims', 'wave@prop_rig.fbx'), scene_tree(ps, [ptake], 6))
     with open(os.path.join(d, 'anims', 'wave.json'), 'w') as f:
         json.dump({'name': 'wave', 'clumps': [{'name': 'prop_rig', 'fbx': 'wave@prop_rig.fbx',
-                                               'visible_frames': [[0, 9]]}]}, f, indent=1)
+                                               'visible_frames': [[0, 9]]}],
+                   'rate_sets': WAVE_RATE_SETS}, f, indent=1)
 
     # what the reader must find: the skinned points (the file's axes) at rest and at SKIN_FRAME, Σ w · bone world
     # (posed) · Transform · p / Σ w (the converter's and tools/fbx_preview.py's skinning)
@@ -985,7 +1003,26 @@ def write_skinned(root):
     def prop(f, tk):
         return [[round(c, 5) for c in apply4(mm4(posed_world(ps, tk, b, f), inv_rigid(ps.rest_world(b))), p)]
                 for p, b in PROP_POINTS]
+    def hitbox_spots(f):
+        """the rate set's hitboxes at frame f, as the Mapper must place them (the file is Y up, cm, its top bone still,
+        so "character" space is the world's axes): sphere / box at bone position + offset; the capsule in the arm's
+        own axes ("space": "bone"): bone world x offset / end"""
+        out = {}
+        for h in WAVE_RATE_SETS[0]['hitboxes']:
+            on = 0 if h['on'] == 'Start' else h['on']
+            off = 1 << 20 if h['off'] == 'End' else h['off']
+            if not on <= f <= off:          # both included (docs/xfbin-conversion.md)
+                continue
+            w = posed_world(sc, take, h['bone'], f)
+            if h.get('space') == 'bone':
+                a, b = apply4(w, h['offset']), apply4(w, h['end'])
+            else:
+                a = [w[i][3] + h['offset'][i] for i in range(3)]
+                b = None
+            out[str(h['id'])] = {'a': [round(c, 5) for c in a], 'b': [round(c, 5) for c in b] if b else None}
+        return out
     return {'model': 'skinned/model.fbx', 'anim': 'skinned/anims/wave.fbx', 'clip': take.name, 'frame': SKIN_FRAME,
+            'rate_sets': WAVE_RATE_SETS, 'hitboxes_at': {str(f): hitbox_spots(f) for f in (2, 4, 6)},
             'prop_model': 'skinned/prop_model.fbx', 'prop_anim': 'skinned/anims/wave@prop_rig.fbx',
             'prop_visible': [[0, 9]],
             'meshes': {'Skin': {'points': len(SKIN_POINTS), 'polygons': len(SKIN_POLYS), 'ngons': 1,

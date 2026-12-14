@@ -8,20 +8,40 @@ using MovesetMapper.Core;
 
 namespace MovesetMapper.Gui
 {
-    /// <summary>A clip's frames on a line: the used range (first .. last, dragged by its two handles) and the shown
-    /// frame (a click or a drag anywhere else).</summary>
+    /// <summary>A clip's frames on a line: the used range (first .. last, dragged by its two handles), the frame a
+    /// click or drag shows, and the slot's timing drawn on it: the rate segments (shaded by rate, a marker at each change),
+    /// a tick for every game frame (dense where the motion is slow), the hit frames (bars), the playhead at the source frame
+    /// the current game frame samples (fractional) and a readout with the game frame.</summary>
     public class Timeline : Control
     {
         int frames = 1, first, last, current;
         int drag = -1;                       // 0 first, 1 last, 2 current
 
         public event EventHandler RangeChanged, CurrentChanged;
+        /// <summary>Left / Right / Home / End: "back", "forward", "home", "end" (a game frame each).</summary>
+        public event Action<string> Seek;
+
+        /// <summary>The source frame the current game frame shows (NaN: not in this clip's piece; the playhead is drawn at
+        /// Current then only when there is no timing at all).</summary>
+        public double Playhead = double.NaN;
+        /// <summary>The rate segments in this clip's frames: (from, to (exclusive), rate).</summary>
+        public readonly List<double[]> Segments = new List<double[]>();
+        /// <summary>The frames where a rate row starts (markers).</summary>
+        public readonly List<double> Changes = new List<double>();
+        /// <summary>The clip frame each game frame samples (one tick each).</summary>
+        public readonly List<double> GameTicks = new List<double>();
+        /// <summary>Hit frames: (first, last) clip frames, and a label (the game frames).</summary>
+        public readonly List<Tuple<double, double, string>> Hits = new List<Tuple<double, double, string>>();
+        /// <summary>Cancel frames: clip frame and the op (set / add / sub), small green ticks.</summary>
+        public readonly List<Tuple<double, string>> Cancels = new List<Tuple<double, string>>();
+        /// <summary>The readout (bottom right): the game frame and the source frame; null: "frame N / M".</summary>
+        public string Readout;
 
         public Timeline()
         {
             DoubleBuffered = true;
             SetStyle(ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
-            Height = 54;
+            Height = 84;
             BackColor = SystemColors.Window;
         }
 
@@ -39,8 +59,17 @@ namespace MovesetMapper.Gui
         }
 
         const int Pad = 12;
-        float X(double f) { return Pad + (float)((Width - 2 * Pad) * (frames <= 1 ? 0 : f / (frames - 1))); }
+        public float X(double f) { return Pad + (float)((Width - 2 * Pad) * (frames <= 1 ? 0 : Math.Max(0, Math.Min(frames - 1, f)) / (frames - 1))); }
         int FrameAt(int x) { return frames <= 1 ? 0 : (int)Math.Round((x - Pad) * (frames - 1) / (double)Math.Max(1, Width - 2 * Pad)); }
+
+        /// <summary>A rate's colour: grey at 1, orange faster, blue slower, deeper the further from 1.</summary>
+        public static Color RateColor(double rate)
+        {
+            double k = Math.Min(1, Math.Abs(Math.Log(Math.Max(1e-6, rate), 2)) / 2);
+            Color c = rate > 1 ? Color.FromArgb(240, 140, 30) : Color.FromArgb(60, 120, 220);
+            int a = rate == 1 ? 50 : (int)(70 + 150 * k);
+            return Math.Abs(rate - 1) < 1e-9 ? Color.FromArgb(a, 150, 150, 150) : Color.FromArgb(a, c);
+        }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -75,10 +104,47 @@ namespace MovesetMapper.Gui
                     g.DrawString(last.ToString(), f, Brushes.SteelBlue, Math.Min(X(last) + 6, Width - lw - 1), 0);
                 }
             }
-            using (var p = new Pen(Color.OrangeRed, 2))
-                g.DrawLine(p, X(current), y - 10, X(current), y + 10);
+            // the rates: a band under the axis, a marker at each change, a tick per game frame
+            int ry = y + 20;
+            using (var f = new Font(Font.FontFamily, 7f))
+                foreach (var sg in Segments)
+                {
+                    float x0 = X(sg[0]), x1 = Math.Max(x0 + 1, sg[1] > frames - 1 ? X(frames - 1) + 1 : X(sg[1]));
+                    using (var b = new SolidBrush(RateColor(sg[2])))
+                        g.FillRectangle(b, x0, ry, x1 - x0, 10);
+                    string t = "x" + sg[2].ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+                    if (x1 - x0 > g.MeasureString(t, f).Width + 2) g.DrawString(t, f, Brushes.Black, x0 + 1, ry - 1);
+                }
+            foreach (var c in Changes)
+                g.FillPolygon(Brushes.DarkOrange, new[] { new PointF(X(c), ry - 1), new PointF(X(c) - 4, ry - 6), new PointF(X(c) + 4, ry - 6) });
+            using (var p = new Pen(Color.FromArgb(120, 60, 60, 60)))
+                foreach (var t in GameTicks) g.DrawLine(p, X(t), ry + 11, X(t), ry + 15);
+            // the hit frames
+            using (var b = new SolidBrush(Color.FromArgb(200, 220, 30, 30)))
+            using (var f = new Font(Font.FontFamily, 6.5f))
+                foreach (var h in Hits)
+                {
+                    float x0 = X(h.Item1), x1 = Math.Max(x0 + 3, X(h.Item2));
+                    g.FillRectangle(b, x0, ry + 17, x1 - x0, 5);
+                    if (!string.IsNullOrEmpty(h.Item3)) g.DrawString(h.Item3, f, Brushes.Firebrick, x0, ry + 22);
+                }
+            using (var p = new Pen(Color.ForestGreen, 2))
+            using (var f = new Font(Font.FontFamily, 6.5f))
+                foreach (var c in Cancels)
+                {
+                    g.DrawLine(p, X(c.Item1), ry - 8, X(c.Item1), ry - 2);
+                    if (!string.IsNullOrEmpty(c.Item2)) g.DrawString(c.Item2, f, Brushes.ForestGreen, X(c.Item1) + 1, ry - 13);
+                }
+            double head = double.IsNaN(Playhead) ? (Segments.Count == 0 && GameTicks.Count == 0 ? current : double.NaN) : Playhead;
+            if (!double.IsNaN(head))
+                using (var p = new Pen(Color.OrangeRed, 2))
+                    g.DrawLine(p, X(head), y - 10, X(head), ry + 16);
             using (var f = new Font(Font.FontFamily, 7.5f))
-                g.DrawString("frame " + current + " / " + (frames - 1), f, Brushes.OrangeRed, Width - 95, Height - 14);
+            {
+                string r = Readout ?? "frame " + current + " / " + (frames - 1);
+                float w = g.MeasureString(r, f).Width;
+                g.DrawString(r, f, Brushes.OrangeRed, Width - w - 4, Height - 14);
+            }
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -87,18 +153,18 @@ namespace MovesetMapper.Gui
             if (RangeEnabled && Math.Abs(e.X - X(first)) <= 6 && e.Y < 26) drag = 0;
             else if (RangeEnabled && Math.Abs(e.X - X(last)) <= 6 && e.Y < 26) drag = 1;
             else drag = 2;
-            DragTo(e.X);
+            DragTo(e.X, true);
         }
 
-        protected override void OnMouseMove(MouseEventArgs e) { if (drag >= 0) DragTo(e.X); }
+        protected override void OnMouseMove(MouseEventArgs e) { if (drag >= 0) DragTo(e.X, false); }
         protected override void OnMouseUp(MouseEventArgs e) { drag = -1; }
 
-        void DragTo(int x)
+        void DragTo(int x, bool click)
         {
             int f = Math.Max(0, Math.Min(frames - 1, FrameAt(x)));
             if (drag == 0 && f != first) { first = Math.Min(f, last); current = first; Invalidate(); Raise(true); }
             else if (drag == 1 && f != last) { last = Math.Max(f, first); current = last; Invalidate(); Raise(true); }
-            else if (drag == 2 && f != current) { current = f; Invalidate(); Raise(false); }
+            else if (drag == 2 && (f != current || click)) { current = f; Invalidate(); Raise(false); }
         }
 
         void Raise(bool range)
@@ -107,16 +173,25 @@ namespace MovesetMapper.Gui
             if (CurrentChanged != null) CurrentChanged(this, EventArgs.Empty);
         }
 
-        protected override bool IsInputKey(Keys k) { return k == Keys.Left || k == Keys.Right || base.IsInputKey(k); }
+        /// <summary>Shows a clip frame as if clicked (tests, the page).</summary>
+        public void ClickFrame(int frame) { current = frame; Clamp(); Invalidate(); Raise(false); }
+
+        protected override bool IsInputKey(Keys k) { return k == Keys.Left || k == Keys.Right || k == Keys.Home || k == Keys.End || base.IsInputKey(k); }
 
         protected override void OnKeyDown(KeyEventArgs e)
         {
-            if (e.KeyCode == Keys.Left && current > 0) { current--; Invalidate(); Raise(false); }
-            if (e.KeyCode == Keys.Right && current < frames - 1) { current++; Invalidate(); Raise(false); }
+            string what = e.KeyCode == Keys.Left ? "back" : e.KeyCode == Keys.Right ? "forward" : e.KeyCode == Keys.Home ? "home" : e.KeyCode == Keys.End ? "end" : null;
+            if (what == null) return;
+            e.Handled = true;
+            if (Seek != null) Seek(what);
+            else if (what == "back" && current > 0) { current--; Invalidate(); Raise(false); }
+            else if (what == "forward" && current < frames - 1) { current++; Invalidate(); Raise(false); }
         }
+
+        /// <summary>A key as the keyboard would send it (tests).</summary>
+        public void Key(Keys k) { OnKeyDown(new KeyEventArgs(k)); }
     }
 
-    /// <summary>A skeleton drawn as lines (bone to parent), front or side view, scaled to fit its pane.</summary>
     public class Skeleton2D
     {
         public string Title = "";

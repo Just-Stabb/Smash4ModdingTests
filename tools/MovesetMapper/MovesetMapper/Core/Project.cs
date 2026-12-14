@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -109,6 +110,236 @@ namespace MovesetMapper.Core
         {
             FbxScene sc;
             return source != null && Scenes.TryGetValue(source, out sc) ? sc.Clip(clip) : null;
+        }
+
+        // ------------------------------------------------------------ timing and motion rates
+        /// <summary>A piece's clip frame rate (60 when the clip is unknown).</summary>
+        public double FpsOf(Piece p) { var c = Clip(p.Source, p.Clip); return c != null && c.Fps > 0 ? c.Fps : SlotTiming.GameFps; }
+
+        public SlotTiming Timing(SlotEntry e, int? baseFrames) { return SlotTiming.Of(e, baseFrames, FpsOf); }
+
+        readonly Dictionary<string, List<RateSet>> rateSets = new Dictionary<string, List<RateSet>>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>The rate sets in a source file's sidecar (FILE.json "rate_sets", as a converter writes it); empty when
+        /// there are none.</summary>
+        public List<RateSet> RateSets(string sourceId)
+        {
+            var src = Mapping.Source(sourceId);
+            if (src == null || string.IsNullOrEmpty(src.File)) return new List<RateSet>();
+            string side = Path.ChangeExtension(Path.GetFullPath(src.File), ".json");
+            // a companion animation (ANIM@SKELETON.fbx) has no sidecar of its own: it shares ANIM.json (its applies_to)
+            string stem = Path.GetFileNameWithoutExtension(src.File);
+            if (!File.Exists(side) && stem.IndexOf('@') > 0)
+                side = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(src.File)), stem.Substring(0, stem.IndexOf('@')) + ".json");
+            List<RateSet> o;
+            if (rateSets.TryGetValue(side, out o)) return o;
+            o = new List<RateSet>();
+            try { if (File.Exists(side)) o = RateSet.Read(Json.Obj(Json.Parse(File.ReadAllText(side)))); }
+            catch (Exception) { }
+            return rateSets[side] = o;
+        }
+
+        /// <summary>The sets a slot's rates can be filled from: every entry in its pieces' sidecars, the first piece's first.</summary>
+        public List<RateSet> RateChoices(SlotEntry e)
+        {
+            var o = new List<RateSet>();
+            foreach (var p in e.Pieces)
+                foreach (var set in RateSets(p.Source))
+                    if (!o.Any(x => x.Entry == set.Entry)) o.Add(set);
+            return o;
+        }
+
+        RateSet SetFor(Piece p, string entry)
+        {
+            var sets = RateSets(p.Source);
+            return (entry != null ? sets.FirstOrDefault(x => x.Entry == entry) : null) ?? sets.FirstOrDefault();
+        }
+
+        /// <summary>Fills the slot's rates from its clips' sidecar data: each piece's set (the one named `entry`, else the
+        /// piece's first), trimmed to the piece (RateSet.RowsFor) and moved to its place in the joined frames; a piece with no
+        /// data after one with data plays at rate 1. False (nothing changed) when no piece has data.</summary>
+        public bool FillRates(SlotEntry e, string entry)
+        {
+            var rows = new List<RateRow>();
+            string used = null;
+            int joined = e.Pieces.Count > 0 ? e.Pieces[0].First : 0;
+            foreach (var p in e.Pieces)
+            {
+                if (p.Count <= 0) continue;
+                var set = SetFor(p, entry);
+                if (set == null || set.Rows.Count == 0)
+                {
+                    if (rows.Count > 0) rows.Add(new RateRow { From = joined, Rate = 1, Origin = "no data" });
+                }
+                else
+                {
+                    if (used == null) used = set.Entry;
+                    rows.AddRange(set.RowsFor(p.First, p.Last, joined));
+                }
+                joined += p.Count;
+            }
+            if (used == null) return false;
+            e.Rates.Clear();
+            foreach (var r in rows)
+            {
+                e.Rates.RemoveAll(x => x.From == r.From);
+                e.Rates.Add(r);
+            }
+            e.RatesFrom = entry != null && RateChoices(e).Any(x => x.Entry == entry) ? entry : used;
+            return true;
+        }
+
+        /// <summary>True when the slot's rate rows are exactly what its clips' data gives now (rates_from set, nothing
+        /// edited): such rows follow the pieces (filled again when a clip is added, trimmed, removed or moved).</summary>
+        public bool RatesAreData(SlotEntry e)
+        {
+            if (string.IsNullOrEmpty(e.RatesFrom) || e.Rates.Count == 0) return false;
+            var copy = new SlotEntry();
+            copy.Pieces.AddRange(e.Pieces.Select(p => p.Clone()));
+            if (!FillRates(copy, e.RatesFrom) || copy.RatesFrom != e.RatesFrom || copy.Rates.Count != e.Rates.Count) return false;
+            for (int i = 0; i < copy.Rates.Count; i++)
+                if (copy.Rates[i].From != e.Rates[i].From || Math.Abs(copy.Rates[i].Rate - e.Rates[i].Rate) > 1e-9 || copy.Rates[i].Origin != e.Rates[i].Origin) return false;
+            return true;
+        }
+
+        /// <summary>After the pieces changed (a clip added, trimmed, removed or moved; `wasData`: RatesAreData before the
+        /// change): rates never filled (no rows, rates_from unset), or still exactly the data's, are filled again; rows the
+        /// user edited are never touched.</summary>
+        public bool PiecesChanged(SlotEntry e, bool wasData)
+        {
+            if (wasData) return FillRates(e, e.RatesFrom);
+            if (e.RatesFrom == null && e.Rates.Count == 0) return FillRates(e, null);
+            return false;
+        }
+
+        /// <summary>The hit frames (clip frames, [first, last]) the sidecar data gives for a piece, with the set the rates
+        /// came from (else the piece's first).</summary>
+        public List<double[]> HitsFor(SlotEntry e, Piece p)
+        {
+            var set = SetFor(p, string.IsNullOrEmpty(e.RatesFrom) ? null : e.RatesFrom);
+            return set == null ? new List<double[]>() : set.Hits;
+        }
+
+        /// <summary>The hitboxes the sidecar data gives for a piece (the set the rates came from, else the piece's first).</summary>
+        public List<HitboxData> HitboxesFor(SlotEntry e, Piece p)
+        {
+            var set = SetFor(p, string.IsNullOrEmpty(e.RatesFrom) ? null : e.RatesFrom);
+            return set == null ? new List<HitboxData>() : set.Hitboxes;
+        }
+
+        /// <summary>A hitbox's bone in a scene: the name, else the same ignoring case, else the one bone whose name ends
+        /// with " " + the name (the data's "l foot" for "abc01t0 l foot"); null when there is none.</summary>
+        public static FbxModel HitboxBone(FbxScene sc, string name)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            var b = sc.Bones.FirstOrDefault(x => x.Name == name) ?? sc.Bones.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (b != null) return b;
+            var ends = sc.Bones.Where(x => x.Name.EndsWith(" " + name, StringComparison.OrdinalIgnoreCase)).ToList();
+            return ends.Count == 1 ? ends[0] : null;
+        }
+
+        /// <summary>The root bone the "character" space turns with: the first bone (file order) with no bone above it, as
+        /// tools/fbx_preview.py's skeleton_root picks it.</summary>
+        public static FbxModel TopBone(FbxScene sc) { return sc.Bones.FirstOrDefault(b => b.BoneParent < 0); }
+
+        /// <summary>A matrix's 3 x 3 part (no translation).</summary>
+        public static Mat Linear(Mat m)
+        {
+            var r = Mat.Identity();
+            for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) r[i, k] = m[i, k];
+            return r;
+        }
+
+        /// <summary>The character's frame at a pose: the root's world 3 x 3 times the inverse of its rest one
+        /// (fbx_preview.hitbox_world: R = rootWorld(f).rot x rootWorldRest.rot^-1).</summary>
+        public static Mat RootTurn(Mat rootWorld, Mat rootRest) { return Linear(rootWorld) * Linear(rootRest).Inverse(); }
+
+        /// <summary>A matrix's rotation (columns normalised, no translation).</summary>
+        public static Mat RotationOf(Mat m)
+        {
+            var r = Mat.Identity();
+            for (int c = 0; c < 3; c++)
+            {
+                double l = Math.Sqrt(m[0, c] * m[0, c] + m[1, c] * m[1, c] + m[2, c] * m[2, c]);
+                for (int k = 0; k < 3; k++) r[k, c] = l > 1e-12 ? m[k, c] / l : k == c ? 1 : 0;
+            }
+            return r;
+        }
+
+        /// <summary>The hitboxes live at a clip frame, in the source view's world: as fbx_preview.hitbox_world places
+        /// them in the FBX scene (centre = the bone's position + R x offset, corners = centre +- R x half_size; R = the root
+        /// bone's world rotation x its rest one's inverse ("character" space, the default) or the bone's own rotation
+        /// ("bone")), then turned Y up with the scene's axes; sizes from centimetres to the file's units
+        /// (UnitScaleFactor, 1 for the converter's files). `missing` gets the bones not found.</summary>
+        public List<RHitbox> SourceHitboxes(string sourceId, string clipName, double frame, IEnumerable<HitboxData> boxes, List<string> missing = null)
+        {
+            var o = new List<RHitbox>();
+            FbxScene sc;
+            if (boxes == null || sourceId == null || !Scenes.TryGetValue(sourceId, out sc)) return o;
+            var live = boxes.Where(h => h.LiveAt(frame)).ToList();
+            if (live.Count == 0) return o;
+            var clip = clipName == null ? null : sc.Clip(clipName);
+            var A = sc.AxisToYUp();
+            var w = sc.ModelWorlds(clip, frame);
+            var w0 = sc.ModelWorlds(null, 0);
+            var top = TopBone(sc);
+            var turn = top == null ? Mat.Identity() : RootTurn(w[top.Index], w0[top.Index]);
+            double cm = sc.UnitScale > 0 ? 1 / sc.UnitScale : 1;
+            foreach (var h in live)
+            {
+                var b = HitboxBone(sc, h.Bone);
+                if (b == null) { if (missing != null && !missing.Contains(h.Bone)) missing.Add(h.Bone); continue; }
+                var R = h.Space == "bone" ? RotationOf(w[b.Index]) : turn;
+                o.Add(Turned(Place(h, w[b.Index].Position, R, cm), A));
+            }
+            return o;
+        }
+
+        /// <summary>A hitbox moved into another frame by a (linear) matrix (the file's axes to Y up).</summary>
+        public static RHitbox Turned(RHitbox hb, Mat A)
+        {
+            hb.A = A.Transform(hb.A);
+            hb.B = A.Transform(hb.B);
+            if (hb.Axes != null) hb.Axes = hb.Axes.Select(x => A.TransformDir(x)).ToArray();
+            return hb;
+        }
+
+        /// <summary>The cancel frames (clip frames, op) of the set in use for a piece.</summary>
+        public List<Tuple<double, string>> CancelsFor(SlotEntry e, Piece p)
+        {
+            var set = SetFor(p, string.IsNullOrEmpty(e.RatesFrom) ? null : e.RatesFrom);
+            return set == null ? new List<Tuple<double, string>>() : set.Cancels;
+        }
+
+        /// <summary>A hitbox at a bone position, turned by R, sizes x scale.</summary>
+        public static RHitbox Place(HitboxData h, Vec3 bone, Mat R, double scale)
+        {
+            var hb = new RHitbox { Shape = h.Shape, Radius = h.Radius * scale, Color = RHitbox.ColorFor(h.Group), Label = h.Id.ToString() };
+            hb.A = bone + R.TransformDir(h.Offset) * scale;
+            if (h.End.HasValue) hb.B = bone + R.TransformDir(h.End.Value) * scale;
+            if (h.Shape == "box" && h.HalfSize.HasValue)
+            {
+                hb.Axes = new[] { R.TransformDir(new Vec3(1, 0, 0)), R.TransformDir(new Vec3(0, 1, 0)), R.TransformDir(new Vec3(0, 0, 1)) };
+                hb.Half = h.HalfSize.Value * scale;
+            }
+            return hb;
+        }
+
+        /// <summary>The problems with a slot's rate rows: a rate of 0 or less, a row outside the joined frames, rows not in
+        /// increasing order.</summary>
+        public static List<string> RateProblems(SlotEntry e)
+        {
+            var o = new List<string>();
+            var ps = e.Pieces.Where(p => p.Count > 0).ToList();
+            int j0 = ps.Count > 0 ? ps[0].First : 0, n = ps.Sum(p => p.Count);
+            for (int i = 0; i < e.Rates.Count; i++)
+            {
+                var r = e.Rates[i];
+                if (!(r.Rate > 0)) o.Add(string.Format(CultureInfo.InvariantCulture, "rate {0} from frame {1}: must be more than 0", r.Rate, r.From));
+                if (r.From < j0 || r.From > j0 + n - 1) o.Add(string.Format("rate from frame {0}: outside the clips' frames {1} - {2}", r.From, j0, j0 + n - 1));
+                if (i > 0 && r.From <= e.Rates[i - 1].From) o.Add(string.Format("rate from frame {0}: after frame {1} (the rows go in increasing order)", r.From, e.Rates[i - 1].From));
+            }
+            return o;
         }
 
         /// <summary>The scene that stands for the source rig: the one with the most bones.</summary>
@@ -546,6 +777,7 @@ namespace MovesetMapper.Core
                         else if (pc.First < 0 || pc.Last < pc.First || pc.Last >= c.Frames)
                             p.Add(string.Format("{0}/{1}: frames {2} - {3} outside {4} (0 - {5})", f.Key, kv.Key, pc.First, pc.Last, pc.Clip, c.Frames - 1));
                     }
+                    foreach (var x in RateProblems(e)) p.Add(f.Key + "/" + kv.Key + ": " + x);
                 }
             return p;
         }

@@ -5,6 +5,8 @@
 //   mono MapperTest.exe FX [gui=PICTURES]        the checks (FX/out/: the mapping it writes, for tools/moveset_mapper_test.py)
 //   mono MapperTest.exe dump FILE.fbx            the reader's view of a file as JSON (tools/moveset_mapper_test.py cross-checks it)
 //   mono MapperTest.exe skin MODEL.fbx [ANIM.fbx FRAME]   every mesh's skinned points as JSON (cross-checked with tools/fbx_preview.py)
+//   mono MapperTest.exe hitboxes ANIM.fbx FRAME...   the live hitboxes of every rate set in ANIM.json at those frames as JSON
+//                                                (cross-checked with tools/fbx_preview.py's hitbox_world)
 //   mono MapperTest.exe render OUT.png MODEL.fbx [ANIM.fbx] [frames=0,6] [yaw=0,-90] [size=360] [extra=A.fbx,B.fbx] [bones=1]
 //                                                a contact sheet through the preview's own code (real files: look at it)
 //   mono MapperTest.exe shot OUTDIR FIGHTER SOURCE.fbx [extra=A.fbx,B.fbx] [slot=body/C01AttackS3S] [frames=0,10] [mode=source | base]
@@ -57,6 +59,7 @@ class MapperTest
         if (args.Length == 2 && args[0] == "dump") { Console.Write(Dump(args[1])); return 0; }
         if (args.Length >= 2 && args[0] == "skin") { Console.Write(SkinDump(args[1], args.Length > 2 ? args[2] : null, args.Length > 3 ? double.Parse(args[3], IC) : 0)); return 0; }
         if (args.Length >= 3 && args[0] == "render") return RenderSheet(args.Skip(1).ToArray());
+        if (args.Length >= 3 && args[0] == "hitboxes") { Console.Write(HitboxDump(args[1], args.Skip(2).Select(x => double.Parse(x, IC)))); return 0; }
         if (args.Length >= 4 && args[0] == "shot") return Shot(args.Skip(1).ToArray());
         if (args.Length < 1) { Console.WriteLine("usage: MapperTest.exe FIXTURES [gui=PICTURES] | dump FILE.fbx | skin MODEL [ANIM FRAME] | render OUT.png MODEL [ANIM] [options]"); return 2; }
         string fx = Path.GetFullPath(args[0]);
@@ -68,6 +71,7 @@ class MapperTest
         BaseChecks(fx);
         BoneChecks(fx);
         MappingChecks(fx);
+        RateChecks(fx);
         PreviewChecks(fx);
         FolderPickerChecks(fx, false);
         if (gui != null) { FolderPickerChecks(fx, true); GuiChecks(fx, gui); Gui3DChecks(fx, gui); }
@@ -387,6 +391,212 @@ class MapperTest
     }
 
 
+    /// <summary>hitboxes ANIM.fbx FRAME...: {"FRAME": {"SET#ID": {"centre", "axes" (columns), "half", "shape"}}} in the
+    /// source view's world (Y up; the converter's files are Y up already, so this is the FBX scene's space).</summary>
+    static string HitboxDump(string anim, IEnumerable<double> frames)
+    {
+        var p = new Project();
+        var src = p.AddSource(anim);
+        var clip = p.Scenes[src.Id].Clips.FirstOrDefault();
+        var sets = p.RateSets(src.Id);
+        var o = new StringBuilder("{");
+        Func<Vec3, string> v = x => string.Format(IC, "[{0:R}, {1:R}, {2:R}]", x.X, x.Y, x.Z);
+        bool firstF = true;
+        foreach (var f in frames)
+        {
+            o.Append(firstF ? "" : ", ").Append("\"" + f.ToString("R", IC) + "\": {");
+            firstF = false;
+            bool firstB = true;
+            for (int si = 0; si < sets.Count; si++)
+                foreach (var h in sets[si].Hitboxes.Where(h => h.LiveAt(f)))
+                {
+                    var hb = p.SourceHitboxes(src.Id, clip == null ? null : clip.Name, f, new[] { h }).FirstOrDefault();
+                    if (hb == null) continue;
+                    o.Append(firstB ? "" : ", ").Append("\"" + si + "#" + h.Id + "\": {\"shape\": \"" + hb.Shape + "\", \"centre\": " + v(hb.A));
+                    if (hb.Axes != null) o.Append(", \"axes\": [" + string.Join(", ", hb.Axes.Select(v)) + "], \"half\": " + v(hb.Half));
+                    o.Append("}");
+                    firstB = false;
+                }
+            o.Append("}");
+        }
+        return o.Append("}").ToString();
+    }
+
+    // ------------------------------------------------------------ timing: 60 fps game frames, motion rates, rate data, hitboxes
+    static string F(double d) { return Math.Round(d, 4).ToString("0.####", IC); }
+    static string Fs(IEnumerable<double> ds) { return string.Join(" ", ds.Select(F)); }
+    static string Rows(SlotEntry e) { return string.Join(", ", e.Rates.Select(r => r.From + ":" + F(r.Rate) + (r.Origin != null ? " (" + r.Origin + ")" : ""))); }
+
+    static SlotEntry Slot(params int[] firstLast)
+    {
+        var e = new SlotEntry { Use = "source" };
+        for (int i = 0; i + 1 < firstLast.Length; i += 2) e.Pieces.Add(new Piece { Source = "s" + i / 2, Clip = "c", First = firstLast[i], Last = firstLast[i + 1] });
+        return e;
+    }
+
+    static void Rate(SlotEntry e, int from, double rate) { e.Rates.Add(new RateRow { From = from, Rate = rate }); }
+
+    static void RateChecks(string fx)
+    {
+        // The worked example (docs/moveset-mapper.md "Timing"): a 10-frame clip at 30 fps, rates {0: 2.0, 3: 1.0, 5: 1.5}.
+        // A source frame at 30 fps lasts 60 / 30 = 2 game frames at rate 1, so d = 60 / (30 x r):
+        //   frames 0-2 at x2:   d = 1    each -> 3
+        //   frames 3-4 at x1:   d = 2    each -> 4      (T3 = 3, T4 = 5)
+        //   frames 5-9 at x1.5: d = 4/3  each -> 20/3   (T5 = 7, T6 = 8.333, T7 = 9.667, T8 = 11, T9 = 12.333)
+        //   D = 3 + 4 + 20/3 = 41/3 = 13.667 -> 14 game frames (ceil).
+        // Game frame g samples time t = g: g 3 -> frame 3; g 4 -> 3 + (4 - 3) / 2 = 3.5; g 8 -> 5 + (8 - 7) / (4/3) = 5.75;
+        // g 13 -> t 13 is in frame 9 (the last: no blend) -> 9.
+        var e = Slot(0, 9);
+        Rate(e, 0, 2.0); Rate(e, 3, 1.0); Rate(e, 5, 1.5);
+        var t = SlotTiming.Of(e, null, p => 30);
+        Check("timing: durations of the 10 frames (game frames)", Fs(t.Dur), "1 1 1 2 2 1.3333 1.3333 1.3333 1.3333 1.3333");
+        Check("timing: D, the natural length, the total", F(t.D) + " " + t.Natural + " " + t.Total, "13.6667 14 14");
+        Check("timing: the source frame each game frame shows", Fs(Enumerable.Range(0, 14).Select(g => t.At(g).ClipFrame)),
+              "0 1 2 3 3.5 4 4.5 5 5.75 6.5 7.25 8 8.75 9");
+        Check("timing: the rate at game frames 0, 3, 7", F(t.At(0).Rate) + " " + F(t.At(3).Rate) + " " + F(t.At(7).Rate), "2 1 1.5");
+        Check("timing: the first game frame showing source frames 0, 3, 5, 6, 9", string.Join(" ", new[] { 0, 3, 5, 6, 9 }.Select(j => t.GameFrameOf(j))), "0 3 7 9 13");
+        // an exact one: {0: 2, 3: 1, 5: 2} -> 3 + 4 + 5 x 1 = 12
+        var ex = Slot(0, 9);
+        Rate(ex, 0, 2); Rate(ex, 3, 1); Rate(ex, 5, 2);
+        Check("timing: {0: 2, 3: 1, 5: 2} at 30 fps = 3 + 4 + 5 = 12 game frames", SlotTiming.Of(ex, null, p => 30).Total, 12);
+        Check("timing: no rates: a 30 fps clip of 10 frames is 20 game frames, a 60 fps one 10", SlotTiming.Of(Slot(0, 9), null, p => 30).Total + " " +
+              SlotTiming.Of(Slot(0, 9), null, p => 60).Total + " " + Slot(0, 9).ResultFrames(null), "20 10 10");
+        // a fixed length: the rates' shape, every rate x D / L. 7 frames: s = (41/3) / 7 = 1.9524; g 6 -> t = 11.714 ->
+        // frame 8 + (11.714 - 11) / (4/3) = 8.5357; the hold shows the last frame after it
+        e.Length = "frames"; e.LengthFrames = 7; e.Hold = 2;
+        t = SlotTiming.Of(e, null, p => 30);
+        Check("timing: length 7 + hold 2: scale, total, game frames 6 / 7 / 8", F(t.Scale) + " " + t.Total + " " + F(t.At(6).ClipFrame) + " " +
+              F(t.At(7).ClipFrame) + (t.At(7).Held ? " held" : "") + " " + F(t.At(8).ClipFrame), "1.9524 9 8.5357 9 held 9");
+        e.Length = "base"; e.Hold = 0;
+        t = SlotTiming.Of(e, 20, p => 30);
+        Check("timing: the base's 20 frames: scale 41/60, game frame 10 -> t 6.833 -> 4.9167", F(t.Scale) + " " + t.Total + " " + F(t.At(10).ClipFrame), "0.6833 20 4.9167");
+        // two pieces joined: frames 2-5 of a 30 fps clip, then 10-12 of a 60 fps one; the joined frames 2 .. 8 (the second
+        // piece's 10 is joined 6); {2: 1, 6: 2}: 4 x 2 + 3 x 0.5 = 9.5 -> 10
+        var j = Slot(2, 5, 10, 12);
+        Rate(j, 2, 1); Rate(j, 6, 2);
+        t = SlotTiming.Of(j, null, p => p.Source == "s0" ? 30 : 60);
+        double cf;
+        int pi = t.PieceAt(7, out cf);
+        Check("timing: joined pieces (J0, N, D, total)", t.J0 + " " + t.N + " " + F(t.D) + " " + t.Total, "2 7 9.5 10");
+        Check("timing: game frames 7, 8, 9 -> (piece, clip frame)", string.Join(" ", new[] { 7, 8, 9 }.Select(g => t.At(g).Piece + ":" + F(t.At(g).ClipFrame))), "0:5 1:10 1:12");   // g 7: t 7 is in frame 5, the first piece's last: no blend into the next clip
+        Check("timing: joined 7 is the second clip's frame 11; and back", pi + ":" + F(cf) + " " + F(t.JoinedOf(1, 11)), "1:11 7");
+        // rows out of order / out of range / rate 0
+        var bad = Slot(0, 9);
+        Rate(bad, 0, 0); Rate(bad, 12, 1); Rate(bad, 4, 1); Rate(bad, 4, 2);
+        Check("timing: bad rows found", Project.RateProblems(bad), new[] { "rate 0 from frame 0: must be more than 0", "rate from frame 12: outside the clips' frames 0 - 9",
+              "rate from frame 4: after frame 12 (the rows go in increasing order)", "rate from frame 4: after frame 4 (the rows go in increasing order)" });
+
+        // the rate data in a clip's sidecar (wave.json "rate_sets")
+        var exp = Json.Obj(Json.Obj(Json.Parse(File.ReadAllText(Path.Combine(fx, "expected.json"))))["skinned"]);
+        var p = new Project();
+        p.AddSource(Path.Combine(fx, "skinned", "anims", "wave.fbx"));
+        var sets = p.RateSets("wave");
+        Check("rate data: the sets read (entry, rows, hits, hitboxes)", string.Join(" | ", sets.Select(x => x.Entry + " " + x.Rows.Count + " " + x.Hits.Count + " " + x.Hitboxes.Count)),
+              "PL_ANM_WAVE_A 3 1 3 | PL_ANM_WAVE_B 2 1 0");
+        Check("rate data: a set's label and name", sets[0].Label + " | " + sets[0], "wave_prm.xfbin | PL_ANM_WAVE_A (wave_prm.xfbin@wave_a 0x000100)");
+        var w = new SlotEntry { Use = "source" };
+        w.Pieces.Add(new Piece { Source = "wave", Clip = "Armature|Wave", First = 0, Last = 19 });
+        Check("rate data: filled when the clip is added to a slot with no rates", p.PiecesChanged(w, false) + " " + w.RatesFrom + " | " + Rows(w),
+              "True PL_ANM_WAVE_A | 0:2 (wave_prm.xfbin), 3:1 (wave_prm.xfbin), 5:1.5 (wave_prm.xfbin)");
+        Check("rate data: 20 frames at 30 fps with them: 3 + 4 + 15 x 4/3 = 27 game frames", p.Timing(w, null).Total, 27);
+        bool data = p.RatesAreData(w);
+        w.Pieces[0].First = 4;
+        p.PiecesChanged(w, data);
+        Check("rate data: trimmed to 4 - 19: the row in effect at 4 starts there, earlier rows dropped", data + " | " + Rows(w), "True | 4:1 (wave_prm.xfbin), 5:1.5 (wave_prm.xfbin)");
+        data = p.RatesAreData(w);
+        w.Pieces[0].First = 0;
+        w.Pieces[0].Last = 9;
+        w.Pieces.Add(new Piece { Source = "wave", Clip = "Armature|Wave", First = 2, Last = 11 });
+        p.PiecesChanged(w, data);
+        Check("rate data: two clips: the second's rows moved to its place in the joined frames (its 2 is joined 10)", Rows(w).Replace(" (wave_prm.xfbin)", ""),
+              "0:2, 3:1, 5:1.5, 10:2, 11:1, 13:1.5");
+        Check("rate data: the joined rows pass the checks", Project.RateProblems(w), new string[0]);
+        w.Pieces.RemoveAt(1);
+        w.Pieces[0].Last = 19;
+        p.FillRates(w, "PL_ANM_WAVE_B");
+        Check("rate data: the other set picked", w.RatesFrom + " | " + Rows(w).Replace(" (wave_prm.xfbin)", ""), "PL_ANM_WAVE_B | 0:1, 10:3");
+        Check("rate data: hits of the set in use", p.HitsFor(w, w.Pieces[0]).Select(h => F(h[0]) + "-" + F(h[1])), new[] { "12-14" });
+        p.FillRates(w, null);
+        w.Rates[1].Rate = 1.25;
+        w.Rates[1].Origin = null;
+        data = p.RatesAreData(w);
+        w.Pieces[0].First = 1;
+        Check("rate data: the user's edit is never overwritten (a trim after it)", data + " " + p.PiecesChanged(w, data) + " | " + Rows(w),
+              "False False | 0:2 (wave_prm.xfbin), 3:1.25, 5:1.5 (wave_prm.xfbin)");
+        w.Pieces[0].First = 0;
+        w.Rates.RemoveAt(2);
+        w.Rates[1].Origin = "wave_prm.xfbin";
+        w.Rates[1].Rate = 1;
+        Check("rate data: a removed row is an edit too", p.RatesAreData(w), false);
+        Check("rate data: 'Fill from the clip's data' brings the rows back on purpose", p.FillRates(w, w.RatesFrom) + " " + p.RatesAreData(w) + " | " + Rows(w).Replace(" (wave_prm.xfbin)", ""),
+              "True True | 0:2, 3:1, 5:1.5");
+        var none = new SlotEntry { Use = "source", RatesFrom = "" };
+        none.Pieces.Add(new Piece { Source = "wave", Clip = "Armature|Wave", First = 0, Last = 19 });
+        Check("rate data: 'none / manual' (rates_from \"\") is never filled", p.PiecesChanged(none, p.RatesAreData(none)) + " " + none.Rates.Count, "False 0");
+        var plain = new Project();
+        plain.AddSource(Path.Combine(fx, "clips", "walk.fbx"));
+        var pw = new SlotEntry { Use = "source" };
+        pw.Pieces.Add(new Piece { Source = "walk", Clip = "Armature|Walk", First = 0, Last = 23 });
+        Check("rate data: a clip with no sidecar data: nothing filled, rate 1 (24 frames at 30 fps = 48)", plain.PiecesChanged(pw, false) + " " + pw.Rates.Count + " " + (pw.RatesFrom ?? "null") + " " +
+              plain.Timing(pw, null).Total, "False 0 null 48");
+
+        // the hitboxes: where they are on frames 2, 4 and 6 of wave (the generator's own numbers)
+        var at = Json.Obj(exp["hitboxes_at"]);
+        foreach (var fr in new[] { 2, 4, 6 })
+        {
+            var want = Json.Obj(at[fr.ToString(IC)]);
+            var got = p.SourceHitboxes("wave", "Armature|Wave", fr, sets[0].Hitboxes);
+            Check("hitboxes: live on frame " + fr, got.Select(h => h.Label), want.Keys.OrderBy(k => k));
+            double worst = 0;
+            foreach (var h in got)
+            {
+                var wo = Json.Obj(want[h.Label]);
+                var a = Json.List(wo["a"]).Select(x => Convert.ToDouble(x, IC)).ToArray();
+                worst = Math.Max(worst, (h.A - new Vec3(a[0], a[1], a[2])).Length);
+                var bl = Json.List(wo["b"]);
+                if (bl != null) { var b = bl.Select(x => Convert.ToDouble(x, IC)).ToArray(); worst = Math.Max(worst, (h.B - new Vec3(b[0], b[1], b[2])).Length); }
+            }
+            True("hitboxes: on frame " + fr + " where the generator puts them (sphere, capsule in the arm's axes, box)", worst < 1e-3, "off by " + worst);
+        }
+        var shapes = p.SourceHitboxes("wave", "Armature|Wave", 4, sets[0].Hitboxes);
+        Check("hitboxes: shapes and sizes", string.Join(" | ", shapes.Select(h => h.Shape + " " + F(h.Radius) + (h.Axes != null ? " half " + h.Half : ""))),
+              "sphere 3 | capsule 1.5 | box 0 half (3, 4, 2)");
+        True("hitboxes: coloured by group (the Hitbox Viewer's colours)", shapes.Select(h => h.Color.ToArgb()).SequenceEqual(new[] { 0, 1, 2 }.Select(i => RHitbox.ColorFor(i).ToArgb())));
+        var missing = new List<string>();
+        var hd = HitboxData.Read(Json.Obj(Json.Parse("{\"id\": 3, \"on\": \"Start\", \"off\": 2, \"bone\": \"no such bone\", \"offset\": [0, 0, 0], \"shape\": \"sphere\", \"radius\": 2}")));
+        Check("hitboxes: a bone that isn't there is reported, Start = 0, on through the whole of frame off live", p.SourceHitboxes("wave", "Armature|Wave", 0, new[] { hd }, missing).Count + " " + string.Join(",", missing) + " " +
+              hd.LiveAt(0) + " " + hd.LiveAt(1.5) + " " + hd.LiveAt(2) + " " + hd.LiveAt(2.5) + " " + hd.LiveAt(3), "0 no such bone True True True True False");
+
+        // the mapping file: rows, their origin and rates_from round-trip; a file without them reads as rate 1
+        var bp = BuildProject(fx);
+        var se = bp.Mapping.Slot("body", "C00Attack11");
+        se.Rates.Add(new RateRow { From = 0, Rate = 2 });
+        se.Rates.Add(new RateRow { From = 10, Rate = 0.5, Origin = "a_prm.xfbin" });
+        se.RatesFrom = "PL_ANM_TEST";
+        string outDir = Path.Combine(fx, "out");
+        string rp = Path.Combine(outDir, "rates.mapping.json");
+        bp.Save(rp);
+        string text = File.ReadAllText(rp);
+        True("mapping: rates written after hold, with origin and rates_from", System.Text.RegularExpressions.Regex.IsMatch(text, "\"hold\": 0,\\s+\"rates\": \\[\\{\"from\": 0, \"rate\": 2\\}, \\{\"from\": 10, \"rate\": 0.5, \"origin\": \"a_prm.xfbin\"\\}\\],\\s+\"rates_from\": \"PL_ANM_TEST\""),
+             text.Substring(Math.Max(0, text.IndexOf("C00Attack11")), 400));
+        var back = Project.Open(rp);
+        var be = back.Mapping.Slot("body", "C00Attack11");
+        Check("mapping: rates read back", Rows(be) + " | " + be.RatesFrom, "0:2, 10:0.5 (a_prm.xfbin) | PL_ANM_TEST");
+        string again = Path.Combine(outDir, "rates_again.mapping.json");
+        back.Mapping.BoneMapPath = bp.Mapping.BoneMapPath;
+        back.Save(again);
+        Check("mapping: with rates, open + save gives the same text", File.ReadAllText(again), text);
+        File.Delete(again);
+        var old = Project.Open(Path.Combine(outDir, "testport.mapping.json"));
+        var oe = old.Mapping.Slot("body", "C00Attack11");
+        Check("mapping: an older file (no rates) reads as rate 1: 30 frames at 60 fps = 30 game frames", oe.Rates.Count + " " + (oe.RatesFrom ?? "null") + " " + old.Timing(oe, 20).Total, "0 null 30");
+        Check("mapping: rate 1 everywhere = the length before rates", old.Mapping.Slot("body", "C03AttackS4S").ResultFrames(45, old.FpsOf) + " " +
+              old.Mapping.Slot("bodyresult", "J02Win1").ResultFrames(null, old.FpsOf), "48 40");
+        se.Rates.Add(new RateRow { From = 40, Rate = -1 });
+        Check("mapping: the app's check finds bad rows", bp.Check().Where(x => x.Contains("rate")), new[] { "body/C00Attack11: rate -1 from frame 40: must be more than 0",
+              "body/C00Attack11: rate from frame 40: outside the clips' frames 0 - 29" });
+    }
+
     // ------------------------------------------------------------ the 3D preview: meshes, skinning, textures, models
     static double MaxDiff(IList<double> got, IList<object> want)
     {
@@ -695,13 +905,13 @@ class MapperTest
         mv.AddPiece();
         mv.FirstBox.Value = 2;
         mv.LastBox.Value = 25;
-        mv.Timeline.Current = 12;
-        mv.UpdatePreview();
+        mv.Timeline.ClickFrame(12);
         mv.Notes.Text = "Two hits: the stand's fist, then his.";
         Pump();
         var en = form.Project.Mapping.Slot("body", "C00Attack11");
         Check("gui: the slot's piece trimmed on the timeline", en.Use + " " + en.Pieces[0].First + "-" + en.Pieces[0].Last + " " + mv.Timeline.First + "-" + mv.Timeline.Last, "source 2-25 2-25");
-        Check("gui: the result line", mv.Result.Text, "Result: 24 frames (24 from the clips); the base motion has 20");
+        Check("gui: the result line (game frames)", mv.Result.Text, "Result: 24 game frames at 60 fps (24 source frames at 60 fps = 24 game frames); the base motion has 20");
+        Check("gui: a click on clip frame 12 shows game frame 10 (frames 2 - 25 at 60 fps)", mv.GameFrame + " " + mv.Timeline.Readout, "10 game frame 10 / 23  |  source frame 12  |  x1");
         Check("gui: the node now green, with its clip", mv.Slots.SelectedNode.ForeColor.Name + " | " + mv.Slots.SelectedNode.Text,
               "DarkGreen | Attack11 (jab 1)  [20f]  - Armature|Attack 2-25");
         Check("gui: the group's count follows", mv.Slots.Nodes[0].Text, "Ground attacks  (1 / 2 decided)");
@@ -718,10 +928,10 @@ class MapperTest
         mv.HeightOn.Checked = true;
         mv.HeightBox.Value = 6.5m;
         mv.Preview.Preset(Camera.SideYaw);
-        mv.Timeline.Current = 9;
-        mv.UpdatePreview();
+        mv.Timeline.ClickFrame(9);
         var s4 = form.Project.Mapping.Slot("body", "C03AttackS4S");
         Check("gui: length / hold / yaw / height edited", string.Format(IC, "{0} {1} {2} {3} {4}", s4.Length, s4.LengthFrames, s4.Hold, s4.Yaw, s4.Height), "frames 45 4 -30 6.5");
+        Check("gui: a fixed length's result line", mv.Result.Text, "Result: 49 game frames at 60 fps (20 source frames at 30 fps = 40 game frames, fitted to 45 (every rate x0.89), +4 held); the base motion has 45");
         Pump();
         Save(form, Path.Combine(pics, "4_moveset_smash.png"));
         mv.UndecidedOnly.Checked = true;
@@ -779,16 +989,20 @@ class MapperTest
         mv.ClipPicker.SelectedIndex = 0;
         mv.AddPiece();
         mv.Preview.Mode = opt("mode", PreviewPanel.ShowBoth);
+        Console.WriteLine(mv.Result.Text);
+        Console.WriteLine("rates: " + string.Join(", ", mv.RateList.Items.Cast<ListViewItem>().Select(i => i.SubItems[0].Text + ": " + i.SubItems[1].Text + " (" + i.SubItems[2].Text + ")")) +
+                          "  [rates from: " + mv.RatesFromBox.SelectedItem + "]");
+        Console.WriteLine("timeline: " + mv.Timeline.Readout + "; hits " + string.Join(", ", mv.Timeline.Hits.Select(h => h.Item1 + "-" + h.Item2 + " " + h.Item3)));
         foreach (var f in opt("frames", "0").Split(',').Select(x => int.Parse(x, IC)))
         {
-            mv.Timeline.Current = f;
-            mv.UpdatePreview();
+            mv.ShowGameFrame(f);
             Pump();
             var sw = System.Diagnostics.Stopwatch.StartNew();
             form.MovesetPage.UpdatePreview();
             foreach (var v in mv.Preview.Views.Where(v => v.Visible && v.Parent != null)) v.Render().Dispose();
-            Console.WriteLine("frame {0}: posed and drawn in {1} ms (views {2})", f, sw.ElapsedMilliseconds,
-                              string.Join(", ", mv.Preview.Views.Where(v => v.Visible && v.Parent != null).Select(v => v.Width + "x" + v.Height)));
+            Console.WriteLine("game frame {0} ({5}): posed and drawn in {1} ms (views {2}); hitboxes {3} / mapped {4}", f, sw.ElapsedMilliseconds,
+                              string.Join(", ", mv.Preview.Views.Where(v => v.Visible && v.Parent != null).Select(v => v.Width + "x" + v.Height)),
+                              mv.Preview.SourceView.Scene.Hitboxes.Count, mv.Preview.MappedView.Scene == null ? 0 : mv.Preview.MappedView.Scene.Hitboxes.Count, mv.Timeline.Readout);
             foreach (var v in mv.Preview.Views.Where(v => v.Visible && v.Parent != null))
             {
                 Vec3 lo, hi;
@@ -880,18 +1094,98 @@ class MapperTest
         True("gui 3D: select C01AttackS3S", mv.SelectSlot("body", "C01AttackS3S"));
         mv.ClipPicker.SelectedItem = mv.ClipPicker.Items.Cast<ClipChoice>().First(c => c.Clip.Name == "Armature|Wave");
         mv.AddPiece();
+        // the clip's sidecar (wave.json) has rate data: the rates filled when the clip was added
+        Check("gui rates: filled from the clip's data on adding it", string.Join(", ", mv.RateList.Items.Cast<ListViewItem>().Select(i => i.SubItems[0].Text + ":" + i.SubItems[1].Text + " " + i.SubItems[2].Text)),
+              "0:2 from wave_prm.xfbin, 3:1 from wave_prm.xfbin, 5:1.5 from wave_prm.xfbin");
+        Check("gui rates: 'Rates from' lists the two sets and none / manual", string.Join(" | ", mv.RatesFromBox.Items.Cast<object>()) + " | selected " + mv.RatesFromBox.SelectedIndex,
+              "PL_ANM_WAVE_A (wave_prm.xfbin@wave_a 0x000100) | PL_ANM_WAVE_B (wave_prm.xfbin@wave_b 0x000200) | none / manual | selected 0");
+        Check("gui rates: the result line with the rates", mv.Result.Text,
+              "Result: 27 game frames at 60 fps (20 source frames at 30 fps with the rates = 27 game frames); the base motion has 28");
         mv.Preview.Mode = PreviewPanel.ShowAll;
-        mv.Timeline.Current = 7;
-        mv.UpdatePreview();
+        mv.Timeline.ClickFrame(4);
         Pump();
+        Check("gui timing: clip frame 4 is first shown on game frame 5 (frames 0-2 x2, 3 x1)", mv.GameFrame + " | " + mv.Timeline.Readout,
+              "5 | game frame 5 / 26  |  source frame 4  |  x1");
+        Check("gui timeline: rate segments (from, to, rate), change markers, a tick a game frame, the hit bar",
+              string.Join(" ", mv.Timeline.Segments.Select(x => F(x[0]) + "-" + F(x[1]) + "x" + F(x[2]))) + " | " + Fs(mv.Timeline.Changes) + " | " + mv.Timeline.GameTicks.Count + " | " +
+              string.Join(" ", mv.Timeline.Hits.Select(h => F(h.Item1) + "-" + F(h.Item2) + " " + h.Item3)),
+              "0-3x2 3-5x1 5-20x1.5 | 0 3 5 | 27 | 3-6 g3-9 2-8 g2-12 0-19 g0-26");   // a bar a hitbox (on .. off, both live), from the first game frame showing on to the last showing off (frame 8: t 11 - 12.33, game frames 11 and 12)
+        Check("gui timeline: game-frame ticks (dense where slow): the first eight", Fs(mv.Timeline.GameTicks.Take(8)), "0 1 2 3 3.5 4 4.5 5");
         var src = mv.Preview.SourceView.Scene;
-        Check("gui 3D: the source view: the model and the prop posed at frame 7", string.Join(",", src.Meshes.Select(x => x.Name)), "Skin,Knuckle,PropMesh");
+        Check("gui 3D: the source view: the model and the prop posed at clip frame 4", string.Join(",", src.Meshes.Select(x => x.Name)), "Skin,Knuckle,PropMesh");
+        Check("gui hitboxes: the live hitboxes of the set in the source view (frame 4: all three)", string.Join(",", src.Hitboxes.Select(h => h.Shape + h.Label)), "sphere0,capsule1,box2");
+        True("gui hitboxes: the mapped view shows them on the base skeleton", mv.Preview.MappedView.Scene.Hitboxes.Count >= 1, mv.Preview.MappedView.Scene.Hitboxes.Count + " in the mapped view");
+        Check("gui hitboxes: the checkbox, on by default", mv.Preview.HitboxBox.Checked + " " + mv.Preview.SourceView.Options.Hitboxes, "True True");
+        int withBoxes = Drawn(mv.Preview.SourceView);
+        mv.Preview.HitboxBox.Checked = false;
+        int without = Drawn(mv.Preview.SourceView);
+        True("gui hitboxes: unticked, the views draw none", !mv.Preview.Views.Any(v => v.Options.Hitboxes) && without < withBoxes, withBoxes + " / " + without);
+        mv.Preview.HitboxBox.Checked = true;
         Check("gui 3D: the three views shown", mv.Preview.Views.Count(v => v.Visible && v.Parent != null) + " " + mv.Preview.MappedView.Scene.Skeletons.Count, "3 1");
         int ds = Drawn(mv.Preview.SourceView), db = Drawn(mv.Preview.BaseView);
         True("gui 3D: the source and base views draw their models", ds > 300 && db > 100, ds + " / " + db);
-        Check("gui 3D: plays at the clip's rate (30 fps)", mv.Preview.Interval, 33);
         Save(form, Path.Combine(pics, "7_moveset_3d.png"));
         SaveView(mv.Preview, Path.Combine(pics, "7_moveset_3d_preview.png"));
+        SaveView(mv.Timeline, Path.Combine(pics, "7_timeline.png"));
+
+        // speed, frame steps, Home / End (a game frame each)
+        Check("gui speed: the choices, 1x by default", string.Join(" ", PreviewPanel.Speeds) + " | " + mv.Preview.SpeedBox.SelectedItem + " " + F(mv.Preview.Speed), "1/8x 1/4x 1/2x 1x 2x | 1x 1");
+        var speeds = new List<string>();
+        for (int i = 0; i < 5; i++) { mv.Preview.SpeedBox.SelectedIndex = i; speeds.Add(F(mv.Preview.Speed)); }
+        Check("gui speed: the speeds (viewing only)", speeds, new[] { "0.125", "0.25", "0.5", "1", "2" });
+        Check("gui speed: the mapping isn't changed by it", mv.Result.Text.StartsWith("Result: 27 game frames"), true);
+        mv.Preview.SpeedBox.SelectedIndex = 3;
+        var steps = new List<string>();
+        Action step = () => steps.Add(mv.GameFrame + ":" + F(mv.Preview.SourceView.Scene == null ? -1 : mv.Timing.At(mv.GameFrame).ClipFrame));
+        mv.Preview.ForwardButton.PerformClick(); step();
+        mv.Preview.ForwardButton.PerformClick(); step();
+        mv.Preview.BackButton.PerformClick(); step();
+        mv.Timeline.Key(Keys.Right); step();
+        mv.Timeline.Key(Keys.Left); step();
+        mv.Preview.EndButton.PerformClick(); step();
+        mv.Preview.ForwardButton.PerformClick(); step();
+        mv.Timeline.Key(Keys.Home); step();
+        mv.Preview.BackButton.PerformClick(); step();
+        mv.Timeline.Key(Keys.End); step();
+        mv.Preview.HomeButton.PerformClick(); step();
+        Check("gui steps: > > < Right Left End > Home < End |< (game frame : source frame)", steps,
+              new[] { "6:4.5", "7:5", "6:4.5", "7:5", "6:4.5", "26:19", "26:19", "0:0", "0:0", "26:19", "0:0" });
+
+        // the rate list: a row at the playhead, edits are the user's, the data set switch, Fill
+        mv.ShowGameFrame(13);                         // t = 13: T9 = 3 + 4 + 4 x 4/3 = 12.33, so frame 9 + (13 - 12.33) / (4/3) = 9.5
+        var sample = mv.Timing.At(13);
+        mv.RateValueBox.Value = 0.5m;
+        mv.RateAddAtPlayhead.PerformClick();
+        var en = form.Project.Mapping.Slot("body", "C01AttackS3S");
+        Check("gui rates: 'Add at playhead' adds the frame the playhead is in, the user's", F(sample.ClipFrame) + " | " + string.Join(", ", en.Rates.Select(r => r.From + ":" + F(r.Rate) + (r.Origin == null ? " yours" : ""))) +
+              " | " + mv.RateList.Items[3].SubItems[2].Text, "9.5 | 0:2, 3:1, 5:1.5, 9:0.5 yours | yours");
+        Check("gui rates: the result with it (3 + 4 + 4 x 4/3 + frames 9-19 at x0.5: 11 x 4 = 56.33 -> 57)", mv.Timing.Total, 57);
+        mv.FirstBox.Value = 1;
+        Check("gui rates: a trim keeps the user's rows", string.Join(", ", en.Rates.Select(r => r.From + ":" + F(r.Rate))), "0:2, 3:1, 5:1.5, 9:0.5");
+        mv.FirstBox.Value = 0;
+        mv.RateList.Items[1].Selected = true;
+        Check("gui rates: a selected row in the boxes", mv.RateFromBox.Value + " " + F((double)mv.RateValueBox.Value), "3 1");
+        mv.RateValueBox.Value = 1.25m;
+        mv.RateChange.PerformClick();
+        Check("gui rates: Change makes the row the user's", mv.RateList.Items[1].SubItems[1].Text + " " + mv.RateList.Items[1].SubItems[2].Text, "1.25 yours");
+        mv.RateList.Items[3].Selected = true;
+        mv.RateRemove.PerformClick();
+        Check("gui rates: Remove", mv.RateList.Items.Count, 3);
+        mv.RatesFromBox.SelectedIndex = 1;
+        Check("gui rates: another set picked in 'Rates from'", en.RatesFrom + " | " + string.Join(", ", en.Rates.Select(r => r.From + ":" + F(r.Rate))), "PL_ANM_WAVE_B | 0:1, 10:3");
+        mv.Timeline.ClickFrame(13);
+        Check("gui hitboxes: that set has none; its hit bar", mv.Preview.SourceView.Scene.Hitboxes.Count + " | " + string.Join(" ", mv.Timeline.Hits.Select(h => F(h.Item1) + "-" + F(h.Item2))), "0 | 12-14");
+        mv.RatesFromBox.SelectedItem = MovesetPage.RatesNone;
+        Check("gui rates: none / manual: the data's rows go, rates_from \"\"", en.Rates.Count + " '" + en.RatesFrom + "' " + mv.Timing.Total, "0 '' 40");
+        mv.RatesFromBox.SelectedIndex = 0;
+        mv.RateFill.PerformClick();
+        Check("gui rates: 'Fill from the clip's data'", en.RatesFrom + " | " + string.Join(", ", en.Rates.Select(r => r.From + ":" + F(r.Rate))), "PL_ANM_WAVE_A | 0:2, 3:1, 5:1.5");
+        mv.Preview.Bones.Checked = true;
+        mv.ShowGameFrame(8);
+        Pump();
+        SaveView(mv.Preview, Path.Combine(pics, "8_hitboxes_mapped.png"));
+        mv.Preview.Bones.Checked = false;
+
         var before = mv.Preview.SourceView.Cam.Yaw;
         mv.Preview.Preset(Camera.SideYaw);
         Check("gui 3D: the side preset turns every view", mv.Preview.Views.Select(v => v.Cam.Yaw).Distinct(), new[] { -90.0 });
@@ -910,28 +1204,29 @@ class MapperTest
         mv.Preview.ResetButton.PerformClick();
         Check("gui 3D: Reset: front, fitted again", cam.Yaw + " " + cam.Pitch + " " + Math.Round(cam.Zoom / z0, 6).ToString(IC), "0 0 1");
 
-        // play / loop the trimmed range
+        // play / loop in game frames: trimmed to 4 - 8 the data's rows follow ({4: 1, 5: 1.5}): 2 + 4 x 4/3 = 7.33 -> 8
         mv.FirstBox.Value = 4;
         mv.LastBox.Value = 8;
-        mv.Timeline.Current = 7;
-        var seenFrames = new List<int>();
-        for (int i = 0; i < 6; i++) { mv.Advance(); seenFrames.Add(mv.Timeline.Current); }
-        Check("gui 3D: Play loops the trimmed range", seenFrames, new[] { 8, 4, 5, 6, 7, 8 });
+        Check("gui play: trimmed: the rows follow the trim, 8 game frames", string.Join(", ", en.Rates.Select(r => r.From + ":" + F(r.Rate))) + " | " + mv.Timing.Total, "4:1, 5:1.5 | 8");
+        mv.ShowGameFrame(6);
+        var seenFrames = new List<string>();
+        for (int i = 0; i < 6; i++) { mv.Advance(); seenFrames.Add(mv.GameFrame + ":" + mv.Timeline.Current); }
+        Check("gui play: Play loops the slot's game frames (game frame : the timeline's clip frame)", seenFrames, new[] { "7:8", "0:4", "1:4", "2:5", "3:6", "4:6" });
+        mv.Advance(3);
+        Check("gui play: frames due at once (a slow frame skips, it doesn't slow down)", mv.GameFrame, 7);
         mv.Preview.LoopBox.Checked = false;
         mv.Preview.Playing = true;
         mv.Advance();
-        Check("gui 3D: without loop, play stops at the range's end", mv.Timeline.Current + " " + mv.Preview.Playing, "8 False");
+        Check("gui play: without loop, play stops on the last game frame", mv.GameFrame + " " + mv.Preview.Playing, "7 False");
         mv.Preview.LoopBox.Checked = true;
+        mv.ShowGameFrame(0);
         mv.Preview.Playing = true;
-        for (int i = 0; i < 30; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(10); }
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        int moved = 0, last = mv.GameFrame;
+        while (clock.ElapsedMilliseconds < 400) { Application.DoEvents(); System.Threading.Thread.Sleep(5); if (mv.GameFrame != last) { moved++; last = mv.GameFrame; } }
         mv.Preview.Playing = false;
-        True("gui 3D: the play timer moves the timeline", mv.Timeline.Current >= 4 && mv.Timeline.Current <= 8);
-        mv.Timeline.Current = 7;
-        mv.UpdatePreview();
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        mv.Preview.SourceView.Render().Dispose();
-        Console.WriteLine("     (the source view drawn in {0} ms)", sw.ElapsedMilliseconds);
-
+        True("gui play: the play clock moves the game frame (60 a second)", moved >= 3, moved + " changes in 0.4 s");
+        mv.Timeline.ClickFrame(7);
         // the 2D view stays available, and is the fallback
         mv.Preview.Mode = PreviewPanel.Show2D;
         Pump();

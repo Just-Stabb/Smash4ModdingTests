@@ -10,10 +10,12 @@ namespace MovesetMapper.Core
     /// only. A quick look, not the build's retarget: each mapped base bone turns (in world space, both rigs Y up and
     /// facing +Z) as its source bone turns from its rest; the base keeps its own bone lengths; the top mapped bone (the
     /// hips) also moves as the source's does, scaled by the two hip heights; unmapped base bones follow their parent at
-    /// their bind offset.</summary>
+    /// their bind offset. Hitboxes: each at its source bone's mapped base bone (the nearest mapped bone up the source's
+    /// chain; none, as for the root itself: the base's root), its offset and size in the character's frame turned as the mapped root (the top mapped base bone) turns
+    /// from its bind pose (as the source's root does in fbx_preview.hitbox_world), scaled by the two hip heights' ratio.</summary>
     public static class Retarget
     {
-        public static RScene Mapped(Project p, string sourceId, string clipName, double frame)
+        public static RScene Mapped(Project p, string sourceId, string clipName, double frame, IEnumerable<HitboxData> boxes = null)
         {
             var r = new RScene { FitKey = "mapped|" + sourceId + "|" + clipName };
             FbxScene sc;
@@ -70,6 +72,23 @@ namespace MovesetMapper.Core
             sk.Names = skel.Bones.Select(b => b.Name).ToArray();
             sk.Dim = new HashSet<int>(Enumerable.Range(0, n).Where(i => !map.ContainsKey(skel.Bones[i].Name)));
             r.Skeletons.Add(sk);
+            var live = boxes == null ? new List<HitboxData>() : boxes.Where(h => h.LiveAt(frame)).ToList();
+            if (live.Count > 0)
+            {
+                var turn = root < 0 ? Mat.Identity() : Project.RootTurn(w[root], bind[root]);
+                var baseOf = new Dictionary<string, int>(StringComparer.Ordinal);
+                foreach (var kv in map) { int bi = skel.Bones.FindIndex(b => b.Name == kv.Key); if (bi >= 0) baseOf[kv.Value.Name] = bi; }
+                double cm = sc.UnitScale > 0 ? 1 / sc.UnitScale : 1;
+                foreach (var h in live)
+                {
+                    var sb = Project.HitboxBone(sc, h.Bone);
+                    int bi = -1;
+                    for (var t = sb; t != null && bi < 0; t = t.BoneParent >= 0 ? sc.Bones[t.BoneParent] : null)
+                        if (!baseOf.TryGetValue(t.Name, out bi)) bi = -1;
+                    if (bi < 0) bi = Enumerable.Range(0, n).FirstOrDefault(i => skel.Bones[i].Parent < 0 || skel.Bones[i].Parent >= i);   // no mapped bone up the chain (the root itself): the base's root
+                    r.Hitboxes.Add(Project.Place(h, w[bi].Position, turn * Project.Linear(A), cm * ratio));
+                }
+            }
             r.Notes.Add(map.Count + " of " + n + " base bones mapped (the others dim)");
             return r;
         }

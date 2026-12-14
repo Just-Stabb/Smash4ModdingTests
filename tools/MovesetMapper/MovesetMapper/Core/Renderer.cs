@@ -68,7 +68,7 @@ namespace MovesetMapper.Core
     {
         public class Options
         {
-            public bool Model = true, Skeleton, Grid = true, Labels = true;
+            public bool Model = true, Skeleton, Grid = true, Labels = true, Hitboxes = true;
             public int Background = unchecked((int)0xFFE8ECF2);
             public int Highlight = unchecked((int)0xFFFF5A1E);
         }
@@ -92,6 +92,7 @@ namespace MovesetMapper.Core
                     foreach (var s in scene.Skeletons) Bones(g, w, h, cam, s);
                 else
                     foreach (var s in scene.Skeletons) Highlights(g, w, h, cam, s);
+                if (opt.Hitboxes) foreach (var hb in scene.Hitboxes) Hitbox(g, w, h, cam, hb, opt.Labels);
                 if (opt.Labels)
                     using (var f = new Font(FontFamily.GenericSansSerif, 8f, FontStyle.Bold))
                     using (var f2 = new Font(FontFamily.GenericSansSerif, 7.5f))
@@ -279,6 +280,62 @@ namespace MovesetMapper.Core
                     }
             }
             Highlights(g, w, h, cam, s);
+        }
+
+        /// <summary>A hitbox, translucent over everything (as the Hitbox Viewer draws them): the orthographic camera draws a
+        /// sphere as a circle, a capsule as the hull of its two end circles, a box as the hull of its corners.</summary>
+        public static void Hitbox(Graphics g, int w, int h, Camera cam, RHitbox hb, bool label)
+        {
+            float r = (float)(hb.Radius * cam.Zoom);
+            var a = cam.Project(hb.A, w, h);
+            using (var fill = new SolidBrush(Color.FromArgb(90, hb.Color)))
+            using (var pen = new Pen(Color.FromArgb(220, hb.Color), 1.5f))
+            using (var path = new GraphicsPath())
+            {
+                if (hb.Shape == "box" && hb.Axes != null)
+                {
+                    var hull = Hull(hb.Corners().Select(c => cam.Project(c, w, h)).ToList());
+                    if (hull.Count >= 3) path.AddPolygon(hull.ToArray());
+                }
+                else if (hb.Shape == "capsule")
+                {
+                    var b = cam.Project(hb.B, w, h);
+                    var pts = new List<PointF>();
+                    for (int k = 0; k < 24; k++)
+                    {
+                        double t = k * Math.PI / 12;
+                        pts.Add(new PointF(a.X + r * (float)Math.Cos(t), a.Y + r * (float)Math.Sin(t)));
+                        pts.Add(new PointF(b.X + r * (float)Math.Cos(t), b.Y + r * (float)Math.Sin(t)));
+                    }
+                    path.AddPolygon(Hull(pts).ToArray());
+                }
+                else path.AddEllipse(a.X - r, a.Y - r, 2 * r, 2 * r);
+                g.FillPath(fill, path);
+                g.DrawPath(pen, path);
+            }
+            if (label && !string.IsNullOrEmpty(hb.Label))
+                using (var f = new Font(FontFamily.GenericSansSerif, 7f, FontStyle.Bold))
+                    g.DrawString(hb.Label, f, Brushes.Black, a.X - 4, a.Y - 6);
+        }
+
+        /// <summary>The convex hull (monotone chain).</summary>
+        static List<PointF> Hull(List<PointF> p)
+        {
+            p = p.OrderBy(q => q.X).ThenBy(q => q.Y).ToList();
+            if (p.Count < 3) return p;
+            Func<PointF, PointF, PointF, double> cross = (o, a, b) => (a.X - o.X) * (double)(b.Y - o.Y) - (a.Y - o.Y) * (double)(b.X - o.X);
+            var hull = new List<PointF>();
+            for (int pass = 0; pass < 2; pass++)
+            {
+                int start = hull.Count;
+                foreach (var q in pass == 0 ? p : Enumerable.Reverse(p))
+                {
+                    while (hull.Count >= start + 2 && cross(hull[hull.Count - 2], hull[hull.Count - 1], q) <= 0) hull.RemoveAt(hull.Count - 1);
+                    hull.Add(q);
+                }
+                hull.RemoveAt(hull.Count - 1);
+            }
+            return hull;
         }
 
         static void Highlights(Graphics g, int w, int h, Camera cam, RSkeleton s)

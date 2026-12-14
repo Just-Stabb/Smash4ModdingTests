@@ -60,6 +60,12 @@ namespace MovesetMapper.Core
         public double? Yaw;                  // degrees about Y; null: the file's defaults.yaw
         public double? Height;               // the hips held at this height (the base's units); null: the source's own
         public int Hold;                     // the last frame held this many more frames
+        /// <summary>Motion rate changes (Core/Timing.cs): from a joined source frame on, the source plays at a rate; none:
+        /// rate 1 all through.</summary>
+        public readonly List<RateRow> Rates = new List<RateRow>();
+        /// <summary>The data set the rates were filled from (a sidecar's rate_sets entry), "" when the user chose none /
+        /// manual, null when never filled.</summary>
+        public string RatesFrom;
         public string Notes = "";
         public object Marks;                 // stage 2 (hits, projectiles, cancel, effects, sounds, invincible): kept as read
         public readonly Dictionary<string, object> Extra = new Dictionary<string, object>(StringComparer.Ordinal);
@@ -78,14 +84,16 @@ namespace MovesetMapper.Core
             }
         }
 
-        /// <summary>The frames the slot's animation lasts (pieces joined, then the length mode, then the hold);
-        /// baseFrames: the base motion's length (null if none).</summary>
-        public int? ResultFrames(int? baseFrames)
+        /// <summary>The game frames (60 a second) the slot's animation lasts: the pieces joined and timed by their clips'
+        /// frame rates and the rates, then the length mode, then the hold (Core/Timing.cs); baseFrames: the base motion's
+        /// length (null if none); fps: a piece's clip frame rate (null: 60 for every clip).</summary>
+        public int? ResultFrames(int? baseFrames, Func<Piece, double> fps = null)
         {
             if (Use != "source") return Use == "base" ? baseFrames : null;
-            int n = Length == "base" ? (baseFrames ?? 0) : Length == "frames" ? LengthFrames : Pieces.Sum(p => Math.Max(0, p.Count));
-            return n + Hold;
+            return Timing(baseFrames, fps).Total;
         }
+
+        public SlotTiming Timing(int? baseFrames, Func<Piece, double> fps = null) { return SlotTiming.Of(this, baseFrames, fps); }
     }
 
     /// <summary>A source FBX file in the mapping: an id (pieces name it) and the clips it had when mapped.</summary>
@@ -140,7 +148,7 @@ namespace MovesetMapper.Core
         public SourceRef Source(string id) { return Sources.FirstOrDefault(s => s.Id == id); }
 
         static readonly string[] TopKeys = { "format", "version", "_comment", "name", "base", "bonemap", "defaults", "sources", "models", "slots" };
-        static readonly string[] SlotKeys = { "name", "use", "new", "pieces", "length", "yaw", "height", "hold", "notes", "marks" };
+        static readonly string[] SlotKeys = { "name", "use", "new", "pieces", "length", "yaw", "height", "hold", "rates", "rates_from", "notes", "marks" };
 
         // ------------------------------------------------------------ writing
         public string ToJson(string path)
@@ -211,6 +219,15 @@ namespace MovesetMapper.Core
                 o.Add("yaw", e.Yaw);
                 o.Add("height", e.Height);
                 o.Add("hold", e.Hold);
+                if (e.Rates.Count > 0)
+                    o.Add("rates", e.Rates.Select(r =>
+                    {
+                        var ro = new JObj();
+                        ro.Add("from", r.From); ro.Add("rate", r.Rate);
+                        if (r.Origin != null) ro.Add("origin", r.Origin);
+                        return (object)ro;
+                    }).ToList());
+                if (e.RatesFrom != null) o.Add("rates_from", e.RatesFrom);
             }
             if (!string.IsNullOrEmpty(e.Notes)) o.Add("notes", e.Notes);
             if (!e.MarksEmpty) o.Add("marks", e.Marks);
@@ -288,6 +305,13 @@ namespace MovesetMapper.Core
                         e.Yaw = Json.GetNumber(so, "yaw");
                         e.Height = Json.GetNumber(so, "height");
                         e.Hold = (int)(Json.GetInt(so, "hold") ?? 0);
+                        foreach (var ro in (Json.List(Json.Get(so, "rates")) ?? new List<object>()).Select(Json.Obj).Where(x => x != null))
+                        {
+                            var rf = Json.GetNumber(ro, "from");
+                            var rr = Json.GetNumber(ro, "rate");
+                            if (rf.HasValue && rr.HasValue) e.Rates.Add(new RateRow { From = (int)Math.Round(rf.Value), Rate = rr.Value, Origin = Json.GetString(ro, "origin") });
+                        }
+                        e.RatesFrom = Json.GetString(so, "rates_from");
                         e.Notes = Json.GetString(so, "notes") ?? "";
                         e.Marks = Json.Get(so, "marks");
                         foreach (var x in so.Where(x => !SlotKeys.Contains(x.Key))) e.Extra[x.Key] = x.Value;
