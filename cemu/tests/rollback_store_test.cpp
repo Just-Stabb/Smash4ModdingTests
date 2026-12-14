@@ -170,7 +170,11 @@
 // presence offline with join flags 0 while it hosts a Create Room room; its presence a room with the code, full with its guest in, no room
 // out of it; the guest's list: the host's row "in a room to join" (the status 0, Join on) after notification 6, the join fields, a
 // gathering per friend; the list's own Join (0x029DAF4C's record) finds the friend among two in rooms; its words changed: 0216's look-up).
-// Build and run against a Cemu tree with patches 0101-0223 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0226: the on-screen debug text off in normal play (TestOverlayQuiet0226: Cemu.exe on its own draws none of the probes' lines and logs
+// each as an "[osd] 0226" line, the user's "Friends probe: the game's popup 0 (after the scene PracticeScene)" and level 7's offline guard
+// among them; a bat's run (CEMU_SMASH4_PROBE2_OFF in the environment or a Steam bat's file) and CEMU_SMASH4_OVERLAY=on draw them, =off
+// hides them; a player's messages drawn either way; a session's end a status line only when it ended as matches do; every bat marked).
+// Build and run against a Cemu tree with patches 0101-0226 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -25995,14 +25999,14 @@ static void TestStageChoice0195()
 	};
 	select();
 	CHECK(cpu.gpr[3] == 1 && cpu.instructionPointer == RB_SC_E + 4 && !g_notes.empty() && g_notes.back() ==
-		"Friends probe: Stage choice: Host's Pick: you pick the stage");
+		"Room: Stage choice: Host's Pick: you pick the stage");
 	asGuest();
 	{
 		std::unique_lock _l7(s_fp7Mu);
 		ScOnPlanMsg(o->raw.empty() ? std::vector<uint8>() : [&] { std::vector<uint8> d; for (const auto& x : o->raw) if (x[0] == 'P') d = x; return d; }());
 	}
 	select();
-	CHECK(cpu.gpr[3] == 0 && cpu.instructionPointer == RB_SC_E + 4 && g_notes.back() == "Friends probe: Stage choice: Host's Pick: the host "
+	CHECK(cpu.gpr[3] == 0 && cpu.instructionPointer == RB_SC_E + 4 && g_notes.back() == "Room: Stage choice: Host's Pick: the host "
 		"(station 0) is choosing the stage" && g_notes.back().find("HOSTY") == std::string::npos && g_notes.back().find("GUEST") == std::string::npos);
 	// the waiting stage: the line again every 20 s
 	const size_t notes0 = g_notes.size();
@@ -26223,10 +26227,10 @@ static void TestStageChoice0195()
 	phase(5);
 	phase(4);                                          // (its quit back to the select: no battle between)
 	select();
-	CHECK(cpu.gpr[3] == 1 && cpu.instructionPointer == RB_SC_E + 4 && g_notes.back() == "Friends probe: Stage choice: Loser's Pick: you pick the stage");
+	CHECK(cpu.gpr[3] == 1 && cpu.instructionPointer == RB_SC_E + 4 && g_notes.back() == "Room: Stage choice: Loser's Pick: you pick the stage");
 	asHost();
 	select();                                          // the host: not the chooser
-	CHECK(cpu.gpr[3] == 0 && g_notes.back() == "Friends probe: Stage choice: Loser's Pick: the other player (station 1) is choosing the stage");
+	CHECK(cpu.gpr[3] == 0 && g_notes.back() == "Room: Stage choice: Loser's Pick: the other player (station 1) is choosing the stage");
 	memcpy(memory_base + rec(1) + 0x54, dk, 12);       // its new pick
 	decide();
 	CHECK(decided(dk, 1));
@@ -33753,6 +33757,244 @@ static void TestFriendRoomShown0223()
 		"a gathering per friend; the list's own Join finds its friend among two rooms; a changed word: 0216's look-up\n");
 }
 
+// 0226: the on-screen debug text off in normal play: the probes' lines (RbFpNotify, RbF2Debug, status results) not drawn and logged as
+// "[osd] 0226" lines when no test bat set CEMU_SMASH4_PROBE2_OFF; drawn on a bat's run (environment or a Steam bat's file) or with
+// CEMU_SMASH4_OVERLAY=on (a bug report); a player's messages (RbF2Notify, RbRoomTell, the refused match) drawn either way
+static void TestOverlayQuiet0226()
+{
+	const int pf0 = s_presetForce, of0 = s_overlayForce, fpEnv0 = s_fpEnvLevel.load();
+	const uint32 denied0 = s_fpDenied;
+	const auto denyCounts0 = s_fpDenyCounts;
+	const uint64 desyncs0 = s_netSt.desyncs;
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0226_overlay.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	auto count = [&](const std::string& what) {
+		const std::string t = logText();
+		size_t n = 0;
+		for (size_t at = t.find(what); at != std::string::npos; at = t.find(what, at + 1))
+			n++;
+		return n;
+	};
+	auto resetStart = [] {
+		std::unique_lock _l(s_startSetMu);
+		s_startSetTaken = false;
+		s_startSettings.clear();
+		s_startSettingsFile.clear();
+	};
+	auto newRun = [&] {                                  // (a new Cemu run: the file as it starts, both decisions again)
+		resetStart();
+		PresetResetForTests();
+		OverlayResetForTests();
+		s_fpEnvLevel.store(-1);
+	};
+	std::error_code ec;
+	const fs::path ini = fs::absolute(ActiveSettings::GetUserDataPath("rbtest_0226_smash4_rollback.ini"));
+	const fs::path missing = fs::absolute(ActiveSettings::GetUserDataPath("rbtest_0226_no_settings_file.ini"));
+	fs::remove(missing, ec);
+	std::map<std::string, std::string> envBefore;
+	for (const char* n : { "CEMU_SMASH4_OVERLAY", "CEMU_SMASH4_PROBE2_OFF", "CEMU_SMASH4_PRESET", "CEMU_SMASH4_FRIENDS", "CEMU_SMASH4_INI",
+		"CEMU_SMASH4_NET_FRIENDS_PROBE" })
+	{
+		if (const char* e = std::getenv(n))
+			envBefore[n] = e;
+		unsetenv(n);
+	}
+	s_presetForce = -1;
+	s_overlayForce = -1;
+	const std::string popup = "the game's popup 0 (after the scene PracticeScene)";   // (the user's line, a friends' room)
+	const std::string hidden = "[osd] 0226: not drawn (normal play; CEMU_SMASH4_OVERLAY=on draws it): ";
+	// the debug lines (a) and the player's messages (b), through their sinks
+	auto debugLines = [&] {
+		RbFpNotify(popup, 6000);
+		RbF2Debug("this match's rules (the host's): 3 stocks, 7 minutes", 10000);
+		RbOsd("Netplay: connected to the other player (relay), 40 ms", 8000, !RbIrohScreenIsPlayers("connected to the other player (relay), 40 ms"));
+	};
+	const std::vector<std::string> debugTexts = { "Friends probe: " + popup, "Netplay: this match's rules (the host's): 3 stocks, 7 minutes",
+		"Netplay: connected to the other player (relay), 40 ms" };
+	auto playerLines = [&] {
+		RbF2Notify("the match can't be copied: the builds differ", 15000);
+		RbRoomTell("couldn't join Zed's room: its room didn't answer in 30 s", 12000);
+		RbRoomTell("the connection to the other player dropped", 10000);
+		RbOsd("Netplay: the connection ended: closed by the other side", 8000, !RbIrohScreenIsPlayers("the connection ended: closed by the other side"));
+		RbRfNoticeSet("the matches differ: the match's rules differ between the two games (x)");
+		RbRfNoticeClear("the test");
+	};
+	const std::vector<std::string> playerTexts = { "Netplay: the match can't be copied: the builds differ",
+		"Room: couldn't join Zed's room: its room didn't answer in 30 s", "Room: the connection to the other player dropped",
+		"Netplay: the connection ended: closed by the other side" };
+	auto drawn = [&](const std::string& t) { return std::find(g_notes.begin(), g_notes.end(), t) != g_notes.end(); };
+	auto drawnStart = [&](const std::string& t) {
+		for (const auto& n : g_notes)
+			if (n.rfind(t, 0) == 0)
+				return true;
+		return false;
+	};
+
+	// 1. normal play (Cemu.exe on its own: no bat, no settings file): the preset on, the debug text off
+	setenv("CEMU_SMASH4_INI", missing.string().c_str(), 1);
+	newRun();
+	CHECK(PresetOn() && !OverlayOn() && s_overlayWhy.rfind("normal play", 0) == 0 && FriendsProbeLevel() == 7);
+	g_notes.clear();
+	const uint32 hidden0 = s_osdHidden.load();
+	debugLines();
+	CHECK(g_notes.empty() && s_osdHidden.load() == hidden0 + 3);
+	for (const auto& t : debugTexts)
+		CHECK(count(hidden + t) == 1);
+	CHECK(has(hidden + "Friends probe: the game's popup 0 (after the scene PracticeScene)"));
+	// a real normal-play path: level 7's offline guard (its first refusal's line: logged as before, its screen line not drawn)
+	s_fpDenied = 0;
+	s_fpDenyCounts.clear();
+	CHECK(FriendsProbeDeny("nsysnet.connect", "a test"));
+	CHECK(g_notes.empty() && has("[fp] 0168 +") && has("nsysnet.connect: a test refused (the probe's offline guard") &&
+		has(hidden + "Friends probe: the game tried the network (nsysnet.connect): refused, nothing left this PC"));
+	// the player's messages: drawn, not logged as hidden; the refused match's notice with its own log line as before
+	playerLines();
+	for (const auto& t : playerTexts)
+		CHECK(drawn(t) && !has(hidden + t));
+	CHECK(drawnStart("Netplay: This match isn't synced: ") && has("[net] 0177: the match is refused: on screen until"));
+	CHECK(g_notes.size() == playerTexts.size() + 1);
+	// a session's end: a status line when the match ended as matches do; a player's message when it went wrong
+	s_netSt.desyncs = 0;
+	CHECK(RbNetEndQuiet(true, "the match ended") && RbNetEndQuiet(true, "the battle session ended") && RbNetEndQuiet(true, "a new battle session"));
+	CHECK(!RbNetEndQuiet(true, "the other side left (or sent nothing for 5000 ms)") && !RbNetEndQuiet(false, "the match ended") &&
+		!RbNetEndQuiet(true, "rollbacks stopped (the line above says why)"));
+	s_netSt.desyncs = 1;
+	CHECK(!RbNetEndQuiet(true, "the match ended"));
+	s_netSt.desyncs = desyncs0;
+	CHECK(RbIrohScreenIsPlayers("couldn't connect: no route") && !RbIrohScreenIsPlayers("connecting to the host ...") &&
+		!RbIrohScreenIsPlayers("the room is open: send the invite code to the other player (it's on the clipboard)") &&
+		!RbIrohScreenIsPlayers("the connection is now direct (20 ms)"));
+	// decided once per run: a later environment change doesn't flip it
+	setenv("CEMU_SMASH4_PROBE2_OFF", "1", 1);
+	CHECK(!OverlayOn());
+	unsetenv("CEMU_SMASH4_PROBE2_OFF");
+
+	// 2. a test bat's run (the environment: every test bat sets CEMU_SMASH4_PROBE2_OFF): drawn as before 0226, nothing logged as hidden
+	setenv("CEMU_SMASH4_PROBE2_OFF", "1", 1);
+	newRun();
+	CHECK(!PresetOn() && OverlayOn() && s_overlayWhy.rfind("a test bat's run", 0) == 0);
+	const size_t lines0 = count("[osd] 0226");
+	g_notes.clear();
+	debugLines();
+	playerLines();
+	for (const auto& t : debugTexts)
+		CHECK(drawn(t));
+	for (const auto& t : playerTexts)
+		CHECK(drawn(t));
+	CHECK(count("[osd] 0226") == lines0 && g_notes.size() == debugTexts.size() + playerTexts.size() + 1);
+	unsetenv("CEMU_SMASH4_PROBE2_OFF");
+	// and the F6 Steam bats' run (their settings in smash4_rollback.ini, CEMU_SMASH4_PROBE2_OFF among them)
+	{
+		std::ofstream fo(ini, std::ios::trunc);
+		fo << "# F6 Steam run 1\nCEMU_SMASH4_PROBE2_OFF=1\nCEMU_SMASH4_NET_FRIENDS_PROBE=7\nCEMU_SMASH4_NET_FRIENDS_ROLE=join\n";
+	}
+	setenv("CEMU_SMASH4_INI", ini.string().c_str(), 1);
+	newRun();
+	CHECK(!PresetOn() && OverlayOn());
+	g_notes.clear();
+	debugLines();
+	CHECK(g_notes.size() == debugTexts.size() && drawn(debugTexts[0]));
+
+	// 3. a bug report from normal play: CEMU_SMASH4_OVERLAY=on in smash4_rollback.ini (or the environment): drawn, the preset kept (the
+	// settings and the gameplay the same as normal play's)
+	{
+		std::ofstream fo(ini, std::ios::trunc);
+		fo << "CEMU_SMASH4_OVERLAY=on\n";
+	}
+	newRun();
+	CHECK(PresetOn() && OverlayOn() && s_overlayWhy == "CEMU_SMASH4_OVERLAY=on" && FriendsProbeLevel() == 7);
+	g_notes.clear();
+	debugLines();
+	CHECK(g_notes.size() == debugTexts.size() && drawn(debugTexts[0]));
+	setenv("CEMU_SMASH4_INI", missing.string().c_str(), 1);
+	setenv("CEMU_SMASH4_OVERLAY", "on", 1);
+	newRun();
+	CHECK(PresetOn() && OverlayOn());
+	// 4. a bat's run with CEMU_SMASH4_OVERLAY=off: off (the setting wins over the bats' marker); an empty file line: as unset
+	setenv("CEMU_SMASH4_OVERLAY", "off", 1);
+	setenv("CEMU_SMASH4_PROBE2_OFF", "1", 1);
+	newRun();
+	CHECK(!OverlayOn() && s_overlayWhy == "CEMU_SMASH4_OVERLAY=off");
+	g_notes.clear();
+	debugLines();
+	playerLines();
+	CHECK(g_notes.size() == playerTexts.size() + 1 && drawn(playerTexts[0]));
+	unsetenv("CEMU_SMASH4_OVERLAY");
+	unsetenv("CEMU_SMASH4_PROBE2_OFF");
+	{
+		std::ofstream fo(ini, std::ios::trunc);
+		fo << "CEMU_SMASH4_OVERLAY=\n";
+	}
+	setenv("CEMU_SMASH4_INI", ini.string().c_str(), 1);
+	newRun();
+	CHECK(PresetOn() && !OverlayOn());
+
+	// 5. every test bat carries the marker (or runs one that does): the bats draw the debug text as before 0226
+	{
+		const fs::path cemuDir = fs::path(__FILE__).parent_path().parent_path();
+		std::map<std::string, std::string> bats;
+		for (const char* d : { "phase1", "phase2", "phase3" })
+			for (const auto& e : fs::directory_iterator(cemuDir / d, ec))
+				if (e.path().extension() == ".bat")
+				{
+					std::ifstream f(e.path());
+					bats[e.path().filename().string()] = std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+				}
+		size_t marked = 0, viaOther = 0;
+		std::vector<std::string> bad;
+		for (const auto& [name, text] : bats)
+		{
+			if (text.find("set CEMU_SMASH4_PROBE2_OFF=1") != std::string::npos)
+			{
+				marked++;
+				continue;
+			}
+			bool other = false;
+			for (const auto& [n2, t2] : bats)
+				other = other || (n2 != name && t2.find("set CEMU_SMASH4_PROBE2_OFF=1") != std::string::npos && text.find("call ") != std::string::npos &&
+					text.find(n2) != std::string::npos);
+			if (other)
+				viaOther++;
+			else
+				bad.push_back(name);
+		}
+		for (const auto& b : bad)
+			printf("  0226: %s neither sets CEMU_SMASH4_PROBE2_OFF nor calls a bat that does\n", b.c_str());
+		CHECK(bats.size() >= 300 && bad.empty() && bats.count("F5_probe.bat") && bats.count("M4_cost.bat") && bats.count("F7_host.bat") &&
+			bats.count("F6_host_steam.bat"));
+		printf("0226: the on-screen debug text: normal play draws none (each logged as an [osd] line), a bat's run (environment or a Steam bat's "
+			"file) and CEMU_SMASH4_OVERLAY=on draw it, =off hides it; the player's messages drawn always; %zu bats with the marker, %zu "
+			"through one that has it\n", marked, viaOther);
+	}
+
+	// back as the tests before found it
+	fs::remove(ini, ec);
+	unsetenv("CEMU_SMASH4_INI");
+	unsetenv("CEMU_SMASH4_OVERLAY");
+	unsetenv("CEMU_SMASH4_PROBE2_OFF");
+	for (const auto& [k, v] : envBefore)
+		setenv(k.c_str(), v.c_str(), 1);
+	s_presetForce = pf0;
+	s_overlayForce = of0;
+	PresetResetForTests();
+	OverlayResetForTests();
+	resetStart();
+	s_fpEnvLevel.store(fpEnv0);
+	s_fpDenied = denied0;
+	s_fpDenyCounts = denyCounts0;
+	g_notes.clear();
+	s_log.close();
+	fs::remove(lp, ec);
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -33760,6 +34002,7 @@ int main()
 		return 2;
 	setenv("CEMU_SMASH4_NET_CLOCK", "off", 1);          // 0186: the tests before TestNetClock0186 as they were made (no clock thread)
 	s_presetForce = 0;                                   // 0215: the tests before TestPreset0215 as they were made (no settings preset)
+	s_overlayForce = 1;                                  // 0226: the tests before TestOverlayQuiet0226 as they were made (a bat's run: all drawn)
 	TestSpans();
 	TestStore();                                         // 0110: the delta store only (the full store removed)
 	TestTags();
@@ -34366,6 +34609,7 @@ int main()
 	TestAddFriendAuto0221();                             // 0221
 	TestAddFriendLabel0222();                            // 0222
 	TestFriendRoomShown0223();                           // 0223
+	TestOverlayQuiet0226();                              // 0226
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

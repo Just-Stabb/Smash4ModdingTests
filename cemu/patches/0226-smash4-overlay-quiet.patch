@@ -1,0 +1,503 @@
+diff --git a/src/Cafe/Smash4/Smash4AddFriend.inl b/src/Cafe/Smash4/Smash4AddFriend.inl
+index b1153833..2d288e6f 100644
+--- a/src/Cafe/Smash4/Smash4AddFriend.inl
++++ b/src/Cafe/Smash4/Smash4AddFriend.inl
+@@ -286,7 +286,7 @@ static void HLE_AfCase(PPCInterpreter_t* hCPU)
+ 				s_afCall(AF_FADE_IN, fade, 0);
+ 			const bool off = AfFriendsOff();
+ 			if (off)
+-				LatteOverlay_pushNotification("Smash 4 friends are off (CEMU_SMASH4_FRIENDS=off)", 5000);
++				RbOsd("Smash 4 friends are off (CEMU_SMASH4_FRIENDS=off)", 5000, false);   // 0226: a player's message
+ 			else
+ 				s_afRequest();
+ 			s_afPressed++;
+diff --git a/src/Cafe/Smash4/Smash4FriendRooms.inl b/src/Cafe/Smash4/Smash4FriendRooms.inl
+index a5e75252..ce073bad 100644
+--- a/src/Cafe/Smash4/Smash4FriendRooms.inl
++++ b/src/Cafe/Smash4/Smash4FriendRooms.inl
+@@ -376,7 +376,7 @@ static bool RbFrHostRoom()
+ 		"host (P1, its rules){}", RbFpSecs(), s_frHostRooms.load(), Smash4Net::IrohRoom::Version(), ok ? std::string() :
+ 		": NOT OPENED: " + why);
+ 	if (!ok)
+-		RbFpNotify("your room's connection didn't open (" + why + "): friends can't join it", 15000);
++		RbRoomTell("your room's connection didn't open (" + why + "): friends can't join it", 15000);
+ 	return ok;
+ }
+ 
+@@ -452,7 +452,7 @@ static void RbFrJoinRefused(uint32 task, std::string& why, const std::string& ba
+ 	s_frJoinsFailed++;
+ 	why = "0216: Join (the kind 5) kept stopped with 2 (" + bad + "); " + why;
+ 	Log("[fp] 0216 +{:.1f}: Join's TaskMatching (0x{:08x}, the kind 5) kept stopped with 2: {}", RbFpSecs(), task, bad);
+-	RbFpNotify(name.empty() ? "couldn't join: " + bad : "couldn't join " + name + "'s room: " + bad, 12000);
++	RbRoomTell(name.empty() ? "couldn't join: " + bad : "couldn't join " + name + "'s room: " + bad, 12000);
+ }
+ 
+ // Join on a friend's row (the kind 5's start, the game thread under s_fpMutex): the friend the game joins, its room reached with the code
+@@ -617,7 +617,7 @@ static bool RbFrPendingStep(uint32 task, RbFpTask& t)
+ 	t.forced = 2;
+ 	s_frJoinsFailed++;
+ 	Log("[fp] 0216 +{:.1f}: the Join of 0x{:08x} ended with 2 (the game's \"couldn't join\"): {}", RbFpSecs(), t.pendingPid, fail);
+-	RbFpNotify("couldn't join the friend's room: " + fail, 12000);
++	RbRoomTell("couldn't join the friend's room: " + fail, 12000);
+ 	{
+ 		std::unique_lock _f(s_frMu);
+ 		if (s_frHaveRoom && !s_frRoomHost)
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index fe8924ea..6b189694 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -1707,6 +1707,73 @@ namespace Smash4Probe
+ 		s_presetWhy.clear();
+ 	}
+ 
++	// ---- patch 0226: the on-screen debug text off in normal play (CEMU_SMASH4_OVERLAY) ----
++	// The patches' lines in Cemu's notification corner (top left) are of two kinds:
++	//  - a player's message (RbOsd(..., false): RbF2Notify's "Netplay: ...", RbRoomTell's "Room: ...", the refused match, a desync, the
++	//    connection lost, a join that failed, the GPU's end, the Profile name's result, the Add Friend button with Friends off): always drawn;
++	//  - the probes' and the set-ups' debug text (RbOsd(..., true): RbFpNotify's "Friends probe: ...", RbF2Debug's "Netplay: ..." status
++	//    lines, a hook not placed): drawn only when this is on, else one "[osd] 0226: not drawn ..." line in the probe log instead.
++	// On: CEMU_SMASH4_OVERLAY=on (the environment, else smash4_rollback.ini as Cemu started), or no such setting and a test bat's run
++	// (CEMU_SMASH4_PROBE2_OFF set in the environment or the file: every test bat sets it, the F6 Steam bats write it into the file, the
++	// preset's own value not counted: 0215's marker). Off: CEMU_SMASH4_OVERLAY=off, or normal play (Cemu.exe started on its own). Decided
++	// once, as 0215's preset; only what is drawn changes: every log line is written as before, no hook, no gameplay or timing path reads it
++	static int s_overlayForce = -1;                    // -1: decided from the settings; 0 / 1 forced (the tests)
++	static std::atomic<int> s_overlayState{ -1 };      // -1: not decided yet (Cemu's paths not set); 0 / 1 (then fixed for the run)
++	static std::string s_overlayWhy;
++	static std::atomic<uint32> s_osdDrawn{ 0 }, s_osdHidden{ 0 };
++
++	static bool OverlayOn()
++	{
++		if (s_overlayForce >= 0)
++			return s_overlayForce == 1;
++		int st = s_overlayState.load(std::memory_order_relaxed);
++		if (st >= 0)
++			return st == 1;
++		StartFileFind("CEMU_SMASH4_OVERLAY", nullptr);   // the file as Cemu started taken (once Cemu's paths are set): then fixed for the run
++		bool oset = false, bset = false;
++		const char* ov = RbRawStartSetting("CEMU_SMASH4_OVERLAY", &oset);
++		RbRawStartSetting("CEMU_SMASH4_PROBE2_OFF", &bset);
++		std::string why;
++		if (ov && RbSettingIsOff(ov))
++			st = 0, why = "CEMU_SMASH4_OVERLAY=off";
++		else if (ov)
++			st = 1, why = fmt::format("CEMU_SMASH4_OVERLAY={}", ov);
++		else if (bset)
++			st = 1, why = "a test bat's run (CEMU_SMASH4_PROBE2_OFF set)";
++		else
++			st = 0, why = "normal play (no test bat; CEMU_SMASH4_OVERLAY=on draws it)";
++		{
++			std::unique_lock _l(s_startSetMu);
++			if (s_startSetTaken && s_overlayState.load(std::memory_order_relaxed) < 0)
++			{
++				s_overlayWhy = why;
++				s_overlayState.store(st, std::memory_order_relaxed);
++			}
++		}
++		return st == 1;
++	}
++
++	// (the tests: a new Cemu run's decision)
++	static void OverlayResetForTests()
++	{
++		std::unique_lock _l(s_startSetMu);
++		s_overlayState.store(-1, std::memory_order_relaxed);
++		s_overlayWhy.clear();
++	}
++
++	// one line in Cemu's notification corner: debug: the probes' text (drawn only with OverlayOn(), else logged); a player's message always
++	static void RbOsd(const std::string& text, uint32 ms, bool debug)
++	{
++		if (debug && !OverlayOn())
++		{
++			s_osdHidden++;
++			Log("[osd] 0226: not drawn (normal play; CEMU_SMASH4_OVERLAY=on draws it): {}", text);
++			return;
++		}
++		s_osdDrawn++;
++		LatteOverlay_pushNotification(text, ms);
++	}
++
+ 	// patch 0207: a setting read before the game's install or fixed for the whole Cemu run: the environment, else the settings file as it
+ 	// was when Cemu started (what 0105 - 0206 read from the environment only)
+ 	static const char* StartSetting(const char* name)
+@@ -19363,7 +19430,7 @@ namespace Smash4Probe
+ 		std::ofstream f(UserFile(nullptr, "smash4_net_result.txt"), std::ios::trunc);
+ 		if (f.is_open())
+ 			f << "ended: " << text << "\n";
+-		LatteOverlay_pushNotification("Netplay: ended: " + text, 12000);
++		RbOsd("Netplay: ended: " + text, 12000, false);    // 0226: a player's message (the GPU stopped the match)
+ 	}
+ 
+ 	static void Rb146SessionReset()
+@@ -20779,14 +20846,14 @@ namespace Smash4Probe
+ 	static uint32 PadKey(const Smash4Net::PadId& p) { return (uint32)p.kind << 8 | p.channel; }
+ 	static Smash4Net::PadId PadOfKey(uint32 k) { return Smash4Net::PadId{ (uint8)(k >> 8), (uint8)k }; }
+ 
+-	static void RbNetResult(const std::string& text, bool notify)
++	static void RbNetResult(const std::string& text, bool notify, bool debug = false)   // 0226: debug: a status line (drawn only with OverlayOn())
+ 	{
+ 		s_netResult = text;
+ 		std::ofstream f(UserFile(nullptr, "smash4_net_result.txt"), std::ios::trunc);
+ 		if (f.is_open())
+ 			f << text << "\n";
+ 		if (notify)
+-			LatteOverlay_pushNotification("Netplay: " + text, 12000);
++			RbOsd("Netplay: " + text, 12000, debug);
+ 	}
+ 
+ 	// 0130: a replay of another build's recording (CEMU_SMASH4_NET_REPLAY_BUILD=any): what was let through, for the result's lines
+@@ -21855,6 +21922,7 @@ namespace Smash4Probe
+ 	// the other side the host, only the rules differing: the host's bytes written (once a battle session); every case returns this
+ 	// side's descriptor as it is now
+ 	static void RbF2Notify(const std::string& text, uint32 ms);   // (below)
++	static void RbF2Debug(const std::string& text, uint32 ms);    // 0226 (below)
+ 	constexpr uint32 RB_RF_SETTINGS = 0x10470D30;     // (0148's RB_F2_SETTINGS, below)
+ 	static std::string RbNetRulesTake(const std::string& theirs, const std::string& ours, const std::string& role)
+ 	{
+@@ -21908,7 +21976,7 @@ namespace Smash4Probe
+ 			"the same", s_rfSeqCopy, s_rfSeqSite) : s_rfSeqCopy ? fmt::format("at 0x{:08x} (0x{:08x}'s) NOT written (it doesn't hold this side's "
+ 			"bytes: not the live copy)", s_rfSeqCopy, s_rfSeqSite) : std::string("not seen this battle (not written)"),
+ 			Smash4Net::SettingsRulesValue(st), Smash4Net::SettingsRulesHex(st), Smash4Net::SettingsRulesValue(host.data()), rt);
+-		RbF2Notify("this match's rules made the host's at its first frame: " + rt, 8000);
++		RbF2Debug("this match's rules made the host's at its first frame: " + rt, 8000);
+ 		return RbNetDescriptor();
+ 	}
+ 
+@@ -22394,9 +22462,9 @@ namespace Smash4Probe
+ 			RbNetSetPortsAll(hellos);
+ 			if (s_netCfg.kind != Smash4Net::Kind::Replay)
+ 				RbNetResult(fmt::format("connected to every other player of the room ({} players): this PC is player {} on {}", hellos.size(),
+-					s_netLocalSlot + 1, s_netLocal.Name()), true);
++					s_netLocalSlot + 1, s_netLocal.Name()), true, true);
+ 			else
+-				RbNetResult(fmt::format("replaying {} ({} ports){}", s_netReplayPath.filename().string(), hellos.size(), RbNetLetThroughNote()), true);
++				RbNetResult(fmt::format("replaying {} ({} ports){}", s_netReplayPath.filename().string(), hellos.size(), RbNetLetThroughNote()), true, true);
+ 		}
+ 
+ 		// 0220: a player of 3 - 4 left mid-match: their port's record neutral from the frame the others agree on (GekkoNet's): their fighter
+@@ -22452,11 +22520,11 @@ namespace Smash4Probe
+ 					s_csLog.flush();
+ 				}
+ 				RbNetResult(fmt::format("replaying {} (port 1 {}, port 2 {}){}", s_netReplayPath.filename().string(), s_netPort[0].Name(), s_netPort[1].Name(),
+-					RbNetLetThroughNote()), true);
++					RbNetLetThroughNote()), true, true);
+ 			}
+ 			else
+ 				RbNetResult(fmt::format("connected to {}: this side is port {} on {}, the other side's pad {}", s_netCfg.peer,
+-					s_netCfg.kind == Smash4Net::Kind::Host ? 1 : 2, s_netLocal.Name(), s_netPort[s_netCfg.kind == Smash4Net::Kind::Host ? 1 : 0].Name()), true);
++					s_netCfg.kind == Smash4Net::Kind::Host ? 1 : 2, s_netLocal.Name(), s_netPort[s_netCfg.kind == Smash4Net::Kind::Host ? 1 : 0].Name()), true, true);
+ 		}
+ 
+ 		void Waiting(uint32_t ms) override
+@@ -23864,9 +23932,15 @@ namespace Smash4Probe
+ 	static int RbF2OwnIndex() { return !s_netLocalAuto && s_netLocal.kind ? RbPadIndex(s_netLocal) : 2; }
+ 	static int RbF2StandinIndex() { return !s_netStandinAuto && s_netStandin.kind ? RbPadIndex(s_netStandin) : 3; }
+ 
++	// a netplay message the player needs (a refusal, a wait, a controller to join, an error that stops the match): always on screen
+ 	static void RbF2Notify(const std::string& text, uint32 ms = 8000)
+ 	{
+-		LatteOverlay_pushNotification("Netplay: " + text, ms);
++		RbOsd("Netplay: " + text, ms, false);
++	}
++	// 0226: a netplay status line (the rules, the builds compared, the other player's lobby, connected): on screen only with OverlayOn()
++	static void RbF2Debug(const std::string& text, uint32 ms = 8000)
++	{
++		RbOsd("Netplay: " + text, ms, true);
+ 	}
+ 
+ 	static void RbF2HelloSend(bool force);            // 0151 (below)
+@@ -23891,7 +23965,7 @@ namespace Smash4Probe
+ 					pk.count("~build") ? pk.at("~build") : std::string());
+ 				Log("[net] 0177: {}", bc);
+ 				if (s_f2Refused.empty())
+-					RbF2Notify(bc, 8000);
++					RbF2Debug(bc, 8000);
+ 			}
+ 			if (!s_f2Refused.empty())
+ 				RbF2Notify("the match can't be copied: " + s_f2Refused, 15000);
+@@ -25385,7 +25459,7 @@ namespace Smash4Probe
+ 		if (!same)
+ 		{
+ 			s_f2PeerLobbyNotes++;
+-			RbF2Notify("the other player " + RbF2LobbyText(p), 6000);
++			RbF2Debug("the other player " + RbF2LobbyText(p), 6000);
+ 		}
+ 	}
+ 	static void RbF2PanelWatch();                     // 0156 (below)
+@@ -25901,7 +25975,7 @@ namespace Smash4Probe
+ 			"no Nintendo Network prompt, no login, no Online menu); its select {} (CEMU_SMASH4_NET_CSS); the next matches are netplay matches",
+ 			RbOlSceneText(RbOlSceneName()));
+ 		if (s_olPresses == 1)
+-			RbF2Notify("Online: the netplay match's select (back out of it to return to the main menu)", 8000);
++			RbF2Debug("Online: the netplay match's select (back out of it to return to the main menu)", 8000);
+ 	}
+ 
+ 	// 0x02C87D30: "li r9, 3" at the Smash sequence's end: the Online path's back gives the main menu (the state 2, as the Online menu's back
+@@ -26162,7 +26236,7 @@ namespace Smash4Probe
+ 		if (t != s_rsPeerText)
+ 		{
+ 			s_rsPeerText = t;
+-			RbF2Notify("the host's rules for the match: " + t, 10000);
++			RbF2Debug("the host's rules for the match: " + t, 10000);
+ 		}
+ 	}
+ 
+@@ -26239,7 +26313,7 @@ namespace Smash4Probe
+ 			s_rsIn = false;
+ 			s_rsBacks++;
+ 			Log("[net] 0163: back in the select from the rules screen (MeleeLocal's state 6 popped): the rules now {}", RbRsHereText());
+-			RbF2Notify("the match's rules (the guest plays them): " + RbRsHereText(), 8000);
++			RbF2Debug("the match's rules (the guest plays them): " + RbRsHereText(), 8000);
+ 		}
+ 		s_rsScene = 0;
+ 		RbRsPost("the select entered");
+@@ -26874,7 +26948,7 @@ namespace Smash4Probe
+ 				// 0163: this match's rules on screen (the guest's the same, from these SETTINGS)
+ 				const std::string rt = Smash4Net::RulesSettingsText(memory_base + RB_F2_SETTINGS);
+ 				Log("[net] 0163: this match's rules (the host's, SETTINGS +0x08 / +0x60 / +0x64 / +0x6C): {}", rt);
+-				RbF2Notify("this match's rules (yours, the host's): " + rt, 10000);
++				RbF2Debug("this match's rules (yours, the host's): " + rt, 10000);
+ 			}
+ 			std::vector<uint8> m(RB_F2_M_SIZE), t(memory_base + RB_F2_SETTINGS, memory_base + RB_F2_SETTINGS + RB_F2_SETTINGS_SIZE);
+ 			memcpy(m.data(), memory_base + RB_F2_D, 0x400);
+@@ -26950,7 +27024,7 @@ namespace Smash4Probe
+ 			// 0163: this match's rules on screen (the host's, as the host's own screen shows them)
+ 			const std::string rt = Smash4Net::RulesSettingsText(st);
+ 			Log("[net] 0163: this match's rules (the host's, SETTINGS +0x08 / +0x60 / +0x64 / +0x6C): {}", rt);
+-			RbF2Notify("this match's rules (the host's): " + rt, 10000);
++			RbF2Debug("this match's rules (the host's): " + rt, 10000);
+ 		}
+ 		Log("[net] 0148: SETTINGS (0x{:08x}): the stage and item switches (+0x70 - +0x9F) written from the host's{}; 0159: {}; the rules hash now "
+ 			"{} (the host's {})", RB_F2_SETTINGS, nsw ? sw : std::string(" (the same already)"), nd ? fmt::format("{} other bytes made the host's "
+@@ -27843,6 +27917,19 @@ namespace Smash4Probe
+ 		}
+ 	}
+ 
++	// 0226: a session's end on screen is a player's message only when something went wrong (it never started, a desync, the other side
++	// left or a guard stopped it); a match that ended as matches do ("ended at battle frame N with no desync: the match ended") is a status
++	// line (drawn with OverlayOn() only; smash4_net_result.txt and the log as before)
++	static bool RbNetEndQuiet(bool started, const std::string& why)
++	{
++		if (!started || s_netSt.desyncs)
++			return false;
++		for (const char* n : { "the match ended", "the battle session ended", "a new battle session", "the tape stopped replaying" })
++			if (why == n)
++				return true;
++		return false;
++	}
++
+ 	static void RbNetEnd(const std::string& why)
+ 	{
+ 		if (!RbNetOn() || !s_net.Active())
+@@ -27864,7 +27951,7 @@ namespace Smash4Probe
+ 			else
+ 				RbNetResult(fmt::format("{} at battle frame {}{}: {}{}{}", started ? "ended" : "never started", s_frame,
+ 					s_netSt.desyncs ? "" : started ? " with no desync" : "", s_net.EndReason(), s_net.RecordingPath().empty() ? std::string() :
+-					"; recorded to " + fs::path(s_net.RecordingPath()).filename().string(), RbNetLetThroughNote()), true);
++					"; recorded to " + fs::path(s_net.RecordingPath()).filename().string(), RbNetLetThroughNote()), true, RbNetEndQuiet(started, why));
+ 		}
+ 		if (s_csLog.is_open())
+ 		{
+@@ -27918,7 +28005,7 @@ namespace Smash4Probe
+ 		s_rfNoticeAt = NowNs();
+ 		s_rfNotices++;
+ 		Log("[net] 0177: the match is refused: on screen until the next character select or battle session: \"{}\" (the reason: {})", s_rfNotice, why);
+-		LatteOverlay_pushNotification("Netplay: " + s_rfNotice, 10500);
++		RbOsd("Netplay: " + s_rfNotice, 10500, false);
+ 	}
+ 	static void RbRfNoticeClear(const char* why)
+ 	{
+@@ -27935,7 +28022,7 @@ namespace Smash4Probe
+ 		if (now - s_rfNoticeAt < 10000000000ll)
+ 			return;
+ 		s_rfNoticeAt = now;
+-		LatteOverlay_pushNotification("Netplay: " + s_rfNotice, 10500);
++		RbOsd("Netplay: " + s_rfNotice, 10500, false);
+ 	}
+ 
+ 	static void RbNetBoundary(uint64 K)
+@@ -28175,7 +28262,8 @@ namespace Smash4Probe
+ 				else
+ 					RbNetResult(fmt::format("{} at battle frame {}: {}{}{}", s_net.Started() ? "ended" : "not started", K, s_net.EndReason(),
+ 						s_net.RecordingPath().empty() ? std::string() :
+-						"; recorded to " + fs::path(s_net.RecordingPath()).filename().string(), RbNetLetThroughNote()), true);
++						"; recorded to " + fs::path(s_net.RecordingPath()).filename().string(), RbNetLetThroughNote()), true,
++						RbNetEndQuiet(s_net.Started(), s_net.EndReason()));
+ 				RbNetLog("the session ended:");
+ 			}
+ 		}
+@@ -30311,6 +30399,12 @@ namespace Smash4Probe
+ 	// opens the link over them) and to the match link (RbF2Install). Its state goes to the log and on screen as it changes (the code never)
+ 	// (tests: their own room, a connection they say is up; 0164)
+ 	static std::shared_ptr<Smash4Net::IrohRoom> (*s_irohMakeTest)(const Smash4Net::IrohRoom::Options& o) = nullptr;
++	// 0226: the room's screen lines (Smash4Net's IrohRoom::Say): its connection lost or never made is a player's message; the rest (open,
++	// connecting, connected, the path) are status lines, drawn only with OverlayOn()
++	static bool RbIrohScreenIsPlayers(const std::string& screen)
++	{
++		return screen.rfind("the connection ended", 0) == 0 || screen.rfind("couldn't connect", 0) == 0;
++	}
+ 	static std::shared_ptr<Smash4Net::IrohRoom> RbIrohMake()
+ 	{
+ 		if (s_irohMakeTest)
+@@ -30318,7 +30412,7 @@ namespace Smash4Probe
+ 		return std::make_shared<Smash4Net::IrohRoom>(s_irohOpt, [](const std::string& line, const std::string& screen) {
+ 			Log("{}", line);
+ 			if (!screen.empty())
+-				LatteOverlay_pushNotification("Netplay: " + screen, 8000);
++				RbOsd("Netplay: " + screen, 8000, !RbIrohScreenIsPlayers(screen));   // 0226
+ 		});
+ 	}
+ 	static void RbIrohInstall()
+@@ -30749,7 +30843,7 @@ namespace Smash4Probe
+ 				s_rmReused++;
+ 				Log("[net] 0164: the main menu's Online press {}: the room's connection is up ({}, {}): straight on to the select (no new code)",
+ 					s_rmPresses, room->IsHost() ? "the host's" : "the guest's", room->PathText());
+-				RbF2Notify("connected to the other player (" + room->PathText() + "): on to the select", 5000);
++				RbF2Debug("connected to the other player (" + room->PathText() + "): on to the select", 5000);
+ 				return true;
+ 			}
+ 			if (v.state == Smash4Net::RoomState::Lost || v.state == Smash4Net::RoomState::Failed)
+@@ -32128,9 +32222,16 @@ namespace Smash4Probe
+ 
+ 	static double RbFpSecs() { return s_fpT0 ? (NowNs() - s_fpT0) / 1e9 : 0.0; }
+ 
++	// the friends probe's debug text (the scenes, the popups, the phases, the tasks, its hooks): on screen only with OverlayOn() (0226)
+ 	static void RbFpNotify(const std::string& text, uint32 ms = 8000)
+ 	{
+-		LatteOverlay_pushNotification("Friends probe: " + text, ms);
++		RbOsd("Friends probe: " + text, ms, true);
++	}
++	// 0226: a room's message the player needs (a join that failed, the room's connection lost, whose stage choice it is, a Quit kept the
++	// room): always on screen, "Room: " (was "Friends probe: ")
++	static void RbRoomTell(const std::string& text, uint32 ms = 8000)
++	{
++		RbOsd("Room: " + text, ms, false);
+ 	}
+ 
+ 	// 0172: an event the stall guard counts (a scene, a task's start / end, a popup, a request, a phase, the root's state, the scene's step)
+@@ -32911,7 +33012,7 @@ namespace Smash4Probe
+ 					Log("[fp] 0183 +{:.1f}: the room link DROPPED (nothing from the other PC for {} s; the {} time)", RbFpSecs(),
+ 						Smash4Net::RoomLink::TIMEOUT_MS / 1000, s_fp7Drops);
+ 				RbFp7PeerGone(peerAlive ? "its connection closed" : "the link dropped", false);
+-				RbFpNotify("the link to the other PC dropped", 10000);
++				RbRoomTell("the connection to the other player dropped", 10000);
+ 				PiOnLinkLocked(false);                // 0196
+ 			}
+ 		}
+@@ -32981,7 +33082,7 @@ namespace Smash4Probe
+ 					"CEMU_SMASH4_NET_CODE)", Smash4Net::IrohRoom::Version(), s_irohOpt.relayUrl.empty() ? "n0's public relays" :
+ 					"one set with CEMU_SMASH4_NET_RELAY", ok ? std::string() : ": NOT STARTED: " + err);
+ 				if (!ok)
+-					RbFpNotify("the iroh room didn't start: " + err, 15000);
++					RbRoomTell("the room's connection didn't start: " + err, 15000);
+ 				else if (!host && !s_irohCode.empty())
+ 				{
+ 					std::string bad;
+@@ -37728,10 +37829,10 @@ namespace Smash4Probe
+ 			Smash4NetName::ToUtf8(fit).size() + 1, why.empty() ? std::string() : ": " + why) : fmt::format("NOT saved ({}): the oval keeps \"{}\"",
+ 			why, RbPnUtf8(before)), Smash4NetName::Source().find("CEMU_SMASH4_NET_NAME") == 0 ? "; CEMU_SMASH4_NET_NAME still wins (a test override)" : "");
+ 		if (!ok)
+-			LatteOverlay_pushNotification("Smash 4: the name isn't changed (" + why + ")", 8000);
++			RbOsd("Smash 4: the name isn't changed (" + why + ")", 8000, false);
+ 		else if (dropped)
+-			LatteOverlay_pushNotification(fmt::format("Smash 4: the name saved as \"{}\" ({} characters the game can't show left out)", RbPnUtf8(fit),
+-				dropped), 8000);
++			RbOsd(fmt::format("Smash 4: the name saved as \"{}\" ({} characters the game can't show left out)", RbPnUtf8(fit),
++				dropped), 8000, false);
+ 	}
+ 
+ 	// CEMU_SMASH4_PROFILE_NAME_OVAL / _TOUCH: x0,y0,x1,y1 in the game image (0 - 1), for the field run's calibration
+@@ -37780,8 +37881,8 @@ namespace Smash4Probe
+ 		if (!RbNgWordsOk(s_pnWords, std::size(s_pnWords), bad))
+ 		{
+ 			Log("[pn] 0184: the Profile name editor NOT placed ({}): the Profile screen as the base game", bad);
+-			LatteOverlay_pushNotification("Smash 4: the Profile name editor isn't placed (this game's code isn't the one read); the Profile screen "
+-				"as the base game", 12000);
++			RbOsd("Smash 4: the Profile name editor isn't placed (this game's code isn't the one read); the Profile screen "
++				"as the base game", 12000, true);         // 0226: a hook's install line (logged above)
+ 			return;
+ 		}
+ 		struct { uint32 site, word; const char* hle; const char* what; } hooks[] = {
+@@ -38687,7 +38788,7 @@ namespace Smash4Probe
+ 			"the Mii picture creator's FFL call: the profile picture (0196 C1)"))
+ 		{
+ 			Log("[pi] 0196: the profile picture NOT placed ({}): the Mii pictures as the base game's", bad.empty() ? std::string("C1's word") : bad);
+-			LatteOverlay_pushNotification("Smash 4: the profile picture isn't placed (this game's code isn't the one read)", 12000);
++			RbOsd("Smash 4: the profile picture isn't placed (this game's code isn't the one read)", 12000, true);   // 0226: (logged above)
+ 			return;
+ 		}
+ 		s_piOn = true;
+@@ -39394,6 +39495,11 @@ namespace Smash4Probe
+ 				"file; CEMU_SMASH4_PRESET=off or CEMU_SMASH4_FRIENDS=off turns it off)", std::size(s_preset));
+ 		else
+ 			Log("0215: the settings preset: off ({})", s_presetWhy.empty() ? std::string("forced") : s_presetWhy);
++		{
++			const bool osd = OverlayOn();             // 0226
++			Log("0226: the on-screen debug text: {} ({}); a player's messages are always drawn, every line logged as before", osd ? "drawn" :
++				"not drawn, logged as [osd] lines", s_overlayWhy.empty() ? std::string("forced") : s_overlayWhy);
++		}
+ 		{
+ 			std::string startFile;                        // 0207: the file as Cemu started (what was read before this install)
+ 			size_t startCount = 0;
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.inl b/src/Cafe/Smash4/Smash4RoomMatch.inl
+index 9d52da5a..40b63fcc 100644
+--- a/src/Cafe/Smash4/Smash4RoomMatch.inl
++++ b/src/Cafe/Smash4/Smash4RoomMatch.inl
+@@ -333,7 +333,7 @@ static void HLE_RmqResult(PPCInterpreter_t* hCPU)
+ 	Log("[rm] 0187 +{:.1f}: Quit (the leave item 5) while in the room: the result 9, not 4 (the {} time): the room's character select "
+ 		"(phase 4) with the room kept, the exit's clean-up 0x029EF244 ({}); {}; the picks now: {}",
+ 		RbFpSecs(), s_rmqToCss, RmuCleanText(), q, s_rmqPicksAtQuit);
+-	RbFpNotify(s_rmuAlone ? "Quit: back to the room's character select (the room kept; the other player waits)" :
++	RbRoomTell(s_rmuAlone ? "Quit: back to the room's character select (the room kept; the other player waits)" :
+ 		"Quit: back to the room's character select (the room kept)", 6000);
+ }
+ 
+@@ -1490,7 +1490,7 @@ static void RmmEnter9(uint32 seq)
+ 		s_rmmNotMarked++;
+ 		Log("[rm] 0189 +{:.1f}: phase 9 (the room's battle, the sequence 0x{:08x}): NOT marked ({}): the battle is the base game's (Pia's "
+ 			"lockstep; WARNING: on the bridge that has no Pia station behind it)", RbFpSecs(), seq, why);
+-		RbFpNotify("the room's battle isn't on the rollback session (" + why + ")", 10000);
++		RbRoomTell("this battle isn't on the rollback netplay (" + why + ")", 10000);
+ 		return;
+ 	}
+ 	s_rmmArms = 0;
+diff --git a/src/Cafe/Smash4/Smash4Stages.inl b/src/Cafe/Smash4/Smash4Stages.inl
+index 392b3381..286d617e 100644
+--- a/src/Cafe/Smash4/Smash4Stages.inl
++++ b/src/Cafe/Smash4/Smash4Stages.inl
+@@ -1693,7 +1693,7 @@ static void HLE_ScSelect(PPCInterpreter_t* hCPU)
+ 		StCall(hCPU, site, RB_SC_E_FN);
+ 		s_scNotifyAt = 0;
+ 		if (have)
+-			RbFpNotify("Stage choice: Player Random: every player picks a stage; the stage is drawn from the picks", 8000);
++			RbRoomTell("Stage choice: Player Random: every player picks a stage; the stage is drawn from the picks", 8000);
+ 		if (s_scLines++ < 3000)
+ 			Log("[sc] 0195 E: the stage select as the game's (every player picks): {}", have ? ScPlanText(p) : why);
+ 		return;
+@@ -1706,7 +1706,7 @@ static void HLE_ScSelect(PPCInterpreter_t* hCPU)
+ 	{
+ 		s_scEChooser++;
+ 		s_scNotifyAt = 0;
+-		RbFpNotify(fmt::format("Stage choice: {}: you pick the stage", mode), 8000);
++		RbRoomTell(fmt::format("Stage choice: {}: you pick the stage", mode), 8000);
+ 	}
+ 	else
+ 	{
+@@ -1714,7 +1714,7 @@ static void HLE_ScSelect(PPCInterpreter_t* hCPU)
+ 		const std::string who = p.chooser == hostSt ? fmt::format("the host (station {})", p.chooser) : fmt::format("the other player (station {})",
+ 			p.chooser);
+ 		s_scNotifyText = fmt::format("Stage choice: {}: {} is choosing the stage", mode, who);
+-		RbFpNotify(s_scNotifyText, RB_SC_NOTIFY_MS);
++		RbRoomTell(s_scNotifyText, RB_SC_NOTIFY_MS);
+ 		s_scNotifyAt = s_rmqClock() + RB_SC_NOTIFY_MS;
+ 	}
+ 	if (s_scLines++ < 3000)
+@@ -1972,7 +1972,7 @@ static void ScFrame()
+ 		ScRefreshHost(s_scRefreshDue.exchange(false) ? "the Rules menu saved" : phase == 4 ? "the room's character select" : "the room");
+ 	if (s_scNotifyAt && phase == 7 && s_rmqClock() >= s_scNotifyAt)
+ 	{
+-		RbFpNotify(s_scNotifyText, RB_SC_NOTIFY_MS);
++		RbRoomTell(s_scNotifyText, RB_SC_NOTIFY_MS);
+ 		s_scNotifyAt = s_rmqClock() + RB_SC_NOTIFY_MS;
+ 	}
+ }
