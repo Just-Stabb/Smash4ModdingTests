@@ -645,7 +645,7 @@ APPROXIMATED:
   so the run / bounce / lariat-damage poses are not played. They would need the victim moved into other statuses from
   the thrower's MSC; that was not attempted.
 
-**Ropes (not done).** Ultimate's ropes are articles (`model/rope` 9 bones, 7 meshes; `rope2` for the Final Smash;
+**Ropes (not done in v7; done in v8, below).** Ultimate's ropes are articles (`model/rope` 9 bones, 7 meshes; `rope2` for the Final Smash;
 `motion/rope/c00` d01specialsappear / bend / wait / end). FighterSpecializer_Gaogaen::generate_rope places them, which
 is native code.
 - **Why not:** Smash 4 creates and loads an article (its model resource, its motion) from per-kind tables in the
@@ -672,3 +672,81 @@ is native code.
 - `port_check gaogaen` over v2, v3, Persistent trails crash fix, v4_final, kirby_copies_v1, v5, v6, the user's files,
   then v7 (`--rpx` c5f30431): **0 errors, 53 warnings**, the same warnings as v6. v6 alone now shows the new S37 ERROR,
   and v6's gaogaen.c the new S38 WARN / S39 ERROR.
+
+## v8 (`$S/incineroar_v8.zip`, installed over v7 and CSS fix v2): the ropes
+
+The user, on the ropes: "Add the ropes through the executable change. Executable changes are fine to do without my
+permission, I just want them to be compatible with rollback when it is changed". This supersedes v7's "Ropes (not
+done)" and its APPROXIMATED victim item (the victim's flight / rope / run poses are now played).
+
+**The executable** (`tools/exe_chain.py` step `gaogaen_rope`, `tools/gaogaen_rope_cave.py`, region `gaogaen_rope`
+0x04C22000 - 0x04C24000 in `tools/exe_layout.py`): chained on series 101a3866, the output is
+**SHA-1 edbe403fccf003ea57ed57fe84887452f8061699**, Cemu "RPX hash (updated)" **fabccc19**
+(`tools/rollback/cemu_rpx_hash.py`), 22213299 bytes; two chain runs give the same bytes. It adds weapon kind 0x1AA
+(Incineroar's rope: a copy of Mario's fireball, max 1, its native per-frame code nopped, 4 motion slots
+FitGaogaenRopeAppear / Wait / Bend / End) and gives Incineroar his own article list [0x5F (Bowser's breath), 0x1AA],
+so the rope is his article 1 (`tools/extra_kinds.json` gaogaen `weapons`; docs/weapon-expansion.md). Both netplay PCs
+need this same exe.
+
+**Rollback** (checked on the chained exe):
+- `tools/rollback/check_gameplay_sites.py`: 0 of 3145 sites differ; `check_loaded_words.py`: 0 ERROR.
+- `rpx_diff` series -> v8: 223 .text words, all in 0x04C22000 - 0x04C22528 or kind 0x1AA's entries in the per-kind
+  tables (0x04BA35D8 his descriptor +8, 0x04BB10E4 / 17E4 / 1EE4 / 25E4 / 27E4 / 2B50 / 4C78 / 4D64 / 75C4), plus 2
+  words of the file info section (0x10470DA4, 0x104714C8: the patcher's CRC / size). No hooked or read code word
+  moved; the text still ends at 0x04C25000 (nothing grows).
+- Every word lies in the snapshot's cave range (0x04B77E20 to the text end; the step asserts it). The cave holds
+  tables and code only: nothing is written there at run time.
+- The rope is a weapon from the game's own weapon manager (heaps and object lists that are snapshotted). Its state is
+  its own MSC work variables; Incineroar's side is his MSC globals and VAR_24 - 29. No host time, no uninitialised
+  reads; the wall / floor tests are the game's stage line tests.
+
+**What is Ultimate's** (sources):
+- The rope (`model/rope/c00`, `motion/rope/c00`): 9 bones (Rot, RopeC, RopeL1 - 3, RopeR1 - 3, Throw_TR), the 7 meshes
+  (pCylinder7Shape skinned to the rope bones; knotL / R, beltL, beltL3, cornerL / R on RopeC), material def_rope_001's
+  textures (ids 0x40C34800 / 0x40C34801, reference/port_bases.json); c00 - c07 the same model. Motions appear 16, wait
+  7, bend 61 frames; the END slot is appear reversed (Ultimate's END status plays appear with set_reverse;
+  d01specialsend is unused). The bend game script's set_int(36, REBOUND_FRAME). `tools/gaogaen_rope.py`;
+  `tools/gaogaen_rope_test.py --ult` checks the bones, frames and Throw_TR against Ultimate's files (max error 0.000).
+- Placement (FighterSpecializer_Gaogaen::generate_rope, main.bin 0xabe800, at SPECIAL_S_THROW's start):
+  param_rope back_meter 4.0 x 10 = the ropes 40 behind him, at his height, facing away from him (they bend away). A
+  wall closer than that: the ropes at the wall and he moves forward to keep 40 (TARGET_X / CHECK_WALL_MOVE).
+- The timeline (vl.prc param_special_s; the SpecialSThrow game script's rates 0.75 from 1, 0.5 from 20, 1 from 60 and
+  FLAG_THROW_ROPE at 37): the opponent flies at through_target_speed 11.2 to the ropes (toss motion frame 37.83: the
+  bend command), the rope's REBOUND_FRAME 36 later it runs back at return_speed 2.8; the lariat area is
+  lariat_offset_x1 -24 to lariat_end_offset_x1 -10 behind him (motion frames 60.10 - 65.10), the failure at
+  failure_offset_x1 -6 (66.53). A press before the area -> the Shoulder at it; in it -> the Lariat at once at rate
+  lariat min 1 to max 2 by how far in; none (or later) -> the failure (S_THROW loop 0x72058223b0).
+- The rope's commands: 1 stand (appear, then wait looped), 2 bend, 3 end (the reversed appear, then removed). The end
+  comes at the release (the hit's throw flag) or when he leaves the toss / hit statuses.
+
+**Gameplay files**: `fighters/gaogaen/gaogaen.c` (gao_rope_make / gao_rope_frame, func_2319 / 2320 / 2325 / 2326),
+`fighters/gaogaen/weapons/rope.c` (generated by `tools/gaogaen_rope_msc.py`), his body `main.pac` re-keyed
+(`gaogaen_rope.body`): the toss's ThrowN carries the opponent along the timeline (the flight, Throw_TR over the bend,
+the landing, the run back); the Lariat's / Shoulder's ThrowN bring it to 3 behind him at their hit (frames 9 / 10); the
+three victim slots play the held pose (0 - 59), Ultimate's d01gaogaenspecialsthrown (plain / dx / girl, 60 - 97) and a
+run (from 98). Built by `tools/gaogaen_build.py MODEL KOOPA PKG ULT` (port.json `specials.build_args` gains `{ult}`;
+the fireball's base files from port_sources `base_fighter_dirs.mario`, else vanilla): its output equals the shipped
+files byte for byte.
+
+APPROXIMATED:
+- Smash 4 plays the victim slots on the victim's own frame count; they are keyed assuming the capture began on the
+  toss's first frame (V = G).
+- The Lariat's pose starts the opponent at the area's middle (-17), so a Lariat pressed at the area's edges jumps up to
+  7 units; the failure has no slot of its own: it plays the Shoulder from 8.57 (the frame its pose is at -6).
+- The run back is Incineroar's own a02run on the standard bones (Ultimate's victim plays its own run); the pose on
+  the ropes is the thrown motion's last frame carried by Throw_TR; the drop from the ropes to the floor takes 4 frames
+  (mine).
+- The wall push moves him only onto a floor (else he stays and the ropes stand closer); there is no blast-zone /
+  stage-bounds check of the ropes' spot.
+- ModAnimNames.txt has the 4 rope scripts' names and `->` lines; Sm4shCommand was not rebuilt here (no mono / xbuild
+  in this environment): the file is copied to the output at build time.
+
+**Checks**:
+- `gaogaen_specials_test.py` (GAO_MODEL / PAC / VBN / RPX on the v8 files): 0 problems, 297 ok; new alolan_ropes,
+  alolan_whip rewritten for the timeline.
+- `gaogaen_rope_test.py` (rope.mscsb, `--ult`, `--built`): 0 problems.
+- `gaogaen_rope_cave.py test`: 0 failed (every weapon kind, by-design failures set apart, the rope's own).
+- `gaogaen_kinetic_test.py` on the v8 exe: 0 failures.
+- `port_check gaogaen` over v2, v3, Persistent trails crash fix, v4_final, kirby_copies_v1, v5, v6, the user's files,
+  v7, CSS fix v2, then v8 (`--rpx` the v8 exe): **0 errors**, 89 warnings (v7's 53 plus CSS fix v2's U1
+  portrait-replaced ones), 15 notes.

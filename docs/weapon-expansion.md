@@ -197,3 +197,13 @@ Not a new fighter's article: Greninja (vanilla kind 0x30) gets a brand-new artic
 bunshin 0xFE, own module row, own singleton, his 668 body motions) written into this cave's tables by
 `tools/gekkouga_clone_cave.py` (docs/native-notes.md "Greninja's clones"), and his own article list through a copy of
 his fighter descriptor. The next appended kind starts at **0x1A2** (weapon_expand_append.py asserts a kind is unused).
+
+## Incineroar's ropes (kind 0x1AA, exe chain step `gaogaen_rope`)
+
+Incineroar (kind 0x43, Bowser's descriptor copy) had no article list of his own; `tools/gaogaen_rope_cave.py`
+(`tools/exe_chain.py` step `gaogaen_rope`, region `gaogaen_rope` 0x04C22000-0x04C24000 in `tools/exe_layout.py`) runs
+`weapon_expand_append.build` with his record's `weapons.rope` (tools/extra_kinds.json: base mario/fireball, max 1, the
+four anims FitGaogaenRopeAppear / Wait / Bend / End) and points his descriptor +8 at a new list [Bowser's breath 0x5F,
+the rope 0x1AA]: the rope is his **article 1** (`ArticleModule(0x2710, 1)`). Tables and data only, every word inside the
+rollback snapshot's cave range; no code word moves (fighters/gaogaen/README.md "v8"). Kinds used so far run to
+0x1AA: the next appended kind is **0x1AB**.

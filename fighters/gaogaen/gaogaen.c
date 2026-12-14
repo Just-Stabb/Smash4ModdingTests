@@ -37575,8 +37575,10 @@ void func_2319()
     float vx;
     gao_s_lariat = 0;                       // Alolan Whip
     gao_s_early = 0;
+    gao_s_fail = 0;
     gao_s_rate = 1.0f;
     func_22(0x23d, 0, 1.0f);
+    gao_rope_make();                        // v8: the ropes behind him (Ultimate's S_THROW main: generate_rope)
     if (global18 == 0x2)
     {
         // Alolan Whip v7: Ultimate's air toss (SPECIAL_S_THROW main 0x72058048c0): the motion, gravity and control
@@ -37599,22 +37601,30 @@ void func_2319()
 // 0x72058223b0): special pressed before the returning opponent is in the lariat area -> the Shoulder once he is;
 // pressed in it -> the Lariat at once, its motion rate special_s_lariat_motion_rate_min - _max by how far into the
 // area (|push pos - area pos| / the area's length); not pressed -> his Failure (no motion slot for it here: the
-// Shoulder). Here the opponent doesn't travel: the area is the toss's last GAO_S_AREA frames before its cancel frame
-// (Ultimate's SpecialSThrow 80, vl byte 2: the hand-off)
+// Shoulder, from the frame its pose has the opponent at the failure point, GAO_S_FAIL_FRAME).
+// v8: the opponent's run is Ultimate's (tools/gaogaen_rope.py Timeline, on his toss motion's frames: the throw at 37,
+// the ropes reached at GAO_S_BEND (their bend sent), the rebound at the rope's REBOUND_FRAME 36, back at
+// special_s_through_target_return_speed 2.8): the area is special_s_lariat_offset_x1 -24 to _end_offset_x1 -10
+// behind him (GAO_S_AREA_START - GAO_S_AREA_END), the failure special_s_failure_offset_x1 -6 (GAO_S_FAIL). v3 - v7
+// had the area in the toss's last 24 / 2.8 frames before its cancel frame 80 (the opponent didn't travel)
 void func_2320()
 {
     float f;
     f = MotionModuleF(0x1);
+    if (gao_rope_cmd == 0x1 && f >= GAO_S_BEND)
+    {
+        gao_rope_cmd_set(0x2);              // the opponent meets the ropes: they bend
+    }
     if (ControlModule(0x2710, 0x1) && gao_s_lariat == 0)
     {
-        if (f < GAO_S_HANDOFF - GAO_S_AREA)
+        if (f < GAO_S_AREA_START)
         {
             gao_s_early = 0x1;
         }
-        else if (gao_s_early == 0)
+        else if (gao_s_early == 0 && f <= GAO_S_AREA_END)
         {
             gao_s_lariat = 0x1;
-            gao_s_rate = (f - (GAO_S_HANDOFF - GAO_S_AREA)) / GAO_S_AREA_FRAMES;
+            gao_s_rate = (f - GAO_S_AREA_START) / (GAO_S_AREA_END - GAO_S_AREA_START);
             if (gao_s_rate > 1.0f)
             {
                 gao_s_rate = 1.0f;
@@ -37624,13 +37634,14 @@ void func_2320()
             return 0x1;
         }
     }
-    if (gao_s_early && f >= GAO_S_HANDOFF - GAO_S_AREA)
+    if (gao_s_early && f >= GAO_S_AREA_START)
     {
         func_16(0x161, 0);
         return 0x1;
     }
-    if (CancelModule(0x2713) == 0x1 || MotionModule(0x2712))
+    if (f >= GAO_S_FAIL || CancelModule(0x2713) == 0x1 || MotionModule(0x2712))
     {
+        gao_s_fail = 0x1;
         func_16(0x161, 0);
         return 0x1;
     }
@@ -37674,6 +37685,10 @@ void func_2325()
     {
         func_22(0x239, 0, gao_s_rate);
     }
+    else if (gao_s_fail)
+    {
+        func_22(0x235, GAO_S_FAIL_FRAME, 1.0f); // v8: the failure: the opponent already at -6 (the pose's frame)
+    }
     else
     {
         func_22(0x235, 0, 1.0f);
@@ -37691,6 +37706,10 @@ void func_2325()
 
 void func_2326()
 {
+    if (WorkModule(0x10, 0x2100000d) && (gao_rope_cmd == 0x1 || gao_rope_cmd == 0x2))
+    {
+        gao_rope_cmd_set(0x3);              // v8: the hit lets the opponent go: the ropes go down
+    }
     if (CancelModule(0x2713) == 0x1 && (func_39() != 0 || func_41() != 0))
     {
         return 0x1;
@@ -39518,6 +39537,7 @@ void gao_frame()
     }
     gao_rv_pct = p;
     gao_follow();
+    gao_rope_frame();                       // v8: the ropes
     // (ids: fighters/gaogaen/gaogaen_effects.json, checked by tools/gaogaen_build.py; off as Ultimate's
     // EFFECT_OFF_KIND(false, true): emission stops, the particles play out)
     // his entry's belt fire (EntryL / R: gaogaen_belt_fire3, endless) and Bowser's Final Smash smoke
@@ -39549,8 +39569,112 @@ void gao_frame()
 // (its script's ON_FLAG 0x2100000D, the Throw_Specifier the hit's values: tools/gaogaen_build.py)
 int gao_s_lariat;
 int gao_s_early;
+int gao_s_fail;                             // v8: no press: the Shoulder from GAO_S_FAIL_FRAME
 float gao_s_rate;
 int gao_s_air_phase;
+
+// -- Alolan Whip v8: the ropes. Ultimate's rope article (FighterSpecializer_Gaogaen::generate_rope, main.bin 0xabe800,
+// at SPECIAL_S_THROW's start): here weapon kind 0x1AA, his article 1 (the executable step tools/gaogaen_rope_cave.py,
+// tools/extra_kinds.json; model / motions tools/gaogaen_rope.py), its MSC fighters/gaogaen/weapons/rope.c
+// (tools/gaogaen_rope_msc.py). param_rope back_meter 4.0: the ropes GAO_ROPE_DIST behind him, at his height, facing
+// away from him (they bend away). A wall closer than that behind him: the ropes at the wall, and he is moved forward
+// so they stay GAO_ROPE_DIST behind (Ultimate's TARGET_X / CHECK_WALL_MOVE), on the ground only onto a floor (else
+// he stays and the ropes stand closer). Told through his VAR_24 - 29 (the rope reads them as its owner's shared
+// variables, 0x0F000340 + 8 x slot + k): VAR_24 1 a rope waiting (it clears it), 25 / 26 its point, 27 its facing,
+// 28 the command (1 stand, 2 bend, 3 end), 29 its number. Rollback: these are his own MSC globals and work
+// variables, the rope a weapon from the game's own manager; no host state
+int gao_rope_seq;
+int gao_rope_try;
+int gao_rope_cmd;
+
+void gao_var(int n, float v)
+{
+    WorkModule(0, v + 0, 0x0f000300 + n);
+}
+
+float gao_var_f(int n)
+{
+    return WorkModuleF(0, 0x0f000300 + n);
+}
+
+void gao_rope_cmd_set(int c)
+{
+    gao_rope_cmd = c;
+    gao_var(28, (float)c);
+}
+
+// a floor (or a platform) under the world point (x, y) within GAO_ROPE_FLOOR (the stage line test, world space)
+int gao_floor_at(float x, float y)
+{
+    WorkModule(0, x + 0, 0x0f0003d0);
+    WorkModule(0, y + GAO_ROPE_FLOOR, 0x0f0003d1);
+    WorkModule(0, x + 0, 0x0f0003d2);
+    WorkModule(0, y - GAO_ROPE_FLOOR, 0x0f0003d3);
+    WorkModule(0, 1.0f, 0x0f0003d4);        // Space 1 (world), every line
+    return WorkModuleF(0, 0x0f0003d4) != 0.0f && WorkModuleF(0, 0x0f0003d8) == 1.0f;
+}
+
+void gao_rope_make()
+{
+    float lr;
+    float x;
+    float y;
+    float rx;
+    float nx;
+    lr = PostureModuleF(0);
+    x = PostureModuleF(0x1);
+    y = PostureModuleF(0x2);
+    rx = x - GAO_ROPE_DIST * lr;
+    WorkModule(0, 0, 0x0f0003d0);
+    WorkModule(0, GAO_ROPE_TEST_Y, 0x0f0003d1);
+    WorkModule(0, -GAO_ROPE_DIST, 0x0f0003d2);
+    WorkModule(0, GAO_ROPE_TEST_Y, 0x0f0003d3);
+    WorkModule(0, 2.0f, 0x0f0003d4);        // Space 0 (behind him: -X), passable platforms left out
+    if (WorkModuleF(0, 0x0f0003d4) != 0.0f && WorkModuleF(0, 0x0f0003d8) == 2.0f)
+    {
+        rx = x + WorkModuleF(0, 0x0f0003d6) * lr;
+        nx = rx + GAO_ROPE_DIST * lr;
+        if (global18 == 0x2 || gao_floor_at(nx, y))
+        {
+            PostureModule(0x3, nx, y, PostureModuleF(0x3));
+        }
+    }
+    gao_rope_seq = gao_rope_seq % 1000 + 1;
+    gao_var(25, rx);
+    gao_var(26, y);
+    gao_var(27, -lr);
+    gao_rope_cmd_set(0x1);
+    gao_var(29, (float)gao_rope_seq);
+    gao_var(24, 1.0f);
+    ArticleModule(0x2710, 0x1);
+    gao_rope_try = GAO_ROPE_TRY;
+}
+
+// every frame: the rope made again every other frame while its code waits (an older rope makes room first: the
+// article's max is 1), given up after GAO_ROPE_TRY frames; the ropes ended once the side special is over
+void gao_rope_frame()
+{
+    if (gao_rope_try > 0)
+    {
+        gao_rope_try -= 0x1;
+        if (gao_var_f(24) < 0.5f)
+        {
+            gao_rope_try = 0;
+        }
+        else if (gao_rope_try == 0)
+        {
+            gao_var(24, 0);
+        }
+        else if (gao_rope_try % 0x2 == 0)
+        {
+            ArticleModule(0x2710, 0x1);
+        }
+    }
+    if ((gao_rope_cmd == 0x1 || gao_rope_cmd == 0x2) && global4 != 0x15e && global4 != 0x161)
+    {
+        gao_rope_cmd_set(0x3);
+    }
+}
 // v7: Ultimate's FIGHTER_GAOGAEN_INSTANCE_WORK_ID_FLAG_INVALID_SPECIAL_AIR_S (on in SPECIAL_S main: one air Alolan
 // Whip an airtime; its callback 0x7205800d00 unables the SPECIAL_S transition while it's on): gao_s_ok, gao_frame
 int gao_s_air_used;

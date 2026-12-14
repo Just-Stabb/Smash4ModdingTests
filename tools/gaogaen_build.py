@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Incineroar's specials (fighters/gaogaen/README.md): his MSC and the special slots' scripts, on Bowser's.
 
-  python3 tools/gaogaen_build.py MODEL KOOPA PKG
+  python3 tools/gaogaen_build.py MODEL KOOPA PKG [ULT]
 
 The pipeline's `specials` step (port.json specials.build), after `scripts` has translated his specials into
 Bowser's special slots (fighters/gaogaen/specials_acmd.json). MODEL: his converted model/body/c00 (the joints the
@@ -18,7 +18,9 @@ the fighters a thrown one hits); PKG: the package (its fighter/gaogaen, param/fi
   custom side special, its grab and effects on them);
 - effect scripts that start Bowser's own effects (his bank's sets below Incineroar's first id: Bowser's Wait2
   breath on Ultimate's Wait2, which has no effect script) outside Bowser's Final Smash slots: emptied;
-- motion/body/main.pac: Alolan Whip's start animations' root dash x special_s_start_speed_mul (whip_root).
+- motion/body/main.pac: Alolan Whip's start animations' root dash x special_s_start_speed_mul (whip_root);
+- v8, with ULT (Ultimate's fighter/gaogaen): the ropes (ropes(): the rope article's model / motion / animcmd / MSC,
+  his body pack re-keyed for them; the executable side is tools/exe_chain.py's gaogaen_rope step).
 Run again after `scripts` (it reads what that step wrote); running it twice changes nothing more.
 """
 import json
@@ -118,14 +120,19 @@ for _n, (_v, _ix) in RV_SUB.items():
 assert all(r[1] == 1.0 for r in REVENGE_DATA)               # power_mul: the rate alone
 assert {i for _v, ix in RV_REACT.values() for i in ix} == {i for i, r in enumerate(REVENGE_DATA[:16]) if r[2] != 1.0}
 assert {i for _v, ix in RV_SUB.values() for i in ix} == {i for i, r in enumerate(REVENGE_DATA[:16]) if r[0]}
-# Alolan Whip (param_special_s): the lariat area is special_s_lariat_offset_x 24 units out, its end
-# special_s_lariat_end_offset_x 10, the opponent back at special_s_through_target_return_speed 2.8 a frame: the area
-# is the toss's last 24 / 2.8 frames before its hand-off (Ultimate's SpecialSThrow cancel frame 80), the Lariat's rate
-# from special_s_lariat_motion_rate_min 1.0 to _max 2.0 over (24 - 10) / 2.8 frames into it
-RETURN_SPEED, AREA_X, AREA_END_X = 2.8, 24.0, 10.0
-CONSTS.update(GAO_S_HANDOFF='80.0f', GAO_S_AREA='%.4ff' % (AREA_X / RETURN_SPEED),
-              GAO_S_AREA_FRAMES='%.4ff' % ((AREA_X - AREA_END_X) / RETURN_SPEED), GAO_S_RATE_MIN='1.0f',
-              GAO_S_RATE_MAX='2.0f')
+# Alolan Whip (param_special_s): v8, the opponent's run to the ropes and back as Ultimate's (tools/gaogaen_rope.py
+# Timeline: special_s_through_target_speed 11.2 to the ropes 40 behind him, their bend, the rebound at the rope's
+# REBOUND_FRAME 36, back at special_s_through_target_return_speed 2.8): the lariat area special_s_lariat_offset_x1 -24
+# to special_s_lariat_end_offset_x1 -10 behind him, the failure special_s_failure_offset_x1 -6, as toss motion frames;
+# the Lariat's rate special_s_lariat_motion_rate_min 1.0 to _max 2.0 over the area. v3 - v7: the toss's last 24 / 2.8
+# frames before its cancel frame 80 (the opponent didn't travel)
+sys.path.insert(0, HERE)
+import gaogaen_rope  # noqa: E402
+CONSTS.update(gaogaen_rope.Timeline(gaogaen_rope.THROW_FROM).consts())
+CONSTS.update(GAO_S_RATE_MIN='1.0f', GAO_S_RATE_MAX='2.0f',
+              GAO_ROPE_TEST_Y='8.0f',   # the wall check's height: the middle rope's (RopeC y 8)
+              GAO_ROPE_FLOOR='6.0f',    # a floor this far above / below where he'd be moved to
+              GAO_ROPE_TRY='6')         # frames the rope is asked for again (the old one makes room first)
 # Revenge's aura (Ultimate's SpecialLwRevenge effect script: shoulderr / l, kneer / l, feelerca at z 3; feelerca
 # isn't one of his Smash 4 joints: its parent, the hip)
 AURA_JOINTS = dict(GAO_J_SHOULDER_R='shoulderr', GAO_J_SHOULDER_L='shoulderl', GAO_J_KNEE_R='kneer',
@@ -338,8 +345,34 @@ def whip_root(pkg, model):
     return out
 
 
+def ropes(ult, model, pkg):
+    """v8: the rope article's files (tools/gaogaen_rope.py: model / motion / animcmd from Ultimate's rope, the MSC
+    tools/gaogaen_rope_msc.py) and his body pack re-keyed for them (the toss's ThrowN, the hits' up to their hit, the
+    victim slots: gaogaen_rope.body). The fireball's files (the weapon's base: model.sb / nhb / xmb, its omo header)
+    from vanilla fighter/mario (port_sources base_fighter_dirs.mario, else vanilla)"""
+    import port_sources
+    import gaogaen_rope as GR
+    import gaogaen_rope_msc as GM
+    src = port_sources.load()
+    mario = (src.get('base_fighter_dirs') or {}).get('mario') or src.find('vanilla', 'fighter/mario')
+    if not mario or not os.path.isdir(os.path.join(mario, 'model', 'fireball')):
+        return ['ropes NOT built: no vanilla fighter/mario with model/fireball (port_sources base_fighter_dirs.mario)']
+    fighter = os.path.join(pkg, 'fighter', NAME)
+    out = []
+    R = GR.Rope(ult)
+    GR.build_model(R, model, mario, fighter, log=out.append)
+    GR.build_motions(R, mario, fighter, log=out.append)
+    GR.build_scripts(fighter, log=out.append)
+    open(GM.OUT, 'w').write(GM.generate())
+    out.append(compile_msc(GM.OUT, os.path.join(fighter, 'script/msc/rope/rope.mscsb'), {}))
+    pac = os.path.join(fighter, 'motion/body/main.pac')
+    GR.body(ult, pac, os.path.join(model, 'model.vbn'), pac, log=out.append)
+    return out
+
+
 def main():
     model, koopa, pkg = sys.argv[1:4]
+    ult = sys.argv[4] if len(sys.argv) > 4 else None
     fighter = os.path.join(pkg, 'fighter', NAME)
     body = os.path.join(fighter, 'script/animcmd/body')
     print(compile_msc(os.path.join(GDIR, NAME + '.c'), os.path.join(fighter, 'script/msc', NAME + '.mscsb'), consts(model)))
@@ -349,6 +382,7 @@ def main():
     log += orphans(body, os.path.join(pkg, 'param/fighter/fighter_param_vl_%s.bin' % NAME), files)
     log += base_effects(body, files['effect'])
     log += whip_root(pkg, model)
+    log += ropes(ult, model, pkg) if ult else ['ropes NOT built: no ULT argument (port.json specials.build_args {ult})']
     for fn, f in files.items():
         f.save(os.path.join(body, fn + '.bin'))
     print('\n'.join(log))

@@ -13,6 +13,9 @@ The chain (docs/kind-expansion.md "The series symbol"):
   -> 4edb0479 v3 -> 192d299e Kirby builder -> 34572ef7 v4 -> c5f30431 v5)
 - series: tools/series_cave.py --add 0x2B:dragonquest --add 0x2C:myheroacademia (the cave 0x04B8B000 - 0x04B8C000
   rebuilt with 0x2A minecraft kept; test tools/series_test.py OUT IN --add ...)
+- gaogaen_rope: tools/gaogaen_rope_cave.py (Incineroar v8: his rope article, weapon kind 0x1AA, a copy of Mario's
+  fireball with his own article list, through tools/weapon_expand_append.py; region gaogaen_rope 0x04C22000 -
+  0x04C24000; test tools/gaogaen_rope_cave.py test OUT IN)
 - (next steps go here, each in its own region: tools/exe_layout.py)
 """
 import argparse
@@ -28,6 +31,8 @@ SERIES_ADD = ['--add', '0x2B:dragonquest', '--add', '0x2C:myheroacademia']
 STEPS = [
     ('series', ['series_cave.py', '--rpx', '{rpx}'] + SERIES_ADD,
      ['series_test.py', '{out}', '{rpx}'] + SERIES_ADD),
+    ('gaogaen_rope', ['gaogaen_rope_cave.py', '--rpx', '{rpx}'],
+     ['gaogaen_rope_cave.py', 'test', '{out}', '{rpx}']),
 ]
 
 

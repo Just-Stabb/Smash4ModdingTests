@@ -169,9 +169,10 @@
   "build_args": [
    "{model}",
    "{base}",
-   "{pkg}"
+   "{pkg}",
+   "{ult}"
   ],
-  "_build_args": "MODEL KOOPA PKG: {base} = vanilla fighter/koopa (port_sources base_fighter_dirs.koopa); edits the package in place, after the scripts step"
+  "_build_args": "MODEL KOOPA PKG ULT: {base} = vanilla fighter/koopa (port_sources base_fighter_dirs.koopa); edits the package in place, after the scripts step. v8: {ult} (Ultimate's fighter/gaogaen) also builds the ropes, their fireball base files from vanilla fighter/mario (port_sources base_fighter_dirs.mario, else vanilla)"
  },
  "air_once": {
   "_comment": "v7: Ultimate's once-an-airtime specials (INVALID_SPECIAL_AIR_S; port_check S39): status -> the MSC gate",

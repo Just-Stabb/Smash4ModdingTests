@@ -1775,19 +1775,24 @@ def victim_omo(anim, head, hold=0):
     """an Ultimate animation (ssbh anim) as a victim slot: the standard bones' Ultimate locals (thrower-side victim
     animations are on Smash 4's victim skeleton already; a fighter's own, e.g. capture_pulled_hi, gives its standard
     bones' rotations), hold: frames more on its last pose"""
-    import omo
     frames = int(round(anim.final_frame_index)) + 1
     tracks, _vis = ult_tracks(anim, frames)
-    n = frames + hold
+    if hold:
+        tracks = {k: np.concatenate([m, np.repeat(m[-1:], hold, axis=0)]) for k, m in tracks.items()}
+    return victim_omo_tracks(tracks, frames + hold, head)
+
+
+def victim_omo_tracks(tracks, n, head):
+    """a victim slot from Ultimate locals ({Ultimate bone: [n, 4, 4]}) on the standard bones (victim_omo; Incineroar
+    v8's timeline of several animations: tools/gaogaen_rope.py)"""
+    import omo
     o = omo.Omo(b'OMO ' + head + struct.pack('>HHH', 0, n, 0) + struct.pack('>III', 0x20, 0x20, 0x20))
     for s4, ul in STANDARD:
         m = tracks.get(ul)
         if m is None:
-            m = np.broadcast_to(np.eye(4), (frames, 4, 4))
+            m = np.broadcast_to(np.eye(4), (n, 4, 4))
         if ul in VICTIM_FOLD and VICTIM_FOLD[ul] in tracks:
             m = tracks[VICTIM_FOLD[ul]] @ m
-        if hold:
-            m = np.concatenate([m, np.repeat(m[-1:], hold, axis=0)])
         t = m[:, :3, 3]
         r = m[:, :3, :3] / np.linalg.norm(m[:, :3, :3], axis=1)[:, None, :]
         q = [tuple(-c for c in x) if x[3] < 0 else tuple(x) for x in _mat_quat(r)]

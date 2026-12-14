@@ -22,9 +22,12 @@ POWER_MUL_5TH 0x0F0003FA, REACTION_MUL_3RD 0x0F0003FC, work float 0) are the tes
     the stick back at the hover: fall_2's 285 / 294), the bound 0x219 on landing back in the air (1.3 up, 1.0 forward,
     brake 0.02), its landing LandingFallSpecial 35 frames, its end in the air SpecialFall; the stick back turns him at
     the start; the start's armor (DamageModule 0xB, 3, 11.99) on frames 4 - 15 only;
- 3. Alolan Whip: the toss (0x15E) goes to the hit status 0x161 (not Bowser's jump 0x15F); special pressed before the
-    lariat area (the toss's last 24 / 2.8 frames before 80) -> the Shoulder (0x235) at the area, in it -> the Lariat
-    (0x239) at once at motion rate 1 - 2 by how far in, none -> the Shoulder at 80; the toss's exit keeps the catch;
+ 3. Alolan Whip (v8, tools/gaogaen_rope.py's Timeline from Ultimate's vl.prc / ExeFS): the toss (0x15E) goes to the
+    hit status 0x161 (not Bowser's jump 0x15F); special pressed before the lariat area (GAO_S_AREA_START) -> the
+    Shoulder (0x235) at the area, in it (up to GAO_S_AREA_END) -> the Lariat (0x239) at once at motion rate 1 - 2 by
+    how far in, none (or a press after the area) -> the failure at GAO_S_FAIL: the Shoulder from GAO_S_FAIL_FRAME;
+    the toss's exit keeps the catch; alolan_ropes: the toss makes his rope article (the spawn vars VAR_24 - 29, the
+    retries, a new seq each time), the bend command at GAO_S_BEND, the end on the release / any other status;
  4. Darkest Lariat: the stick moves him 0.075 a frame up to 0.5 (world X), brakes 0.01 without it;
  5. the sweep: the entry's belt fire killed outside the entry motions only; the chop's effects outside the dive;
  6. with GAO_EFF (effect.bin) / GAO_FX (the bank's folder): the bound's sys_bomb_b on its three sets, no effects
@@ -82,6 +85,7 @@ class Game:
         self.calls, self.status, self.ints = [], [], {}
         self.terms = set()
         self.hit_kinds = 0                                    # AttackModule +0xC4: 1 << kind (1 hurtbox, 2 shield)
+        self.flags = set()                                    # v8: WorkModule(0x10, flag) is on
 
     pct = property(lambda self: self.f[PCT], lambda self, v: self.f.__setitem__(PCT, v))
     side = property(lambda self: self.f[SIDE], lambda self, v: self.f.__setitem__(SIDE, v))
@@ -129,6 +133,8 @@ class Game:
             return 0
         if sid == 0x16 and len(a) == 2 and a[0] == 0x15:
             return int(a[1] in self.terms)
+        if sid == 0x16 and len(a) == 2 and a[0] == 0x10:
+            return int(a[1] in self.flags)
         if sid == 0x16 and len(a) == 3 and a[0] == 7:          # WorkModule(7, value, int)
             self.ints[a[2]] = a[1]
             return 0
@@ -831,10 +837,22 @@ def darkest_lariat_end(path):
           '%s at %d' % (gm.status, f))
 
 
+def _cf(name):
+    import gaogaen_build as B
+    return float(B.CONSTS[name].rstrip('f'))
+
+
 def alolan_whip(path):
-    area = 80.0 - 24.0 / 2.8                     # the lariat area: the toss's last 24 / 2.8 frames before its 80
-    for press, want_f, lariat in ((None, 80, False), (40, int(area) + 1, False), (70, int(area) + 1, False),
-                                  (72, 72, True), (74, 74, True), (76, 76, True), (79, 79, True)):
+    """v8: the area / failure on the opponent's run back from the ropes (tools/gaogaen_rope.py Timeline, the toss
+    motion's frames): pressed before the area -> the Shoulder from 0 as he enters it; in it -> the Lariat at once at
+    rate 1 - 2 by how far in; after its end or never -> the failure (the Shoulder from GAO_S_FAIL_FRAME) at -6"""
+    import math
+    area, area_end, fail, ff = _cf('GAO_S_AREA_START'), _cf('GAO_S_AREA_END'), _cf('GAO_S_FAIL'), _cf('GAO_S_FAIL_FRAME')
+    a1, f1 = math.ceil(area), math.ceil(fail)
+    cases = [(None, f1, 'fail'), (40, a1, 'early'), (int(area) - 1, a1, 'early'), (a1, a1, 'lariat'),
+             (a1 + 2, a1 + 2, 'lariat'), (int(area_end), int(area_end), 'lariat'), (int(area_end) + 1, f1, 'fail')]
+    assert int(area_end) + 1 < fail
+    for press, want_f, kind in cases:
         b = Gao(path)
         gm = b.gm
         b.situation(0)
@@ -843,7 +861,7 @@ def alolan_whip(path):
         for f in range(1, 96):
             gm.frame = float(f)
             gm.special_pressed = press is not None and f == press
-            gm.end = f == 80                     # the toss's hand-off (its cancel frame)
+            gm.end = f == 95
             b.call('func_2320')
             if gm.status:
                 at = f
@@ -858,13 +876,80 @@ def alolan_whip(path):
               not [a for s, a in gm.calls[n0:] if s == 0x3B])
         n0 = len(gm.calls)
         b.call('func_2325')
-        want = 0x239 if lariat else 0x235
-        rate = 1.0 + min(1.0, (press - area) / (14.0 / 2.8)) if lariat else 1.0
+        want = 0x239 if kind == 'lariat' else 0x235
+        rate = 1.0 + min(1.0, (press - area) / (area_end - area)) if kind == 'lariat' else 1.0
+        start = ff if kind == 'fail' else 0.0
         mm = [a for s, a in gm.calls[n0:] if s == 0x12 and a[:2] == [1, want]]
-        check('Alolan Whip (%s): %s at motion rate %.3f' % (tag, 'the Lariat 0x239' if lariat else 'the Shoulder 0x235',
-                                                              rate),
-              gm.motion == want and mm and abs(i2f(mm[-1][3]) - rate) < 1e-3,
-              '%s %s' % (hex(gm.motion), mm and i2f(mm[-1][3])))
+        check('Alolan Whip (%s): %s from %.3f at motion rate %.3f' % (
+              tag, 'the Lariat 0x239' if kind == 'lariat' else 'the Shoulder 0x235', start, rate),
+              gm.motion == want and mm and abs(i2f(mm[-1][3]) - rate) < 1e-3 and abs(i2f(mm[-1][2]) - start) < 1e-3,
+              '%s %s' % (hex(gm.motion), mm and (i2f(mm[-1][2]), i2f(mm[-1][3]))))
+
+
+VAR = lambda n: 0x0F000300 + n     # noqa: E731  his VAR_n (WorkModule float)
+
+
+def alolan_ropes(path):
+    """v8: the ropes: made at the toss's start (his VAR_24 - 29, ArticleModule(0x2710, 1)) 40 behind him facing away,
+    asked for again every other frame while the code waits, given up after GAO_ROPE_TRY frames; bent at GAO_S_BEND;
+    ended when the hit lets go (flag 0x2100000D) or the side special is over"""
+    bend, tries = _cf('GAO_S_BEND'), int(__import__('gaogaen_build').CONSTS['GAO_ROPE_TRY'])
+    for lr in (1.0, -1.0):
+        b = Gao(path)
+        gm = b.gm
+        gm.lr = lr
+        b.situation(0)
+        b.call('func_2319')
+        made = [a for s, a in gm.calls if s == 0x20 and a == [0x2710, 1]]
+        check('ropes (lr %+d): made at the toss start, 40 behind him, facing away, code / command / number set' % lr,
+              len(made) == 1 and gm.f.get(VAR(24)) == 1.0 and gm.f.get(VAR(25)) == -40.0 * lr
+              and gm.f.get(VAR(27)) == -lr and gm.f.get(VAR(28)) == 1.0 and gm.f.get(VAR(29)) == 1.0,
+              '%s %s' % (made, {k: gm.f.get(VAR(k)) for k in range(24, 30)}))
+        # the code not taken: asked again every other frame, then given up
+        b.g('global4', 0x15E)
+        n0 = len(gm.calls)
+        for _f in range(tries + 2):
+            b.call('gao_frame')
+        again = [a for s, a in gm.calls[n0:] if s == 0x20 and a == [0x2710, 1]]
+        check('ropes (lr %+d): asked for again while the code waits (%d times), then given up (VAR_24 0)' % (
+              lr, (tries - 1) // 2), len(again) == (tries - 1) // 2 and gm.f.get(VAR(24)) == 0.0,
+              '%d %s' % (len(again), gm.f.get(VAR(24))))
+        # the bend at GAO_S_BEND
+        sent = None
+        for f in range(1, 60):
+            gm.frame = float(f)
+            b.call('func_2320')
+            if gm.f.get(VAR(28)) == 2.0 and sent is None:
+                sent = f
+        check('ropes (lr %+d): bent at toss frame %d (GAO_S_BEND %.2f)' % (lr, int(bend) + 1, bend),
+              sent == int(bend) + 1, '%s' % sent)
+        # the hit lets go -> end
+        b.g('global4', 0x161)
+        gm.frame = 5.0
+        b.call('func_2326')
+        check('ropes (lr %+d): still standing in the hit before it lets go' % lr, gm.f.get(VAR(28)) == 2.0)
+        gm.flags.add(0x2100000D)
+        b.call('func_2326')
+        check('ropes (lr %+d): ended when the hit lets go (flag 0x2100000D: command 3)' % lr, gm.f.get(VAR(28)) == 3.0,
+              '%s' % gm.f.get(VAR(28)))
+    # the side special over (another status) -> end
+    b = Gao(path)
+    gm = b.gm
+    b.situation(0)
+    b.call('func_2319')
+    b.g('global4', 0x15E)
+    b.call('gao_frame')
+    check('ropes: kept while he tosses', gm.f.get(VAR(28)) == 1.0)
+    b.g('global4', 0x0)
+    b.call('gao_frame')
+    check('ropes: ended once the side special is over (command 3)', gm.f.get(VAR(28)) == 3.0, '%s' % gm.f.get(VAR(28)))
+    b = Gao(path)
+    gm = b.gm
+    b.situation(0)
+    b.call('func_2319')
+    b.call('func_2319')
+    check('ropes: a second toss numbers its rope 2 (the first one makes room)', gm.f.get(VAR(29)) == 2.0,
+          '%s' % gm.f.get(VAR(29)))
 
 
 def darkest_lariat(path):
@@ -1012,6 +1097,7 @@ def main():
     cross_chop(path)
     cross_chop_turn(path)
     alolan_whip(path)
+    alolan_ropes(path)
     darkest_lariat(path)
     darkest_lariat_end(path)
     air_momentum(path)
