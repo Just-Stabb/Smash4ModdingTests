@@ -118,12 +118,31 @@ that heap at `0x2F000000` - `0x5B000000`, 704 MiB (the Extended Memory flag `0x0
 `0x032D2C0C`, init `0x032D2DAC`, alloc `0x032D2AC8`) in Unicorn: a 704 MiB heap takes 3000 blocks of the CSS's
 512 KB-span size (680 MiB), so the 237 MB preload fits with room to spare (a 444 MiB heap fails at 443.6 MiB).
 Also ruled out: the resource table's node count (Samus_01 is entry 88518 of 99712), the packed data (`rf_check
---packed`: 0 bad), a span boundary between Rosetta_08 and Samus_01 (span 75 holds files 400 - 407), the patchlist
-(lists `data/ui/replace/chr/chr_13/packed`). Still open: the failed-allocation throttle (`[ctx+0x133A7C]` += 0x32 a
-failed attempt, refuses past 0x3C, decremented by 1 at `0x032E1F04`), the purge's 100000-entry hash set
-(`ctx+0xC8390`, insert `0x032D661C`), and whether the DLC fighters' append panels show. The next step is a probe at
-`0x032D48C8`'s return / the `0x032DDB48` fallback logging the size, node path and the heap's free space. `port_check`
-U6 css-preload reports the bytes the packages add to these folders (INFO).
+--packed`: 0 bad; zlib headers alike before and after the cut), the patchlist (lists `data/ui/replace/chr/chr_13/
+packed`), and a 400-entry bound: no compare or count of 0x18F - 0x192 anywhere in the preload path (the CSS
+`0x0204E4E8` - `0x0204E7B0`, `0x030961F4` - `0x030966FC`, the resource code `0x032C0000` - `0x03300000`). The
+loader code is word for word the same in be400445 and 101a3866.
+
+The user's answers (Dec 2026): "The DLC portraits showed fine"; a blank one "would appear after being selected,
+leaving that screen and returning". What the numbers say: the folder load allocates one span of ~512 KB compressed
+at a time (`0x032DCA88`; the block holds the span's files decompressed, each 0x80-aligned + 0x80), and when the
+span's block fails, one file at a time (`0x032DDB48`). chr_13's span 58 is Rosetta_08 - Samus_07: Rosetta_08 shows,
+Samus_01 on don't, which is that fallback (one 238 KB block given, the next refused). With the game's sizes the
+user's six folders are 237.50 MB; what loads is 208.78 MB; vanilla's six are 209.41 MB and all load. So the loads
+stop at about vanilla's whole preload, and the DLC ones (the append folders, requested after replace) still load.
+The resource heap's free-list allocator (`0x032D2AC8`; +0xB4 its size, +0xB8 bytes in use, +0xA4 / +0xAC its top
+and high-water mark, read in unicorn) refuses a big block in a fragmented heap while a small one fits, and on a
+refusal it purges unused resources and retries (`0x032D4930` on), unless its throttle (+0x32 a refusal) is past
+0x3C. Which of these stops the load is not proven: `tools/diag_resalloc_cave.py` (on the
+chain's executable, cave `0x04C06000`; test `diag_resalloc_test.py`, the allocator run in unicorn) logs each refused
+allocation (the bytes, the file's package offset / size, the heap's bytes in use / size, the throttle) and the order
+the big folders load in. `port_check` U6 css-preload WARNs with the bytes a package adds to these folders.
+
+A lever for a data-only fix if the probe shows the replace folder is the problem: the UI file paths come from
+`0x029165D8` through three builders (`0x02916780`, `0x029169E8`, `0x02916B94`), which use the append root when
+the character's `ui_character_db` row has +0x1D (DLC) or +0x1E set (`0x030A05D8` / `0x030A07E4`; +0x1E is read
+nowhere else and is 0 for every vanilla row), and fall back to replace when the append file doesn't exist. So a
+port's portraits can live in `ui/replace/append/chr/...` with its row's value [11] (+0x1E) = 1.
 
 **The series symbol** (panel, pre-battle, results) comes from the `ui_character_db` row's `+0x08` (value [4]): an id
 of the executable's id -> name table (`0x1033CEE0`, through the stub `0x0293DD44`). The name picks
