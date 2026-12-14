@@ -161,6 +161,9 @@ int s4i_recv_from(S4iNet* net, int peer, void* buf, int cap);
 #define S4F_MAX_FRIENDS 100
 #define S4F_MAX_PROFILE 512
 #define S4F_MAX_PRESENCE 256
+/* 0225: the largest profile picture (an opaque blob: Cemu's 64 x 64 PNG), sent to each friend on a QUIC stream once per connection
+ * and when it changes (a build before 0225 never reads the stream: its connection goes on unchanged) */
+#define S4F_MAX_PICTURE 65536
 
 /* S4fStatus.state */
 #define S4F_SVC_STARTING 1
@@ -232,6 +235,11 @@ int s4f_set_retry(S4fNet* net, uint32_t min_ms, uint32_t max_ms, uint32_t pendin
 int s4f_status(S4fNet* net, S4fStatus* out);
 int s4f_friend_count(S4fNet* net);
 int s4f_friend(S4fNet* net, int i, S4fFriend* out);
+/* 0225: this player's profile picture (at most S4F_MAX_PICTURE bytes; len 0: none). OK, or S4I_ERR_TOO_BIG. */
+int s4f_set_picture(S4fNet* net, const void* data, int len);
+/* 0225: friend i's picture: its length (0: none; more than cap: nothing copied, call again with a buffer that large) or an error;
+ * *updates (may be NULL) counts the pictures taken from them (changes when the picture does). */
+int s4f_friend_picture(S4fNet* net, int i, void* buf, int cap, uint32_t* updates);
 /* Closes every connection (friends see this player offline at once) and frees the object. Waits at most ~0.5 s. */
 void s4f_close(S4fNet* net);
 

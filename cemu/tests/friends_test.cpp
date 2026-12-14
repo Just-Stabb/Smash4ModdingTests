@@ -10,6 +10,8 @@
 // poll with Friends on (makeKey) and nothing with Friends off.
 // Patch 0223: the room this player hosts is a room in its presence whatever the game's join flags (offline they stay 0): its code while it
 // waits, full once its guest is in, no room out of it (MakeOwnPresence, and a mutual friend seeing each over the relay).
+// Patch 0225: the profile picture on its own stream (SetOwnPicture / FriendView::picture): a mutual friend gets it (a 52 KB one too, the
+// largest 0196 sends), a change and a removal reach it, a player who only added the code never gets it, one over the limit is never sent.
 #include "Cafe/Smash4/Smash4Friends.h"
 #include "Cafe/Smash4/Smash4Logs.h"
 
@@ -309,6 +311,24 @@ static void Stage2(const char* relay, const fs::path& root)
 		auto online = b.OnlineFriends();
 		CHECK(online.size() == 1 && online[0].code == ca && online[0].invite == invite && online[0].pid == PidOfCode(ca));
 	}
+	// 0225: A's picture (an opaque blob to the service: Cemu sends 0196's PNG) reaches B, its mutual friend
+	std::vector<uint8_t> picA(3000);
+	for (size_t i = 0; i < picA.size(); i++)
+		picA[i] = (uint8_t)(i * 7 + 1);
+	a.SetOwnPicture(picA);
+	uint32_t picUpd = 0;
+	WaitFor("B gets A's picture", 30, [&] {
+		b.Poll();
+		auto v = b.View();
+		auto f = Find(v, ca);
+		if (f && f->picture)
+			picUpd = f->pictureUpdates;
+		return f && f->picture && *f->picture == picA && f->pictureUpdates;
+	});
+	{
+		auto online = b.OnlineFriends();
+		CHECK(online.size() == 1 && online[0].picture && *online[0].picture == picA);
+	}
 	WaitFor("A counts C's add", 30, [&] { a.Poll(); return a.View().incoming == 1; });
 	{
 		// C added A, A didn't add C: C sees A waiting, never online, nothing of A's (no name, no presence, no code)
@@ -317,6 +337,7 @@ static void Stage2(const char* relay, const fs::path& root)
 		auto v = c.View();
 		auto f = Find(v, ca);
 		CHECK(f && f->state != FRIEND_ONLINE && f->invite.empty() && f->presence == 0 && f->name.empty() && c.OnlineFriends().empty());
+		CHECK(f && !f->picture && f->pictureUpdates == 0);   // 0225: nor A's picture
 		auto va = a.View();
 		CHECK(va.incoming == 1 && va.IncomingLine() == "1 player added your Friend Code: add theirs to see each other" && !Find(va, cc));
 	}
@@ -329,6 +350,39 @@ static void Stage2(const char* relay, const fs::path& root)
 		return f && f->state == FRIEND_ONLINE && f->invite == invite;
 	});
 	WaitFor("A's incoming count back to 0", 30, [&] { a.Poll(); return a.View().incoming == 0; });
+	WaitFor("C gets A's picture once mutual", 30, [&] {
+		c.Poll();
+		auto v = c.View();
+		auto f = Find(v, ca);
+		return f && f->picture && *f->picture == picA;
+	});
+	// 0225: a change (the largest 0196 sends: 48 chunks of 1100 bytes), then none, then one over the limit (never sent: B keeps none)
+	std::vector<uint8_t> picBig(48 * 1100);
+	for (size_t i = 0; i < picBig.size(); i++)
+		picBig[i] = (uint8_t)(i * 13 + 5);
+	a.SetOwnPicture(picBig);
+	WaitFor("B gets A's new picture", 30, [&] {
+		b.Poll();
+		auto v = b.View();
+		auto f = Find(v, ca);
+		return f && f->picture && *f->picture == picBig && f->pictureUpdates != picUpd;
+	});
+	a.SetOwnPicture({});
+	WaitFor("B sees A's picture removed", 30, [&] {
+		b.Poll();
+		auto v = b.View();
+		auto f = Find(v, ca);
+		return f && !f->picture && f->pictureUpdates;
+	});
+	CHECK(s4f_set_picture(nullptr, picA.data(), (int)picA.size()) == S4I_ERR_INVALID_ARG);
+	a.SetOwnPicture(std::vector<uint8_t>(MAX_PICTURE + 1, 1));
+	std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+	{
+		b.Poll();
+		auto v = b.View();
+		auto f = Find(v, ca);
+		CHECK(f && !f->picture);
+	}
 	// A's guest in: its presence without the code (the room full to friends)
 	a.SetOwn(Prof("Alice", "Host here", 0x11), MakeOwnPresence(true, gm, "", true, 4, 0x0A0B0C0D));
 	WaitFor("B sees A's room without a code", 30, [&] {

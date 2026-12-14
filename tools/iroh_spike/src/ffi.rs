@@ -323,6 +323,34 @@ pub unsafe extern "C" fn s4f_friend(net: *mut S4fNet, i: c_int, out: *mut crate:
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn s4f_set_picture(net: *mut S4fNet, data: *const c_void, len: c_int) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    if len < 0 || (data.is_null() && len > 0) {
+        return err::INVALID_ARG;
+    }
+    let slice = if len == 0 { &[][..] } else { std::slice::from_raw_parts(data as *const u8, len as usize) };
+    guard(err::RUNTIME, || n.0.set_picture(slice))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4f_friend_picture(net: *mut S4fNet, i: c_int, buf: *mut c_void, cap: c_int, updates: *mut u32) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    if cap < 0 || (buf.is_null() && cap > 0) {
+        return err::INVALID_ARG;
+    }
+    let out: &mut [u8] = if cap == 0 { &mut [] } else { std::slice::from_raw_parts_mut(buf as *mut u8, cap as usize) };
+    guard(err::RUNTIME, || match n.0.friend_picture(i, out) {
+        Ok((len, u)) => {
+            if !updates.is_null() {
+                *updates = u;
+            }
+            len.min(i32::MAX as usize) as c_int
+        }
+        Err(e) => e,
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn s4f_close(net: *mut S4fNet) {
     if net.is_null() {
         return;

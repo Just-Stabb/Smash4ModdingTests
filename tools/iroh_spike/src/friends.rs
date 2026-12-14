@@ -15,6 +15,10 @@
 //! - **Presence.** Each connection carries datagrams holding this side's whole state (an opaque presence blob and an
 //!   opaque profile blob that Cemu fills: the name, the greeting, the Mii, the room state), sent when it changes and every
 //!   `HEARTBEAT` (a lost datagram is replaced by the next one). The library never reads the blobs.
+//! - **Picture (0225).** This player's profile picture (an opaque blob Cemu fills: a 64 x 64 PNG) goes to each connected
+//!   friend once per connection and again when it changes, on a QUIC unidirectional stream ("S4FI", the version 1, the length
+//!   (u32, little-endian), the bytes; at most `MAX_PICTURE`; a length 0 removes it). A build before 0225 never accepts a
+//!   stream: the stream is left unread there and the connection goes on as before (its datagrams unchanged).
 //! - **One connection per pair.** Both may dial at once: the connection dialed by the side with the smaller endpoint id is
 //!   kept, the other closed with `close::DUPLICATE`.
 //!
@@ -43,6 +47,11 @@ pub const MAX_INCOMING: usize = 1000;
 /// The largest profile / presence blob (bytes).
 pub const MAX_PROFILE: usize = 512;
 pub const MAX_PRESENCE: usize = 256;
+/// 0225: the largest profile picture (bytes; the 64 x 64 PNG Cemu sends is at most 48 x 1100 bytes).
+pub const MAX_PICTURE: usize = 64 * 1024;
+const PICTURE_MAGIC: &[u8; 4] = b"S4FI";
+const PICTURE_VERSION: u8 = 1;
+const PICTURE_TIMEOUT: Duration = Duration::from_secs(60);
 /// The state is sent again this often on every connection (and at once when it changes).
 pub const HEARTBEAT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -189,6 +198,10 @@ struct Friend {
     connections: u32,
     sent_seq: u32,
     sent_at: Option<Instant>,
+    /// 0225: the friend's picture (empty: none), the count of pictures taken, this side's picture's seq sent on this connection
+    picture: Vec<u8>,
+    picture_updates: u32,
+    picture_sent: u32,
 }
 
 impl Friend {
@@ -211,6 +224,9 @@ struct Inner {
     profile: Vec<u8>,
     presence: Vec<u8>,
     seq: u32,
+    /// 0225: this side's picture and its seq (0: never set: nothing sent)
+    picture: Vec<u8>,
+    picture_seq: u32,
     refused: u32,
     /// 0216: the endpoint ids refused (distinct, at most MAX_INCOMING; `status` counts those not in the list)
     incoming: Vec<[u8; 32]>,
@@ -281,6 +297,38 @@ fn decode_state(d: &[u8]) -> Option<(u32, Vec<u8>, Vec<u8>)> {
     Some((seq, presence, d[o + 2..].to_vec()))
 }
 
+/// 0225: a picture stream's bytes: "S4FI", the version, the length (u32, little-endian), the picture
+fn encode_picture(p: &[u8]) -> Bytes {
+    let mut b = Vec::with_capacity(9 + p.len());
+    b.extend_from_slice(PICTURE_MAGIC);
+    b.push(PICTURE_VERSION);
+    b.extend_from_slice(&(p.len() as u32).to_le_bytes());
+    b.extend_from_slice(p);
+    Bytes::from(b)
+}
+
+fn decode_picture(d: &[u8]) -> Option<Vec<u8>> {
+    if d.len() < 9 || &d[..4] != PICTURE_MAGIC || d[4] != PICTURE_VERSION {
+        return None;
+    }
+    let n = u32::from_le_bytes([d[5], d[6], d[7], d[8]]) as usize;
+    if n > MAX_PICTURE || d.len() != 9 + n {
+        return None;
+    }
+    Some(d[9..].to_vec())
+}
+
+/// 0225: this side's picture to a friend on a new unidirectional stream (a build before 0225 never reads it: harmless)
+async fn send_picture(c: Connection, p: Bytes) {
+    let _ = tokio::time::timeout(PICTURE_TIMEOUT, async move {
+        let mut s = c.open_uni().await.ok()?;
+        s.write_all(&p).await.ok()?;
+        s.finish().ok()?;
+        Some(())
+    })
+    .await;
+}
+
 impl Friends {
     /// Starts the service with this secret key (`new_secret`'s, kept by the caller). `relay`: `None` for n0's public relays
     /// and discovery; a URL for a relay of one's own (every friend must use the same one). Returns at once; watch `status`.
@@ -307,6 +355,8 @@ impl Friends {
                 profile: Vec::new(),
                 presence: Vec::new(),
                 seq: 1,
+                picture: Vec::new(),
+                picture_seq: 0,
                 refused: 0,
                 incoming: Vec::new(),
                 updates: 0,
@@ -373,6 +423,9 @@ impl Friends {
             connections: 0,
             sent_seq: 0,
             sent_at: None,
+            picture: Vec::new(),
+            picture_updates: 0,
+            picture_sent: 0,
         });
         g.updates = g.updates.wrapping_add(1);
         err::OK
@@ -422,6 +475,34 @@ impl Friends {
             g.seq = g.seq.wrapping_add(1);
         }
         err::OK
+    }
+
+    /// 0225: this player's profile picture (an opaque blob, at most MAX_PICTURE bytes; empty: none). Each connected friend gets
+    /// it on a stream now, and every friend connected later at its connection.
+    pub fn set_picture(&self, data: &[u8]) -> i32 {
+        if data.len() > MAX_PICTURE {
+            return err::TOO_BIG;
+        }
+        let mut g = self.shared.lock();
+        if g.picture != data || g.picture_seq == 0 {
+            g.picture = data.to_vec();
+            g.picture_seq = g.picture_seq.wrapping_add(1).max(1);
+        }
+        err::OK
+    }
+
+    /// 0225: friend `i`'s picture into `out` (its length, which may be more than `out` holds: then nothing is copied) and the
+    /// count of pictures taken from them (changes when the picture does).
+    pub fn friend_picture(&self, i: i32, out: &mut [u8]) -> Result<(usize, u32), i32> {
+        let g = self.shared.lock();
+        if i < 0 || i as usize >= g.friends.len() {
+            return Err(err::INVALID_ARG);
+        }
+        let f = &g.friends[i as usize];
+        if f.picture.len() <= out.len() {
+            out[..f.picture.len()].copy_from_slice(&f.picture);
+        }
+        Ok((f.picture.len(), f.picture_updates))
     }
 
     /// The retry delays (ms): an unreachable friend is dialed again after `min`, doubling up to `max`; a pending one
@@ -600,6 +681,7 @@ async fn run_service(shared: Arc<Shared>, cfg: Config, key: SecretKey) {
         tick.tick().await;
         let mut dials: Vec<([u8; 32], u8)> = Vec::new();
         let mut sends: Vec<(Connection, Bytes)> = Vec::new();
+        let mut pictures: Vec<(Connection, Bytes)> = Vec::new();
         {
             let mut g = shared.lock();
             if g.closing {
@@ -607,9 +689,16 @@ async fn run_service(shared: Arc<Shared>, cfg: Config, key: SecretKey) {
             }
             let now = Instant::now();
             let (seq, state) = (g.seq, encode_state(g.seq, &g.presence, &g.profile));
+            let (pseq, picture) = (g.picture_seq, if g.picture_seq != 0 { Some(encode_picture(&g.picture)) } else { None });
             for f in g.friends.iter_mut() {
                 match &f.conn {
                     Some((_, c)) => {
+                        if let Some(p) = &picture {
+                            if f.picture_sent != pseq && f.state == FriendState::Online {
+                                f.picture_sent = pseq;
+                                pictures.push((c.clone(), p.clone()));
+                            }
+                        }
                         if f.sent_seq != seq || f.sent_at.map(|t| now.duration_since(t) >= HEARTBEAT).unwrap_or(true) {
                             f.sent_seq = seq;
                             f.sent_at = Some(now);
@@ -627,6 +716,9 @@ async fn run_service(shared: Arc<Shared>, cfg: Config, key: SecretKey) {
         }
         for (c, d) in sends {
             let _ = c.send_datagram(d);
+        }
+        for (c, p) in pictures {
+            tokio::spawn(send_picture(c, p));
         }
         for (id, hint) in dials {
             tokio::spawn(dial(shared.clone(), cfg.clone(), ep.clone(), id, hint));
@@ -716,6 +808,7 @@ fn install(shared: Arc<Shared>, conn: Connection, dialed: bool) {
         f.connections = f.connections.wrapping_add(1);
         f.sent_seq = 0;
         f.sent_at = None;
+        f.picture_sent = 0;
         if f.state != FriendState::Online {
             f.set_state(FriendState::Connecting, 0);
         }
@@ -740,6 +833,29 @@ fn install(shared: Arc<Shared>, conn: Connection, dialed: bool) {
                     f.profile = profile;
                     f.set_state(FriendState::Online, 0);
                 }
+            }
+        });
+    }
+    // 0225: the friend's pictures (each on its own stream; anything else on a stream is dropped, the connection kept)
+    {
+        let (s, c) = (shared.clone(), conn.clone());
+        tokio::spawn(async move {
+            while let Ok(mut r) = c.accept_uni().await {
+                let s2 = s.clone();
+                tokio::spawn(async move {
+                    let Ok(Ok(d)) = tokio::time::timeout(PICTURE_TIMEOUT, r.read_to_end(MAX_PICTURE + 9)).await else { return };
+                    let Some(p) = decode_picture(&d) else { return };
+                    let mut g = s2.lock();
+                    let Some(f) = friend_mut(&mut g, &remote) else { return };
+                    if f.conn.as_ref().map(|(t, _)| *t) != Some(token) {
+                        return;
+                    }
+                    if f.picture != p || f.picture_updates == 0 {
+                        f.picture = p;
+                        f.picture_updates = f.picture_updates.wrapping_add(1);
+                        f.updates = f.updates.wrapping_add(1);
+                    }
+                });
             }
         });
     }
@@ -782,6 +898,22 @@ fn install(shared: Arc<Shared>, conn: Connection, dialed: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picture_stream_roundtrip() {
+        let p: Vec<u8> = (0..5000u32).map(|i| (i * 7) as u8).collect();
+        let b = encode_picture(&p);
+        assert_eq!(&b[..5], b"S4FI\x01");
+        assert_eq!(decode_picture(&b).unwrap(), p);
+        assert_eq!(decode_picture(&encode_picture(&[])).unwrap(), Vec::<u8>::new());
+        let mut bad = b.to_vec();
+        bad.pop();
+        assert!(decode_picture(&bad).is_none());
+        bad = b.to_vec();
+        bad[4] = 2;
+        assert!(decode_picture(&bad).is_none());
+        assert!(decode_picture(&encode_picture(&vec![0u8; MAX_PICTURE + 1])).is_none());
+    }
 
     #[test]
     fn state_message_roundtrip() {

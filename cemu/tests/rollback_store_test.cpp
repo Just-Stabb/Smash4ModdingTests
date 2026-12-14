@@ -170,7 +170,10 @@
 // presence offline with join flags 0 while it hosts a Create Room room; its presence a room with the code, full with its guest in, no room
 // out of it; the guest's list: the host's row "in a room to join" (the status 0, Join on) after notification 6, the join fields, a
 // gathering per friend; the list's own Join (0x029DAF4C's record) finds the friend among two in rooms; its words changed: 0216's look-up).
-// Build and run against a Cemu tree with patches 0101-0223 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0225: the With Friends list's pictures and the waiting stage's plates (TestFriendRowPictures0225: a friend's picture from the friends
+// service on its row's res_pid_ and its Players slots, the placeholder without one; the waiting stage's name plates: no friend heart from
+// either side with 2 - 4 players, this PC's and the other PC's names and Miis, a third PC's left the game's, the settings, a changed word).
+// Build and run against a Cemu tree with patches 0101-0225 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -33753,6 +33756,358 @@ static void TestFriendRoomShown0223()
 		"a gathering per friend; the list's own Join finds its friend among two rooms; a changed word: 0216's look-up\n");
 }
 
+// 0225: the With Friends list's pictures and the waiting stage's plates. The user's two Cemus (kit 0223): the guest's list showed the host's
+// "Room Open" row and its four Players slots as blank white squares (the row's res_pid_<pid> is a friend's id, neither this PC's nor the
+// room link's other PC's before any link: 0196 / 0197 left it the base game's); the waiting stage's plates showed "Player N / GUEST" and
+// the silhouette for the guest's player on both PCs, and the friend heart on the other player's plate. Checked: a friend's picture from
+// the friends service answers its res_pid_ (decoded once), a friend without one the placeholder, a picture that isn't one the placeholder,
+// an offline friend / a stranger not answered; the plates' heart hidden from both sides (2 - 4 players; show: the base game's); line 1 /
+// line 2 / the player block given this PC's and the other PC's names and Miis (host and guest), the game's own kept, a third PC's station
+// left the game's, nothing outside the bridge's room; CEMU_SMASH4_ROOM_PLATES=game; a changed word places nothing
+static void TestFriendRowPictures0225()
+{
+	using namespace Pi196;
+	using namespace Smash4ProfileIcon;
+	PPCInterpreter_t cpu{};
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0225_pictures.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	std::error_code ec;
+	fs::remove(SavedPath(), ec);
+	for (const char* v : { "CEMU_SMASH4_PROFILE_ICON", "CEMU_SMASH4_PROFILE_ICON_BOX", "CEMU_SMASH4_PROFILE_ICON_TOUCH", "CEMU_SMASH4_PROFILE_NAME",
+		"CEMU_SMASH4_NET_NAME", "CEMU_SMASH4_ROOM_FRIEND_HEART", "CEMU_SMASH4_ROOM_PLATES" })
+		unsetenv(v);
+	Smash4NetName::SetOverride(nullptr);
+	ClearPeer();
+	const auto call0 = s_piCall;
+	const bool spare0 = s_piSpareOn;
+	s_piSpareOn = false;
+	s_piCall = Call;
+	s_pnCall = Pn184::Call;
+	s_pnClock = Pn184::Clock;
+	s_m = Model();
+	Pn184::Code();
+	RbPnInstall();
+	Code();
+	PiInstall();
+	CHECK(s_piOn && !HaveOwn());
+
+	// A. the list's rows: res_pid_<pid> of a friend online (the friends service's list, as nn_fp's With Friends list has it)
+	const uint32 me = 0x7E123456, carl = 0x7E00CA41, dana = 0x7E00DA4A, eve = 0x7E000E0E, fay = 0x7E000FA7;
+	s_fp6Pid = me;
+	s_piPeerPid = 0;
+	std::string why;
+	std::vector<uint8> carlPng;
+	{
+		Image im;
+		im.w = im.h = 64;
+		im.rgba = Solid(64, 255, 0, 0);
+		CHECK(PngEncode(im, carlPng, why));
+	}
+	const uint64 carlHash = Hash(carlPng.data(), carlPng.size());
+	auto view = [](const char* tag, uint32 pid, int state, std::shared_ptr<const std::vector<uint8>> pic) {
+		Smash4Friends::FriendView v;
+		v.tag = tag;
+		v.code = std::string(tag) + "-XXXXX";
+		v.pid = pid;
+		v.state = state;
+		v.presence = Smash4Friends::PRESENCE_ROOM;
+		v.picture = std::move(pic);
+		v.pictureUpdates = v.picture ? 1 : 0;
+		return v;
+	};
+	const auto on = Smash4Friends::FRIEND_ONLINE;
+	s_frListTestOn = true;
+	s_frListTest = { view("CARL1", carl, on, std::make_shared<std::vector<uint8>>(carlPng)), view("DANA1", dana, on, nullptr),
+		view("EVE11", eve, on, std::make_shared<std::vector<uint8>>(std::vector<uint8>(300, 0x42))),
+		view("FAY11", fay, Smash4Friends::FRIEND_OFFLINE, std::make_shared<std::vector<uint8>>(carlPng)) };
+	// without 0225: a friend's row is neither PC's id: not answered (the base game's white square)
+	Made m = Create(cpu, fmt::format("res_pid_{}", carl), 0x10, 256);
+	CHECK(m.handle != 0 && PxIs(m.handle, 5, 5, 255, 0, 0) && PxIs(m.handle, 250, 250, 255, 0, 0));
+	CHECK(has(fmt::format("ANSWERED with the friend's picture {} (0225: from the friends service) (res_pid_<pid>: a friend list row (its "
+		"principal id): neither PC's id: a friend's (CARL1))", HashText(carlHash))));
+	m = Create(cpu, fmt::format("res_pid_{}", carl), 0x11, 64);   // (the Players slot's: decoded once, kept)
+	CHECK(m.handle != 0 && s_m.tex[m.handle].w == 64 && PxIs(m.handle, 63, 63, 255, 0, 0));
+	const Image ph = Placeholder(256);
+	m = Create(cpu, fmt::format("res_pid_{}", dana), 0x12, 256);
+	CHECK(m.handle != 0 && memcmp(Px(m.handle, 0, 0), ph.rgba.data(), 4) == 0 &&
+		memcmp(Px(m.handle, 128, 100), &ph.rgba[((size_t)100 * 256 + 128) * 4], 4) == 0);
+	CHECK(has("ANSWERED with the placeholder (0225: the friend sent no picture: none chosen, or a build before 0225)"));
+	m = Create(cpu, fmt::format("res_pid_{}", eve), 0x13, 256);
+	CHECK(m.handle != 0 && memcmp(Px(m.handle, 128, 100), &ph.rgba[((size_t)100 * 256 + 128) * 4], 4) == 0);
+	CHECK(has("ANSWERED with the placeholder (0225: the friend's picture isn't one: "));
+	m = Create(cpu, fmt::format("res_pid_{}", fay), 0x14, 256);   // (offline: not on the list's rows)
+	CHECK(m.handle == 0 && has(fmt::format("C1 \"res_pid_{}\"", fay)));
+	m = Create(cpu, "res_pid_12345", 0x15, 256);
+	CHECK(m.handle == 0);
+	// the other PC is a friend too: its 0196 picture first; none yet: the friend's
+	s_piPeerPid = carl;
+	m = Create(cpu, fmt::format("res_pid_{}", carl), 0x16, 256);
+	CHECK(m.handle != 0 && PxIs(m.handle, 5, 5, 255, 0, 0) && has("the other PC's id (a friend too)"));
+	std::vector<uint8> peerPng;
+	{
+		Image im;
+		im.w = im.h = 64;
+		im.rgba = Solid(64, 0, 0, 255);
+		CHECK(PngEncode(im, peerPng, why));
+	}
+	CHECK(SetPeer(Hash(peerPng.data(), peerPng.size()), peerPng, why));
+	m = Create(cpu, fmt::format("res_pid_{}", carl), 0x17, 256);
+	CHECK(m.handle != 0 && PxIs(m.handle, 5, 5, 0, 0, 255));
+	ClearPeer();
+	s_piPeerPid = 0;
+	// this PC's own id: its own picture's path (the placeholder: none chosen), not a friend's
+	m = Create(cpu, fmt::format("res_pid_{}", me), 0x18, 256);
+	CHECK(m.handle != 0 && has("this PC's id)"));
+	s_frListTestOn = false;
+	s_frListTest.clear();
+
+	// B. the waiting stage's plates
+	constexpr uint32 WNR = 0x2EB00000, STORE = 0x2EB80000, WSTACK = 0x2EBF0000;
+	const uint32 bob = 0x7E00B0B0, third = 0x7E003333;
+	auto put16 = [](uint32 a, const std::u16string& s) {
+		for (uint32 i = 0; i < 11; i++)
+			memory_writeU16(a + i * 2, i < s.size() ? (uint16)s[i] : 0);
+	};
+	auto get16 = [](uint32 a) {
+		std::string s;
+		for (uint32 i = 0; i < 11 && memory_readU16(a + i * 2); i++)
+			s += (char)memory_readU16(a + i * 2);
+		return s;
+	};
+	uint8 ownMii[0x60], peerMii[0x60];
+	for (int i = 0; i < 0x60; i++)
+		ownMii[i] = (uint8)(0x10 + i), peerMii[i] = (uint8)(0x90 + i);
+	// a room: this PC's station `own`, the other PC's `peer` (its hello: peerName, its Mii), a third PC's at 2 when `three` (and 3 when
+	// `four`); every station's kinds 0 / 1 / 7 with storage, none held
+	auto room = [&](uint32 own, uint32 peer, const std::u16string& ownName, const std::string& peerName, bool three, bool four) {
+		memset(memory_base + WNR, 0, RB_FP_NETROOM_SIZE);
+		memset(memory_base + STORE, 0, 0x2000);
+		memory_writeU32(RB_FP_NETROOM_PTR, WNR);
+		memory_writeU8(WNR + 0x49, (uint8)own);
+		auto st = [&](uint32 s, uint32 pid) {
+			memory_writeU32(WNR + 0x60 + s * 0x14, pid);
+			memory_writeU32(WNR + 0x60 + s * 0x14 + 4, pid);
+			memory_writeU32(WNR + 0x60 + s * 0x14 + 0xC, 1);
+		};
+		st(own, me);
+		st(peer, bob);
+		if (three)
+			st(2, third);
+		if (four)
+			st(3, third + 1);
+		for (uint32 s = 0; s < 4; s++)
+			for (uint32 k : { 0u, 1u, 7u })
+			{
+				const uint32 e = WpKind(WNR, s, k);
+				memory_writeU32(e, STORE + s * 0x400 + k * 0x40);
+				memory_writeU32(e + 4, k == 0 ? 0x16 : k == 1 ? 0xE4 : 0x2E);
+			}
+		put16(WNR + 0xB0, ownName);
+		{
+			std::unique_lock _l(s_fpMutex);
+			s_fp7On = s_fp6Room = true;
+		}
+		std::unique_lock _l7(s_fp7Mu);
+		s_fp7Peer = RbFp7Peer();
+		s_fp7Peer.hello = true;
+		s_fp7Peer.pid = bob;
+		s_fp7Peer.name = peerName;
+		memcpy(s_fp7Peer.mii, peerMii, 0x60);
+		s_fp7Peer.miiOk = true;
+		memcpy(s_fp7OwnMii, ownMii, 0x60);
+		s_fp7OwnMiiOk = true;
+	};
+	auto line1 = [&](uint32 plate, uint32 station, uint32 r3) {
+		cpu.gpr[3] = r3;
+		cpu.gpr[31] = plate;
+		cpu.gpr[24] = station;
+		cpu.gpr[25] = 8 - station;
+		cpu.gpr[28] = 0x5A5A;
+		cpu.instructionPointer = RB_WP_NAME;
+		HLE_WpName(&cpu);
+		CHECK(cpu.instructionPointer == RB_WP_NAME + 4);
+		return cpu.gpr[28];
+	};
+	auto line2 = [&](uint32 station, uint32 r3) {
+		cpu.gpr[3] = r3;
+		cpu.gpr[24] = station;
+		cpu.gpr[29] = 0x5A5A;
+		cpu.instructionPointer = RB_WP_SNAME;
+		HLE_WpSName(&cpu);
+		CHECK(cpu.instructionPointer == RB_WP_SNAME + 4);
+		return cpu.gpr[29];
+	};
+	auto block = [&](uint32 station, uint32 r3, uint32 caller) {
+		memory_writeU32(WSTACK + 0x8C, caller + 4);
+		cpu.gpr[1] = WSTACK;
+		cpu.gpr[3] = r3;
+		cpu.gpr[12] = 0x5A5A;
+		cpu.gpr[27] = station;
+		cpu.instructionPointer = RB_WP_MII;
+		HLE_WpMii(&cpu);
+		CHECK(cpu.instructionPointer == RB_WP_MII + 4 && cpu.gpr[12] == cpu.gpr[3]);
+		CHECK(cpu.cr[2] == (cpu.gpr[3] == 0) && cpu.cr[1] == (cpu.gpr[3] != 0 && cpu.gpr[3] < 0x80000000u));
+		return cpu.gpr[3];
+	};
+	auto heart = [&](uint32 friendly) {
+		cpu.gpr[31] = friendly;
+		cpu.gpr[4] = 0x1234;
+		cpu.instructionPointer = RB_WP_HEART;
+		HLE_WpHeart(&cpu);
+		CHECK(cpu.instructionPointer == RB_WP_HEART + 4);
+		return cpu.gpr[4];
+	};
+	auto words = [&] {
+		for (const RbF2Word& w : s_wpWords)
+			memory_writeU32(w.a, w.w);
+	};
+	auto hleAt = [](uint32 a) { return (memory_readU32(a) >> 26) == 1; };
+	CHECK(std::size(s_wpWords) == 64);
+	// a word not as read: nothing placed
+	words();
+	memory_writeU32(0x029EE9F4, 0x48000000);
+	FhInstall();
+	WpInstall();
+	CHECK(!s_wpHeartOn && !s_wpPlatesOn && memory_readU32(RB_WP_HEART) == RB_WP_HEART_WORD && memory_readU32(RB_WP_NAME) == RB_WP_NAME_WORD);
+	CHECK(has("[wp] 0225: W1 / T1 / T2 / P1 NOT placed (0x029ee9f4 is 0x48000000, expected 0x48997681"));
+	// as read: W1 (the default: hide), T1 / T2 / P1
+	words();
+	FhInstall();
+	WpInstall();
+	CHECK(s_wpHeartOn && s_wpPlatesOn && hleAt(RB_WP_HEART) && hleAt(RB_WP_NAME) && hleAt(RB_WP_SNAME) && hleAt(RB_WP_MII));
+	CHECK(has("[wp] 0225: W1 placed (CEMU_SMASH4_ROOM_FRIEND_HEART=hide): the waiting stage's name plates never show the friend heart; "
+		"T1 / T2 / P1 placed (CEMU_SMASH4_ROOM_PLATES=names)"));
+	WpInstall();                                         // (again: its own hooks taken as read)
+	CHECK(s_wpHeartOn && s_wpPlatesOn);
+
+	// the host's PC (station 0; the guest at 1), then the guest's (station 1; the host at 0): 2, 3 and 4 players
+	for (int side = 0; side < 2; side++)
+		for (int players = 2; players <= 4; players++)
+		{
+			const uint32 own = side == 0 ? 0 : 1, peer = 1 - own;
+			const std::u16string ownName = side == 0 ? u"Stabb" : u"Gwen";
+			const std::string peerName = side == 0 ? "Gwen" : "Stabb";
+			room(own, peer, ownName, peerName, players >= 3, players == 4);
+			// no heart on any plate, a friend's or not (plate 0, this PC's own, never asks)
+			const uint32 hearts0 = s_wpHearts;
+			for (int plate = 1; plate < players; plate++)
+			{
+				CHECK(heart(1) == 0);
+				CHECK(heart(0) == 0);
+			}
+			CHECK(s_wpHearts == hearts0 + (uint32)(players - 1));
+			// line 1: this PC's player (no kind 7: "Player N" in the base game) its name; the other PC's its hello name, written into
+			// its station's own kind 0 storage (not held: nothing the game sends)
+			const uint32 o1 = line1(0, own, 0);
+			CHECK(o1 == WNR + 0xB0 && get16(o1) == (side == 0 ? "Stabb" : "Gwen"));
+			const uint32 p1 = line1(1, peer, 0);
+			CHECK(p1 == memory_readU32(WpKind(WNR, peer, 0)) && get16(p1) == peerName && memory_readU8(WpKind(WNR, peer, 0) + 9) == 0);
+			// line 2: the same names (the base game: the station's name, kind 0: none held, the pane's own text)
+			CHECK(line2(own, 0) == WNR + 0xB0 && line2(peer, 0) == p1);
+			// a third PC's station: the game's ("Player 3", no line 2)
+			if (players >= 3)
+			{
+				CHECK(line1(2, 2, 0) == 0 && line2(2, 0) == 0);
+				CHECK(has("0225 T1: no name for line 1 (the station is neither PC's)"));
+			}
+			// the game's own names kept
+			CHECK(line1(1, peer, 0x10E01234) == 0x10E01234 && line2(peer, 0x10E05678) == 0x10E05678);
+			// the player blocks (kind 1): each PC's Mii given at +0x5C; the creator then makes res_waiting_mii (0197's C1: the picture)
+			const uint32 bo = block(own, 0, RB_WP_MII_CALLER), bp = block(peer, 0, RB_WP_MII_CALLER);
+			CHECK(bo == memory_readU32(WpKind(WNR, own, 1)) && memcmp(memory_base + bo + 0x5C, ownMii, 0x60) == 0);
+			CHECK(bp == memory_readU32(WpKind(WNR, peer, 1)) && memcmp(memory_base + bp + 0x5C, peerMii, 0x60) == 0);
+			CHECK(memory_readU8(WpKind(WNR, own, 1) + 9) == 0 && memory_readU8(WpKind(WNR, peer, 1) + 9) == 0);
+			if (players >= 3)
+				CHECK(block(2, 0, RB_WP_MII_CALLER) == 0);
+			CHECK(block(peer, 0, 0x028B0000) == 0);       // (another screen's call: the game's)
+			CHECK(block(peer, 0x10E09000, RB_WP_MII_CALLER) == 0x10E09000);
+		}
+	CHECK(has("P1 (0x0290BBD4): the waiting stage's plate of station 1 (the other PC's) had no player block (kind 1): its Mii given (the "
+		"other PC's hello Mii)") && has("its Mii given (this PC's account Mii)"));
+	CHECK(has("[wp] 0225 ") && has("the waiting stage's plate P2: slot 7, station 1 (the other PC's)") && has("the slot map R +0xE867"));
+	// the other PC's station's own name (kind 0 held): the game's kept for line 1 too
+	room(0, 1, u"Stabb", "Gwen", false, false);
+	put16(memory_readU32(WpKind(WNR, 1, 0)), u"Gwendolyn");
+	memory_writeU8(WpKind(WNR, 1, 0) + 9, 1);
+	CHECK(get16(line1(1, 1, 0)) == "Gwendolyn" && has("(the station's own name (kind 0))"));
+	// no Mii known for the other PC (its hello without one): the silhouette
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		s_fp7Peer.miiOk = false;
+	}
+	CHECK(block(1, 0, RB_WP_MII_CALLER) == 0);
+	// outside the bridge's room: nothing given
+	{
+		std::unique_lock _l(s_fpMutex);
+		s_fp6Room = false;
+	}
+	CHECK(line1(0, 0, 0) == 0 && line2(0, 0) == 0 && block(0, 0, RB_WP_MII_CALLER) == 0);
+	// a per-slot swap (0197 / 0198: PSEL +0x98, PLAYERINFO) touches none of the plates' inputs: the same station, the same answers
+	room(0, 1, u"Stabb", "Gwen", false, false);
+	memset(memory_base + RB_PLAYERINFO + 0, 0x5A, 0x40);
+	CHECK(get16(line1(0, 0, 0)) == "Stabb" && get16(line1(1, 1, 0)) == "Gwen");
+	memset(memory_base + RB_PLAYERINFO + 0, 0, 0x40);
+	// show: the base game's heart (W1 not placed; its HLE, placed before, follows the setting)
+	setenv("CEMU_SMASH4_ROOM_FRIEND_HEART", "show", 1);
+	words();
+	FhInstall();
+	WpInstall();
+	CHECK(!s_wpHeartOn && memory_readU32(RB_WP_HEART) == RB_WP_HEART_WORD && s_wpPlatesOn);
+	CHECK(heart(1) == 1 && heart(0) == 0);
+	unsetenv("CEMU_SMASH4_ROOM_FRIEND_HEART");
+	// CEMU_SMASH4_ROOM_PLATES=game: T1 / T2 / P1 not placed (the heart still hidden)
+	setenv("CEMU_SMASH4_ROOM_PLATES", "game", 1);
+	words();
+	FhInstall();
+	WpInstall();
+	CHECK(s_wpHeartOn && !s_wpPlatesOn && memory_readU32(RB_WP_NAME) == RB_WP_NAME_WORD && memory_readU32(RB_WP_MII) == RB_WP_MII_WORD);
+	CHECK(line1(0, 0, 0) == 0 && heart(1) == 0);
+	unsetenv("CEMU_SMASH4_ROOM_PLATES");
+	{
+		const fs::path sp = ActiveSettings::GetUserDataPath("rbtest_0225_summary.txt");
+		{
+			std::ofstream f(sp, std::ios::trunc);
+			RcEtSummary(f);
+		}
+		std::ifstream f(sp);
+		const std::string sm((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+		CHECK(sm.find("0225 (the waiting stage's plates): W1 placed (CEMU_SMASH4_ROOM_FRIEND_HEART=hide)") != std::string::npos);
+		f.close();
+		fs::remove(sp, ec);
+	}
+
+	for (const RbF2Word& w : s_wpWords)
+		memory_writeU32(w.a, 0);
+	memset(memory_base + WNR, 0, RB_FP_NETROOM_SIZE);
+	memory_writeU32(RB_FP_NETROOM_PTR, 0);
+	{
+		std::unique_lock _l(s_fpMutex);
+		s_fp7On = s_fp6Room = false;
+	}
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		s_fp7Peer = RbFp7Peer();
+		s_fp7OwnMiiOk = false;
+	}
+	s_fp6Pid = 0;
+	s_piCall = call0;
+	s_piSpareOn = spare0;
+	if (s_fail)
+		printf("%s\n", logText().c_str());
+	s_log.close();
+	std::remove(lp.c_str());
+	printf("0225: the With Friends list's rows: a friend's picture from the friends service (the placeholder without one); the waiting "
+		"stage's plates: no heart from either side (2 - 4 players), this PC's and the other PC's names and Miis, a third PC's the game's\n");
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -34366,6 +34721,7 @@ int main()
 	TestAddFriendAuto0221();                             // 0221
 	TestAddFriendLabel0222();                            // 0222
 	TestFriendRoomShown0223();                           // 0223
+	TestFriendRowPictures0225();                         // 0225
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

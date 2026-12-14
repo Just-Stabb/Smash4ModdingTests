@@ -11447,6 +11447,58 @@ Checked here (0223):
   repo; the guide is the repo's. Kit `cemu-smash4-0223-friend-kit-F6.zip` sent. Not yet run in the game: the title in the
   real font, the guest's Join on two PCs, the join itself, "full" on a third friend's list.
 
+### 0225: friends' pictures on the With Friends list; the waiting stage's plates without the heart, with the players' names and pictures
+
+The user's test of kit 0223 (two Cemus, both players named Stabb): "the profile pictures don't show for friends looking for lobbies.
+They do show once joining the lobby" (the guest's list: the host's "Room Open" row's picture square and its four Players slots blank
+white); on the waiting stage, the host's P2 / the guest's P1 "Player N / GUEST" with the grey silhouette, and a friend heart on the other
+player's plate on both PCs; "I don't want the heart icon shown". Also: a room refused for differing files named 12 folders "and 7 more".
+
+- **The list's pictures (no exe change)**: the row's picture and its Players slot 0 are `res_pid_<pid>` (the friend's made-up id), the
+  slots 1 - 3 the room's other friends' (the game's own "no friend" / "no entry" animations when none). 0196 / 0197 answered this PC's id
+  and the room link's other PC only (known once joined), so a friend's row took the base game's path (no FFL: white). Now each Cemu
+  sends its 0196 picture (the 64 x 64 PNG; at most 52 800 bytes, usually a few KB) to every mutual friend on the friends service, on a
+  QUIC unidirectional stream of its own (`S4FI` v1, at most 64 KiB: the state datagram is about 781 bytes, the profile 512, the
+  presence 256, the room link's datagram 1147, all too small); `RbPiChoose` answers an online friend's `res_pid_` with it (decoded once,
+  kept by hash), the placeholder for a friend without one; the room link's own 0196 picture still first. New in `smash4_iroh.h`:
+  `s4f_set_picture`, `s4f_friend_picture`, `S4F_MAX_PICTURE`; a build before 0225 never accepts the stream (its connection, datagrams
+  and the room hello unchanged: the hello stays `0101-0206`).
+- **The waiting stage's plates** (docs/with-friends-piggyback.md 38; `Smash4WaitingPlates.inl`, 64 words as read in the three exes,
+  no hook at a relocation): **W1** 0x028EA2AC (the plate's "status" / "icon_frd" pane's visibility, the friend list's answer for the
+  station's id: every mutual friend) gets 0: no heart on any plate, either PC, 2 - 4 players (`CEMU_SMASH4_ROOM_FRIEND_HEART=show`: the
+  base game's, as 0199's F1 on the select's plates). **T1** 0x028EA42C / **T2** 0x028EA44C: a plate's line 1 (the slot's local
+  player's name, kind 7) / line 2 (the station's name, kind 0) when the game has none: this PC's name (NETROOM +0xB0) or the other PC's
+  (its station's kind 0, else its hello's name). **P1** 0x0290BBD4 (from the waiting plate 0x028EA390 only): no player block (kind 1):
+  that PC's Mii (this PC's account Mii, the other's hello Mii) at +0x5C of its kind 1 storage, so the creator makes `res_waiting_mii`
+  and 0197's C1 gives the profile picture. Nothing is marked held or sent. `CEMU_SMASH4_ROOM_PLATES=game`: T1 / T2 / P1 not placed.
+  `[wp] 0225` lines log each plate (slot, station, whose, the kinds held, the slot map). The hearts left: the With Friends list's rows
+  and its "Join a Friend's Room" header (icon_frd_%d / icon_frd_1 / _2: the list's own code and flag, not the plates'), and a battle
+  HUD cursor texture `inf_plycursor_heart` whose meaning isn't known (not hooked).
+- **The per-slot swap**: 0197's H1 / 0198 change PSEL +0x98 and PLAYERINFO only, none of the plates' inputs (MENUSAVE +0x490, the slot
+  map, the stations' kinds): no name, picture or "GUEST" moves with it.
+- **The refused folders**: the refusal (its popup, net_result) keeps 12 per list and "and N more"; smash4_probe.log gets every folder
+  with its tag first (`[net] 0225: every folder that differs, each with its tag ...`; both refusal sites, the mesh's per player).
+
+Checked here (0225):
+- `rollback_store_test` (TestFriendRowPictures0225): a friend's picture answers its `res_pid_` (256 and 64), a friend without one /
+  with one that isn't a PNG the placeholder, an offline friend and a stranger not answered, the other PC (also a friend) its 0196
+  picture first; W1 / T1 / T2 / P1 placed (all or none; a changed word: none), no heart on the host's and on the guest's PC with 2, 3
+  and 4 players, each PC's name on lines 1 / 2 and its Mii in the player block (nothing marked held), the game's own kept, a third PC's
+  station the game's, the other PC's held kind 0 kept, no Mii known: the silhouette, nothing outside the bridge's room, a PLAYERINFO
+  change (the swap's) changing nothing, show / game; the summary line. All passed.
+- `run_friends_test.sh`: a mutual friend gets the picture (3000 bytes, then 52 800, then none), a player who only added the code never,
+  one over the limit never sent; 0 failures. `cargo test --lib friends`: the stream's encode / decode (strict): 3 passed.
+- `run_net_mapping_test.sh` (TestPartsAll0225): 20 folders differ: the refusal names 12 and "and 8 more", the log line all 20 with
+  their tags, on both sides; all passed.
+- `check_gameplay_sites.py`: 0 of 3584 sites differ in the three exes (61 code words and 3 data words added); `check_loaded_words.py`:
+  0 ERROR; `rpx_reloc_at.py`: no relocation at the four hook sites.
+- Fresh tree (da9c7cb): 120 patches applied, 0 of 3584 sites differ and 0 ERROR (cross_f, be400445), 305 bats 0 ERROR, the net mapping
+  test all passed, the friends test 0 failures. The store test's first run there died with a segmentation fault somewhere after 0157's
+  line (before 0225's test; output buffered, so where isn't known); the same binary then passed 6 runs in a row (5 under gdb), as did
+  the scratch tree's run: a one-off not reproduced, not traced to 0225.
+- Unconfirmed until two PCs: the guest's station mapped on the waiting stage (the probe says), "GUEST" the pane's own text, both
+  lines' look; the list's pictures in the real game (the stream over n0's relays).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,

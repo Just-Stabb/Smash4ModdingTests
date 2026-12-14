@@ -68,6 +68,15 @@ short code would need a directory server, which the design rules out.
   5 `BYE` to all: friends see you offline at once (otherwise after the 10 s heartbeat + iroh's idle timeout).
 - The state datagram: `S4F` 1 1, a sequence number (u32 LE), the presence (u16 LE length + bytes), the profile (u16 LE length + bytes).
   Sent when either blob changes and every 10 s. Profile ≤ 512 bytes, presence ≤ 256.
+- **The picture (0225)**: each player's profile picture (0196's 64 x 64 PNG, the one the room link sends the other PC, at most 48 chunks
+  of 1100 bytes = 52 800 bytes; in practice a few KB) is far over the state datagram (about 781 bytes) and the room link's datagram (1147),
+  so it goes on its own **QUIC unidirectional stream** on the same connection: `S4FI`, version 1, the length (u32 LE), the bytes; at most
+  `S4F_MAX_PICTURE` = 64 KiB (`s4f_set_picture` refuses more; the receiver drops a stream that is longer, malformed or from a connection
+  that isn't the friend's kept one). Sent once per connection to each friend online (mutual) and again when it changes (an empty picture
+  = removed); never to a player who only added the code. A build before 0225 never accepts streams (its connection and datagrams go on
+  unchanged), and the datagram formats and the room hello are unchanged. Cemu's Friends poll (`Smash4FriendsWindow.cpp` `UpdateOwn`, 1 s)
+  gives the service 0196's current wire PNG (`Smash4ProfileIcon::GetOwnWire`; none with `CEMU_SMASH4_PROFILE_ICON=off` or none chosen);
+  `Service::View` fetches a friend's picture only when its count changes (`s4f_friend_picture`) into `FriendView::picture`.
 - Friend states: Offline, Connecting (a connection, no state yet), Pending (they haven't added you, or removed you), Online.
 
 ## 5. Privacy
@@ -343,6 +352,17 @@ flags, so the invite code never left the host. Now:
   0216's 0x0217F114 -> 0x029DAEB8 is another Join path (a 0x350-byte record's +0 / +4), so 0216 found the friend only as "the one
   friend in a room". The Join now takes the friend whose gathering is +0x408 and whose id is +0x410 (the 44 words checked at each Join;
   not as read: 0216's look-up).
+
+### The With Friends list's pictures (0225)
+
+The user (kit 0223): on the guest's list the host's "Room Open" row's picture and its four Players slots were blank white squares
+("the profile pictures don't show for friends looking for lobbies. They do show once joining the lobby"). The row's picture and the
+Players slot 0 (the host) are `res_pid_<pid>` (the friend's made-up id), the slots 1 - 3 the room's other friends' (the game's own
+"no friend" / "no entry" animations when none); 0196 / 0197 answered only this PC's id and the room link's other PC (known only once
+joined), so a friend's row fell to the base game's path (no FFL: white). 0225: the picture each friend sends on the friends service
+(above) answers its `res_pid_<pid>` in 0196's C1 (`RbPiChoose`: the online friend whose id it is; decoded once and kept by hash,
+`Smash4ProfileIcon::FriendPicture`); a friend without one (none chosen, or a build before 0225) gets the placeholder; the other PC's
+own 0196 picture still first once the room link has it. No exe change, no hook.
 
 ## 9. The logs of normal play (0213, built)
 

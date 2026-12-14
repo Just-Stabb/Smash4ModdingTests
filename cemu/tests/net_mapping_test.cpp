@@ -1492,6 +1492,54 @@ static void TestFriend0147()
 	CHECK(IsAnyPeer("any") && IsAnyPeer("0.0.0.0:7001") && IsAnyPeer("") && !IsAnyPeer("26.1.2.3:7000") && !IsAnyPeer("127.0.0.1"));
 }
 
+// 0225: a refusal for the mod files with 20 folders different (the user's "and 7 more"): the refusal (the popup, net_result) names 12
+// and "and 8 more"; the probe log's line names all 20, each with its tag
+static void TestPartsAll0225()
+{
+	std::string mine = "(top):11111111", theirs = "(top):11111111";
+	for (int i = 0; i < 20; i++)
+	{
+		const std::string name = Fmt0(",data/fighter/f%02d:", i);
+		mine += name + Fmt0("%08x", 0x10000000 + i) + (i % 3 == 0 ? "g" : "");
+		theirs += name + Fmt0("%08x", 0x20000000 + i) + (i % 5 == 0 ? "m" : "");
+	}
+	auto tagOf = [](int i, bool host) {
+		const char* a = i % 3 == 0 ? "graphic pack" : "update";
+		const char* b = i % 5 == 0 ? "graphic pack + update" : "update";
+		if (!host)
+			std::swap(a, b);
+		return std::string(a) == b ? std::string(a) + " on both" : std::string("here ") + a + ", there " + b;
+	};
+	// the text itself: 12 then "and 8 more"; 0: all 20
+	const std::string shortText = PartsDiffText(mine, theirs), all = PartsDiffText(mine, theirs, 0);
+	CHECK(shortText.find("and 8 more") != std::string::npos && shortText.find("data/fighter/f11 [") != std::string::npos &&
+		shortText.find("data/fighter/f12") == std::string::npos);
+	CHECK(all.find("more") == std::string::npos && PartsDiffText(mine, mine, 0).empty());
+	for (int i = 0; i < 20; i++)
+		CHECK(all.find(Fmt0("data/fighter/f%02d [", i) + tagOf(i, true) + "]") != std::string::npos);
+	// two "PCs" refused for them: each side's refusal short, its log line whole
+	PeerRun r;
+	const std::string desc = "g=00112233\nf0=aa\n";
+	const std::string ex1 = "be400445:22210721:00112233aabbccdd";
+	Config c0 = PeerConfig(Kind::Host, Hello147("host", ex1.c_str(), "f1", "kpad0", "kpad1"), desc, SimLink(), "");
+	Config c1 = PeerConfig(Kind::Join, Hello147("join", ex1.c_str(), "f2", "kpad0", "kpad1"), desc, SimLink(), "");
+	c0.peer = "any";
+	c0.parts = mine;
+	c1.parts = theirs;
+	RunPeers(r, 50, c0, c1, 200);
+	for (int p = 0; p < 2; p++)
+	{
+		CHECK(r.started[p] && r.ran[p] == 0 && !r.s[p].Active());
+		CHECK(r.s[p].EndReason().find("; the folders that differ: different in data/fighter/f00 [") != std::string::npos &&
+			r.s[p].EndReason().find("and 8 more") != std::string::npos && r.s[p].EndReason().find("data/fighter/f19") == std::string::npos);
+		CHECK(r.g[p].Logged("[net] 0225: every folder that differs, each with its tag (the refusal below names the first 12 of each list): "
+			"different in data/fighter/f00 ["));
+		for (int i = 0; i < 20; i++)
+			CHECK(r.g[p].Logged(Fmt0("data/fighter/f%02d [", i) + tagOf(i, p == 0) + "]"));
+	}
+	printf("0225: 20 folders refused: the refusal \"%s\"\n", r.s[0].EndReason().c_str());
+}
+
 // a side whose checksum parts at frame 60: GekkoNet's desync check finds it on both sides, both sessions end
 static void TestPeerDesync()
 {
@@ -3622,6 +3670,7 @@ int main()
 	TestMesh0173();                                  // 0173
 	TestAdvantage0220();                             // 0220
 	TestRulesTake0177();                             // 0177
+	TestPartsAll0225();                              // 0225
 	printf(s_fail ? "%d FAILED\n" : "net mapping test: all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }
