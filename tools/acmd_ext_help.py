@@ -550,7 +550,8 @@ HELP = {
         '',
         '## Gotchas',
         '- It sets the %, it doesn\'t deal a hit: no knockback, no hitstun, no hitlag.',
-        '- Percent is a fixed number. To add or take away an amount, use the damage variable with SUB_FLOAT_2 '
+        '- Percent is a number or (v1.7.45, acmd_vars) a variable, read once. To add or take away an amount, use the '
+        'damage variable with SUB_FLOAT_2 '
         '(a read, the change, a write): SELF_DAMAGE (0x0F000117), OPP_DAMAGE, LASTHIT_DAMAGE, SLOTn_DAMAGE. '
         'SUB_FLOAT_2 subtracts, so put a negative step in the source variable to add damage.',
         '',
@@ -765,7 +766,9 @@ HELP = {
         '## Gotchas',
         '- Up to 48 objects at once have variables (as VAR_n): past that the oldest one\'s are reset.',
         '- Floats hold whole numbers exactly up to 16,777,216.',
-        '- Not for parameters that take a number, not a variable (FRAME(Frames=charge) doesn\'t work).',
+        '- Not for parameters that take a number, not a variable (FRAME(Frames=charge) doesn\'t work), except the '
+        'number fields acmd_vars covers (v1.7.45: effects, speeds, rates, positions, the mod\'s commands; each '
+        'command\'s help "## Variables" says which): Size=charge there.',
         '',
         NOT_VIEWER,
         'Needs exe_v40 or later (the patched cross_f.rpx, tools/acmd_ext_cave.py). Without it a script that uses this '
@@ -1931,7 +1934,7 @@ EXAMPLES = {
         'Rotation_Set(Target=0, X=0, Y=0, Z=45)',
         '',
         '// Example 2: make this projectile wobble (+15 / -15 degrees every 3 frames) for 36 frames, in a thread so',
-        '// the script goes on (the angles are fixed numbers: Rotation_Set doesn\'t take variables)',
+        '// the script goes on (fixed angles here; since v1.7.45 they can be variables: see the |FOLLOW example)',
         'Thread_Start(Offset=0, ID=5, Flags=0){',
         '    Set_Loop(Iterations=6){',
         '        Rotation_Set(Target=0, X=0, Y=0, Z=15)',
@@ -5401,3 +5404,333 @@ EXAMPLES['New_Var'] = EXAMPLES['New_Var'] + [
     'Throw_Applier(Kind=0, Bone=0x1A, TargetObjectVar=0x11000005, TargetHitGroupVar=0x11000006, '
     'TargetHitNoVar=0x11000007)',
 ]
+
+
+# --- acmd_vars v1 (Sm4shCommand v1.7.45, tools/acmd_vars_cave.py): variables in the number fields of the effect,
+# speed, motion-rate, position / rotation and the mod's own commands. Each covered command's help gains a
+# "## Variables" section (its fields, its flags, how |FOLLOW acts on it) and its examples one or more showing it; the
+# vanilla ones through VANILLA_HELP / VANILLA_EXAMPLES (after the game's own example), the mod's own through HELP /
+# EXAMPLES. The list of commands and fields is acmd_vars_cave.py's (one source for the executable, the test and this).
+def _acmd_vars():
+    import json as _json
+    import os as _os
+    import re as _re
+    import struct as _struct
+    import acmd_vars_cave as _AV
+
+    here = _os.path.dirname(_os.path.abspath(__file__))
+    info = _json.load(open(_os.path.join(here, 'acmd_info.json')))['commands']
+    labels = _json.load(open(_os.path.join(here, 'Sm4shCommand', 'param_labels.json')))
+    game = _json.load(open(_os.path.join(here, 'Sm4shCommand', 'vanilla_examples.json')))
+    cmds = _AV.commands()
+    fmt = {}
+    for name, crc, syn, _k, _m, van in cmds:
+        e = info.get('%08X' % crc) if van else labels.get('%08X' % crc)
+        fmt[name] = list(e['format'] if van else e['_format'])
+
+    needs = ('Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package\'s, or one built on it: '
+             'tools/exe_chain.py\'s acmd_vars step). On an older one the field reads the variable\'s ID as the number '
+             'itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number '
+             'field.')
+    flags = ('Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the '
+             'mod\'s own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game\'s '
+             'floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable '
+             'its number (as a float). After the name, | and flags: |NEG uses minus the value.')
+    world = ('|WORLD (only the fields marked |WORLD above: a horizontal offset, position or speed) multiplies the value '
+             'by this object\'s facing (+1 facing right, -1 facing left). That turns a screen value (+ = right, as a '
+             'POS_..._X difference or SELF_STICK_X_RAW) into a facing one (+ = forward, as STICK_X or STICK_ANGLE\'s '
+             'side), and a facing one into a screen one: use it when the variable holds the other kind than the field '
+             'reads (an effect\'s X offset and the speed / momentum commands\' X are along the facing as far as is '
+             'known; ADD_POS, SET_POS2, EFFECT_GLOBAL and Position_Set Mode 0 take a world X). Leave it off when they '
+             'match. Sm4shCommand refuses |WORLD on any other field.')
+    intl = ('A whole-number field (marked int) gets the value rounded to the nearest whole number, halves away from 0 '
+            '(2.5 -> 3, -2.5 -> -3, 2.4 -> 2).')
+    follow = {
+        _AV.F_NONE: ('|FOLLOW: not on this command: the variable is read once, when the command runs (the result is '
+                     'made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command '
+                     'again to use a new value.'),
+        _AV.F_REPLAY: ('|FOLLOW (on any of its fields): the command runs again every frame after the frame\'s script, '
+                       'with each |FOLLOW field read again (the other fields keep the values they had when it ran), '
+                       'until this object\'s animation (motion) changes, this command runs again on the object (with '
+                       'numbers or variables: the new one replaces it), or the object is set up again (a new stock, '
+                       'an article made again). Every frame the object moves: not in hitlag. A command that adds '
+                       '(a speed, a position) adds again every frame. Up to 24 at once over every object; a 25th ends '
+                       'the oldest. It never steps the script: the FRAME / WAIT lines go on as before.'),
+        _AV.F_EFFECT: ('|FOLLOW: the value is set again every frame on the effect this command set (the last effect '
+                       'when it ran), with the variable read again, until that effect is gone, this command runs again '
+                       'on the same effect, the animation (motion) changes, or the object is set up again. Up to 24 at '
+                       'once over every object (shared with the commands that run again); a 25th ends the oldest.'),
+    }
+    viewer = ('The Hitbox Viewer draws the command with the variable\'s value: the script\'s last SET_FLOAT of it, '
+              'else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, '
+              'or an alpha, an effect\'s 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the '
+              'rounding applied; |FOLLOW is drawn as read once.')
+    notes = {
+        'Position_Set': ['- X is |WORLD-able for Mode 1 (X forward along the target\'s facing); |WORLD uses THIS '
+                         'object\'s facing. Mode 0\'s X is already a world (screen) X: no |WORLD there.',
+                         '- |FOLLOW with Mode 1 moves it again every frame (a steady slide); with Mode 0 it holds it '
+                         'at the variables\' point every frame.'],
+        'Position_Place': ['- Fwd is |WORLD-able (in front of the reference along its facing).'],
+        'Rotation_Set': ['- |FOLLOW: the rotation is set again every frame: a projectile or fighter turned to a live '
+                         'angle (STICK_ANGLE, ROT_Z of another, ...). The fighter\'s own status may still set its own '
+                         'rotation: |FOLLOW sets it back after the frame\'s script.'],
+        'Gravity_Set': ['- |FOLLOW: Accel / MaxFall follow the variables every frame (until the animation changes, as '
+                        'any |FOLLOW; the command itself still ends at the status change as before).'],
+        'Set_Frame_Duration': ['- |FOLLOW: the animation\'s rate follows the variable every frame; the script\'s own '
+                               'pace (when its FRAME / WAIT lines come) keeps the rate of the run that set it. '
+                               'Set_Frame_Speed\'s |FOLLOW changes both.'],
+        'SET_FLOAT': ['- Value takes a variable: SET_FLOAT(Value=VAR_3, Variable=VAR_5) copies VAR_3 into VAR_5; '
+                      'Value=VAR_3|NEG copies minus it; Value=VAR_3|FOLLOW keeps VAR_5 equal to VAR_3 every frame.'],
+        'SET_LIMIT_SPEED_EX': ['- A speed cap: no |WORLD (a cap is a size, not a direction).'],
+        'Input_Compare': ['- Value takes a variable: compare the input with a value worked out in the script.'],
+        'Sword_Glow': ['- BlurLength (int) is rounded; the texture ids, bones and the effect stay numbers.'],
+        'Sword_Glow2': ['- BlurLength (int) is rounded; the texture ids, bones and the effect stay numbers.'],
+    }
+    for n in ('ADD_SPEED_NO_LIMIT', 'Add_Momentum', 'Add/Subtract_Momentum', 'ADD_POS'):
+        notes[n] = ['- It adds: with |FOLLOW it adds again every frame (a steady push), as a loop of it would.']
+    kname = {_AV.K_FLOAT: '', _AV.K_HORIZ: ' (|WORLD)', _AV.K_INT: ' (int)'}
+    adds = ('ADD_SPEED_NO_LIMIT', 'Add_Momentum', 'Add/Subtract_Momentum', 'ADD_POS')
+
+    def helpblock(name, syn, kinds, mode, van):
+        fields = ', '.join(syn[k] + kname[kinds[k]] for k in sorted(kinds))
+        out = ['', '## Variables (new in v1.7.45: acmd_vars v1)',
+               'These fields take a variable instead of a number: %s. The others (ids, hashes, bones, flags, modes) '
+               'stay numbers.' % fields, flags]
+        if any(v == _AV.K_HORIZ for v in kinds.values()):
+            out.append(world)
+        if any(v == _AV.K_INT for v in kinds.values()):
+            out.append(intl)
+        out.append(follow[mode])
+        out += notes.get(name, [])
+        out += ['A number works exactly as before (no number a script uses is in the variables\' range).', viewer,
+                needs]
+        return out
+
+    def parse(line):
+        m = _re.match(r'\s*([^(]+)\((.*)\)\s*(\{)?\s*$', line)
+        return [kv.split('=', 1)[0].strip() for kv in m.group(2).split(',')] if m else []
+
+    def value(text, f, kind):
+        """a field's number from an example's text (a float field written as its bits when it's typed int)"""
+        t = text.strip()
+        try:
+            if t.lower().startswith('0x'):
+                w = int(t, 16)
+                return float(w) if kind == _AV.K_INT else _struct.unpack('>f', _struct.pack('>I', w))[0]
+            return float(t.rstrip('fF'))
+        except ValueError:
+            return None
+
+    def num(v, f, kind):
+        """a number as an example writes it in a field of format f"""
+        if kind == _AV.K_INT:
+            return str(int(round(v)))
+        s = ('%.4f' % v).rstrip('0').rstrip('.')
+        if s in ('-0', ''):
+            s = '0'
+        if f == 0 and s != '0' and '.' not in s:
+            s += '.0'                      # a float in a field typed int: written with a point, as its bits
+        return s
+
+    def setv(v, var):
+        return 'SET_FLOAT(Value=%s, Variable=%s)' % (('%.4f' % v).rstrip('0').rstrip('.') or '0', var)
+
+    def fields_of(line):
+        m = _re.match(r'(\s*)([^(]+)\((.*)\)(\{?)\s*$', line)
+        parts = [kv.split('=', 1) for kv in m.group(3).split(', ')]
+        return m.group(1), m.group(2), parts, m.group(4)
+
+    def put(line, repl):
+        ind, name, parts, br = fields_of(line)
+        parts = [[k, repl.get(k, v)] for k, v in parts]
+        return '%s%s(%s)%s' % (ind, name, ', '.join('%s=%s' % (k, v) for k, v in parts), br)
+
+    def get(line, f):
+        _i, _n, parts, _b = fields_of(line)
+        return dict((k, v) for k, v in parts).get(f)
+
+    # a line of the command with numbers: the game's own (vanilla_examples.json), the mod's first example, or one
+    # made from the closest command's game example (the 24 vanilla commands no game script shows)
+    pool = {}
+    for name, crc, syn, kinds, mode, van in cmds:
+        ex = game.get('%08X' % crc, []) if van else EXAMPLES.get(name, [])
+        lines = [x.strip() for x in ex if x.strip().startswith(name + '(') and x.strip().endswith(')')]
+        if lines:
+            pool[name] = (lines[0], [x for x in ex if x.startswith('// ')][:1])
+    defaults = {'Size': '1.0', 'Scale': '1.0', 'Strength': '1.0', 'SizePerStrength': '0.5', 'Rate': '1.0',
+                'Terminate': '1', 'FlipType': '1', 'Red': '255', 'Green': '255', 'Blue': '255', 'Alpha': '255',
+                'BoneNameHash': '0x98FBDE95', 'HandleWork': '0x10000085', 'TextureWork': '0x10000084',
+                'GraphicWork': '0x10000083', 'XWork': '0x9', 'YWork': '0xA', 'ZWork': '0xB', 'XRotWork': '0xC',
+                'YRotWork': '0xD', 'ZRotWork': '0xE', 'Texture1': '1', 'Texture2': '0x89', 'BlendMode': '0xB',
+                'Shader': '1', 'BlurLength': '5', 'Effect': '0x100008F', 'Graphic': '0x100008F',
+                'GFXRight': '0x303000B', 'GFXLeft': '0x303000B', 'Bone': '0', 'ScaleX': '1.5', 'ScaleY': '1.5',
+                'ScaleZ': '1.5'}
+    made = {
+        'SET_POS2': 'SET_POS2(X=0, Y=20, Z=0)',
+        'ADD_POS': 'ADD_POS(X=2.0, Y=0, Z=0)',
+        'SET_ROT': 'SET_ROT(RotX=0, RotY=0, RotZ=45.0)',
+        'FLASH_NO_STOP': 'FLASH_NO_STOP(Red=255, Green=255, Blue=255, Alpha=128)',
+        'LAST_EFFECT_SET_SCALE': 'LAST_EFFECT_SET_SCALE(ScaleX=1.5, ScaleY=1.5, ScaleZ=1.5)',
+    }
+    for name, crc, syn, kinds, mode, van in cmds:
+        if name in pool:
+            continue
+        if name in made:
+            pool[name] = (made[name], [])
+            continue
+        best = max((n for n in pool if n in fmt and n != name),
+                   key=lambda n: (len(set(parse(pool[n][0])) & set(syn)), -abs(len(parse(pool[n][0])) - len(syn))))
+        donor = dict(x.split('=', 1) for x in _re.match(r'[^(]+\((.*)\)', pool[best][0]).group(1).split(', '))
+        vals = []
+        for k, f in enumerate(syn):
+            v = donor.get(f, defaults.get(f, '0'))
+            if k in kinds and kinds[k] != _AV.K_INT:
+                x = value(v, f, kinds[k])
+                v = num(x if x is not None else 0.0, fmt[name][k], kinds[k])
+            vals.append('%s=%s' % (f, v))
+        pool[name] = ('%s(%s)' % (name, ', '.join(vals)),
+                      ['// (no game script uses %s: the effect and the other ids here are examples)' % name])
+
+    prio = ['Size', 'Scale', 'ScaleX', 'Multiplier', 'Rate', 'Speed', 'Alpha', 'Red', 'R', 'Value', 'Percent',
+            'Threshold', 'Accel', 'SpeedX', 'Horizontal', 'Fwd', 'Frames', 'Frame', 'Strength', 'Transition',
+            'TransitionFrames', 'Offset', 'X', 'Y', 'Z', 'RotZ', 'RotA', 'X0', 'BlurLength', 'FadeTime']
+    colour = {'Red': ('Green', 'Blue'), 'R': ('G', 'B')}
+    effect_line = ('Graphic_Effect2(Graphic=0x100008F, Bone=0, X=13.8, Y=5.7, Z=3.3, XRot=0, YRot=0, ZRot=0, Size=1, '
+                   'RandomX=0, RandomY=0, RandomZ=0, RandomXRot=0, RandomYRot=0, RandomZRot=360, Terminate=0)')
+
+    def examples(name, syn, kinds, mode):
+        line, where = pool[name]
+        idx = {syn[k]: k for k in kinds}
+        main = next((f for f in prio if f in idx), syn[min(kinds)])
+        k = idx[main]
+        kind = kinds[k]
+        chosen = [main] + [f for f in colour.get(main, ()) if f in idx]
+        repl, sets = {}, []
+        for j, f in enumerate(chosen):
+            v = value(get(line, f) or '', f, kinds[idx[f]])
+            v = 1.0 if v is None else v
+            var = 'VAR_%d' % (5 + j)
+            repl[f] = var
+            sets.append(setv(v, var))
+        what = ' / '.join(chosen)
+        out = ['// acmd_vars (v1.7.45): %s\'s %s from a variable%s, here set to the number it had (the same' % (
+                   name, what, 's' if len(chosen) > 1 else ''),
+               '// result); set it anywhere before instead: from a charge, a costume, a hit, ...']
+        pre = [effect_line] if mode == _AV.F_EFFECT else []
+        out += sets + pre + [put(line, repl)]
+        if mode != _AV.F_NONE:
+            f2 = chosen[0]
+            v1 = value(get(line, f2) or '', f2, kinds[idx[f2]])
+            v1 = 1.0 if v1 is None else v1
+            v2 = v1 * 2 if v1 else 1.0
+            out += ['',
+                    '// |FOLLOW: %s is read again every frame (%s):' % (
+                        f2, 'on the effect it set' if mode == _AV.F_EFFECT else
+                        'the command runs again every frame' + (', so it adds every frame' if name in adds else '')),
+                    '// VAR_5 changed 10 frames later changes it from then on (until the animation changes%s)' % (
+                        ' or that effect is gone' if mode == _AV.F_EFFECT else ''),
+                    setv(v1, 'VAR_5')] + pre + [put(line, {f2: 'VAR_5|FOLLOW'}), 'WAIT(Frames=10)', setv(v2, 'VAR_5')]
+        horiz = [syn[j] for j in sorted(kinds) if kinds[j] == _AV.K_HORIZ]
+        if horiz:
+            h = horiz[0]
+            out += ['',
+                    '// |WORLD: %s gets VAR_6 times the facing (+1 right, -1 left): a screen value becomes a forward one' % h,
+                    '// and a forward one a screen one, for a variable that holds the other kind than %s reads.' % h,
+                    '// |NEG would use minus it (both: minus, times the facing)',
+                    setv(3.0, 'VAR_6'), put(line, {h: 'VAR_6|WORLD'})]
+        ints = [syn[j] for j in sorted(kinds) if kinds[j] == _AV.K_INT]
+        if ints:
+            f = ints[0]
+            out += ['',
+                    '// %s is a whole number: the variable is rounded (7.6 -> 8, halves away from 0)' % f,
+                    setv(7.6, 'VAR_7'), put(line, {f: 'VAR_7'})]
+        return out
+
+    hand = {
+        'Set_Frame_Speed': [
+            '',
+            '// a charged swing: rate 1, or 1.5 once the charge (VAR_5, 0 - 1, set by the charge loop) is past half;',
+            '// read every frame (|FOLLOW), so a VAR_6 changed later in the move changes the rate then',
+            'SET_FLOAT(Value=1, Variable=VAR_6)',
+            'Float_Var_Compare(Variable=VAR_5, Method=5, Value=0.5)',
+            'True(Offset=0){',
+            '    SET_FLOAT(Value=1.5, Variable=VAR_6)',
+            '}',
+            'Set_Frame_Speed(Multiplier=VAR_6|FOLLOW)',
+        ],
+        'SET_SPEED_EX_2_arg_form': [
+            '',
+            '// a dash whose speed is on screen terms: VAR_5 = +2 (right on screen) whichever way the fighter faces,',
+            '// kept every frame (|FOLLOW) until the animation changes; VAR_6 = 0 vertical, read once',
+            'SET_FLOAT(Value=2, Variable=VAR_5)',
+            'SET_FLOAT(Value=0, Variable=VAR_6)',
+            'SET_SPEED_EX_2_arg_form(SpeedX=VAR_5|WORLD|FOLLOW, SpeedY=VAR_6)',
+        ],
+        'LAST_EFFECT_SET_COLOR': [
+            '',
+            '// a flame that goes from red to white as the move charges: the effect\'s colour (0 - 255, as the game\'s',
+            '// own LAST_EFFECT_SET_COLOR) is set again every frame from VAR_5 - VAR_7 (|FOLLOW), until the effect ends',
+            'SET_FLOAT(Value=255, Variable=VAR_5)',
+            'SET_FLOAT(Value=50, Variable=VAR_6)',
+            'SET_FLOAT(Value=50, Variable=VAR_7)',
+            'EFFECT_FOLLOW_COLOR(Graphic=0x1000023, Bone=0, X=0, Y=8, Z=6, XRot=0, YRot=0, ZRot=0, Size=1, Terminate=1, '
+            'Red=255, Green=255, Blue=255)',
+            'LAST_EFFECT_SET_COLOR(Red=VAR_5|FOLLOW, Green=VAR_6|FOLLOW, Blue=VAR_7|FOLLOW)',
+            'WAIT(Frames=10)',
+            'SET_FLOAT(Value=150, Variable=VAR_6)',
+            'SET_FLOAT(Value=150, Variable=VAR_7)',
+            'WAIT(Frames=10)',
+            'SET_FLOAT(Value=255, Variable=VAR_6)',
+            'SET_FLOAT(Value=255, Variable=VAR_7)',
+        ],
+        'Position_Set': [
+            '',
+            '// a carry: the fighter this attack hit is held at this fighter\'s own point (POS_SELF_X / POS_SELF_Y,',
+            '// docs/position-variables.md), read again every frame, so it moves with this fighter until the',
+            '// animation changes (Mode 0: world coordinates, no |WORLD)',
+            'Position_Set(Target=12, X=POS_SELF_X|FOLLOW, Y=POS_SELF_Y|FOLLOW, Z=0, Mode=0)',
+        ],
+        'Gravity_Set': [
+            '',
+            '// a float whose gravity is a variable: 0.01 at first, then the fighter\'s own (-1) 20 frames on, read',
+            '// every frame (|FOLLOW)',
+            'SET_FLOAT(Value=0.01, Variable=VAR_5)',
+            'Gravity_Set(Accel=VAR_5|FOLLOW, MaxFall=0.6, Mode=0)',
+            'WAIT(Frames=20)',
+            'SET_FLOAT(Value=-1, Variable=VAR_5)',
+        ],
+        'Rotation_Set': [
+            '',
+            '// a projectile turned to the control stick every frame: STICK_ANGLE (0 forward, 90 up) about Z, read',
+            '// again every frame (|FOLLOW). Check the axis and its sign on your model: X tilts it forward',
+            'Rotation_Set(Target=0, X=0, Y=0, Z=STICK_ANGLE|FOLLOW)',
+        ],
+    }
+
+    for name, _crc, syn, kinds, mode, van in cmds:
+        block = helpblock(name, syn, kinds, mode, van)
+        ex = examples(name, syn, kinds, mode) + hand.get(name, [])
+        if van:
+            VANILLA_HELP[name] = list(VANILLA_HELP.get(name, [])) + (block if VANILLA_HELP.get(name) else block[1:])
+            old = VANILLA_EXAMPLES.get(name, [])
+            VANILLA_EXAMPLES[name] = list(old) + ([''] if old else []) + ex
+        else:
+            HELP[name] = list(HELP.get(name, [])) + block
+            EXAMPLES[name] = list(EXAMPLES.get(name, [])) + [''] + ex
+    GROUP_HELP[NEW_GROUP].insert(GROUP_HELP[NEW_GROUP].index('## More'), '')
+    GROUP_HELP[NEW_GROUP][GROUP_HELP[NEW_GROUP].index('## More') - 1:GROUP_HELP[NEW_GROUP].index('## More') - 1] = [
+        '## Variables in number fields (v1.7.45: acmd_vars v1)',
+        'The number fields of %d commands take a variable, as the Extra hitboxes\' do: effects (the Graphic_Effect / '
+        'EFFECT_... spawns\' offsets, rotations, sizes, colours, alphas; the LAST_EFFECT_SET_... setters; sword '
+        'trails), speeds (SET_SPEED_EX, the momentum commands, ADD_SPEED_NO_LIMIT, SET_LIMIT_SPEED_EX, Gravity_Set), '
+        'animation rates (Set_Frame_Speed, Set_Frame_Duration, SET_RATE_ARTICLE, Animation_Rate_Set, Motion_Set), '
+        'position / rotation (Position_Set, Rotation_Set, Position_Place, SET_POS2, ADD_POS, SET_ROT) and the mod\'s '
+        'commands\' amounts and frames. Write VAR_5, a New_Var name or any variable in place of the number, with '
+        '|NEG (minus), |WORLD (a forward / back field: times the facing) and, on the commands that can run again '
+        'every frame, |FOLLOW. A number works as before. Each command\'s help ("## Variables") lists its fields; '
+        'docs/acmd-extra-commands.md "Variables in effect, speed and other commands" has the details. Needs the '
+        'acmd_vars cross_f.rpx.' % len(cmds),
+    ]
+
+
+_acmd_vars()

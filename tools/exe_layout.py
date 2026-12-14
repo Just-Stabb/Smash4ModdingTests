@@ -11,6 +11,11 @@ Greninja's cave (tools/gekkouga_clone_cave.py: exe_v46z_gkbN) -> kind 0x48, his 
 -> Lucario's (tools/lucario_cave.py, over GigaMac v24's executable). Each builder takes its addresses from REGIONS
 (an import fails when two regions overlap, so a region that grows has to move the next one here, not in its tool).
 
+The executable shipped since css_portraits_fix_v2 is rebuilt by tools/exe_chain.py: a fixed base (Incineroar v5's
+c5f30431) then ordered steps, each its own builder and test. The series step rewrites the series cave
+(tools/series_cave.py, 0x04B8B000 - 0x04B8C000, inside the base's old caves, so not in REGIONS); a new step takes a
+region here.
+
 The damage panel's update (InfoGadgetDmg's vtable 0x100871D8 + 0x3C, a data word with no relocation) is a chain: each
 cave's hook calls the update it found there, then draws its own HUD. Mewtwo's hook is always the outermost one: every
 builder that hooks the word (Greninja's, Cementoss's) reads it as tools/mewtwo_cave.py's `without()` shows it (Mewtwo's
@@ -89,10 +94,20 @@ REGIONS = [
      'power_mul_5th / reaction_mul / reaction_mul_3rd, Ultimate\'s set_power_mul family) on hv_var\'s chain, the '
      'status-scoped one reset at the fighter\'s status change (STATUS_AT, chained in front of got_hit\'s); over '
      'motion_trail\'s 6aedc74c chain (Incineroar v2\'s bb57c70e); the text grows to here'),
+    ('gaogaen_rope', 0x04C22000, 0x04C24000, 'tools/gaogaen_rope_cave.py',
+     'Incineroar\'s rope article (weapon kind 0x1AA, a copy of Mario\'s fireball: Alolan Whip\'s ropes) through '
+     'tools/weapon_expand_append.py: its per-kind table entries, descriptor copy / cases, singleton, static param '
+     'getter and his own article list (exe_chain.py step gaogaen_rope, Incineroar v8; tables and code only)'),
     ('kirby_copy_more', 0x04C24000, 0x04C25000, 'tools/kirby_copy_more_cave.py',
      'Kirby copies Incineroar (0x43) as Bowser\'s copy: one more row in gigamac_copy\'s copy list, his motion folder / '
      'hat names chained in front of kirby_cem_copy\'s stubs (kirby_copies_v1, on Incineroar v3\'s 4edb0479; '
      '0x04C22000 - 0x04C24000 left for the Incineroar ropes cave); the text grows to here'),
+    ('acmd_vars', 0x04C25000, 0x04C28000, 'tools/acmd_vars_cave.py',
+     'variables in the number fields of the effect, speed, motion-rate, position / rotation and the mod\'s own ACMD '
+     'commands (exe_chain.py step acmd_vars, acmd_vars v1): the interpreter\'s handler call 0x02BEE854 (`mtctr r0` -> '
+     'trampoline 0x037EE504, back by 0x037EE500), the motion step\'s FRAME_HOOK and WM_RESET chains (trampoline 0x037EE508): code, the '
+     'command descriptors, the FOLLOW table at the end (writable: the snapshot\'s cave range runs to the text end); '
+     'the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)

@@ -374,7 +374,12 @@
    "SET_FLOAT(Value=769, Variable=VAR_RESET_ID)",
    "SET_FLOAT(Value=0, Variable=VAR_RESET_VALUE)",
    "SET_FLOAT(Value=0, Variable=VAR_RESET_OWNER)",
-   "SET_FLOAT(Value=8, Variable=VAR_RESET)"
+   "SET_FLOAT(Value=8, Variable=VAR_RESET)",
+   "",
+   "// acmd_vars (v1.7.45): Var_Reset_Set's Value from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=0, Variable=VAR_5)",
+   "Var_Reset_Set(Variable=VAR_0, Reset=2, Value=VAR_5, Owner=0)"
   ],
   "_group": "Variables",
   "_help": [
@@ -404,7 +409,15 @@
    "MSC (no ACMD command there): WorkModule(0, index, 0x0F0003CA) (VAR_RESET_ID) picks the variable 0x0F000000 + index (VAR_0 is 0x300, a New_Var slot 0x380 + slot, SELF_INPUT_OFF 0x115: an index, so the float holds it exactly), 0x0F0003CB (VAR_RESET_VALUE) its value, 0x0F0003CC (VAR_RESET_OWNER) the Owner, then WorkModule(0, mask, 0x0F0003CD) (VAR_RESET) sets it (0 removes it); reading VAR_RESET gives the picked variable's mask. Write the four together, in that order.",
    "",
    "The Hitbox Viewer doesn't simulate this command (it only acts in game).",
-   "Needs exe_v46w (exe_v46w_vars or later: tools/var_reset_cave.py). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs exe_v46w (exe_v46w_vars or later: tools/var_reset_cave.py). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Value. The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "056A8146": {
@@ -981,7 +994,16 @@
    "Remove_All_Hitboxes()",
    "",
    "// Example 2 (exe_v46k): Target 12: freeze the fighter this attack hit for 15 frames, shaking",
-   "Hitstop_Set(Target=12, Frames=15, Shake=1)"
+   "Hitstop_Set(Target=12, Frames=15, Shake=1)",
+   "",
+   "// acmd_vars (v1.7.45): Hitstop_Set's Frames from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=8, Variable=VAR_5)",
+   "Hitstop_Set(Target=2, Frames=VAR_5, Shake=1)",
+   "",
+   "// Frames is a whole number: the variable is rounded (7.6 -> 8, halves away from 0)",
+   "SET_FLOAT(Value=7.6, Variable=VAR_7)",
+   "Hitstop_Set(Target=2, Frames=VAR_7, Shake=1)"
   ],
   "_group": "Fighter state",
   "_help": [
@@ -1005,7 +1027,16 @@
    "",
    "Hitbox Viewer (v1.7.37): Target 2 / 12 works as LASTHIT_HITSTOP / _SHAKE and Target 0 as SELF_HITSTOP in the knockback preview (the freeze from the frame it runs, the command shown under the results); other targets are listed only.",
    "Hitbox Viewer (v1.7.38): the physics dummy (Dummy tab) freezes where it is for it (Target 2 / 12) and the attacker stands still for Target 0, frame by frame on the slider.",
-   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Frames (int). The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "A whole-number field (marked int) gets the value rounded to the nearest whole number, halves away from 0 (2.5 -> 3, -2.5 -> -3, 2.4 -> 2).",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "0FEF7676": {
@@ -1374,7 +1405,16 @@
    "    Goto(Offset=0)",
    "}",
    "Remove_All_Hitboxes()",
-   "Track_Target(Frames=0, Speed=0, TurnRate=0, Range=0, Mode=0, TargetOwner=0, TargetTeammates=0)"
+   "Track_Target(Frames=0, Speed=0, TurnRate=0, Range=0, Mode=0, TargetOwner=0, TargetTeammates=0)",
+   "",
+   "// acmd_vars (v1.7.45): Track_Target's Speed from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=1.8, Variable=VAR_5)",
+   "Track_Target(Frames=60, Speed=VAR_5, TurnRate=4, Range=0, Mode=0, TargetOwner=0, TargetTeammates=0)",
+   "",
+   "// Frames is a whole number: the variable is rounded (7.6 -> 8, halves away from 0)",
+   "SET_FLOAT(Value=7.6, Variable=VAR_7)",
+   "Track_Target(Frames=VAR_7, Speed=1.8, TurnRate=4, Range=0, Mode=0, TargetOwner=0, TargetTeammates=0)"
   ],
   "_group": "Targets & tracking",
   "_help": [
@@ -1404,7 +1444,16 @@
    "- The target is picked again every frame: with several fighters it switches to whoever is nearest.",
    "",
    "The Hitbox Viewer doesn't simulate this command (it only acts in game).",
-   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Frames (int), Speed, TurnRate, Range. The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "A whole-number field (marked int) gets the value rounded to the nearest whole number, halves away from 0 (2.5 -> 3, -2.5 -> -3, 2.4 -> 2).",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "126AB61D": {
@@ -2618,7 +2667,16 @@
    "}",
    "Effect_Loop(ID=-1, Mode=2, FadeTime=0)",
    "FRAME(Frames=50)",
-   "Effect_Loop(ID=-1, Mode=0, FadeTime=-1)"
+   "Effect_Loop(ID=-1, Mode=0, FadeTime=-1)",
+   "",
+   "// acmd_vars (v1.7.45): Effect_Loop's FadeTime from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=0, Variable=VAR_5)",
+   "Effect_Loop(ID=1, Mode=2, FadeTime=VAR_5)",
+   "",
+   "// FadeTime is a whole number: the variable is rounded (7.6 -> 8, halves away from 0)",
+   "SET_FLOAT(Value=7.6, Variable=VAR_7)",
+   "Effect_Loop(ID=1, Mode=2, FadeTime=VAR_7)"
   ],
   "_group": "Threads",
   "_help": [
@@ -2652,7 +2710,16 @@
    "- Not seen in game yet: tested in an emulator on the executable's own code (the thread runner, the game's interpreter, the Sword_Glow / Terminate_Sword_Glow handlers, the EffectModule entries). Whether Sword_Glow's Graphic flare is held with the trail in Mode 2 (made with it) or made again each cycle is not confirmed.",
    "",
    "Hitbox Viewer (v1.7.37): simulated. Mode 1 / 2 runs the thread's block again from the frame after it ends, Mode 2 also holds its trail (Terminate_Sword_Glow skipped, no other trail while it is up); Mode 0 ends the loop and fades the held trail over FadeTime.",
-   "Needs exe_v46z_ui12 / gkb23 / gkb23_cem16 / gkb23_cem18 or later (tools/status_trail_cave.py). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs exe_v46z_ui12 / gkb23 / gkb23_cem16 / gkb23_cem18 or later (tools/status_trail_cave.py). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: FadeTime (int). The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "A whole-number field (marked int) gets the value rounded to the nearest whole number, halves away from 0 (2.5 -> 3, -2.5 -> -3, 2.4 -> 2).",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "19A86DA9": {
@@ -3821,7 +3888,16 @@
    "",
    "// Example 5: the MSC's way, as a variable: player 2's buffer, everything (player 2 + 16 x 1: attacks only)",
    "SET_FLOAT(Value=2, Variable=BUFFER_CLEAR)",
-   "SET_FLOAT(Value=18, Variable=BUFFER_CLEAR)"
+   "SET_FLOAT(Value=18, Variable=BUFFER_CLEAR)",
+   "",
+   "// acmd_vars (v1.7.45): Buffer_Clear's Frames from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=5, Variable=VAR_5)",
+   "Buffer_Clear(Target=2, Inputs=0, Frames=VAR_5)",
+   "",
+   "// Frames is a whole number: the variable is rounded (7.6 -> 8, halves away from 0)",
+   "SET_FLOAT(Value=7.6, Variable=VAR_7)",
+   "Buffer_Clear(Target=2, Inputs=0, Frames=VAR_7)"
   ],
   "_group": "Inputs",
   "_help": [
@@ -3868,7 +3944,16 @@
    "- Target 2 / 12 is only \"the fighter this attack hit\" while the attack lasts; to clear the buffer of a fighter released later, keep its slot (Target_Slot_Get) and use Target 2 + slot, or BUFFER_CLEAR from the MSC.",
    "",
    "The Hitbox Viewer doesn't simulate this command (it only acts in game).",
-   "Needs exe_v46l (the patched cross_f.rpx, tools/acmd_ext_cave.py)."
+   "Needs exe_v46l (the patched cross_f.rpx, tools/acmd_ext_cave.py).",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Frames (int). The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "A whole-number field (marked int) gets the value rounded to the nearest whole number, halves away from 0 (2.5 -> 3, -2.5 -> -3, 2.4 -> 2).",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "27213F09": {
@@ -3925,7 +4010,16 @@
    "",
    "// Example 5 (exe_v46u_threads): a taunt that speeds the match up 2x for 2 seconds, in training too;",
    "// a training reset ends it at once",
-   "Time_Scale(Rate=2, Frames=120)"
+   "Time_Scale(Rate=2, Frames=120)",
+   "",
+   "// acmd_vars (v1.7.45): Time_Scale's Rate from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=2, Variable=VAR_5)",
+   "Time_Scale(Rate=VAR_5, Frames=120)",
+   "",
+   "// Frames is a whole number: the variable is rounded (7.6 -> 8, halves away from 0)",
+   "SET_FLOAT(Value=7.6, Variable=VAR_7)",
+   "Time_Scale(Rate=2, Frames=VAR_7)"
   ],
   "_group": "Time & stage",
   "_help": [
@@ -3961,7 +4055,16 @@
    "- A speed-up in training runs the battle's whole frame 2-4 times (Example 5).",
    "",
    "The Hitbox Viewer doesn't simulate this command (it only acts in game).",
-   "Needs exe_v46n (the patched cross_f.rpx, tools/acmd_ext_cave.py); training, Frames and resets: exe_v46u_threads (tools/ts_tick_cave.py)."
+   "Needs exe_v46n (the patched cross_f.rpx, tools/acmd_ext_cave.py); training, Frames and resets: exe_v46u_threads (tools/ts_tick_cave.py).",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Rate, Frames (int). The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "A whole-number field (marked int) gets the value rounded to the nearest whole number, halves away from 0 (2.5 -> 3, -2.5 -> -3, 2.4 -> 2).",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "2953BFDE": {
@@ -5391,7 +5494,30 @@
    "",
    "// Example 4 (exe_v46k): Target 12: pop the fighter this attack hit 3 up, only if this attack hit someone (Target 2",
    "// would move the last fighter hit even when this attack missed)",
-   "Position_Set(Target=12, X=0, Y=3, Z=0, Mode=1)"
+   "Position_Set(Target=12, X=0, Y=3, Z=0, Mode=1)",
+   "",
+   "// acmd_vars (v1.7.45): Position_Set's X from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=10, Variable=VAR_5)",
+   "Position_Set(Target=0, X=VAR_5, Y=5, Z=0, Mode=1)",
+   "",
+   "// |FOLLOW: X is read again every frame (the command runs again every frame):",
+   "// VAR_5 changed 10 frames later changes it from then on (until the animation changes)",
+   "SET_FLOAT(Value=10, Variable=VAR_5)",
+   "Position_Set(Target=0, X=VAR_5|FOLLOW, Y=5, Z=0, Mode=1)",
+   "WAIT(Frames=10)",
+   "SET_FLOAT(Value=20, Variable=VAR_5)",
+   "",
+   "// |WORLD: X gets VAR_6 times the facing (+1 right, -1 left): a screen value becomes a forward one",
+   "// and a forward one a screen one, for a variable that holds the other kind than X reads.",
+   "// |NEG would use minus it (both: minus, times the facing)",
+   "SET_FLOAT(Value=3, Variable=VAR_6)",
+   "Position_Set(Target=0, X=VAR_6|WORLD, Y=5, Z=0, Mode=1)",
+   "",
+   "// a carry: the fighter this attack hit is held at this fighter's own point (POS_SELF_X / POS_SELF_Y,",
+   "// docs/position-variables.md), read again every frame, so it moves with this fighter until the",
+   "// animation changes (Mode 0: world coordinates, no |WORLD)",
+   "Position_Set(Target=12, X=POS_SELF_X|FOLLOW, Y=POS_SELF_Y|FOLLOW, Z=0, Mode=0)"
   ],
   "_group": "Position & rotation",
   "_help": [
@@ -5418,7 +5544,18 @@
    "- For \"put the opponent N in front of me\", the position variable POS_OPP_OFFSET_X (0x0F00000C) does it in one SET_FLOAT.",
    "",
    "The Hitbox Viewer doesn't simulate this command (it only acts in game).",
-   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: X (|WORLD), Y, Z. The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "|WORLD (only the fields marked |WORLD above: a horizontal offset, position or speed) multiplies the value by this object's facing (+1 facing right, -1 facing left). That turns a screen value (+ = right, as a POS_..._X difference or SELF_STICK_X_RAW) into a facing one (+ = forward, as STICK_X or STICK_ANGLE's side), and a facing one into a screen one: use it when the variable holds the other kind than the field reads (an effect's X offset and the speed / momentum commands' X are along the facing as far as is known; ADD_POS, SET_POS2, EFFECT_GLOBAL and Position_Set Mode 0 take a world X). Leave it off when they match. Sm4shCommand refuses |WORLD on any other field.",
+   "|FOLLOW (on any of its fields): the command runs again every frame after the frame's script, with each |FOLLOW field read again (the other fields keep the values they had when it ran), until this object's animation (motion) changes, this command runs again on the object (with numbers or variables: the new one replaces it), or the object is set up again (a new stock, an article made again). Every frame the object moves: not in hitlag. A command that adds (a speed, a position) adds again every frame. Up to 24 at once over every object; a 25th ends the oldest. It never steps the script: the FRAME / WAIT lines go on as before.",
+   "- X is |WORLD-able for Mode 1 (X forward along the target's facing); |WORLD uses THIS object's facing. Mode 0's X is already a world (screen) X: no |WORLD there.",
+   "- |FOLLOW with Mode 1 moves it again every frame (a steady slide); with Mode 0 it holds it at the variables' point every frame.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "332DB456": {
@@ -5738,7 +5875,18 @@
    "// Example 5: no negative: a greyscale \"memory\" look (Strength 0, Saturation 0, a warm 15 % lift), until ended",
    "Screen_Invert(Mode=1, Strength=0, Frames=0, FadeIn=30, FadeOut=0, Saturation=0, Brightness=0.85, Red=30, Green=20, Blue=5)",
    "FRAME(Frames=120)",
-   "Screen_Invert(Mode=0, Strength=0, Frames=0, FadeIn=0, FadeOut=30, Saturation=1, Brightness=1, Red=0, Green=0, Blue=0)"
+   "Screen_Invert(Mode=0, Strength=0, Frames=0, FadeIn=0, FadeOut=30, Saturation=1, Brightness=1, Red=0, Green=0, Blue=0)",
+   "",
+   "// acmd_vars (v1.7.45): Screen_Invert's Red / Green / Blue from a variables, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=19, Variable=VAR_5)",
+   "SET_FLOAT(Value=37, Variable=VAR_6)",
+   "SET_FLOAT(Value=60, Variable=VAR_7)",
+   "Screen_Invert(Mode=1, Strength=1, Frames=0, FadeIn=0, FadeOut=0, Saturation=0, Brightness=0.8, Red=VAR_5, Green=VAR_6, Blue=VAR_7)",
+   "",
+   "// Frames is a whole number: the variable is rounded (7.6 -> 8, halves away from 0)",
+   "SET_FLOAT(Value=7.6, Variable=VAR_7)",
+   "Screen_Invert(Mode=1, Strength=1, Frames=VAR_7, FadeIn=0, FadeOut=0, Saturation=0, Brightness=0.8, Red=19, Green=37, Blue=60)"
   ],
   "_group": "Effects",
   "_help": [
@@ -5771,7 +5919,16 @@
    "- **Black stays black only at Strength 0**: a full negative turns the dark background of a stage white. Lower Brightness (0.6-0.8) keeps a negative from glaring.",
    "- **Screen_Tint before it is inverted**: a black Screen_Tint under a full Screen_Invert shows white. Use the Red / Green / Blue lift for the tint you want to see.",
    "- **Not in the Hitbox Viewer**: Sm4shCommand's viewer doesn't change its colours for it.",
-   "Needs exe_v46z_inv (tools/screen_invert_cave.py; exe_v46z_camfx5 + it). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs exe_v46z_inv (tools/screen_invert_cave.py; exe_v46z_camfx5 + it). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Strength, Frames (int), FadeIn (int), FadeOut (int), Saturation, Brightness, Red, Green, Blue. The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "A whole-number field (marked int) gets the value rounded to the nearest whole number, halves away from 0 (2.5 -> 3, -2.5 -> -3, 2.4 -> 2).",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "374A735E": {
@@ -6154,7 +6311,16 @@
    "Target_Time_Scale(Target=2, Rate=1, Frames=0)",
    "",
    "// Example 4: player 2 (Target 4) at a third of its speed until it's set back (or respawns)",
-   "Target_Time_Scale(Target=4, Rate=0.33, Frames=0)"
+   "Target_Time_Scale(Target=4, Rate=0.33, Frames=0)",
+   "",
+   "// acmd_vars (v1.7.45): Target_Time_Scale's Rate from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=0.5, Variable=VAR_5)",
+   "Target_Time_Scale(Target=12, Rate=VAR_5, Frames=60)",
+   "",
+   "// Frames is a whole number: the variable is rounded (7.6 -> 8, halves away from 0)",
+   "SET_FLOAT(Value=7.6, Variable=VAR_7)",
+   "Target_Time_Scale(Target=12, Rate=0.5, Frames=VAR_7)"
   ],
   "_group": "Time & stage",
   "_help": [
@@ -6187,7 +6353,16 @@
    "Changed in exe_v46k: Target 12 works in every command that takes a Target (the input commands too) and has its own variables, ATKHIT_... (0x0F0002C8-0x0F0002FF; docs/position-variables.md). Targets 0-11 are unchanged.",
    "",
    "The Hitbox Viewer doesn't simulate this command (it only acts in game).",
-   "Needs exe_v46n (the patched cross_f.rpx, tools/acmd_ext_cave.py)."
+   "Needs exe_v46n (the patched cross_f.rpx, tools/acmd_ext_cave.py).",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Rate, Frames (int). The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "A whole-number field (marked int) gets the value rounded to the nearest whole number, halves away from 0 (2.5 -> 3, -2.5 -> -3, 2.4 -> 2).",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "3C95CD87": {
@@ -8599,7 +8774,12 @@
    "}",
    "",
    "// Example 6 (exe_v46k): Target 12: slow the fighter this attack hit's animation to a quarter (frame unchanged)",
-   "Motion_Set(Target=12, Motion=-1, Frame=-1, Rate=0.25)"
+   "Motion_Set(Target=12, Motion=-1, Frame=-1, Rate=0.25)",
+   "",
+   "// acmd_vars (v1.7.45): Motion_Set's Rate from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=0.5, Variable=VAR_5)",
+   "Motion_Set(Target=0, Motion=0x5F, Frame=10, Rate=VAR_5)"
   ],
   "_group": "Animation",
   "_help": [
@@ -8624,7 +8804,15 @@
    "- Rate here is the motion's own (like Set_Frame_Speed); Animation_Rate_Set multiplies on top.",
    "",
    "The Hitbox Viewer doesn't simulate this command (it only acts in game).",
-   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Frame, Rate. The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "5121D3C3": {
@@ -9138,7 +9326,16 @@
    "Buffer_Set(Target=1, Input=3, Direction=1, Frames=15)",
    "",
    "// Example 5: player 1 (Target 3) does a neutral special out of the move's freeze",
-   "Buffer_Set(Target=3, Input=1, Direction=1, Frames=0)"
+   "Buffer_Set(Target=3, Input=1, Direction=1, Frames=0)",
+   "",
+   "// acmd_vars (v1.7.45): Buffer_Set's Frames from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=20, Variable=VAR_5)",
+   "Buffer_Set(Target=0, Input=2, Direction=0, Frames=VAR_5)",
+   "",
+   "// Frames is a whole number: the variable is rounded (7.6 -> 8, halves away from 0)",
+   "SET_FLOAT(Value=7.6, Variable=VAR_7)",
+   "Buffer_Set(Target=0, Input=2, Direction=0, Frames=VAR_7)"
   ],
   "_group": "Inputs",
   "_help": [
@@ -9175,7 +9372,16 @@
    "- A Buffer_Clear with Frames on the same fighter clears what Buffer_Set made (the clear runs after it).",
    "",
    "The Hitbox Viewer doesn't simulate this command (it only acts in game).",
-   "Needs exe_v46l (the patched cross_f.rpx, tools/acmd_ext_cave.py)."
+   "Needs exe_v46l (the patched cross_f.rpx, tools/acmd_ext_cave.py).",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Frames (int). The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "A whole-number field (marked int) gets the value rounded to the nearest whole number, halves away from 0 (2.5 -> 3, -2.5 -> -3, 2.4 -> 2).",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "548F2D4C": {
@@ -9470,7 +9676,12 @@
    "// Example 4 (exe_v46k): Target 12: the fighter this attack hit can't use its controller for 30 frames",
    "Input_Set(Target=12, Input=21, Value=1)",
    "WAIT(Frames=30)",
-   "Input_Set(Target=12, Input=21, Value=0)"
+   "Input_Set(Target=12, Input=21, Value=0)",
+   "",
+   "// acmd_vars (v1.7.45): Input_Set's Value from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=1, Variable=VAR_5)",
+   "Input_Set(Target=2, Input=21, Value=VAR_5)"
   ],
   "_group": "Inputs",
   "_help": [
@@ -9493,7 +9704,15 @@
    "- Forced inputs last until changed: always undo a hold (Value 0), a forced stick (Input 20) and Input 21. They are all cleared when the fighter is KO'd, respawns, or in the match's entrance and results.",
    "- In a block that isn't run, it does nothing.",
    "",
-   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Value. The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "5961371C": {
@@ -11327,7 +11546,19 @@
    "Thread_Start(Offset=0, ID=7, Flags=1){",
    "    FRAME(Frames=300)",
    "    Animation_Rate_Set(Rate=1)",
-   "}"
+   "}",
+   "",
+   "// acmd_vars (v1.7.45): Animation_Rate_Set's Rate from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=1.2, Variable=VAR_5)",
+   "Animation_Rate_Set(Rate=VAR_5)",
+   "",
+   "// |FOLLOW: Rate is read again every frame (the command runs again every frame):",
+   "// VAR_5 changed 10 frames later changes it from then on (until the animation changes)",
+   "SET_FLOAT(Value=1.2, Variable=VAR_5)",
+   "Animation_Rate_Set(Rate=VAR_5|FOLLOW)",
+   "WAIT(Frames=10)",
+   "SET_FLOAT(Value=2.4, Variable=VAR_5)"
   ],
   "_group": "Animation",
   "_help": [
@@ -11340,7 +11571,15 @@
    "- The Hitbox Viewer follows the variable form (SET_FLOAT to 0x0F000098), not this command.",
    "- Kirby's Overdrive uses the same value.",
    "",
-   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Rate. The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "|FOLLOW (on any of its fields): the command runs again every frame after the frame's script, with each |FOLLOW field read again (the other fields keep the values they had when it ran), until this object's animation (motion) changes, this command runs again on the object (with numbers or variables: the new one replaces it), or the object is set up again (a new stock, an article made again). Every frame the object moves: not in hitlag. A command that adds (a speed, a position) adds again every frame. Up to 24 at once over every object; a 25th ends the oldest. It never steps the script: the FRAME / WAIT lines go on as before.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "6CCC7540": {
@@ -12266,7 +12505,12 @@
    "}",
    "",
    "// world space: a line across the stage at height 30 (from x -100 to 100)",
-   "Line_Test(Space=1, X0=-100, Y0=30, X1=100, Y1=30, Floors=0, Distance=VAR_6, HitX=VAR_7, HitY=0x0, Kind=0x0)"
+   "Line_Test(Space=1, X0=-100, Y0=30, X1=100, Y1=30, Floors=0, Distance=VAR_6, HitX=VAR_7, HitY=0x0, Kind=0x0)",
+   "",
+   "// acmd_vars (v1.7.45): Line_Test's X0 from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=0, Variable=VAR_5)",
+   "Line_Test(Space=0, X0=VAR_5, Y0=8, X1=200, Y1=8, Floors=1, Distance=VAR_0, HitX=0x0, HitY=0x0, Kind=VAR_1)"
   ],
   "_group": "Position & rotation",
   "_help": [
@@ -12289,7 +12533,15 @@
    "- Byleth's up special (the whip stops at the first wall and latches) and his max arrow (its line cut at the first ground) use it.",
    "",
    "The Hitbox Viewer doesn't simulate this command (it only acts in game).",
-   "Needs the patched cross_f.rpx with tools/line_test_cave.py (exe_v46v_line or later). Without it a script that uses this command won't load properly and the variables read 0."
+   "Needs the patched cross_f.rpx with tools/line_test_cave.py (exe_v46v_line or later). Without it a script that uses this command won't load properly and the variables read 0.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: X0, Y0, X1, Y1. The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "721AFDAB": {
@@ -12334,7 +12586,16 @@
    "        WAIT(Frames=1)",
    "        Goto(Offset=0)",
    "    }",
-   "}"
+   "}",
+   "",
+   "// acmd_vars (v1.7.45): Trail_Stop's FadeTime from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=8, Variable=VAR_5)",
+   "Trail_Stop(ID=1, FadeTime=VAR_5)",
+   "",
+   "// FadeTime is a whole number: the variable is rounded (7.6 -> 8, halves away from 0)",
+   "SET_FLOAT(Value=7.6, Variable=VAR_7)",
+   "Trail_Stop(ID=1, FadeTime=VAR_7)"
   ],
   "_group": "Effects",
   "_help": [
@@ -12348,7 +12609,16 @@
    "Not seen in game yet: tested in an emulator on the executable's own code (the game's Sword_Glow / Terminate_Sword_Glow handlers, the EffectModule and the trail manager, the thread runner, the MotionModule wrappers). Untested under rollback (online netplay): the trails are only drawn (no gameplay state), and a trail that a restored state removes or brings back is left alone (dropped from the list, never ended by mistake).",
    "",
    "Hitbox Viewer (v1.7.43): simulated: the trail fades over FadeTime from that frame.",
-   "Needs motion_trail v1's cross_f.rpx (tools/motion_trail_cave.py, built on got_hit's executable be400445, which holds Giga Mac's, Lucario's and Got_Hit's caves). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs motion_trail v1's cross_f.rpx (tools/motion_trail_cave.py, built on got_hit's executable be400445, which holds Giga Mac's, Lucario's and Got_Hit's caves). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: FadeTime (int). The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "A whole-number field (marked int) gets the value rounded to the nearest whole number, halves away from 0 (2.5 -> 3, -2.5 -> -3, 2.4 -> 2).",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "72D266EA": {
@@ -12400,7 +12670,16 @@
    "}",
    "",
    "// Example 4 (exe_v46k): Target 12: 40 frames of hitstun for the fighter this attack hit",
-   "Hitstun_Set(Target=12, Frames=40)"
+   "Hitstun_Set(Target=12, Frames=40)",
+   "",
+   "// acmd_vars (v1.7.45): Hitstun_Set's Frames from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=0, Variable=VAR_5)",
+   "Hitstun_Set(Target=2, Frames=VAR_5)",
+   "",
+   "// Frames is a whole number: the variable is rounded (7.6 -> 8, halves away from 0)",
+   "SET_FLOAT(Value=7.6, Variable=VAR_7)",
+   "Hitstun_Set(Target=2, Frames=VAR_7)"
   ],
   "_group": "Fighter state",
   "_help": [
@@ -12426,7 +12705,16 @@
    "",
    "Hitbox Viewer (v1.7.37): Target 2 / 12 (the fighter this attack hit) works as LASTHIT_HITSTUN in the knockback preview (the hitstun becomes Frames from the frame it runs, the command shown under the results); other targets are listed only.",
    "Hitbox Viewer (v1.7.38): the physics dummy (Dummy tab) takes it the same way: its hitstun ends Frames frames after the frame it runs (its status and the frame it can act follow).",
-   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Frames (int). The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "A whole-number field (marked int) gets the value rounded to the nearest whole number, halves away from 0 (2.5 -> 3, -2.5 -> -3, 2.4 -> 2).",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "73415E57": {
@@ -13760,7 +14048,16 @@
    "}",
    "",
    "// Example 4 (exe_v46k): Target 12: the fighter this attack hit can't be hit for 20 frames (no double hits)",
-   "Body_State_Set(Target=12, State=0, Frames=20)"
+   "Body_State_Set(Target=12, State=0, Frames=20)",
+   "",
+   "// acmd_vars (v1.7.45): Body_State_Set's Frames from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=10, Variable=VAR_5)",
+   "Body_State_Set(Target=0, State=0, Frames=VAR_5)",
+   "",
+   "// Frames is a whole number: the variable is rounded (7.6 -> 8, halves away from 0)",
+   "SET_FLOAT(Value=7.6, Variable=VAR_7)",
+   "Body_State_Set(Target=0, State=0, Frames=VAR_7)"
   ],
   "_group": "Fighter state",
   "_help": [
@@ -13782,7 +14079,16 @@
    "- Read it with the input variables: SELF_INTANGIBLE / SELF_INVINCIBLE (or Input_Get Input 27 / 28).",
    "",
    "Hitbox Viewer (v1.7.37): Target 0 shows this object intangible / invincible for Frames frames from the frame it runs; other targets aren't drawn.",
-   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Frames (int). The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "A whole-number field (marked int) gets the value rounded to the nearest whole number, halves away from 0 (2.5 -> 3, -2.5 -> -3, 2.4 -> 2).",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "84730CC5": {
@@ -13984,7 +14290,7 @@
    "Rotation_Set(Target=0, X=0, Y=0, Z=45)",
    "",
    "// Example 2: make this projectile wobble (+15 / -15 degrees every 3 frames) for 36 frames, in a thread so",
-   "// the script goes on (the angles are fixed numbers: Rotation_Set doesn't take variables)",
+   "// the script goes on (fixed angles here; since v1.7.45 they can be variables: see the |FOLLOW example)",
    "Thread_Start(Offset=0, ID=5, Flags=0){",
    "    Set_Loop(Iterations=6){",
    "        Rotation_Set(Target=0, X=0, Y=0, Z=15)",
@@ -14033,7 +14339,23 @@
    "}",
    "",
    "// Example 7 (exe_v46k): Target 12: lay the fighter this attack hit on its side (nobody hit: nothing)",
-   "Rotation_Set(Target=12, X=0, Y=0, Z=90)"
+   "Rotation_Set(Target=12, X=0, Y=0, Z=90)",
+   "",
+   "// acmd_vars (v1.7.45): Rotation_Set's X from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=0, Variable=VAR_5)",
+   "Rotation_Set(Target=0, X=VAR_5, Y=0, Z=45)",
+   "",
+   "// |FOLLOW: X is read again every frame (the command runs again every frame):",
+   "// VAR_5 changed 10 frames later changes it from then on (until the animation changes)",
+   "SET_FLOAT(Value=0, Variable=VAR_5)",
+   "Rotation_Set(Target=0, X=VAR_5|FOLLOW, Y=0, Z=45)",
+   "WAIT(Frames=10)",
+   "SET_FLOAT(Value=1, Variable=VAR_5)",
+   "",
+   "// a projectile turned to the control stick every frame: STICK_ANGLE (0 forward, 90 up) about Z, read",
+   "// again every frame (|FOLLOW). Check the axis and its sign on your model: X tilts it forward",
+   "Rotation_Set(Target=0, X=0, Y=0, Z=STICK_ANGLE|FOLLOW)"
   ],
   "_group": "Position & rotation",
   "_help": [
@@ -14065,7 +14387,16 @@
    "Needs Giga Mac's executable from v23 (cross_f.rpx built by tools/gigamac_exe_build.py with step 10). On any other executable the variable reads 0 and writing it does nothing (no crash, no error).",
    "",
    "The Hitbox Viewer doesn't simulate this command (it only acts in game).",
-   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: X, Y, Z. The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "|FOLLOW (on any of its fields): the command runs again every frame after the frame's script, with each |FOLLOW field read again (the other fields keep the values they had when it ran), until this object's animation (motion) changes, this command runs again on the object (with numbers or variables: the new one replaces it), or the object is set up again (a new stock, an article made again). Every frame the object moves: not in hitlag. A command that adds (a speed, a position) adds again every frame. Up to 24 at once over every object; a 25th ends the oldest. It never steps the script: the FRAME / WAIT lines go on as before.",
+   "- |FOLLOW: the rotation is set again every frame: a projectile or fighter turned to a live angle (STICK_ANGLE, ROT_Z of another, ...). The fighter's own status may still set its own rotation: |FOLLOW sets it back after the frame's script.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "887B430A": {
@@ -14425,7 +14756,26 @@
    "Float_Var_Compare(Variable=GRAVITY, Method=3, Value=0.05)",
    "True(Offset=0){",
    "    Gravity_Set(Accel=0.03, MaxFall=1, Mode=0)",
-   "}"
+   "}",
+   "",
+   "// acmd_vars (v1.7.45): Gravity_Set's Accel from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=0.02, Variable=VAR_5)",
+   "Gravity_Set(Accel=VAR_5, MaxFall=0.6, Mode=0)",
+   "",
+   "// |FOLLOW: Accel is read again every frame (the command runs again every frame):",
+   "// VAR_5 changed 10 frames later changes it from then on (until the animation changes)",
+   "SET_FLOAT(Value=0.02, Variable=VAR_5)",
+   "Gravity_Set(Accel=VAR_5|FOLLOW, MaxFall=0.6, Mode=0)",
+   "WAIT(Frames=10)",
+   "SET_FLOAT(Value=0.04, Variable=VAR_5)",
+   "",
+   "// a float whose gravity is a variable: 0.01 at first, then the fighter's own (-1) 20 frames on, read",
+   "// every frame (|FOLLOW)",
+   "SET_FLOAT(Value=0.01, Variable=VAR_5)",
+   "Gravity_Set(Accel=VAR_5|FOLLOW, MaxFall=0.6, Mode=0)",
+   "WAIT(Frames=20)",
+   "SET_FLOAT(Value=-1, Variable=VAR_5)"
   ],
   "_group": "Fighter state",
   "_help": [
@@ -14452,7 +14802,16 @@
    "- Not tested in game yet (emulator only, tools/gravity_set_test.py, with the game's own gravity code).",
    "",
    "The Hitbox Viewer doesn't simulate this command (it only acts in game).",
-   "Needs exe_v42 or later (the patched cross_f.rpx, tools/acmd_ext_cave.py). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs exe_v42 or later (the patched cross_f.rpx, tools/acmd_ext_cave.py). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Accel, MaxFall. The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "|FOLLOW (on any of its fields): the command runs again every frame after the frame's script, with each |FOLLOW field read again (the other fields keep the values they had when it ran), until this object's animation (motion) changes, this command runs again on the object (with numbers or variables: the new one replaces it), or the object is set up again (a new stock, an article made again). Every frame the object moves: not in hitlag. A command that adds (a speed, a position) adds again every frame. Up to 24 at once over every object; a 25th ends the oldest. It never steps the script: the FRAME / WAIT lines go on as before.",
+   "- |FOLLOW: Accel / MaxFall follow the variables every frame (until the animation changes, as any |FOLLOW; the command itself still ends at the status change as before).",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "8FE9E295": {
@@ -17120,7 +17479,7 @@
    "## Gotchas",
    "- Up to 48 objects at once have variables (as VAR_n): past that the oldest one's are reset.",
    "- Floats hold whole numbers exactly up to 16,777,216.",
-   "- Not for parameters that take a number, not a variable (FRAME(Frames=charge) doesn't work).",
+   "- Not for parameters that take a number, not a variable (FRAME(Frames=charge) doesn't work), except the number fields acmd_vars covers (v1.7.45: effects, speeds, rates, positions, the mod's commands; each command's help \"## Variables\" says which): Size=charge there.",
    "",
    "## Reset (v1.7.4: what changed)",
    "New_Var has an optional parameter, Reset: the events that put the variable back to Initial. Left out (or 0) New_Var is exactly as before (old scripts compile to the same words and do the same in game).",
@@ -18223,7 +18582,12 @@
    "SUB_FLOAT_2(Variable=OPP_DAMAGE, SourceVariable=VAR_1)",
    "",
    "// Example 4 (exe_v46k): Target 12: set the fighter this attack hit to 100%",
-   "Damage_Set(Target=12, Percent=100)"
+   "Damage_Set(Target=12, Percent=100)",
+   "",
+   "// acmd_vars (v1.7.45): Damage_Set's Percent from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=0, Variable=VAR_5)",
+   "Damage_Set(Target=11, Percent=VAR_5)"
   ],
   "_group": "Fighter state",
   "_help": [
@@ -18242,10 +18606,18 @@
    "",
    "## Gotchas",
    "- It sets the %, it doesn't deal a hit: no knockback, no hitstun, no hitlag.",
-   "- Percent is a fixed number. To add or take away an amount, use the damage variable with SUB_FLOAT_2 (a read, the change, a write): SELF_DAMAGE (0x0F000117), OPP_DAMAGE, LASTHIT_DAMAGE, SLOTn_DAMAGE. SUB_FLOAT_2 subtracts, so put a negative step in the source variable to add damage.",
+   "- Percent is a number or (v1.7.45, acmd_vars) a variable, read once. To add or take away an amount, use the damage variable with SUB_FLOAT_2 (a read, the change, a write): SELF_DAMAGE (0x0F000117), OPP_DAMAGE, LASTHIT_DAMAGE, SLOTn_DAMAGE. SUB_FLOAT_2 subtracts, so put a negative step in the source variable to add damage.",
    "",
    "The Hitbox Viewer doesn't simulate this command (it only acts in game).",
-   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Percent. The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "AFEA0B23": {
@@ -19855,7 +20227,16 @@
    "// (a time stop that flashes white while it lasts), On 3 the Final Smash stop",
    "Stage_Freeze(On=2, Frames=60)",
    "FRAME(Frames=80)",
-   "Stage_Freeze(On=3, Frames=60)"
+   "Stage_Freeze(On=3, Frames=60)",
+   "",
+   "// acmd_vars (v1.7.45): Stage_Freeze's Frames from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=0, Variable=VAR_5)",
+   "Stage_Freeze(On=1, Frames=VAR_5)",
+   "",
+   "// Frames is a whole number: the variable is rounded (7.6 -> 8, halves away from 0)",
+   "SET_FLOAT(Value=7.6, Variable=VAR_7)",
+   "Stage_Freeze(On=1, Frames=VAR_7)"
   ],
   "_group": "Time & stage",
   "_help": [
@@ -19887,7 +20268,16 @@
    "- Now the Frames are counted in the battle's object update, which every battle mode runs, once a frame; a training reset, a restart and the end of a match let the stage go on (Example 4).",
    "",
    "The Hitbox Viewer doesn't simulate this command (it only acts in game).",
-   "Needs exe_v46n (the patched cross_f.rpx, tools/acmd_ext_cave.py); training, Frames and resets: exe_v46u_threads (tools/ts_tick_cave.py); On 1 without the flash, On 2 / 3: exe_v46z_camfx3 or later (tools/camera_effect_cave.py)."
+   "Needs exe_v46n (the patched cross_f.rpx, tools/acmd_ext_cave.py); training, Frames and resets: exe_v46u_threads (tools/ts_tick_cave.py); On 1 without the flash, On 2 / 3: exe_v46z_camfx3 or later (tools/camera_effect_cave.py).",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Frames (int). The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "A whole-number field (marked int) gets the value rounded to the nearest whole number, halves away from 0 (2.5 -> 3, -2.5 -> -3, 2.4 -> 2).",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "C656BBA0": {
@@ -19967,7 +20357,16 @@
    "// Example 5: a slow multi-hit: the shield break held for 8 frames (Frames=8), so a late hit of the move",
    "// arriving after the default 2 frames also gives 0x59",
    "FRAME(Frames=20)",
-   "Status_Set_Hold(Target=2, Status=0x59, Hold=1, Frames=8)"
+   "Status_Set_Hold(Target=2, Status=0x59, Hold=1, Frames=8)",
+   "",
+   "// acmd_vars (v1.7.45): Status_Set_Hold's Frames from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=0, Variable=VAR_5)",
+   "Status_Set_Hold(Target=2, Status=0x46, Hold=0, Frames=VAR_5)",
+   "",
+   "// Frames is a whole number: the variable is rounded (7.6 -> 8, halves away from 0)",
+   "SET_FLOAT(Value=7.6, Variable=VAR_7)",
+   "Status_Set_Hold(Target=2, Status=0x46, Hold=0, Frames=VAR_7)"
   ],
   "_group": "Fighter state",
   "_help": [
@@ -19999,7 +20398,16 @@
    "- New command (5 words): old scripts are unchanged; Status_Set keeps its 2 parameters.",
    "",
    "Hitbox Viewer: listed under the frame it runs, as Status_Set; the enemy's status itself isn't played.",
-   "Needs status_trail v2 (tools/status_trail_cave.py --v2: the Giga Mac executable from StatusSet_damage_fix on). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs status_trail v2 (tools/status_trail_cave.py --v2: the Giga Mac executable from StatusSet_damage_fix on). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Frames (int). The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "A whole-number field (marked int) gets the value rounded to the nearest whole number, halves away from 0 (2.5 -> 3, -2.5 -> -3, 2.4 -> 2).",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "C6C035C6": {
@@ -21036,7 +21444,12 @@
    "Input_Compare(Target=12, Input=3, Method=0, Value=1)",
    "True(Offset=0){",
    "    Hitstop_Set(Target=12, Frames=8, Shake=1)",
-   "}"
+   "}",
+   "",
+   "// acmd_vars (v1.7.45): Input_Compare's Value from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=1, Variable=VAR_5)",
+   "Input_Compare(Target=0, Input=1, Method=0, Value=VAR_5)"
   ],
   "_group": "Inputs",
   "_help": [
@@ -21063,7 +21476,16 @@
    "- The fighter's own buttons (Target 0, inputs 0-15) are read with the game's ControlModule, as fighter MSC reads them; the rest through the input variables (docs/position-variables.md, \"Inputs and state\").",
    "- Hitbox Viewer (v1.7.37): its Conditions tab lists this test: Auto reads it as the game's usual state (or \"If conditions true\" when that can't be known), True / False forces it, and the scripts run again.",
    "",
-   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Value. The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "- Value takes a variable: compare the input with a value worked out in the script.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "D41DF827": {
@@ -22187,7 +22609,16 @@
    "// Example 6 (v1.7.14, exe_v46z_outline2): XV2's white outline in full: a white band outside the silhouette",
    "// (Outline_Shell, 2.5 pixels, added) and the rim lighting the edges inside it, both for 2 seconds",
    "Outline_Shell(Target=0, Red=255, Green=255, Blue=255, Alpha=255, Width=2.5, Frames=120, FadeIn=4, FadeOut=10, Flash=0, Blend=1)",
-   "Outline_Set(Target=0, Red=255, Green=255, Blue=255, Alpha=400, Tint=0, Frames=120, FadeIn=4, FadeOut=10, Flash=0)"
+   "Outline_Set(Target=0, Red=255, Green=255, Blue=255, Alpha=400, Tint=0, Frames=120, FadeIn=4, FadeOut=10, Flash=0)",
+   "",
+   "// acmd_vars (v1.7.45): Outline_Set's Alpha from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=510, Variable=VAR_5)",
+   "Outline_Set(Target=0, Red=255, Green=255, Blue=255, Alpha=VAR_5, Tint=0, Frames=120, FadeIn=4, FadeOut=10, Flash=0)",
+   "",
+   "// Frames is a whole number: the variable is rounded (7.6 -> 8, halves away from 0)",
+   "SET_FLOAT(Value=7.6, Variable=VAR_7)",
+   "Outline_Set(Target=0, Red=255, Green=255, Blue=255, Alpha=510, Tint=0, Frames=VAR_7, FadeIn=4, FadeOut=10, Flash=0)"
   ],
   "_group": "Effects",
   "_help": [
@@ -22219,7 +22650,16 @@
    "Needs exe_v46z_outline (tools/outline_cave.py; exe_v46z_inv + it). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
    "",
    "## v1.7.14 (exe_v46z_outline2): Outline_Shell",
-   "Outline_Set itself is unchanged (same parameters, same look), but in game its glow is a rim light, so it stays **inside** the silhouette and reads as lighting. For a real outline, a band of colour **outside** the silhouette, use **Outline_Shell** (New Commands / Effects, exe_v46z_outline4). The two work together on one object: the shell round the body and the rim lighting its edges from inside (example 6)."
+   "Outline_Set itself is unchanged (same parameters, same look), but in game its glow is a rim light, so it stays **inside** the silhouette and reads as lighting. For a real outline, a band of colour **outside** the silhouette, use **Outline_Shell** (New Commands / Effects, exe_v46z_outline4). The two work together on one object: the shell round the body and the rim lighting its edges from inside (example 6).",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Red, Green, Blue, Alpha, Tint, Frames (int), FadeIn (int), FadeOut (int). The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "A whole-number field (marked int) gets the value rounded to the nearest whole number, halves away from 0 (2.5 -> 3, -2.5 -> -3, 2.4 -> 2).",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "DBDDC840": {
@@ -23064,7 +23504,12 @@
    "Armor_Set(Target=0, Type=3, Threshold=8)",
    "",
    "// Example 4 (exe_v46k): Target 12: break the armor of the fighter this attack hit",
-   "Armor_Set(Target=12, Type=0, Threshold=0)"
+   "Armor_Set(Target=12, Type=0, Threshold=0)",
+   "",
+   "// acmd_vars (v1.7.45): Armor_Set's Threshold from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=60, Variable=VAR_5)",
+   "Armor_Set(Target=0, Type=2, Threshold=VAR_5)"
   ],
   "_group": "Fighter state",
   "_help": [
@@ -23090,7 +23535,15 @@
    "- The fighter still takes the damage %, only the flinch is skipped.",
    "",
    "Hitbox Viewer (v1.7.37): Target 0 with Type 1-3 shows super armor until Armor_Set(Type=0) (the Threshold isn't checked); other targets aren't drawn.",
-   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Threshold. The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "E3C26DB5": {
@@ -25048,7 +25501,16 @@
    "Effect_Camera(Graphic=0x3410012, X=1.4, Y=-0.7, Z=20, XRot=0, YRot=0, ZRot=0, Size=0.1, Mode=1, Frames=120, Flags=1)",
    "LAST_EFFECT_SET_COLOR(Red=0, Green=90, Blue=255)",
    "Effect_Camera(Graphic=0x100002C, X=-1.4, Y=0.7, Z=20, XRot=0, YRot=0, ZRot=0, Size=0.05, Mode=1, Frames=120, Flags=0)",
-   "Effect_Camera(Graphic=0x100002C, X=1.4, Y=-0.7, Z=20, XRot=0, YRot=0, ZRot=0, Size=0.05, Mode=1, Frames=120, Flags=0)"
+   "Effect_Camera(Graphic=0x100002C, X=1.4, Y=-0.7, Z=20, XRot=0, YRot=0, ZRot=0, Size=0.05, Mode=1, Frames=120, Flags=0)",
+   "",
+   "// acmd_vars (v1.7.45): Effect_Camera's Size from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=1.9, Variable=VAR_5)",
+   "Effect_Camera(Graphic=0x3410012, X=0, Y=0, Z=20, XRot=0, YRot=0, ZRot=0, Size=VAR_5, Mode=1, Frames=90, Flags=1)",
+   "",
+   "// Frames is a whole number: the variable is rounded (7.6 -> 8, halves away from 0)",
+   "SET_FLOAT(Value=7.6, Variable=VAR_7)",
+   "Effect_Camera(Graphic=0x3410012, X=0, Y=0, Z=20, XRot=0, YRot=0, ZRot=0, Size=1.9, Mode=1, Frames=VAR_7, Flags=1)"
   ],
   "_group": "Effects",
   "_help": [
@@ -25115,7 +25577,16 @@
    "- Which effects work now: any bank effect, CPU or GPU particles, simple or complex emitters, with a model or not. What still matters: the emitters' follow type (0 follows; 1 / 2 leave particles where they were emitted, see Gotchas) and Size (bank effects are big: see Sizing). Scripts need no change; an effect that relied on v4's squashed (10 x smaller) CPU particles is now its real size: lower its Size.",
    "",
    "The Hitbox Viewer draws it in front of its own view (it has no game camera: X / Y from the view's centre, Mode 1 in half the view's height; Z changes nothing in that flat view) and lists it with the effects; Frames ends it there too.",
-   "Needs exe_v46z_camfx (tools/camera_effect_cave.py; exe_v46y_hold + it; v5: exe_v46z_camfx5). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs exe_v46z_camfx (tools/camera_effect_cave.py; exe_v46y_hold + it; v5: exe_v46z_camfx5). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: X, Y, Z, XRot, YRot, ZRot, Size, Frames (int). The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "A whole-number field (marked int) gets the value rounded to the nearest whole number, halves away from 0 (2.5 -> 3, -2.5 -> -3, 2.4 -> 2).",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "F2C328A7": {
@@ -25247,7 +25718,22 @@
    "Position_Place(Target=12, Relative=3, Fwd=0, Up=4, Depth=0, Axes=0, Frames=-1, Collision=1)",
    "",
    "// Example 6: put this fighter at height 40 on the stage, where it is sideways (Axes 2: Y only)",
-   "Position_Place(Target=0, Relative=0, Fwd=0, Up=40, Depth=0, Axes=2, Frames=0, Collision=0)"
+   "Position_Place(Target=0, Relative=0, Fwd=0, Up=40, Depth=0, Axes=2, Frames=0, Collision=0)",
+   "",
+   "// acmd_vars (v1.7.45): Position_Place's Fwd from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=12, Variable=VAR_5)",
+   "Position_Place(Target=12, Relative=1, Fwd=VAR_5, Up=5, Depth=0, Axes=0, Frames=10, Collision=1)",
+   "",
+   "// |WORLD: Fwd gets VAR_6 times the facing (+1 right, -1 left): a screen value becomes a forward one",
+   "// and a forward one a screen one, for a variable that holds the other kind than Fwd reads.",
+   "// |NEG would use minus it (both: minus, times the facing)",
+   "SET_FLOAT(Value=3, Variable=VAR_6)",
+   "Position_Place(Target=12, Relative=1, Fwd=VAR_6|WORLD, Up=5, Depth=0, Axes=0, Frames=10, Collision=1)",
+   "",
+   "// Frames is a whole number: the variable is rounded (7.6 -> 8, halves away from 0)",
+   "SET_FLOAT(Value=7.6, Variable=VAR_7)",
+   "Position_Place(Target=12, Relative=1, Fwd=12, Up=5, Depth=0, Axes=0, Frames=VAR_7, Collision=1)"
   ],
   "_group": "Position & rotation",
   "_help": [
@@ -25290,7 +25776,18 @@
    "- The position variables (POS_..., ..._OFFSET_X) keep working as before.",
    "",
    "The Hitbox Viewer doesn't simulate this command (it only acts in game).",
-   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Fwd (|WORLD), Up, Depth, Frames (int). The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "|WORLD (only the fields marked |WORLD above: a horizontal offset, position or speed) multiplies the value by this object's facing (+1 facing right, -1 facing left). That turns a screen value (+ = right, as a POS_..._X difference or SELF_STICK_X_RAW) into a facing one (+ = forward, as STICK_X or STICK_ANGLE's side), and a facing one into a screen one: use it when the variable holds the other kind than the field reads (an effect's X offset and the speed / momentum commands' X are along the facing as far as is known; ADD_POS, SET_POS2, EFFECT_GLOBAL and Position_Set Mode 0 take a world X). Leave it off when they match. Sm4shCommand refuses |WORLD on any other field.",
+   "A whole-number field (marked int) gets the value rounded to the nearest whole number, halves away from 0 (2.5 -> 3, -2.5 -> -3, 2.4 -> 2).",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "- Fwd is |WORLD-able (in front of the reference along its facing).",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "F4940C87": {
@@ -26445,7 +26942,16 @@
    "Trail_Start(ID=1, Texture1=272, Texture2=273, BlurLength=6, Bone1=0x0, X1=0, Y1=0, Z1=-4, Bone2=0x0, X2=0, Y2=0, Z2=4, Terminate=0, Graphic=0x0, Bone3=0x0, X=0, Y=0, Z=0, RotX=0, RotY=0, RotZ=0, Size=1, TrailMode=0, Axis=0, Unused=0, BlendMode=0xB, Shader=1)",
    "",
    "// Example 3: a second trail next to the first (ID 2): both up at once, each turned off by its own ID",
-   "Trail_Start(ID=2, Texture1=272, Texture2=273, BlurLength=8, Bone1=0x14, X1=0, Y1=0.1, Z1=0, Bone2=0x14, X2=0, Y2=14, Z2=0, Terminate=0, Graphic=0x3390001, Bone3=0x14, X=0, Y=0, Z=0, RotX=0, RotY=0, RotZ=0, Size=1, TrailMode=0, Axis=0, Unused=0, BlendMode=0xB, Shader=1)"
+   "Trail_Start(ID=2, Texture1=272, Texture2=273, BlurLength=8, Bone1=0x14, X1=0, Y1=0.1, Z1=0, Bone2=0x14, X2=0, Y2=14, Z2=0, Terminate=0, Graphic=0x3390001, Bone3=0x14, X=0, Y=0, Z=0, RotX=0, RotY=0, RotZ=0, Size=1, TrailMode=0, Axis=0, Unused=0, BlendMode=0xB, Shader=1)",
+   "",
+   "// acmd_vars (v1.7.45): Trail_Start's Size from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=1, Variable=VAR_5)",
+   "Trail_Start(ID=1, Texture1=272, Texture2=273, BlurLength=8, Bone1=0x19, X1=0, Y1=0.1, Z1=0, Bone2=0x19, X2=0, Y2=14, Z2=0, Terminate=0, Graphic=0x3390001, Bone3=0x19, X=0, Y=0, Z=0, RotX=0, RotY=0, RotZ=0, Size=VAR_5, TrailMode=0, Axis=0, Unused=0, BlendMode=0xB, Shader=1)",
+   "",
+   "// BlurLength is a whole number: the variable is rounded (7.6 -> 8, halves away from 0)",
+   "SET_FLOAT(Value=7.6, Variable=VAR_7)",
+   "Trail_Start(ID=1, Texture1=272, Texture2=273, BlurLength=VAR_7, Bone1=0x19, X1=0, Y1=0.1, Z1=0, Bone2=0x19, X2=0, Y2=14, Z2=0, Terminate=0, Graphic=0x3390001, Bone3=0x19, X=0, Y=0, Z=0, RotX=0, RotY=0, RotZ=0, Size=1, TrailMode=0, Axis=0, Unused=0, BlendMode=0xB, Shader=1)"
   ],
   "_group": "Effects",
   "_help": [
@@ -26471,7 +26977,16 @@
    "- Not seen in game yet: tested in an emulator on the executable's own code (the game's Sword_Glow / Terminate_Sword_Glow handlers, the EffectModule and the trail manager, the thread runner, the MotionModule wrappers). Untested under rollback (online netplay): the trails are only drawn (no gameplay state), and a trail that a restored state removes or brings back is left alone (dropped from the list, never ended by mistake).",
    "",
    "Hitbox Viewer (v1.7.43): simulated, like Effect_Loop's held trail: the trail is drawn from Trail_Start on and stays up for the rest of the script (Terminate_Sword_Glow and the other trails leave it); Trail_Stop fades it over FadeTime; the same ID replaces it. A move's end, a KO or another move aren't in the viewer.",
-   "Needs motion_trail v1's cross_f.rpx (tools/motion_trail_cave.py, built on got_hit's executable be400445, which holds Giga Mac's, Lucario's and Got_Hit's caves). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "Needs motion_trail v1's cross_f.rpx (tools/motion_trail_cave.py, built on got_hit's executable be400445, which holds Giga Mac's, Lucario's and Got_Hit's caves). Without it a script that uses this command won't load properly: ship the executable with any script that uses it.",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: BlurLength (int), X1, Y1, Z1, X2, Y2, Z2, X, Y, Z, RotX, RotY, RotZ, Size. The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "A whole-number field (marked int) gets the value rounded to the nearest whole number, halves away from 0 (2.5 -> 3, -2.5 -> -3, 2.4 -> 2).",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  },
  "FD1F7ECF": {
@@ -26919,7 +27434,16 @@
    "// slowly; on exe_v46z_outline4 both came out white",
    "Outline_Shell(Target=0, Red=150, Green=195, Blue=255, Alpha=165, Width=2.5, Frames=90, FadeIn=4, FadeOut=8, Flash=0, Blend=1)",
    "FRAME(Frames=100)",
-   "Outline_Shell(Target=0, Red=150, Green=140, Blue=255, Alpha=200, Width=3, Frames=0, FadeIn=10, FadeOut=10, Flash=90, Blend=1)"
+   "Outline_Shell(Target=0, Red=150, Green=140, Blue=255, Alpha=200, Width=3, Frames=0, FadeIn=10, FadeOut=10, Flash=90, Blend=1)",
+   "",
+   "// acmd_vars (v1.7.45): Outline_Shell's Alpha from a variable, here set to the number it had (the same",
+   "// result); set it anywhere before instead: from a charge, a costume, a hit, ...",
+   "SET_FLOAT(Value=255, Variable=VAR_5)",
+   "Outline_Shell(Target=0, Red=255, Green=255, Blue=255, Alpha=VAR_5, Width=1.5, Frames=120, FadeIn=4, FadeOut=10, Flash=0, Blend=1)",
+   "",
+   "// Frames is a whole number: the variable is rounded (7.6 -> 8, halves away from 0)",
+   "SET_FLOAT(Value=7.6, Variable=VAR_7)",
+   "Outline_Shell(Target=0, Red=255, Green=255, Blue=255, Alpha=255, Width=1.5, Frames=VAR_7, FadeIn=4, FadeOut=10, Flash=0, Blend=1)"
   ],
   "_group": "Effects",
   "_help": [
@@ -26962,7 +27486,16 @@
    "",
    "## What changed in v1.7.20 (exe_v46z_outline5): the colour shows as given",
    "- **The band's colour is honoured now.** Up to exe_v46z_outline4 a light colour always came out white (Time Skip's light blue (150, 195, 255): \"the outline is white\", \"no blue tint\"). Smash 4 draws its picture in a range where every colour is stored multiplied by the frame's \"hdrRange\" (a value below 1; every lit fighter program, sword trail and effect does it) and the finished frame is divided by it again; the shell wrote its colour unscaled, so it came out 1 / hdrRange times too bright and light colours clipped to white. exe_v46z_outline5's programs read hdrRange (uniform block FB3) like the game's and scale the colour by it, so (150, 195, 255) shows light blue and darker / saturated colours keep their hue and brightness. Same parameters, same scripts: only the executable changes. **Colours chosen to look right on the old executable** (e.g. dimmed to fight the white) now show darker than before: pick the colour you want to see (example 9).",
-   "- Alpha and Blend are unchanged (Blend 1 adds the scaled colour x Alpha, as an effect adds its light)."
+   "- Alpha and Blend are unchanged (Blend 1 adds the scaled colour x Alpha, as an effect adds its light).",
+   "",
+   "## Variables (new in v1.7.45: acmd_vars v1)",
+   "These fields take a variable instead of a number: Red, Green, Blue, Alpha, Width, Frames (int), FadeIn (int), FadeOut (int). The others (ids, hashes, bones, flags, modes) stay numbers.",
+   "Write the variable where the number goes: VAR_0 - VAR_31, a New_Var name (declared in the script), the mod's own variables (STICK_ANGLE, POS_..., SELF_DAMAGE, ... docs/position-variables.md), the game's floats / ints by name or ID (0x0F000300, 0x10000065). A float variable gives its value, an int variable its number (as a float). After the name, | and flags: |NEG uses minus the value.",
+   "A whole-number field (marked int) gets the value rounded to the nearest whole number, halves away from 0 (2.5 -> 3, -2.5 -> -3, 2.4 -> 2).",
+   "|FOLLOW: not on this command: the variable is read once, when the command runs (the result is made then: an effect spawned, a value set); Sm4shCommand refuses |FOLLOW here. Run the command again to use a new value.",
+   "A number works exactly as before (no number a script uses is in the variables' range).",
+   "The Hitbox Viewer draws the command with the variable's value: the script's last SET_FLOAT of it, else a stand-in (1 for a size, scale, rate, multiplier or strength; the full value for a colour, 255, or an alpha, an effect's 100, else 255; 0 for the rest), with |NEG, |WORLD (facing right) and the rounding applied; |FOLLOW is drawn as read once.",
+   "Needs the cross_f.rpx with acmd_vars (the acmd_vars v1 package's, or one built on it: tools/exe_chain.py's acmd_vars step). On an older one the field reads the variable's ID as the number itself: about 0 in a float field (VAR_0, 0x0F000300, is 6e-30), 16 million or more in a whole-number field."
   ]
  }
 }
