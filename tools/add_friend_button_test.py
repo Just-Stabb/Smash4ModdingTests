@@ -10,8 +10,9 @@
   sprites it places (as in the input); btn_07 is the copy of btn_06 (a sprite with 'in' / 'out') at (562, 796)
   wherever the root gives it a matrix, directly below btn_06 (562, 596); the copy's title is a text field named
   MmenWifi_8$3 (placeholder "Add Friend", size 60, its own box: bounds row TEXT_BOX after the "+"'s, the last, left-
-  aligned (0222); a copy of text 56 otherwise) and its icon the "+" shape (two quads, every vertex on the plate's
-  centre texel); btn_06 still places its own title / icon; nothing else changed: with the
+  aligned (0222), one line at that size with bold stand-in fonts; a copy of text 56 otherwise) and its icon the "+"
+  shape (two quads, every vertex on the plate's centre texel); btn_06 still places its own title / icon; nothing else
+  changed: with the
   new characters taken out, every tag is the input's but the symbol / bounds / positions tables (the input's rows
   first), F00C / F00D, the root sprite's id and btn_07's placements (character and matrix only).
 - menu.msbt: parses and rebuilds; MmenWifi_8 / 8h added, every old label's text kept.
@@ -126,6 +127,27 @@ def movie_checks(old_b, new_b):
           sw[5] >= len(old_rows),
           'text %d: its own box, bounds row %d %s (the last, after the "+"\'s), aligned %d (text %d\'s: row %d, past the '
           'table\'s %d, aligned %d)' % (texts[0], tw[5], rows[tw[5]], tw[8] >> 16, A.TEXT_SRC, sw[5], len(old_rows), sw[8] >> 16))
+    # one line at its size: the line breaker 0x0325ABE0 breaks glyph by glyph past width - margins (autoSize off);
+    # the game's font isn't here, so the title is measured with bold stand-ins at the runtime's size (word 11's
+    # integer's low byte, 0x0325A684)
+    f32 = [struct.unpack('>f', struct.pack('>I', x))[0] for x in tw]
+    px = int(f32[11]) & 0xFF
+    x0, _y0, x1, _y1 = rows[tw[5]]
+    room = x1 - x0 - max(f32[12] + f32[14], 0.0) - f32[13]
+    widths = {}
+    try:
+        from PIL import ImageFont
+        for f in ('/usr/share/fonts/opentype/inter/Inter-Bold.otf', '/usr/share/fonts/opentype/inter/Inter-Black.otf',
+                  '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'):
+            if os.path.exists(f):
+                widths[os.path.basename(f)] = ImageFont.truetype(f, px).getlength(A.TITLE)
+    except ImportError:
+        pass
+    if not widths:
+        widths['0.75 em a glyph'] = 0.75 * px * len(A.TITLE)
+    check(px == A.TEXT_SIZE and all(v < room for v in widths.values()),
+          'text %d: %r one line at size %d: %s, inside width - margins %g' % (
+              texts[0], A.TITLE, px, ', '.join('%s %.0f' % kv for kv in widths.items()), room))
     shapes = [c for c in tree if ids.get(c) == 0xF022 and c not in defs(old)]
     ok = len(shapes) == 1
     if ok:

@@ -17,8 +17,9 @@ byte as an integer), its colour (word 4, a colour row) times the place's colour 
 5 (x0 y0 x1 y1 from the place's origin), read as 0x0326E6A0 does with no bound (a row past the table reads the bytes
 after it in the file); lines from the box's top (word 15 between them), each line at the box's left + margin (word
 8's high half 0), its right - margin - width (1) or centred between them (2) (margins: words 12 + 14, word 13),
-wrapped at the box's width when word 10's low byte is set. A box that isn't finite, or a line that lands off the
-screen, isn't drawn (as in the game). Shapes whose atlas is missing (no .nut next to the movie) are drawn untextured: white times their colour;
+broken glyph by glyph as the line breaker 0x0325ABE0 does (autoSize off, as at load: a line that isn't empty gets
+no glyph that would make it wider than the box's width - the margins, 0x0325ADE8; word 10's low byte is the HTML
+flag, not wrapping). A box that isn't finite isn't drawn, nor is a line that lands off the screen (as in the game). Shapes whose atlas is missing (no .nut next to the movie) are drawn untextured: white times their colour;
 with --outline only their quads' outlines (in that colour, opaque) are drawn, except shapes whose vertices all
 sample one texel (solid geometry), which are filled.
 """
@@ -243,7 +244,7 @@ class Movie:
         f32 = [struct.unpack('>f', struct.pack('>I', x))[0] for x in w]
         size = float(int(f32[11]) & 0xFF) if np.isfinite(f32[11]) else 0.0
         box = self.text_box(w)
-        if not size or box is None or not all(np.isfinite(box)) or max(abs(v) for v in box) > 1e6:
+        if not size or box is None or not all(np.isfinite(box)):
             return
         x0, y0, x1, y1 = box
         align = w[8] >> 16
@@ -264,19 +265,18 @@ class Movie:
 
         def width(s):
             return dr.textlength(s, font=font) / scale
+        # 0x0325ABE0: a line that isn't empty takes no glyph that would make it wider than width - margins
+        # (0x0325ADE8 - 0x0325AE04, autoSize +0x13E off); 0x0A / 0x0D end a line
+        room = np.float32(np.float32(np.float32(x1) - np.float32(x0)) - np.float32(left)) - np.float32(right)
         lines = []
-        for para in text.split('\n'):
-            if not (w[10] & 0xFF) or x1 - x0 <= 0:
-                lines.append(para)
-                continue
+        for para in text.replace('\r\n', '\n').replace('\r', '\n').split('\n'):
             cur = ''
-            for word in para.split(' '):
-                t = word if not cur else cur + ' ' + word
-                if cur and width(t) > x1 - x0:
+            for ch in para:
+                if cur and width(cur + ch) > room:
                     lines.append(cur)
-                    cur = word
+                    cur = ch
                 else:
-                    cur = t
+                    cur += ch
             lines.append(cur)
         y = y0
         for line in lines:

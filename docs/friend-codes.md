@@ -200,10 +200,15 @@ relocation):
    - **A lumen text character (tag 0x25) has a box.** Its words (tag body): 0 id, 2 placeholder text (symbol), 3 font, 4 colour (a
      colour row: the text's own colour, white here; txt_mc's initTxtClr keeps white, txt_sel_mc's rvsTxtClr makes it dark), **5 a row
      of the bounds table F004** (x0 y0 x1 y1 from the placement's origin), 6 a variable name (symbol 0: none), **8's high half the
-     alignment** (0 left, 1 right, 2 centre), 10's low byte wrapping, 11 the size (its integer's low byte is used), 12 / 14 and 13 the
-     left and right margins, 15 the space between lines. Read by the runtime's text ctor 0x0325A3E0 (the definition from 0x0326E79C;
-     the box through 0x0326E6A0: the table's first row + 16 x row, **no bound**); the lines are laid out at 0x0325B0BC from the box's
-     top, each at x0 + margin (left), x1 - margin - width (right) or centred between them; 0x0325AF08 resizes the box for autoSize.
+     alignment** (0 left, 1 right, 2 centre), 10's low byte **HTML** (+0x140: 0x0325AD28 then takes '<' as a tag's start), 11 the
+     size (fctiwz, the integer's low byte: 0x0325A684 - 0x0325A6C0, +0x118), 12 / 14 and 13 the left and right margins (+0x134,
+     +0x138), 15 the space between lines. Read by the runtime's text ctor 0x0325A3E0 (the definition from 0x0326E79C; the box through
+     0x0326E6A0: the table's first row + 16 x row, **no bound**, kept at +0x11C - +0x128, its width x1 - x0 at +0x12C). **Lines
+     break glyph by glyph**, not by word and with no flag: the line breaker 0x0325ABE0, while autoSize (+0x13E, 0 at load) is 0,
+     starts a new line when a line that isn't empty plus the next glyph's advance would be wider than width - left - right margins
+     (0x0325ADE8 - 0x0325AE04); a box about 0 wide (or less) puts each glyph on its own line. The lines are laid out at 0x0325B0BC
+     from the box's top (+0x120; each next one size + word 15 lower), each at x0 + margin (left), x1 - margin - width (right) or
+     centred between them; the box's height isn't read again (no clip); 0x0325AF08 resizes the box for autoSize.
    - **The binding**: the text drawer 0x02891A80 copies the text instance's name (the placement's name, kept at +0x28 by 0x0325D074),
      cuts it at each '$', reads the number after the first one as a text style (0x02570BD4, a library call; 0x0289C488: the text
      manager's n-th 0x50-byte style, else its default), and a name starting with 'M' is looked up as a label in the message table
@@ -216,11 +221,20 @@ relocation):
      the right, off the screen.
    - **The fix**: the new title gets **its own row**, `TEXT_BOX` (0, 0, 480, 75: from its origin to the baked title's right edge, 1.25
      lines), the next row after the "+"'s, and is **left-aligned** (`add_friend_button.py`, `Smash4AddFriendData.h`, the same bytes).
+     Its size is `TEXT_SIZE` 60 (word 11; the copied text 56's own is 38), so "Add Friend" is one line: about 320 - 370 units wide
+     with stand-in bold fonts (Inter Bold 319, Inter Black 327, DejaVu Sans Bold 367; the game's font, the movie's `2`, isn't here),
+     inside the 480 the breaker allows.
      A movie that already has the button's text field whose own text character's box is past the table or not a box (0214's package,
      0221's edit on any file) is **repaired** the same way as it loads (one row, the alignment): on the user's file the result is the
      new output byte for byte. A broken box that other text fields share is left as it is (its line says so).
+   - **The movie's other 4 text fields** (22 `MmenInfo_13$3`, 59 / 56 `MmenMain_6$3` in btn_03, 91 / 88 `MmenMain_5$3` in btn_05)
+     keep row 96 and are left as they are: none is ever on screen (btn_03 and btn_05 are placed at (5562, 970) and (5788, 970) in
+     every frame of the 1920 x 1080 root; text 22's sprite 32 isn't placed anywhere), and with the two rows added their layout is the
+     original's within 1e-25 units (row 96 then reads (9.7e-35, 7.8e-40, -1.05e-25, 1.6e31): centred at about -width / 2 from y
+     about 0, a glyph a line, as the original's (4.6e-44, 1.4e-38, 7.4e-34, 1.1e-44) gives; the height isn't read).
    - `tools/lm_render.py --msbt` now lays texts out as the runtime does (the box read as 0x0326E6A0 reads it, the alignment, the
-     colour): the old movie renders no title, the new one "Add Friend" in the plate.
+     glyph-by-glyph line breaks against width - margins, the colour): the old movie renders no title, the new one "Add Friend" in
+     the plate, on one line.
 
 **In game, unconfirmed** (only the user can see it; with 0221 also the edit at load time and the button on the game's own menu): the
 title on its new box (the line's top at the box's top is the runtime's layout; where the font draws its glyphs in the line, and the
