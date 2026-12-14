@@ -1,0 +1,1476 @@
+diff --git a/src/Cafe/CafeSystem.cpp b/src/Cafe/CafeSystem.cpp
+index 693d7918..9aa2bfd5 100644
+--- a/src/Cafe/CafeSystem.cpp
++++ b/src/Cafe/CafeSystem.cpp
+@@ -452,20 +452,29 @@ void cemu_initForGame()
+ 			wpadHave[i] = im.get_wpad_controller(i) != nullptr;
+ 		for (size_t i = 0; i < InputManager::kMaxController; i++)
+ 			playerHave[i] = im.get_controller(i) != nullptr;
+-		size_t player = 0;
+-		std::string why;
+-		const int ch = Smash4Probe::VirtualStandinWanted(wpadHave, InputManager::kMaxWPADControllers, playerHave, InputManager::kMaxController,
+-			player, why);
+-		bool made = false;
+-		if (ch >= 0)
++		// patch 0220: a room of 3 - 4 players: one per other player (Controllers 2 - N), asked again after each one made
++		for (int k = 0; k < Smash4Probe::VirtualStandinCount(); k++)
+ 		{
+-			const auto c = im.set_controller(player, EmulatedController::Type::Pro);
+-			const auto w = c ? im.get_wpad_controller((size_t)ch) : nullptr;
+-			made = c && w && static_cast<EmulatedController*>(w.get()) == c.get();
+-			if (c && !made)
+-				im.delete_controller(player);
++			size_t player = 0;
++			std::string why;
++			const int ch = Smash4Probe::VirtualStandinWanted(wpadHave, InputManager::kMaxWPADControllers, playerHave, InputManager::kMaxController,
++				player, why);
++			bool made = false;
++			if (ch >= 0)
++			{
++				const auto c = im.set_controller(player, EmulatedController::Type::Pro);
++				const auto w = c ? im.get_wpad_controller((size_t)ch) : nullptr;
++				made = c && w && static_cast<EmulatedController*>(w.get()) == c.get();
++				if (c && !made)
++					im.delete_controller(player);
++			}
++			Smash4Probe::OnVirtualStandin(ch, player, made, why);
++			if (ch < 0 || !made)
++				break;
++			wpadHave[ch] = true;
++			if (player < InputManager::kMaxController)
++				playerHave[player] = true;
+ 		}
+-		Smash4Probe::OnVirtualStandin(ch, player, made, why);
+ 	}
+ 	// print audio log
+ 	IAudioAPI::PrintLogging();
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index a1fea2d1..9c5a0c95 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -1434,6 +1434,12 @@ namespace Smash4Net
+ 		std::chrono::steady_clock::time_point startAt{};
+ 		uint32_t startDelay = 0;
+ 		float startMedian = 0;
++		// 0220: the other side's newest frame-advantage stamp ('A'), its end for everyone ('Z')
++		int advStamp = 0, advAdv = 0;
++		uint32_t advDelay = 0;
++		bool advHave = false;
++		uint64_t advCount = 0;
++		std::string peerEnded;
+ 
+ 		void RawSend(const uint8_t* d, size_t n)
+ 		{
+@@ -1633,6 +1639,27 @@ namespace Smash4Net
+ 				OnSide(text);                          // 0143: the side channel (unacknowledged; not a control message's count)
+ 				return;
+ 			}
++			if (type == 'A')
++			{
++				// 0220: the frame advantage's stamp (unacknowledged; the newest stamp kept, a late one's advantage not taken)
++				int stamp = 0, adv = 0;
++				unsigned d = 0;
++				if (sscanf(text.c_str(), "%d %d %u", &stamp, &adv, &d) == 3 && (!advHave || stamp >= advStamp))
++				{
++					advStamp = stamp;
++					advAdv = adv;
++					advDelay = d;
++					advHave = true;
++				}
++				advCount++;
++				return;
++			}
++			if (type == 'Z')
++			{
++				if (peerEnded.empty())
++					peerEnded = text.empty() ? std::string("?") : text;   // 0220: the match ended for everyone
++				return;
++			}
+ 			if (type == 'P')
+ 			{
+ 				Control('Q', text);                    // 0145: a ping answered whenever it comes (its time sent back)
+@@ -1649,7 +1676,7 @@ namespace Smash4Net
+ 				}
+ 				return;
+ 			}
+-			if (type == 'R' || type == 'S' || type == 's')
++			if (type == 'R' || type == 'S' || type == 's' || type == 'K')   // 0220: 'K' a mesh PC's own press-to-use
+ 			{
+ 				st.holdReceived++;
+ 				if (holdOpen && hold.size() < 4096)
+@@ -2105,6 +2132,35 @@ namespace Smash4Net
+ 		m->startMedian = medianMs;
+ 	}
+ 
++	void Link::SendAdv(int stamp, int advantage, uint32_t delay)
++	{
++		if (!m->Up())
++			return;
++		m->Control('A', Fmt("%d %d %u", stamp, advantage, delay));
++		m->st.controlSent--;                           // (not a control message's count: one a frame)
++	}
++
++	bool Link::AdvHeard(int& stamp, int& advantage, uint32_t& delay) const
++	{
++		if (!m->advHave)
++			return false;
++		stamp = m->advStamp;
++		advantage = m->advAdv;
++		delay = m->advDelay;
++		return true;
++	}
++
++	uint64_t Link::AdvCount() const { return m->advCount; }
++
++	void Link::SendEnd(const std::string& text)
++	{
++		if (!m->Up())
++			return;
++		m->Control('Z', text);
++	}
++
++	std::string Link::PeerEnded() const { return m->peerEnded; }
++
+ 	bool Link::SideRecord(int frame, uint8_t* rec) const
+ 	{
+ 		auto it = m->side.find(frame);
+@@ -3017,6 +3073,13 @@ namespace Smash4Net
+ 		m_holdPending = m_holdDone = false;             // 0145
+ 		ForgetAbort();                                  // 0190: an earlier session's Abort forgotten
+ 		m_holdInfo = HoldInfo();
++		m_adv.Reset(IsMesh(cfg) ? cfg.peerMuxes.size() : 0);   // 0220
++		m_peerDelay.assign(IsMesh(cfg) ? cfg.peerMuxes.size() : 0, 0);
++		if (cfg.localSlot >= 0 && cfg.localSlot < (int)m_peerDelay.size())
++			m_peerDelay[cfg.localSlot] = cfg.delay;
++		m_endNotice.clear();
++		m_endedBy.clear();
++		m_zSeen = std::chrono::steady_clock::time_point{};
+ 		m_pending.clear();
+ 		m_st = Stats();
+ 		m_endWhy.clear();
+@@ -3103,6 +3166,10 @@ namespace Smash4Net
+ 			}
+ 			m_hello[0] = Section(ud, "port1");
+ 			m_hello[1] = Section(ud, "port2");
++			// 0220: a recording of 3 - 4 players carries every port's hello ("[port3]", "[port4]")
++			m_hellos.clear();
++			for (uint32_t i = 0; i < MAX_PLAYERS && ud.find(Fmt("[port%u]\n", i + 1)) != std::string::npos; i++)
++				m_hellos.push_back(Section(ud, Fmt("port%u", i + 1)));
+ 			const std::string recDesc = Section(ud, "descriptor");
+ 			if (m_hello[0].empty() || recDesc.empty())
+ 			{
+@@ -3112,7 +3179,8 @@ namespace Smash4Net
+ 			// 0130: the build's own keys (the patch list, the compile time) apart: with replayAnyBuild they're let through (logged),
+ 			// everything else still has to agree
+ 			std::vector<std::string> skip = { "role", "pad", "padtype", "~delay", "~sim", "~pace", "~local", "late", "countdown",   // 0145: countdown
+-				"pads", "standin" };                   // 0147: the recording's controller mapping (the replay plays its ports on its own pads)
++				"pads", "standin",                     // 0147: the recording's controller mapping (the replay plays its ports on its own pads)
++				"slot", "players", "mesh" };                   // 0220: a recording of 3 - 4 players (its host's slot and count; the ports come from it)
+ 			const std::string bd = Compare(OnlyKeys(cfg.hello, ReplayBuildKeys()), OnlyKeys(m_hello[0], ReplayBuildKeys()));
+ 			const std::string hd = Compare(cfg.hello, m_hello[0], skip);
+ 			skip.insert(skip.end(), ReplayBuildKeys().begin(), ReplayBuildKeys().end());
+@@ -3144,6 +3212,8 @@ namespace Smash4Net
+ 			m_src = std::move(source);
+ 			m_active = true;
+ 			game->Agreed(m_hello[0], m_hello[1]);
++			if (m_hellos.size() > 2)
++				game->AgreedAll(m_hellos);             // 0220: the recording's N ports
+ 			return true;
+ 		}
+ 		if (!source)
+@@ -3650,6 +3720,7 @@ namespace Smash4Net
+ 		const int n = (int)m_links.size();
+ 		const bool host = m_cfg.localSlot == 0;
+ 		Link* toHost = host ? nullptr : m_links[0].get();
++		auto lastK = t0;
+ 		HoldInfo& h = m_holdInfo;
+ 		h = HoldInfo();
+ 		h.delayBefore = m_cfg.delay;
+@@ -3664,8 +3735,11 @@ namespace Smash4Net
+ 		Clock::time_point planAt{}, gEarliest = Clock::time_point::max(), gStart = Clock::time_point::max();
+ 		auto us = [](Clock::duration d) { return (long long)std::chrono::duration_cast<std::chrono::microseconds>(d).count(); };
+ 		auto live = [&](int i) { return i != m_cfg.localSlot && m_links[i] && !(m_leftMask & (1u << i)); };
++		// 0220 (the user: "input delay is one per PC, the lowest for each"): every PC its own press-to-use, from its own slowest link's median
++		// (not the host's for all: a PC near everyone plays with less); the others learn it from 'K' here and 'A' in the match
+ 		auto decide = [&](uint32_t hostDelay) {
+-			const uint32_t d = hostDelay ? hostDelay : m_game->HoldDelay(h.rttUsed);
++			(void)hostDelay;
++			const uint32_t d = m_game->HoldDelay(myMedian);
+ 			delay = d && d <= 8 ? d : m_cfg.delay;
+ 			decided = true;
+ 			SetDelayBeforeStart(delay);
+@@ -3727,6 +3801,13 @@ namespace Smash4Net
+ 					continue;
+ 				for (const Link::HoldMsg& msg : m_links[i]->TakeHold())
+ 				{
++					if (msg.type == 'K')
++					{
++						unsigned d = 0;
++						if (sscanf(msg.text.c_str(), "%u", &d) == 1 && d && d <= 8 && i < (int)m_peerDelay.size())
++							m_peerDelay[i] = d;        // 0220: that PC's own press-to-use
++						continue;
++					}
+ 					if (host && msg.type == 'R')
+ 					{
+ 						float med = 0, mn = 0;
+@@ -3833,6 +3914,13 @@ namespace Smash4Net
+ 						break;
+ 				}
+ 			}
++			if (decided && now - lastK >= std::chrono::milliseconds(10))
++			{
++				lastK = now;                           // 0220: this PC's own press-to-use to every other
++				for (int i = 0; i < n; i++)
++					if (live(i))
++						m_links[i]->HoldSend('K', Fmt("%u", delay));
++			}
+ 			const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - t0).count();
+ 			if (ms >= (long long)m_cfg.barrierTimeoutMs)
+ 			{
+@@ -3861,9 +3949,15 @@ namespace Smash4Net
+ 			h.rttUsed = std::max(myMedian, h.peerMedian);
+ 			decide(host ? 0 : h.peerDelay);
+ 		}
++		for (int i = 0; i < n; i++)
++			if (live(i))
++				m_links[i]->HoldSend('K', Fmt("%u", delay));   // 0220 (the 'A' stamps carry it from the first frame too)
+ 		ForLinks([](Link& l) { l.SetHoldOpen(false); });
+ 		if (!host)
+ 			toHost->StartReply(gPlan, gStart, delay, myMedian);
++		if (m_cfg.localSlot >= 0 && m_cfg.localSlot < (int)m_peerDelay.size())
++			m_peerDelay[m_cfg.localSlot] = m_cfg.delay;
++		h.delays = m_peerDelay;
+ 		h.heldMs = (uint32_t)std::chrono::duration_cast<std::chrono::milliseconds>(end - t0).count();
+ 		h.startedMs = startedAt == Clock::time_point{} ? 0 : (uint32_t)std::chrono::duration_cast<std::chrono::milliseconds>(startedAt - t0).count();
+ 		h.readyMs = ready ? (uint32_t)std::chrono::duration_cast<std::chrono::milliseconds>(readyAt - t0).count() : 0;
+@@ -3900,7 +3994,22 @@ namespace Smash4Net
+ 	{
+ 		if (!IsPeer(m_cfg.kind) || !m_cfg.pace || m_cfg.paceMode == PaceMode::Off || !m_started)
+ 			return;
+-		const float ahead = m_src->FramesAhead();
++		float ahead = m_src->FramesAhead();
++		if (!m_links.empty())
++		{
++			// 0220: a mesh paces on the least of its players' frame advantages (GekkoNet's says the most: a PC behind one player and ahead of
++			// another would never catch up); GekkoNet's until the meter has samples
++			int slot = -1;
++			float least = 0;
++			if (MeshAhead(least, &slot))
++			{
++				const bool first = m_st.meshAheadSlot < 0;
++				m_st.meshAheadMin = first ? least : (std::min)(m_st.meshAheadMin, least);
++				m_st.meshAheadMax = first ? least : (std::max)(m_st.meshAheadMax, least);
++				m_st.meshAheadSlot = slot;
++				ahead = least;
++			}
++		}
+ 		m_st.aheadMax = std::max(m_st.aheadMax, ahead);
+ 		m_st.aheadLast = ahead;
+ 		if (m_cfg.paceMode == PaceMode::Own)
+@@ -4091,6 +4200,8 @@ namespace Smash4Net
+ 			{
+ 				m_st.liveFrames++;
+ 				m_liveFrame = p.liveIn.frame;              // 0143: the late add's frame (in its step)
++				if (!m_links.empty())
++					MeshAdvantage(p.liveIn.frame);         // 0220
+ 				m_game->Live(p.liveIn);
+ 				double waitedMs = 0;                   // 0212: this boundary's wait for the other PC's input (the window)
+ 				if (stalled)
+@@ -4171,13 +4282,31 @@ namespace Smash4Net
+ 		events.swap(m_held);
+ 		for (const SessionEvent& se : m_src->SessionEvents())
+ 			events.push_back(se);
++		if (!m_links.empty() && MeshEndedBy(-1, false))
++			return false;                              // 0220: another PC ended the match for everyone (its desync)
++		if (!m_links.empty() && m_cfg.testDesyncAt >= 0 && k >= m_cfg.testDesyncAt && m_started)
++		{
++			SessionEvent t;                            // 0220 (tests): a desync found on this PC alone
++			t.type = SessionEvent::Desync;
++			t.frame = m_cfg.testDesyncAt;
++			t.local = 0x1111;
++			t.remote = 0x2222;
++			for (int i = 1; i < (int)m_links.size() && t.peer < 0; i++)
++			{
++				const int j = (m_cfg.localSlot + i) % (int)m_links.size();
++				if (m_links[j] && !(m_leftMask & (1u << j)))
++					t.peer = j;
++			}
++			events.insert(events.begin(), t);
++		}
+ 		for (const SessionEvent& se : events)
+ 			if (se.type == SessionEvent::Desync && !m_links.empty())
+ 			{
+-				// 0173: the player whose checksum differs
++				// 0173: the player whose checksum differs; 0220: the match ends for everyone (every other PC told with 'Z', not left to
++				// see this one's leave as a player leaving and play on)
+ 				m_game->DesyncWith(se.frame, se.local, se.remote, se.peer);
+-				End(Fmt("GekkoNet found a desync with player %d at frame %d (checksum %08x here, %08x on player %d's PC)", se.peer + 1, se.frame, se.local,
+-					se.remote, se.peer + 1), m_cfg.lingerMs);
++				EndForAll(Fmt("GekkoNet found a desync with player %d at frame %d (checksum %08x here, %08x on player %d's PC)", se.peer + 1, se.frame,
++					se.local, se.remote, se.peer + 1), se.frame, se.peer);
+ 				return false;
+ 			}
+ 			else if (se.type == SessionEvent::Disconnected && !m_links.empty())
+@@ -4193,6 +4322,8 @@ namespace Smash4Net
+ 				}
+ 				if (m_leftMask & (1u << slot))
+ 					continue;
++				if (MeshEndedBy(slot, true))
++					return false;                      // 0220: it left because its PC found a desync (its 'Z'): not a leave
+ 				m_leftMask |= 1u << slot;
+ 				int remaining = 0;
+ 				for (int i = 0; i < (int)m_links.size(); i++)
+@@ -4548,6 +4679,21 @@ namespace Smash4Net
+ 			s += Fmt("; 0145: held %u ms (round trip %.1f ms, input delay %u), GekkoNet's loads in the free countdown %llu", h.heldMs, h.rttUsed, h.delay,
+ 				(unsigned long long)m_st.freeLoads);
+ 		}
++		if (!m_links.empty())
++		{
++			// 0220: the mesh's frame advantage (the pacing's least over the players), each PC's press-to-use
++			std::string d, ah;
++			for (int i = 0; i < (int)m_peerDelay.size(); i++)
++			{
++				d += Fmt("%s%u", i ? "/" : "", m_peerDelay[i]);
++				float a = 0;
++				if (i != m_cfg.localSlot && m_adv.Ahead(i, a))
++					ah += Fmt("%splayer %d %.2f", ah.empty() ? "" : ", ", i + 1, a);
++			}
++			s += Fmt("; 0220: frames ahead per player now: %s; the pacing's least %.2f - %.2f (the last of player %d); %llu stamps sent; each PC's "
++				"input delay (by slot) %s", ah.empty() ? "none measured" : ah.c_str(), m_st.meshAheadMin, m_st.meshAheadMax, m_st.meshAheadSlot + 1,
++				(unsigned long long)m_st.advSent, d.c_str());
++		}
+ 		if (m_src)
+ 			s += "; " + m_src->StatsText();
+ 		return s;
+@@ -4601,6 +4747,77 @@ namespace Smash4Net
+ 		return true;
+ 	}
+ 
++	// 0220: a desync found on this PC (3 - 4 players): every other PC told ('Z': "slot frame withSlot"), at once and while this one lingers,
++	// then the session ends. The linger is at least 300 ms so the 'Z' outruns GekkoNet's disconnect (which the others would take for a leave)
++	void Session::EndForAll(const std::string& why, int frame, int withSlot)
++	{
++		m_endNotice = Fmt("%d %d %d", m_cfg.localSlot, frame, withSlot);
++		ForLinks([&](Link& l) { l.SendEnd(m_endNotice); });
++		End(why + "; the match ends for everyone (every other PC told)", (std::max)(m_cfg.lingerMs, 300u));
++	}
++
++	// 0220: another PC's 'Z' (the link of `slot`, or any): this PC's match ends too, with the words of who found what. Not at once unless
++	// `now` (its sender left): for Z_GRACE_MS this PC plays on, so its own GekkoNet can find the desync itself and name the player whose
++	// checksum differs here (the sender lingers that long, its checksums still sent); then it ends with the sender's words
++	static constexpr uint32_t Z_GRACE_MS = 500;
++	bool Session::MeshEndedBy(int slot, bool now)
++	{
++		for (int i = 0; i < (int)m_links.size(); i++)
++		{
++			if ((slot >= 0 && i != slot) || !m_links[i])
++				continue;
++			const std::string z = m_links[i]->PeerEnded();
++			if (z.empty())
++				continue;
++			const auto t = std::chrono::steady_clock::now();
++			if (m_zSeen == std::chrono::steady_clock::time_point{})
++				m_zSeen = t;
++			if (!now && t - m_zSeen < std::chrono::milliseconds(Z_GRACE_MS))
++				return false;
++			int by = i, f = -1, with = -1;
++			sscanf(z.c_str(), "%d %d %d", &by, &f, &with);
++			const std::string why = Fmt("player %d's PC found a desync with player %d at frame %d: the match ends for everyone", by + 1, with + 1, f);
++			m_endedBy = z;
++			m_game->MatchEnded(by, why);
++			End(why);
++			return true;
++		}
++		return false;
++	}
++
++	// 0220: each live frame of a mesh: GekkoNet's frame advantage per remote (AdvantageMeter): this PC's local advantage over each player
++	// from that player's newest stamp, the meter updated, and this PC's stamp (its frame + its delay, its advantage over that player, its
++	// press-to-use) sent to each
++	void Session::MeshAdvantage(int frame)
++	{
++		const int d = (int)GekkoLocalDelay();
++		for (int i = 0; i < (int)m_links.size(); i++)
++		{
++			if (i == m_cfg.localSlot || !m_links[i] || (m_leftMask & (1u << i)))
++				continue;
++			int stamp = 0, adv = 0;
++			uint32_t pd = 0;
++			int local = 0;
++			const bool heard = m_links[i]->AdvHeard(stamp, adv, pd);
++			if (heard)
++			{
++				local = frame - stamp + d;
++				m_adv.SetLocal(i, local);
++				m_adv.SetRemote(i, adv);
++				m_adv.Update(i, frame);
++				if (pd && pd <= 8 && i < (int)m_peerDelay.size())
++					m_peerDelay[i] = pd;
++			}
++			m_links[i]->SendAdv(frame + d, heard ? local : 0, m_cfg.delay);
++			m_st.advSent++;
++		}
++	}
++
++	bool Session::MeshAhead(float& ahead, int* slot) const
++	{
++		return !m_links.empty() && m_adv.MinAhead(m_leftMask | (m_cfg.localSlot >= 0 ? 1u << m_cfg.localSlot : 0u), ahead, slot);
++	}
++
+ 	void Session::End(const std::string& why, uint32_t lingerMs)
+ 	{
+ 		if (!m_active)
+@@ -4612,9 +4829,15 @@ namespace Smash4Net
+ 		{
+ 			// the other side may still need this side's last inputs (resent until acknowledged)
+ 			const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(lingerMs);
++			auto lastZ = std::chrono::steady_clock::now();
+ 			while (std::chrono::steady_clock::now() < end)
+ 			{
+ 				m_src->Poll();
++				if (!m_endNotice.empty() && std::chrono::steady_clock::now() - lastZ >= std::chrono::milliseconds(20))
++				{
++					lastZ = std::chrono::steady_clock::now();
++					ForLinks([&](Link& l) { l.SendEnd(m_endNotice); });   // 0220: resent while lingering (a datagram may be lost)
++				}
+ 				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+ 			}
+ 		}
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index 369d5590..c09d064c 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -331,6 +331,9 @@ namespace Smash4Net
+ 		std::vector<std::shared_ptr<Mux>> peerMuxes;
+ 		int localSlot = -1;
+ 		LeaveMode leave = LeaveMode::Play;
++		// 0220 (tests only): a desync made up on this PC alone at session frame testDesyncAt (with the next other player): the other PCs
++		// find none themselves and end on this one's 'Z'
++		int testDesyncAt = -1;
+ 	};
+ 	inline bool IsMesh(const Config& c) { return IsPeer(c.kind) && !c.peerMuxes.empty(); }
+ 
+@@ -353,6 +356,8 @@ namespace Smash4Net
+ 		bool startDiffKnown = false;
+ 		bool present = false;           // frame 0's add (the delay's fillers) made and sent in the hold, before the start
+ 		bool preset = false;            // 0189: this side's round trip was Config::presetRttMs (no pings waited for)
++		// 0220 (3 - 4 players): each PC's own press-to-use by slot (0: not known when the hold ended; 'K' / 'A' tell it later)
++		std::vector<uint32_t> delays;
+ 	};
+ 
+ 	// 0143: GekkoNet's InputBuffer (input.cpp at the pinned commit) for the local player, replayed: an add at GekkoNet's current frame
+@@ -434,6 +439,30 @@ namespace Smash4Net
+ 		bool operator==(const PadId& o) const { return kind == o.kind && channel == o.channel; }
+ 		bool operator!=(const PadId& o) const { return !(*this == o); }
+ 	};
++	// 0220 (3 - 4 players, CEMU_SMASH4_NET_PADS=remap): the ports' pads on one PC. Port p is the room's slot p (player p + 1, the fighter in
++	// the game's place p) on every PC; this PC's own port plays on its own pad, every other on a stand-in: the k-th other slot in slot order
++	// (k = 0 .. players - 2) on KPAD channel 1 + k (Cemu's Controller 2 + k: 0155's virtual controller there when none is set). Two players:
++	// the other slot on KPAD 1, as 0147's stand-in. StandinRank: k (-1: this PC's own slot, or out of the room)
++	inline int StandinRank(int slot, int localSlot, uint32_t players)
++	{
++		if (slot < 0 || slot >= (int)players || slot == localSlot || localSlot < 0 || localSlot >= (int)players)
++			return -1;
++		return slot < localSlot ? slot : slot - 1;
++	}
++	inline PadId PortPad(int slot, int localSlot, uint32_t players, const PadId& own)
++	{
++		if (slot == localSlot)
++			return own;
++		const int k = StandinRank(slot, localSlot, players);
++		PadId p;
++		if (k >= 0)
++		{
++			p.kind = PAD_KPAD;
++			p.channel = (uint8_t)(1 + k);
++		}
++		return p;
++	}
++
+ 	// the record of a read (its buffer as the game got it, big-endian; ret the call's return value; vpadErr the error word)
+ 	void EncodeVpad(const uint8_t* buf, int32_t ret, uint32_t vpadErr, uint8_t* rec);
+ 	void EncodeKpad(const uint8_t* buf, int32_t ret, uint8_t* rec);
+@@ -769,6 +798,71 @@ namespace Smash4Net
+ 		}
+ 	};
+ 
++	// 0220 (3 - 4 players): GekkoNet's frame advantage per remote player. GekkoNet (its AdvantageHistory at the pinned commit) keeps, per
++	// remote, the last HISTORY frames' local advantage (its current frame - the last input frame that came from the remote + its own delay)
++	// and the remote's own (sent back in its acks), and says the halved difference of their averages; gekko_frames_ahead gives only the
++	// largest over the remotes. A mesh's pacing wants the least (behind any one player: catch up), so each PC measures it itself over its
++	// links ('A': "stamp advantage delay", the stamp its current frame + its delay, the frame its newest input is for), the same arithmetic
++	// on the same frames. A slot with no sample yet (or left: skip) isn't counted
++	struct AdvantageMeter
++	{
++		static constexpr int HISTORY = 26;
++		struct Remote
++		{
++			int8_t local[HISTORY] = {}, remote[HISTORY] = {};
++			int8_t curLocal = 0, curRemote = 0;
++			bool haveLocal = false, haveRemote = false;
++			uint64_t samples = 0;
++		};
++		std::vector<Remote> r;
++		void Reset(size_t slots) { r.assign(slots, Remote()); }
++		static int8_t Clamp(int v) { return (int8_t)(std::max)(-128, (std::min)(127, v)); }
++		void SetLocal(int slot, int adv) { if (slot >= 0 && slot < (int)r.size()) { r[slot].curLocal = Clamp(adv); r[slot].haveLocal = true; } }
++		void SetRemote(int slot, int adv) { if (slot >= 0 && slot < (int)r.size()) { r[slot].curRemote = Clamp(adv); r[slot].haveRemote = true; } }
++		// once a frame per connected remote (GekkoNet's Update at its SendLocalInputs)
++		void Update(int slot, int frame)
++		{
++			if (slot < 0 || slot >= (int)r.size() || !r[slot].haveLocal)
++				return;
++			const int i = (std::max)(frame, 0) % HISTORY;
++			r[slot].local[i] = r[slot].curLocal;
++			r[slot].remote[i] = r[slot].curRemote;
++			r[slot].samples++;
++		}
++		bool Ahead(int slot, float& out) const
++		{
++			if (slot < 0 || slot >= (int)r.size() || !r[slot].samples)
++				return false;
++			float sl = 0, sr = 0;
++			for (int i = 0; i < HISTORY; i++)
++			{
++				sl += r[slot].local[i];
++				sr += r[slot].remote[i];
++			}
++			out = (sl / HISTORY - sr / HISTORY) / 2.f;
++			return true;
++		}
++		// the least over the slots with samples, not in skipMask (false: none)
++		bool MinAhead(uint32_t skipMask, float& out, int* slotOut = nullptr) const
++		{
++			bool found = false;
++			for (int s = 0; s < (int)r.size(); s++)
++			{
++				float a = 0;
++				if ((skipMask & (1u << s)) || !Ahead(s, a))
++					continue;
++				if (!found || a < out)
++				{
++					out = a;
++					if (slotOut)
++						*slotOut = s;
++				}
++				found = true;
++			}
++			return found;
++		}
++	};
++
+ 	// an interval / duration histogram (ms) for the 600-frame lines: the bins' upper bounds, the count, the sum, the longest
+ 	struct MsHisto
+ 	{
+@@ -884,6 +978,9 @@ namespace Smash4Net
+ 		virtual void AgreedAll(const std::vector<std::string>& hellos) { (void)hellos; }
+ 		virtual void DesyncWith(int f, uint32_t local, uint32_t remote, int slot) { (void)slot; Desync(f, local, remote); }
+ 		virtual void PlayerLeft(int slot, const std::string& why) { (void)slot; (void)why; }
++		// 0220: another player's PC ended the match for everyone (it found a desync: `slot` the player whose PC said so, `why` its words);
++		// the session ends after this on this PC too
++		virtual void MatchEnded(int slot, const std::string& why) { (void)slot; (void)why; }
+ 		// 0186: the frame-advantage pacing's choice for this live frame: lengthen the emulated vsync's even clock by `stretch` (0: its even
+ 		// period). True when the even clock is in force and took it (Pace then doesn't sleep); false: 0125's sleep in the step, as before
+ 		virtual bool PaceClock(float stretch) { (void)stretch; return false; }
+@@ -1035,6 +1132,15 @@ namespace Smash4Net
+ 		void SetHoldOpen(bool open);
+ 		std::vector<HoldMsg> TakeHold();
+ 		void StartReply(int plan, std::chrono::steady_clock::time_point start, uint32_t delay, float medianMs);
++		// 0220 (3 - 4 players): the frame advantage's stamp ('A': this side's current frame + its delay, its advantage over the other side,
++		// its press-to-use), unacknowledged like the side channel; AdvHeard: the other side's newest (false: none yet)
++		void SendAdv(int stamp, int advantage, uint32_t delay);
++		bool AdvHeard(int& stamp, int& advantage, uint32_t& delay) const;
++		uint64_t AdvCount() const;                  // 'A' messages taken from the other side
++		// 0220: the match ended for everyone ('Z': the words, "slot frame withSlot", resent while the sender lingers); PeerEnded: the other
++		// side's ("" none)
++		void SendEnd(const std::string& text);
++		std::string PeerEnded() const;
+ 	private:
+ 		struct Impl;
+ 		std::unique_ptr<Impl> m;
+@@ -1060,6 +1166,10 @@ namespace Smash4Net
+ 		float ownAheadMin = 0, ownAheadMax = 0, ownWall = 0;
+ 		// 0145: GekkoNet's loads re-running a frame before Config::realFrom (0 expected: every record there is the filler)
+ 		uint64_t freeLoads = 0;
++		// 0220 (3 - 4 players): 'A' stamps sent; the least frames ahead the pacing used (the least over the players) and of whom, its most
++		uint64_t advSent = 0;
++		float meshAheadMin = 0, meshAheadMax = 0;
++		int meshAheadSlot = -1;
+ 	};
+ 
+ 	// 0143: the late input's counters (Session::GetLateStats)
+@@ -1132,7 +1242,7 @@ namespace Smash4Net
+ 		// 0173: 3 - 4 players: the link to the player in `slot` (nullptr: this side's own, or none), the players, this side's slot, every hello,
+ 		// the slots that left mid-match
+ 		Link* LinkOf(int slot) { return m_link ? (slot == 1 - LocalSlot() ? m_link.get() : nullptr) : slot >= 0 && slot < (int)m_links.size() ? m_links[slot].get() : nullptr; }
+-		uint32_t Players() const { return IsMesh(m_cfg) ? (uint32_t)m_cfg.peerMuxes.size() : 2; }
++		uint32_t Players() const { return IsMesh(m_cfg) ? (uint32_t)m_cfg.peerMuxes.size() : m_cfg.kind == Kind::Replay && m_hellos.size() > 2 ? (uint32_t)m_hellos.size() : 2; }   // 0220: a replay's N
+ 		int LocalSlot() const { return IsMesh(m_cfg) ? m_cfg.localSlot : m_cfg.kind == Kind::Join ? 1 : 0; }
+ 		const std::vector<std::string>& Hellos() const { return m_hellos; }
+ 		uint32_t LeftMask() const { return m_leftMask; }
+@@ -1147,9 +1257,17 @@ namespace Smash4Net
+ 		// there Y; build: ..."); empty: none (the same build, or not a replay)
+ 		const std::string& ReplayLetThrough() const { return m_letThrough; }
+ 		// 0145: GekkoNet's frames ahead now (0: no session); the hold's result (Held() false: no hold yet)
+-		float FramesAhead() { return m_src && m_active ? m_src->FramesAhead() : 0.f; }
++		float FramesAhead() { float a = 0; return m_src && m_active ? (MeshAhead(a) ? a : m_src->FramesAhead()) : 0.f; }   // 0220: a mesh's least
+ 		bool Held() const { return m_holdDone; }
+ 		const HoldInfo& GetHold() const { return m_holdInfo; }
++		// 0220 (3 - 4 players): the press-to-use of the player in `slot` (this side's own, or another PC's from its 'K' / 'A'; 0: not known
++		// yet); GekkoNet's frame advantage over that player (AdvantageMeter; false: no sample yet) and the least over the players still in
++		const std::vector<uint32_t>& PeerDelays() const { return m_peerDelay; }
++		uint32_t PeerDelay(int slot) const { return slot >= 0 && slot < (int)m_peerDelay.size() ? m_peerDelay[slot] : 0; }
++		bool AheadOf(int slot, float& ahead) const { return m_adv.Ahead(slot, ahead); }
++		bool MeshAhead(float& ahead, int* slot = nullptr) const;
++		const AdvantageMeter& GetAdvantage() const { return m_adv; }
++		std::string EndedBy() const { return m_endedBy; }   // 0220: "" or the 'Z' that ended this PC's match (another PC's desync)
+ 
+ 	private:
+ 		struct PendingSave
+@@ -1216,6 +1334,15 @@ namespace Smash4Net
+ 		// 0145
+ 		bool m_holdPending = false, m_holdDone = false;
+ 		HoldInfo m_holdInfo;
++		// 0220 (3 - 4 players)
++		AdvantageMeter m_adv;
++		std::vector<uint32_t> m_peerDelay;              // each slot's press-to-use (0: not known yet)
++		std::string m_endNotice;                        // this PC's 'Z' (resent while it lingers)
++		std::string m_endedBy;                          // the 'Z' that ended this PC's match
++		void MeshAdvantage(int frame);                  // the 'A' stamps sent, the meter updated (each live frame)
++		std::chrono::steady_clock::time_point m_zSeen{};   // when another PC's 'Z' came (its grace)
++		bool MeshEndedBy(int slot, bool now);           // another PC's 'Z' taken (true: this session ended)
++		void EndForAll(const std::string& why, int frame, int withSlot);   // a desync found here: every other PC told, then End
+ 	};
+ 
+ 	// ---- 0148 (F2): the match link, open from the game's start (before any battle) ----
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 0d403f72..0d925e25 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -4138,12 +4138,13 @@ namespace Smash4Probe
+ 		uint32 netGen = 0, netCs = 0, netCs0 = 0;
+ 		bool netCsOk = false, netFed = false;
+ 		std::vector<std::string> netV, netV0;
+-		// 0127 (two Cemus): the frame's input, both ports' records (GekkoNet's Advance), and whether one is a prediction
+-		uint8 netIn[64] = {};
++		// 0127 (two Cemus): the frame's input, both ports' records (GekkoNet's Advance), and whether one is a prediction (0220: 3 - 4 players,
++		// every port's: RbNetInBytes() of them)
++		uint8 netIn[128] = {};
+ 		bool netInOk = false, netPredicted = false;
+ 		// 0143: the records the frame last ran with (its scene step, live or re-run; a late catch's record in): GekkoNet's load whose
+ 		// frames all ran with its inputs is a no-op (RbNetGame::RanWith)
+-		uint8 netRan[64] = {};
++		uint8 netRan[128] = {};
+ 		bool netRanOk = false;
+ 		// 0136 (CEMU_SMASH4_NET_TAG=input): re-run in a correction with other records than its last run had, or after a frame that had
+ 		// them (its G line taken again);
+@@ -4364,6 +4365,10 @@ namespace Smash4Probe
+ 		memcpy(&f, &v, 4);
+ 		return f;
+ 	}
++	// 0220: the players of this battle session (2; 3 - 4 in an F7 room's: Smash4Net::Session::Players at the agreement), the bytes of a
++	// frame's records (each port's PAD_RECORD_SIZE)
++	static uint32 s_netPlayers = 2;
++	static uint32 RbNetInBytes() { return s_netPlayers * 32u; }
+ 	static bool RbNtSameInputs(const uint8* a, const uint8* b);
+ 	// what a frame's records changed (both ports): 0 buttons (or the kind / flags), 1 - 4 the stick only, by its largest change; -1 nothing
+ 	// (0138: as 0136's RbNtSameInputs: the same records but for the frame tag)
+@@ -4373,7 +4378,7 @@ namespace Smash4Probe
+ 			return -1;
+ 		bool btn = false;
+ 		float d = 0.f;
+-		for (uint32 p = 0; p < 2; p++)
++		for (uint32 p = 0; p < s_netPlayers; p++)
+ 		{
+ 			const uint8* x = a + p * 32;
+ 			const uint8* y = b + p * 32;
+@@ -4394,7 +4399,7 @@ namespace Smash4Probe
+ 	}
+ 	static bool RbNtSameInputs(const uint8* a, const uint8* b)
+ 	{
+-		for (uint32 p = 0; p < 2; p++)
++		for (uint32 p = 0; p < s_netPlayers; p++)
+ 		{
+ 			const uint8* x = a + p * 32;
+ 			const uint8* y = b + p * 32;
+@@ -20518,9 +20523,9 @@ namespace Smash4Probe
+ 
+ 	static bool RbNetGameKind() { return Smash4Net::IsGame(s_netCfg.kind); }
+ 	static bool s_netGameOver = false;                // this battle session's game session ended (or never came): live pads from here
+-	static Smash4Net::PadId s_netPort[2];             // the pads ports 1 and 2 play on (their sides' hellos)
+-	static uint8 s_netRest[2][Smash4Net::PAD_RECORD_SIZE];
+-	static uint32 s_netPortDelay[2] = { 2, 2 };       // each side's input delay (its records before it are fillers)
++	static Smash4Net::PadId s_netPort[Smash4Net::MAX_PLAYERS];   // the pads ports 1 and 2 play on (their sides' hellos; 0220: 1 - 4)
++	static uint8 s_netRest[Smash4Net::MAX_PLAYERS][Smash4Net::PAD_RECORD_SIZE];
++	static uint32 s_netPortDelay[Smash4Net::MAX_PLAYERS] = { 2, 2, 2, 2 };   // each side's input delay (its records before it are fillers)
+ 	static bool s_netPortsSet = false;
+ 	static Smash4Net::PadId s_netLocal;               // this side's pad (CEMU_SMASH4_NET_LOCAL_PAD, else chosen at the barrier)
+ 	static bool s_netLocalAuto = true, s_netLocalTape = false;
+@@ -20627,6 +20632,21 @@ namespace Smash4Probe
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+ 	static uint32_t s_netPlayersWanted = 2;
++	// 0220 (docs/multiplayer-design.md, stage A1; the F7 bats): CEMU_SMASH4_NET_PLAYERS=3 - 4 played: every PC's iroh room in mesh mode, the
++	// net core's Mesh (s_mesh: the roster, every PC connected to every other, the host's match links), the battle a GekkoNet session of N
++	// players (port p = room slot p = the game's place P(p + 1)); this PC's own port on its own pad, the others on KPAD 1 - 3 (stand-ins:
++	// Smash4Net::PortPad, 0155's virtual controllers 2 - 4). Needs CEMU_SMASH4_NET_TRANSPORT=iroh, CEMU_SMASH4_NET_PADS=remap and
++	// CEMU_SMASH4_NET_MATCH=copy (the host picks every player's fighter; its set-up copied to every guest); else 2 are played as before
++	static bool s_netMesh = false;
++	static int s_netLocalSlot = -1;                   // this PC's room slot (the battle's agreement; -1: none / a replay)
++	static uint32 s_netLeftMask = 0;                  // the slots that left mid-match (their fighters stand still)
++	static std::unique_ptr<Smash4Net::Mesh> s_mesh;
++	static void* s_meshRoom = nullptr;                // the room s_mesh runs on
++	static std::thread s_meshPump;
++	static std::atomic<bool> s_meshStop{ false };
++	static std::mutex s_meshMutex;
++	// 0220: each port's GekkoNet delay from each PC's own press-to-use (the session's 'K' / 'A'; 0: not known yet, the hello's kept)
++	static void RbNetMeshDelays();
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	// 0177 (the user: "let each player see which build the other runs"): the hellos' "~build" (info: not compared, builds of one protocol
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+@@ -20863,7 +20883,7 @@ namespace Smash4Probe
+ 			return;
+ 		}
+ 		const bool haveIn = RbHave(s_frame) && RbRec(s_frame).netInOk;
+-		for (int p = 0; p < 2 && s_netPortsSet; p++)
++		for (int p = 0; p < (int)s_netPlayers && s_netPortsSet; p++)
+ 			if (s_netPort[p].kind && s_netPort[p] == id)
+ 			{
+ 				port = p;
+@@ -21468,6 +21488,25 @@ namespace Smash4Probe
+ 	// side's own pad (its role) or the stand-in (the other's); '?' a pad that is neither (not refused: the pad mapping is medium)
+ 	static std::string RbNetSlotsText()
+ 	{
++		if (s_netMesh && s_netLocalSlot >= 0)
++		{
++			// 0220: a room of 3 - 4: which room player each human slot is ("P1:p1,P2:p2,P3:p3"), from its pad (this PC's own, a stand-in's
++			// KPAD channel: Smash4Net::PortPad's inverse); every PC's the same when the places are as the host set them
++			std::string out;
++			for (uint32 slot = 0; slot < 8; slot++)
++			{
++				const uint32 e = RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE;
++				if (memory_readU8(e + 2) != 0)
++					continue;
++				const int pad = (sint8)memory_readU8(e + 9);
++				int who = -1;
++				for (int q = 0; q < (int)s_netPlayersWanted && who < 0; q++)
++					if (pad >= 0 && pad == RbPadIndex(Smash4Net::PortPad(q, s_netLocalSlot, s_netPlayersWanted, s_netLocal)))
++						who = q;
++				out += fmt::format("{}P{}:{}", out.empty() ? "" : ",", slot + 1, who < 0 ? std::string("?") : "p" + std::to_string(who + 1));
++			}
++			return out.empty() ? "?" : out;
++		}
+ 		const bool host = s_netCfg.kind != Smash4Net::Kind::Join;
+ 		const int mi = RbPadIndex(s_netLocal), si = RbPadIndex(s_netStandin);
+ 		std::string out;
+@@ -21944,13 +21983,66 @@ namespace Smash4Probe
+ 			s_netPortDelay[1], s_netCfg.kind == Smash4Net::Kind::Host ? "1" : s_netCfg.kind == Smash4Net::Kind::Join ? "2" : "- (a replay)");
+ 	}
+ 
++	// 0220: a room of 3 - 4 (or a replay of one): every port's pad, rest record and delay from the hellos (port p = slot p): this PC's own on
++	// its own pad, the others on the stand-ins KPAD 1 - 3 (Smash4Net::PortPad; a replay: its recording's host's layout)
++	static void RbNetSetPortsAll(const std::vector<std::string>& hellos)
++	{
++		const uint32 n = (uint32)(std::min<size_t>)(hellos.size(), Smash4Net::MAX_PLAYERS);
++		if (n <= 2)
++			return;
++		const bool replay = s_netCfg.kind == Smash4Net::Kind::Replay;
++		s_netPlayers = n;
++		s_netLocalSlot = replay ? -1 : s_net.LocalSlot();
++		s_netLeftMask = 0;
++		const int layout = replay ? 0 : s_netLocalSlot;
++		Smash4Net::PadId own;
++		{
++			const auto k = Smash4Net::ParseKeys(hellos[(size_t)(std::max)(0, layout)]);
++			auto it = k.find("pad");
++			if (it == k.end() || !Smash4Net::PadId::Parse(it->second, own))
++				own = Smash4Net::PadId();
++		}
++		std::string text;
++		for (uint32 p = 0; p < n; p++)
++		{
++			const auto keys = Smash4Net::ParseKeys(hellos[p]);
++			Smash4Net::PadId id;
++			auto it = keys.find("pad");
++			if (it == keys.end() || !Smash4Net::PadId::Parse(it->second, id))
++				id = Smash4Net::PadId();
++			unsigned dev = 0, fmtv = 0;
++			auto t = keys.find("~padtype");
++			if (t != keys.end())
++				sscanf(t->second.c_str(), "%u,%u", &dev, &fmtv);
++			auto dl = keys.find("~delay");
++			s_netPortDelay[p] = Smash4Net::GekkoDelay(dl != keys.end() ? (uint32)atoi(dl->second.c_str()) : 2, s_netCfg.late);
++			s_netPort[p] = Smash4Net::PortPad((int)p, layout, n, own);
++			Smash4Net::RestRecord(id.kind ? id.kind : (uint8)Smash4Net::PAD_NONE, (uint8)dev, (uint8)fmtv, s_netRest[p]);
++			text += fmt::format("{}port {} (player {}{}) on {} (its own pad {}, GekkoNet's delay {})", p ? "; " : "", p + 1, p + 1, (int)p == s_netLocalSlot ?
++				", this PC" : "", s_netPort[p].Name(), id.Name(), s_netPortDelay[p]);
++		}
++		for (uint32 p = n; p < Smash4Net::MAX_PLAYERS; p++)
++			s_netPort[p] = Smash4Net::PadId();
++		s_netPortsSet = true;
++		Log("[net] 0220: the battle's {} ports{}: {}", n, replay ? " (a replay: its recording's host's layout)" : "", text);
++	}
++
++	static void RbNetMeshDelays()
++	{
++		if (s_netPlayers <= 2 || !s_net.Active())
++			return;
++		for (uint32 p = 0; p < s_netPlayers; p++)
++			if (const uint32 d = s_net.PeerDelay((int)p))
++				s_netPortDelay[p] = Smash4Net::GekkoDelay(d, s_netCfg.late);
++	}
++
+ 	// GekkoNet's input of frame f into the frame's records (a prediction: the frame closes no G line)
+ 	static bool RbNetGameInput(const Smash4Net::FrameInput& in, uint64 F)
+ 	{
+-		if (!RbHave(F) || in.bytes.size() < 2 * Smash4Net::PAD_RECORD_SIZE)
++		if (!RbHave(F) || in.bytes.size() < RbNetInBytes())
+ 			return false;
+ 		RbFrame& r = RbRec(F);
+-		memcpy(r.netIn, in.bytes.data(), 2 * Smash4Net::PAD_RECORD_SIZE);
++		memcpy(r.netIn, in.bytes.data(), RbNetInBytes());
+ 		r.netInOk = true;
+ 		// 0145: a filler before the free countdown's control frame is every side's record there, not a prediction
+ 		const bool cdFiller = s_cdFillerUntil && F < s_cdFillerUntil;
+@@ -21961,7 +22053,10 @@ namespace Smash4Probe
+ 				return Smash4Net::InputPredicted(rec, in.frame, sideDelay);
+ 			return rec[0] == Smash4Net::PAD_FILLER && in.frame >= (int)sideDelay;   // 0136: an untagged record can't say; a filler past its side's delay still does
+ 		};
+-		r.netPredicted = predicted(r.netIn, s_netPortDelay[0]) || predicted(r.netIn + Smash4Net::PAD_RECORD_SIZE, s_netPortDelay[1]);
++		RbNetMeshDelays();                            // 0220: each PC's own delay, as the session learned it
++		r.netPredicted = false;
++		for (uint32 p = 0; p < s_netPlayers && !r.netPredicted; p++)
++			r.netPredicted = predicted(r.netIn + p * Smash4Net::PAD_RECORD_SIZE, s_netPortDelay[p]) && !(s_netLeftMask >> p & 1);   // (0220: a leaver's filler isn't one)
+ 		if (r.netPredicted)
+ 			s_netGs.predicted++;
+ 		if (r.netPredicted && cdFiller)
+@@ -21984,9 +22079,23 @@ namespace Smash4Probe
+ 		s_netCfg.delay = h.delay;                     // the session's from frame 0
+ 		s_netDelayDecided = true;                     // (0137 - 0143's decision at frames 180 - 200 not made)
+ 		s_netDelayOpenAt = (uint64)s_netF0;
+-		s_netPortDelay[host ? 0 : 1] = Smash4Net::GekkoDelay(h.delay, s_netCfg.late);
+-		if (h.peerDelay)
+-			s_netPortDelay[host ? 1 : 0] = Smash4Net::GekkoDelay(h.peerDelay, s_netCfg.late);
++		if (s_netPlayers > 2)
++		{
++			// 0220: each PC its own delay (the hold's 'K'; one not known yet stays the hello's until its 'A' comes)
++			for (uint32 p = 0; p < s_netPlayers && p < h.delays.size(); p++)
++				if (h.delays[p])
++					s_netPortDelay[p] = Smash4Net::GekkoDelay(h.delays[p], s_netCfg.late);
++			std::string d;
++			for (uint32 p = 0; p < s_netPlayers; p++)
++				d += fmt::format("{}player {} {}", p ? ", " : "", p + 1, p < h.delays.size() && h.delays[p] ? std::to_string(h.delays[p]) : std::string("not known yet"));
++			Log("[net] 0220: each PC's own input delay (the hold: \"input delay is one per PC, the lowest for each\", its slowest link's round trip): {}", d);
++		}
++		else
++		{
++			s_netPortDelay[host ? 0 : 1] = Smash4Net::GekkoDelay(h.delay, s_netCfg.late);
++			if (h.peerDelay)
++				s_netPortDelay[host ? 1 : 0] = Smash4Net::GekkoDelay(h.peerDelay, s_netCfg.late);
++		}
+ 		const uint64 F0 = (uint64)s_netF0, C = s_cdOn ? std::max(s_cdControlAt, F0) : F0;
+ 		const float ow = h.rttUsed / 2.f / (1000.f / 60.f);
+ 		Log("[net] 0145: the start: held {} ms (GekkoNet started after {} ms, the round trip ready after {} ms{}), round trip {:.1f} ms (the larger "
+@@ -22143,12 +22252,13 @@ namespace Smash4Probe
+ 				const uint64 F = (uint64)(s_netF0 + in.frame);
+ 				if (RbNetGameKind())
+ 				{
+-					if (ndKind < 0 && RbHave(F) && RbRec(F).netInOk && in.bytes.size() >= 64)
++					const uint32 nb = RbNetInBytes();       // 0220: every port's (64 with two)
++					if (ndKind < 0 && RbHave(F) && RbRec(F).netInOk && in.bytes.size() >= nb)
+ 						ndKind = RbNdKind(RbRec(F).netIn, in.bytes.data());
+ 					// 0127: both ports' records of the frame (the batch re-runs it with them)
+-					const bool d = !RbHave(F) || !RbRec(F).netInOk || in.bytes.size() < 64 || memcmp(RbRec(F).netIn, in.bytes.data(), 64) != 0;
++					const bool d = !RbHave(F) || !RbRec(F).netInOk || in.bytes.size() < nb || memcmp(RbRec(F).netIn, in.bytes.data(), nb) != 0;
+ 					differ = differ || d;
+-					other = other || !RbHave(F) || !RbRec(F).netInOk || in.bytes.size() < 64 || !RbNtSameInputs(RbRec(F).netIn, in.bytes.data()); // 0136
++					other = other || !RbHave(F) || !RbRec(F).netInOk || in.bytes.size() < nb || !RbNtSameInputs(RbRec(F).netIn, in.bytes.data()); // 0136
+ 					if (!RbNetGameInput(in, F))
+ 					{
+ 						s_net.End(fmt::format("re-run frame {} isn't held", F));
+@@ -22274,8 +22384,48 @@ namespace Smash4Probe
+ 			Smash4Probe::Log("{}", line);
+ 		}
+ 
++		// 0220: a room of 3 - 4 (or a replay of one): every port (after Agreed's two)
++		void AgreedAll(const std::vector<std::string>& hellos) override
++		{
++			if (hellos.size() <= 2)
++				return;
++			RbNetSetPortsAll(hellos);
++			if (s_netCfg.kind != Smash4Net::Kind::Replay)
++				RbNetResult(fmt::format("connected to every other player of the room ({} players): this PC is player {} on {}", hellos.size(),
++					s_netLocalSlot + 1, s_netLocal.Name()), true);
++			else
++				RbNetResult(fmt::format("replaying {} ({} ports){}", s_netReplayPath.filename().string(), hellos.size(), RbNetLetThroughNote()), true);
++		}
++
++		// 0220: a player of 3 - 4 left mid-match: their port's record neutral from the frame the others agree on (GekkoNet's): their fighter
++		// stands still for the rest of the match
++		void PlayerLeft(int slot, const std::string& why) override
++		{
++			if (slot >= 0 && slot < 32)
++				s_netLeftMask |= 1u << slot;
++			Smash4Probe::Log("[net] 0220: {}: player {}'s fighter stands still for the rest of the match (its input neutral from the frame the others "
++				"agreed on, on every PC)", why, slot + 1);
++			RbF2Notify(fmt::format("player {} left: their fighter stands still for the rest of the match", slot + 1), 8000);
++		}
++
++		// 0220: another PC found a desync: the match ends here too
++		void MatchEnded(int slot, const std::string& why) override
++		{
++			s_netSt.desyncs++;
++			Smash4Probe::Log("[net] 0220: DESYNC (another PC's): {} (player {}'s PC said so)", why, slot + 1);
++			if (s_csLog.is_open())
++			{
++				s_csLog << "# 0220: " << why << "\n";
++				s_csLog.flush();
++			}
++			RbNetResult("DESYNC: " + why, true);
++		}
++
+ 		void Agreed(const std::string& port1Hello, const std::string& port2Hello) override
+ 		{
++			s_netPlayers = 2;                         // (0220: AgreedAll's after this for 3 - 4)
++			s_netLocalSlot = s_netCfg.kind == Smash4Net::Kind::Host ? 0 : s_netCfg.kind == Smash4Net::Kind::Join ? 1 : -1;
++			s_netLeftMask = 0;
+ 			RbNetSetPorts(port1Hello, port2Hello);     // 0127
+ 			if (s_netCfg.kind != Smash4Net::Kind::Replay)
+ 			{
+@@ -22323,7 +22473,7 @@ namespace Smash4Probe
+ 			for (const auto& in : rolling)
+ 			{
+ 				const uint64 F = (uint64)(s_netF0 + in.frame);
+-				if (!RbHave(F) || !RbRec(F).netRanOk || in.bytes.size() < 64 || memcmp(RbRec(F).netRan, in.bytes.data(), 64) != 0)
++				if (!RbHave(F) || !RbRec(F).netRanOk || in.bytes.size() < RbNetInBytes() || memcmp(RbRec(F).netRan, in.bytes.data(), RbNetInBytes()) != 0)
+ 					return false;
+ 			}
+ 			return true;
+@@ -22335,7 +22485,7 @@ namespace Smash4Probe
+ 			for (const auto& in : rolling)
+ 			{
+ 				RbFrame& r = RbRec((uint64)(s_netF0 + in.frame));
+-				memcpy(r.netIn, in.bytes.data(), 64);    // (the same records: the frame's input as GekkoNet now has it)
++				memcpy(r.netIn, in.bytes.data(), std::min<size_t>(in.bytes.size(), sizeof(r.netIn)));   // (the same records: the frame's input as GekkoNet now has it)
+ 				r.netInOk = true;
+ 			}
+ 			s_ltSt.lnLines++;
+@@ -22824,8 +22974,10 @@ namespace Smash4Probe
+ 				RbPsMark(RBPS_LATE);                  // 0065
+ 				if (caught)
+ 				{
+-					r.netPredicted = (r.netIn[0] == Smash4Net::PAD_FILLER && live >= (int)s_netPortDelay[0]) ||
+-						(r.netIn[Smash4Net::PAD_RECORD_SIZE] == Smash4Net::PAD_FILLER && live >= (int)s_netPortDelay[1]);
++					r.netPredicted = false;
++					for (uint32 p = 0; p < s_netPlayers; p++)   // (0220: every port; a leaver's filler isn't a prediction)
++						r.netPredicted = r.netPredicted || (r.netIn[p * Smash4Net::PAD_RECORD_SIZE] == Smash4Net::PAD_FILLER && live >= (int)s_netPortDelay[p] &&
++							!(s_netLeftMask >> p & 1));
+ 					s_ltSt.lcLines++;
+ 					if (s_csLog.is_open())
+ 					{
+@@ -22935,9 +23087,10 @@ namespace Smash4Probe
+ 		s_rresEndNs = NowNs();
+ 		if (s_rresMode == RB_RRES_OFF || s_netCfg.kind == Smash4Net::Kind::Replay)
+ 			return;
+-		const int own = s_netCfg.kind == Smash4Net::Kind::Join ? 1 : 0;
++		const int own = s_netPlayers > 2 ? (std::max)(0, s_netLocalSlot) : s_netCfg.kind == Smash4Net::Kind::Join ? 1 : 0;
+ 		const Smash4Net::PadId mine = s_netPortsSet ? s_netPort[own] : s_netLocal;
+-		s_rresRemote = s_netPortsSet ? s_netPort[1 - own] : Smash4Net::PadId();
++		// 0220: 3 - 4 players: no one pad for "the other side": every human not on this PC's own pad (the fallback below)
++		s_rresRemote = s_netPortsSet && s_netPlayers == 2 ? s_netPort[1 - own] : Smash4Net::PadId();
+ 		const int ri = RbPadIndex(s_rresRemote), mi = RbPadIndex(mine);
+ 		uint8 found = 0, others = 0;
+ 		int ownSeen = 0;
+@@ -23101,6 +23254,101 @@ namespace Smash4Probe
+ 	static uint32 s_f2StageKinds = 0;                 // the stage kinds' limit (0x03014720's cmplwi: 0x80 vanilla, 0x96 the modpack's)
+ 	static Smash4Net::MatchLink* s_f2Link = nullptr;
+ 	static std::string s_f2Hello, s_f2Refused;
++	// ---- 0220: a room of 3 - 4 (s_netMesh): the Mesh on the room of the moment, its pump thread; the match link is the mesh's (a guest: its
++	// link to the host; the host: every guest's, its posts to all, s_f2Link its first guest's for the reads) ----
++	static std::shared_ptr<Smash4Net::IrohRoom> s_meshRoomRef;   // (the room kept while the mesh runs on it)
++	static void RbMeshStop()
++	{
++		if (s_meshPump.joinable())
++		{
++			s_meshStop = true;
++			s_meshPump.join();
++		}
++		std::unique_lock _l(s_meshMutex);
++		s_mesh.reset();
++		s_meshRoom = nullptr;
++		s_meshRoomRef.reset();
++	}
++	static void RbMeshEnsure(const std::shared_ptr<Smash4Net::IrohRoom>& room)
++	{
++		if (!s_netMesh || !room)
++			return;
++		{
++			std::unique_lock _l(s_meshMutex);
++			if (s_mesh && s_meshRoom == room.get())
++				return;
++		}
++		RbMeshStop();
++		Smash4Net::Mesh::Options o;
++		o.host = room->IsHost();
++		o.players = s_netPlayersWanted;
++		{
++			std::unique_lock _l(s_meshMutex);
++			s_mesh = std::make_unique<Smash4Net::Mesh>(room.get(), o, [](const std::string& line) { Log("{}", line); });
++			s_meshRoom = room.get();
++			s_meshRoomRef = room;
++		}
++		s_meshStop = false;
++		s_meshPump = std::thread([] {
++			while (!s_meshStop.load())
++			{
++				{
++					std::unique_lock _l(s_meshMutex);
++					if (s_mesh)
++						s_mesh->Pump();
++				}
++				std::this_thread::sleep_for(std::chrono::milliseconds(3));
++			}
++		});
++		Log("[net] 0220: the room's mesh made ({}, a room of {}): every PC connected to every other before the select", o.host ? "the host's" :
++			"a guest's", s_netPlayersWanted);
++	}
++	static bool RbMeshReady(std::string* text = nullptr)
++	{
++		std::unique_lock _l(s_meshMutex);
++		if (text)
++			*text = s_mesh ? s_mesh->Text() : std::string("no mesh");
++		return s_mesh && s_mesh->Ready();
++	}
++	static bool RbMeshHost() { return s_netMesh && s_netCfg.kind == Smash4Net::Kind::Host; }
++	// the match link once the mesh is ready: a guest's to the host, the host's first guest's (its posts go to every guest: RbF2Post)
++	static void RbF2HelloAgain();                     // (below: the hello sent again, now)
++	static void RbMeshLinkF2()
++	{
++		int slot = -1;
++		{
++			std::unique_lock _l(s_meshMutex);
++			if (!s_mesh)
++				return;
++			slot = s_mesh->LocalSlot();
++			if (RbMeshHost())
++			{
++				const auto sl = s_mesh->Hub().Slots();
++				s_f2Link = sl.empty() ? nullptr : s_mesh->Hub().Of(sl.front());
++			}
++			else
++				s_f2Link = s_mesh->ToHost();
++		}
++		if (s_f2Hello.find("\nslot=") == std::string::npos && slot >= 0)
++			s_f2Hello += fmt::format("slot={}\n", slot);
++		RbF2HelloAgain();
++		s_netLocalSlot = slot;
++		Log("[net] 0220: the match link: {} (this PC player {} of {}); the host's set-up goes to every guest", RbMeshHost() ? "the host's links to "
++			"every guest" : "this guest's link to the host", slot + 1, s_netPlayersWanted);
++	}
++	// a match message: to the other side (two players), or from the host to every guest (0220)
++	static void RbF2Post(char type, uint32 seq, const std::vector<uint8>& payload)
++	{
++		if (RbMeshHost())
++		{
++			std::unique_lock _l(s_meshMutex);
++			if (s_mesh)
++				s_mesh->Hub().PostAll(type, seq, payload);
++			return;
++		}
++		if (s_f2Link)
++			s_f2Link->Post(type, seq, payload);
++	}
+ 	static bool s_f2PeerLogged = false;
+ 	static uint32 s_f2Seq = 0;                        // the host: its set-ups sent; the guest: the set-up copied in this menu flow
+ 	static uint32 s_f2StageSeq = 0;                   // the host: the set-up its last stage went with; the guest: the last set-up taken to a battle
+@@ -24171,6 +24419,13 @@ namespace Smash4Probe
+ 		const uint8* pads = p + 0x444;                // the host's 8 pad entries
+ 		const int hOwn = (sint8)p[0x4A4], hStand = (sint8)p[0x4A5];
+ 		const int gOwn = RbF2OwnIndex(), gStand = RbF2StandinIndex();
++		int mySlot = -1;                              // 0220: a room of 3 - 4's set-up (flags bit 2): this PC's room slot
++		if (s_netMesh && (p[RB_F2_M_FLAGS] & 4))
++		{
++			std::unique_lock _l(s_meshMutex);
++			mySlot = s_mesh ? s_mesh->LocalSlot() : -1;
++		}
++		const bool meshPlaces = mySlot > 0;
+ 		std::string changes, keyNote;
+ 		uint32 bytes = 0;
+ 		RbF2SnapBefore();                             // 0152
+@@ -24234,10 +24489,18 @@ namespace Smash4Probe
+ 			if (slots[s * 0x80 + 0x1E] != 2)
+ 				continue;                             // not a human (SEL +6: 2 human)
+ 			const int hp = (sint8)pads[s * RB_F2_PAD_STRIDE];
++			if (meshPlaces)
++			{
++				// 0220: place s is player s + 1: this PC's own on its own pad, every other on its stand-in (Smash4Net::PortPad)
++				want[s] = s >= s_netPlayersWanted ? -2 : (int)s == mySlot ? gOwn : RbPadIndex(Smash4Net::PortPad((int)s, mySlot, s_netPlayersWanted,
++					Smash4Net::PadId()));
++				wantText += fmt::format("{}P{} pad {} (player {}{})", wantText.empty() ? "" : ", ", s + 1, want[s], s + 1, (int)s == mySlot ? ", this PC" : "");
++				continue;
++			}
+ 			want[s] = hp == hOwn ? gStand : hp == hStand ? gOwn : hp;
+ 			wantText += fmt::format("{}P{} pad {} ({}'s)", wantText.empty() ? "" : ", ", s + 1, want[s], hp == hOwn ? "the host" : hp == hStand ? "the guest" : "?");
+ 		}
+-		RbF2Pads(want, wantText, s_f2Mode == RB_F2_PICK);
++		RbF2Pads(want, wantText, s_f2Mode == RB_F2_PICK || meshPlaces);
+ 	}
+ 
+ 	// 0149: this side's own player: the human slot (D slot +0x1E == 2) whose pad entry is this side's own pad
+@@ -26514,12 +26777,65 @@ namespace Smash4Probe
+ 	// the host sets them there)
+ 	static bool RbItemsOff() { return s_rulesItems == RB_ITEMS_OFF; }
+ 
++	// 0220: a room of 3 - 4 (MATCH=copy, the host picks for all): the host's places P1 - PN made the room's players: P1 this PC's own (the
++	// human on its own pad), P2 - PN humans on the stand-ins' pads (KPAD 1 - (N - 1), pad indices 3 - N + 1: the CPU panels or humans the
++	// host set there and picked for), the places after PN none; false (logged, on screen) when P1 isn't the host's own player or a place of
++	// P2 - PN is empty: the set-up then goes as it is (the battle's check refuses a broken one)
++	static bool RbF2MeshPlaces()
++	{
++		const int n = (int)s_netPlayersWanted;
++		const int own = RbF2OwnIndex();
++		std::string bad, changes;
++		const uint8* p1 = memory_base + RB_F2_D;
++		if (p1[0x1E] != 2 || (sint8)memory_base[RB_F2_PADS] != own)
++			bad = fmt::format("P1 isn't this PC's own player (type {}, pad {}; this PC's pad index {})", p1[0x1E], (sint8)memory_base[RB_F2_PADS], own);
++		for (int s = 1; s < n && bad.empty(); s++)
++			if (memory_base[RB_F2_D + s * 0x80 + 0x1E] == 1)
++				bad = fmt::format("P{} is empty (set it to a CPU and pick the player's fighter)", s + 1);
++		if (!bad.empty())
++		{
++			Log("[net] 0220: the room's set-up ({} players) NOT made: {}; sent as it is (the battle's check refuses it)", n, bad);
++			RbF2Notify(fmt::format("a room of {}: you are P1 and the other players P2 - P{} (CPU panels: pick their fighters); {}", n, n, bad), 15000);
++			return false;
++		}
++		RbF2SnapBefore();
++		int want[8];
++		std::string wantText;
++		for (int s = 0; s < 8; s++)
++		{
++			uint8* r = memory_base + RB_F2_D + s * 0x80;
++			want[s] = -2;
++			if (s >= n)
++			{
++				if (r[0x1E] != 1)
++				{
++					changes += fmt::format("{}P{} type {} -> 1 (none)", changes.empty() ? "" : "; ", s + 1, r[0x1E]);
++					r[0x1E] = 1;
++				}
++				continue;
++			}
++			if (r[0x1E] != 2)
++			{
++				changes += fmt::format("{}P{} type {} -> 2 (human: player {})", changes.empty() ? "" : "; ", s + 1, r[0x1E], s + 1);
++				r[0x1E] = 2;
++				r[0x19] = 0;                          // (a CPU's level there: a human's name index, none)
++			}
++			want[s] = s == 0 ? own : RbPadIndex(Smash4Net::PortPad(s, 0, (uint32)n, Smash4Net::PadId()));
++			wantText += fmt::format("{}P{} pad {} ({})", wantText.empty() ? "" : ", ", s + 1, want[s], s == 0 ? "this PC's own" :
++				fmt::format("player {}'s stand-in", s + 1));
++		}
++		Log("[net] 0220: the room's set-up for {} players: {}", n, changes.empty() ? std::string("the places already so") : changes);
++		RbF2Pads(want, wantText, true);
++		return true;
++	}
++
+ 	// 0x02176C60's step: SETTINGS built, PLAYERINFO not yet
+ 	static void RbF2RulesStep()
+ 	{
+ 		RbF2SnapBefore();                             // 0152 (a no-op after the merge's / the copy's: this flow's first write)
+ 		RbF2HelloSend(true);                          // 0151: not sent yet (no packs read): now
+ 		RbF2PeerOk();                                 // logs the other side's hello once
++		const bool meshPlaces = RbMeshHost() && RbF2MeshPlaces();   // 0220 (before the name ids: P2 - PN humans now)
+ 		RbF2NoNameIds();                              // 0149 (0148 set the host's name indexes only)
+ 		if (s_netCfg.kind == Smash4Net::Kind::Host)
+ 		{
+@@ -26566,7 +26882,8 @@ namespace Smash4Probe
+ 			memcpy(m.data() + 0x444, memory_base + RB_F2_PADS, 8 * RB_F2_PAD_STRIDE);
+ 			m[0x4A4] = (uint8)(sint8)RbF2OwnIndex();
+ 			m[0x4A5] = (uint8)(sint8)RbF2StandinIndex();
+-			m[RB_F2_M_FLAGS] = (s_f2Mode == RB_F2_PICK && s_f2Merged ? 1 : 0) | (xch ? 2 : 0);   // 0149: the picks merged; 0150: the names exchanged
++			m[RB_F2_M_FLAGS] = (s_f2Mode == RB_F2_PICK && s_f2Merged ? 1 : 0) | (xch ? 2 : 0) |   // 0149: the picks merged; 0150: the names exchanged
++				(meshPlaces ? 4 : 0);                 // 0220: a room of 3 - 4: place s is player s + 1 (each guest maps the pads itself)
+ 			if (xch)
+ 				for (uint32 k = 0; k < 2; k++)
+ 					for (uint32 i = 0; i < 4; i++)
+@@ -26576,10 +26893,10 @@ namespace Smash4Probe
+ 			s_f2Seq++;
+ 			RbCalHostTake();                          // 0161: the calendar's time for the match, sent with SETTINGS
+ 			RbCalPut(t);
+-			s_f2Link->Post('T', s_f2Seq, t);
++			RbF2Post('T', s_f2Seq, t);               // (0220: to every guest)
+ 			if (s_f2Mode == RB_F2_PICK)
+-				s_f2Link->Post('N', s_f2Seq, nm);    // 0150 (none: [1] 0)
+-			s_f2Link->Post('M', s_f2Seq, m);
++				RbF2Post('N', s_f2Seq, nm);          // 0150 (none: [1] 0)
++			RbF2Post('M', s_f2Seq, m);
+ 			std::string slots;
+ 			for (uint32 s = 0; s < 8; s++)
+ 			{
+@@ -26811,7 +27128,7 @@ namespace Smash4Probe
+ 			std::vector<uint8> sp(pick, pick + 12);
+ 			sp.resize(RB_F2_S_HOST_SIZE, 0);
+ 			StF2HostPack(pick, 0, StF2Seed(), sp.data() + 12);   // 0188: the host's biome request, this match's seed
+-			s_f2Link->Post('S', s_f2Seq, sp);
++			RbF2Post('S', s_f2Seq, sp);              // (0220: to every guest)
+ 			Log("[net] 0148: the stage (D +0x470: {}{}) sent with set-up {}", RbF2Hex(pick, 12), StKindText(pick), s_f2Seq);
+ 			return;
+ 		}
+@@ -27168,9 +27485,22 @@ namespace Smash4Probe
+ 		if (!known && !force)
+ 			return;
+ 		s_f2HelloSent = true;
++		if (RbMeshHost())
++		{
++			std::unique_lock _l(s_meshMutex);         // 0220: every guest's
++			if (s_mesh)
++				s_mesh->Hub().SetHello(s_f2Hello + "gpacks=" + GraphicPacksText() + "\n");
++			return;
++		}
+ 		s_f2Link->SetHello(s_f2Hello + "gpacks=" + GraphicPacksText() + "\n");
+ 	}
+ 
++	static void RbF2HelloAgain()
++	{
++		s_f2HelloSent = false;
++		RbF2HelloSend(true);
++	}
++
+ 	static void RbF2Install()
+ 	{
+ 		s_f2Hooked = false;
+@@ -27269,6 +27599,15 @@ namespace Smash4Probe
+ 			"host", s_olEntry == RB_OL_ONLINE ? "online" : "smash");   // 0157: entry (both sides the same)   // 0152: stage (both sides the same)  // 0151: + gpacks= once Cemu activated the packs (RbF2HelloSend)
+ 		if (!s_f2Hooked)
+ 			return;
++		if (s_netMesh)
++		{
++			// 0220: the mesh's match links (made when every PC of the room is connected: RbMeshLinkF2 at the Online press)
++			Log("[net] 0220: the match copy (CEMU_SMASH4_NET_MATCH=copy) for a room of {}: hooked at 0x{:08x} / 0x{:08x} / 0x{:08x}; the match link "
++				"is the room mesh's (every guest's link to the host), made at the Online press once every PC is connected; {}", s_netPlayersWanted,
++				RB_F2_ENTRY, RB_F2_RULES, RB_F2_STAGE, host ? "this PC sets the match up for every player (its own in P1, the others in P2 - P" +
++				std::to_string(s_netPlayersWanted) + ") and sends it to every guest" : "this PC takes the host's match at its character select's confirm");
++			return;
++		}
+ 		// the match link: the battle's port + 2; the guest's peer the host's address at its port + 2
+ 		s_f2Port = (uint16)(s_netCfg.localPort + 2);
+ 		std::string peer = "any";
+@@ -27343,7 +27682,20 @@ namespace Smash4Probe
+ 			return -1;
+ 		}
+ 		int ch = 1;                                   // OTHER_PAD auto: kpad1, pad index 3 (RbF2StandinIndex)
+-		if (!s_netStandinAuto && s_netStandin.kind)
++		if (VirtualStandinCount() > 1)
++		{
++			// 0220: 3 - 4 players: the stand-ins on KPAD 1 - (N - 1) (Smash4Net::PortPad): the first of them Cemu has no controller on
++			ch = -1;
++			for (int c = 1; c < (int)s_netPlayersWanted && ch < 0; c++)
++				if ((size_t)c < wpadCount && !wpadHave[c])
++					ch = c;
++			if (ch < 0)
++			{
++				why = fmt::format("every stand-in channel (kpad1 - kpad{}) has a controller in Cemu", s_netPlayersWanted - 1);
++				return -1;
++			}
++		}
++		else if (!s_netStandinAuto && s_netStandin.kind)
+ 		{
+ 			if (s_netStandin.kind != Smash4Net::PAD_KPAD)
+ 			{
+@@ -27385,9 +27737,18 @@ namespace Smash4Probe
+ 		return ch;
+ 	}
+ 
++	// 0220: how many virtual controllers CafeSystem.cpp may make (asking VirtualStandinWanted again after each one made): 1 (0155's
++	// Controller 2), 3 - 4 players' N - 1 (Controllers 2 - N on KPAD 1 - (N - 1))
++	int VirtualStandinCount()
++	{
++		const bool replayN = s_netCfg.kind == Smash4Net::Kind::Replay && s_netPlayersWanted > 2;   // (a replay of a room of 3 - 4: PLAYERS set)
++		return s_netMesh || replayN ? (int)s_netPlayersWanted - 1 : 1;
++	}
++
+ 	void OnVirtualStandin(int channel, size_t playerIndex, bool made, const std::string& why)
+ 	{
+-		s_vpadChannel = channel >= 0 && made ? channel : -1;
++		if (!(s_netMesh && channel < 0 && s_vpadChannel >= 0))
++			s_vpadChannel = channel >= 0 && made ? channel : -1;   // (0220: one made stays said)
+ 		if (channel < 0)
+ 		{
+ 			if (!why.empty())
+@@ -27667,6 +28028,37 @@ namespace Smash4Probe
+ 				if (cfg.kind != Smash4Net::Kind::Replay)
+ 					RbNetResult(fmt::format("waiting for the other side ({}) at battle frame {}", cfg.peer, K + 1), false);
+ 			}
++			if (game && s_netMesh && cfg.kind != Smash4Net::Kind::Replay)
++			{
++				// 0220: a room of 3 - 4: the battle over the mesh (every other PC's mux), this PC's slot; the rules taken from the host only
++				std::string why;
++				{
++					std::unique_lock _l(s_meshMutex);
++					if (!s_mesh || !s_mesh->Ready())
++						why = s_mesh ? "not every PC of the room is connected (" + s_mesh->Text() + ")" : std::string("no room mesh");
++					else
++					{
++						cfg.peerMuxes = s_mesh->Muxes();
++						cfg.localSlot = s_mesh->LocalSlot();
++						cfg.players = s_mesh->Players();
++						cfg.mux = nullptr;
++					}
++				}
++				if (!why.empty())
++				{
++					s_netGameOver = true;
++					Log("[net] 0220: session {}: no netplay this battle: {}", s_sessionIndex, why);
++					RbNetResult("not started: " + why, true);
++					return;
++				}
++				cfg.hello += fmt::format("mesh={}\nslot={}\n", cfg.players, cfg.localSlot);
++				cfg.rulesTake = [](const std::string& theirs, const std::string& ours, const std::string& role) {
++					return role == "host" ? RbNetTake(theirs, ours, role) : ours;   // (a guest's link to another guest takes nothing)
++				};
++				s_netLocalSlot = cfg.localSlot;
++				Log("[net] 0220: session {}: a GekkoNet session of {} players over the room's mesh, this PC player {}", s_sessionIndex, cfg.players,
++					cfg.localSlot + 1);
++			}
+ 			if (!s_net.Start(cfg, &s_netGame))
+ 			{
+ 				if (game)
+@@ -27845,6 +28237,8 @@ namespace Smash4Probe
+ 		s_f2Mode = RB_F2_OFF;                         // 0148
+ 		s_olEntry = RB_OL_SMASH;                      // 0157
+ 		s_netTransport = Smash4Net::Transport::Udp;   // 0162
++		s_netPlayersWanted = 2;                       // 0220 (netplay off: 2, no mesh)
++		s_netMesh = false;
+ 		s_rmWhen = RB_RM_START;                       // 0164
+ 		s_rmRoleOpen = false;
+ 		s_rmCancelTo = RB_RM_CANCEL_MENU;
+@@ -28144,8 +28538,10 @@ namespace Smash4Probe
+ 				else if (!IEq(cs, "1on1"))
+ 					Log("[net] CEMU_SMASH4_NET_CSS={}: not 1on1, internet or normal; 1on1", cs);
+ 			}
+-			// 0173: CEMU_SMASH4_NET_PLAYERS=2 - 4 (stage 1: read and logged; two played), CEMU_SMASH4_NET_LEAVE=play (the default) / end
++			// 0173: CEMU_SMASH4_NET_PLAYERS=2 - 4, CEMU_SMASH4_NET_LEAVE=play (the default) / end. 0220: 3 - 4 played (the F7 bats) with iroh,
++			// the controllers remapped and the host's set-up copied (MATCH=copy), the role fixed by the bat (host / join)
+ 			s_netPlayersWanted = 2;
++			s_netMesh = false;
+ 			if (const char* np = Setting("CEMU_SMASH4_NET_PLAYERS"); np && *np)
+ 			{
+ 				const int v = atoi(np);
+@@ -28154,8 +28550,28 @@ namespace Smash4Probe
+ 				else
+ 					Log("[net] 0173: CEMU_SMASH4_NET_PLAYERS={}: not 2 - {}; 2", np, Smash4Net::MAX_PLAYERS);
+ 				if (s_netPlayersWanted > 2)
+-					Log("[net] 0173: CEMU_SMASH4_NET_PLAYERS={}: this build has the net core for 3 - 4 players (docs/rollback-4p.md, stage 1) but "
+-						"not yet the character select and the room window for them: the match is played by 2 PCs", s_netPlayersWanted);
++				{
++					const char* no = roomRole ? "a With Friends room's match plays 2 (the room is the game's own)" : !RbIroh() ?
++						"CEMU_SMASH4_NET_TRANSPORT=iroh is needed" : s_rmRoleOpen ? "CEMU_SMASH4_NET=host or join is needed (online: the role picked in "
++						"the window isn't for 3 - 4 yet)" : !s_netRemap ? "CEMU_SMASH4_NET_PADS=remap is needed" : s_f2Mode != RB_F2_COPY ?
++						"CEMU_SMASH4_NET_MATCH=copy is needed (the host picks every player's fighter)" : nullptr;
++					if (no)
++						Log("[net] 0220: CEMU_SMASH4_NET_PLAYERS={}: NOT played by {} ({}): the match is played by 2 PCs, as before", s_netPlayersWanted,
++							s_netPlayersWanted, no);
++					else
++					{
++						s_netMesh = true;
++						s_irohOpt.maxPeers = Smash4Net::MAX_PLAYERS - 1;   // (the host: its guests; a guest: the host and the other guests)
++						Log("[net] 0220: CEMU_SMASH4_NET_PLAYERS={}: a room of {} PCs (docs/multiplayer-design.md, stage A1): {} the room in mesh mode "
++							"(every PC connected to every other over iroh), the host's set-up copied to every guest (the host picks every player's "
++							"fighter: its own in P1, the others' in P2 - P{}), the battle a GekkoNet session of {} players (port p = player p + 1 = P(p + 1) "
++							"on every PC; this PC's own on its own pad, the others' on KPAD 1 - {}: Controllers 2 - {} made with no device), each PC "
++							"its own input delay, the pacing on the least frame advantage; a player who leaves mid-match: their fighter stands still "
++							"(CEMU_SMASH4_NET_LEAVE=end: the match ends); a desync ends the match on every PC", s_netPlayersWanted, s_netPlayersWanted,
++							k == Kind::Host ? "this PC hosts" : "this PC joins", s_netPlayersWanted, s_netPlayersWanted, s_netPlayersWanted - 1,
++							s_netPlayersWanted);
++					}
++				}
+ 			}
+ 			s_netCfg.leave = Smash4Net::LeaveMode::Play;
+ 			if (const char* lv = Setting("CEMU_SMASH4_NET_LEAVE"); lv && *lv)
+@@ -29917,7 +30333,7 @@ namespace Smash4Probe
+ 				s_irohMux = std::make_shared<Smash4Net::Mux>(std::make_shared<RbRoomSlot>());
+ 			mux = s_irohMux;
+ 		}
+-		s_netCfg.mux = mux;
++		s_netCfg.mux = s_netMesh ? nullptr : mux;     // 0220: a room of 3 - 4: the mesh's muxes (the battle's peerMuxes, its match links)
+ 		if (s_frOn)
+ 		{
+ 			// 0216: the friends' rooms: no room now; Create Room opens this PC's own, Join a friend's (Smash4FriendRooms.inl)
+@@ -30314,11 +30730,20 @@ namespace Smash4Probe
+ 			return true;
+ 		s_rmPresses++;
+ 		auto room = RbIrohRoom();
++		// 0220: a room of 3 - 4: up when every PC is connected to every other (the mesh's Ready), then the match link is the mesh's
++		auto up = [](const std::shared_ptr<Smash4Net::IrohRoom>& r) {
++			if (!s_netMesh)
++				return r && r->Connected();
++			RbMeshEnsure(r);
++			return r && RbMeshReady();
++		};
+ 		if (room)
+ 		{
+ 			const Smash4Net::RoomView v = room->View();
+-			if (room->Connected())
++			if (up(room))
+ 			{
++				if (s_netMesh)
++					RbMeshLinkF2();
+ 				s_rmReused++;
+ 				Log("[net] 0164: the main menu's Online press {}: the room's connection is up ({}, {}): straight on to the select (no new code)",
+ 					s_rmPresses, room->IsHost() ? "the host's" : "the guest's", room->PathText());
+@@ -30382,14 +30807,17 @@ namespace Smash4Probe
+ 						"Join picked in the room window");
+ 			}
+ 			room = RbIrohRoom();
+-			if (room && room->Connected())
++			if (room && up(room))
+ 				break;
+ 			const sint64 now = NowNs();
+-			if (now - lastLog >= 30000000000ll)
++			if (now - lastLog >= 30000000000ll || (s_netMesh && now - lastLog >= 5000000000ll))
+ 			{
+ 				lastLog = now;
+-				Log("[net] 0164: still waiting at the Online press ({} s): {}", (now - t0) / 1000000000ll, room ? Smash4Net::RoomStateName(room->View().state) :
+-					"Host or Join not picked yet");
++				std::string mt;
++				if (s_netMesh)
++					RbMeshReady(&mt);
++				Log("[net] 0164: still waiting at the Online press ({} s): {}{}", (now - t0) / 1000000000ll, room ? Smash4Net::RoomStateName(room->View().state) :
++					"Host or Join not picked yet", s_netMesh ? "; 0220: " + mt : std::string());
+ 			}
+ 			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+ 		}
+@@ -30397,6 +30825,8 @@ namespace Smash4Probe
+ 		const double secs = (NowNs() - t0) / 1e9;
+ 		if (!cancelled && !stopped)
+ 		{
++			if (s_netMesh)
++				RbMeshLinkF2();                       // 0220
+ 			Log("[net] 0164: connected {:.1f} s after the Online press ({}, {}): on to the select (0157's way)", secs, room->IsHost() ? "this side hosts" :
+ 				"this side joins", room->PathText());
+ 			return true;
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index dbb5c6d9..c74aeeef 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -30,6 +30,7 @@ namespace Smash4Probe
+ 	// Controller i + 1 is set. Then OnVirtualStandin with what was done (made: it landed on that channel)
+ 	int VirtualStandinWanted(const bool* wpadHave, size_t wpadCount, const bool* playerHave, size_t playerCount, size_t& playerIndex, std::string& why);
+ 	void OnVirtualStandin(int channel, size_t playerIndex, bool made, const std::string& why);
++	int VirtualStandinCount();                    // patch 0220: 1, or N - 1 for a room of N (3 - 4) players
+ 	bool IsActive();
+ 	// patch 0162: the netplay room over iroh (CEMU_SMASH4_NET_TRANSPORT=iroh, the F4 bats). The room window
+ 	// (src/gui/wxgui/Smash4RoomWindow.cpp) polls NetRoomGet (false: no room: udp, or not a host / join); the guest's pasted code goes to
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.inl b/src/Cafe/Smash4/Smash4RoomMatch.inl
+index e964472e..9d52da5a 100644
+--- a/src/Cafe/Smash4/Smash4RoomMatch.inl
++++ b/src/Cafe/Smash4/Smash4RoomMatch.inl
+@@ -5531,7 +5531,7 @@ static void PeFrame(const uint8* recs)
+ 		return;
+ 	uint8 fl = 0;
+ 	uint32 port = 0;
+-	for (uint32 p = 0; p < 2 && !fl; p++)
++	for (uint32 p = 0; p < s_netPlayers && !fl; p++)   // (0220: every port)
+ 	{
+ 		const uint8* x = recs + p * Smash4Net::PAD_RECORD_SIZE;
+ 		if (x[0] != Smash4Net::PAD_FILLER && (x[1] & PE_END))

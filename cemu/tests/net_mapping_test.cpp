@@ -50,6 +50,7 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <set>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -2383,6 +2384,103 @@ static void TestMesh0173()
 	printf("0173: the hellos of a room of 3 - 4 (two guests both join; one slot twice refused), the roster, the report and the mesh hello\n");
 }
 
+// 0220: GekkoNet's frame advantage per remote (AdvantageMeter, the stamps Session::MeshAdvantage sends): a model of N PCs, each at its
+// own frame (offsets), exchanging the stamps with a one-way trip of `trip` frames; the meter's answer for each pair is the frame gap plus
+// the delays' difference (GekkoNet's arithmetic: the trip cancels), the least over the players picks the one furthest ahead, a slot left
+// out (skipMask) isn't counted; GekkoNet's own answer (the largest) would leave a PC behind one player and ahead of another uncaught
+static void TestAdvantage0220()
+{
+	using namespace Smash4Net;
+	struct Pc { int offset; int delay; AdvantageMeter m; };
+	auto model = [](std::vector<Pc>& pcs, int trip, int frames) {
+		const int n = (int)pcs.size();
+		struct Msg { int at, from, to, stamp, adv; };
+		std::vector<Msg> wire;
+		std::vector<std::vector<std::pair<int, int>>> heard(n, std::vector<std::pair<int, int>>(n, { 0, 0 }));
+		std::vector<std::vector<bool>> have(n, std::vector<bool>(n, false));
+		for (auto& p : pcs)
+			p.m.Reset((size_t)n);
+		for (int t = 0; t < frames; t++)
+		{
+			for (auto it = wire.begin(); it != wire.end();)
+				if (it->at <= t)
+				{
+					heard[it->to][it->from] = { it->stamp, it->adv };
+					have[it->to][it->from] = true;
+					it = wire.erase(it);
+				}
+				else
+					++it;
+			for (int i = 0; i < n; i++)
+			{
+				const int f = t + pcs[i].offset;
+				for (int j = 0; j < n; j++)
+				{
+					if (j == i)
+						continue;
+					int local = 0;
+					if (have[i][j])
+					{
+						local = f - heard[i][j].first + pcs[i].delay;
+						pcs[i].m.SetLocal(j, local);
+						pcs[i].m.SetRemote(j, heard[i][j].second);
+						pcs[i].m.Update(j, f);
+					}
+					wire.push_back({ t + trip, i, j, f + pcs[i].delay, local });
+				}
+			}
+		}
+	};
+	{
+		std::vector<Pc> two = { { 3, 2, {} }, { 0, 2, {} } };
+		float a = 0, b = 0;
+		CHECK(!two[0].m.Ahead(1, a));                 // (no sample yet)
+		model(two, 2, 200);
+		CHECK(two[0].m.Ahead(1, a) && two[1].m.Ahead(0, b));
+		CHECK(std::fabs(a - 3.f) < 0.01f && std::fabs(b + 3.f) < 0.01f);
+		printf("0220: two PCs 3 frames apart, a trip of 2 frames: frames ahead %.2f / %.2f\n", a, b);
+		std::vector<Pc> d = { { 0, 4, {} }, { 0, 2, {} } };
+		model(d, 3, 200);
+		CHECK(d[0].m.Ahead(1, a) && std::fabs(a - 2.f) < 0.01f);   // (GekkoNet's: the delays' difference counts)
+	}
+	{
+		// three PCs: player 1 two frames ahead of player 2, one behind player 3: GekkoNet's largest says +2 (no catch-up), the least -1
+		std::vector<Pc> three = { { 2, 2, {} }, { 0, 2, {} }, { 3, 2, {} } };
+		model(three, 4, 300);
+		float lo = 0, a1 = 0, a2 = 0;
+		int who = -1;
+		CHECK(three[0].m.Ahead(1, a1) && three[0].m.Ahead(2, a2) && std::fabs(a1 - 2.f) < 0.01f && std::fabs(a2 + 1.f) < 0.01f);
+		CHECK(three[0].m.MinAhead(1u << 0, lo, &who) && std::fabs(lo + 1.f) < 0.01f && who == 2);
+		CHECK(three[0].m.MinAhead((1u << 0) | (1u << 2), lo, &who) && std::fabs(lo - 2.f) < 0.01f && who == 1);   // (player 3 left)
+		CHECK(!three[0].m.MinAhead(7u, lo));
+		CHECK(three[1].m.MinAhead(1u << 1, lo, &who) && std::fabs(lo + 3.f) < 0.01f && who == 2);
+		printf("0220: three PCs (player 1 at +2 over player 2, -1 under player 3): its least %.2f (GekkoNet's largest +2: no catch-up)\n", a2);
+	}
+	AdvantageMeter m;
+	m.Reset(2);
+	m.SetLocal(1, 500);
+	m.SetRemote(1, -500);
+	m.Update(1, 0);
+	CHECK(m.r[1].local[0] == 127 && m.r[1].remote[0] == -128);   // (GekkoNet's i8)
+	// the port layout (the probe's): port p is slot p; this PC's own on its own pad, the others on KPAD 1 - 3 in slot order
+	const PadId own{ PAD_VPAD, 0 };
+	for (uint32_t n = 2; n <= MAX_PLAYERS; n++)
+		for (int me = 0; me < (int)n; me++)
+		{
+			std::set<uint32_t> used;
+			for (int s = 0; s < (int)n; s++)
+			{
+				const PadId p = PortPad(s, me, n, own);
+				CHECK(s == me ? p == own : p.kind == PAD_KPAD && p.channel >= 1 && p.channel <= n - 1);
+				used.insert((uint32_t)p.kind << 8 | p.channel);
+			}
+			CHECK(used.size() == n && StandinRank(me, me, n) == -1 && StandinRank((int)n, me, n) == -1);
+		}
+	CHECK(PortPad(1, 0, 2, own) == (PadId{ PAD_KPAD, 1 }) && PortPad(0, 1, 2, own) == (PadId{ PAD_KPAD, 1 }));   // (two: 0147's stand-in)
+	CHECK(PortPad(3, 1, 4, own) == (PadId{ PAD_KPAD, 3 }) && PortPad(0, 1, 4, own) == (PadId{ PAD_KPAD, 1 }) && PortPad(2, 1, 4, own) == (PadId{ PAD_KPAD, 2 }));
+	printf("0220: the frame advantage per remote, its least; the port layout of 2 - 4 players (every PC's own on its pad, the others on KPAD 1 - 3)\n");
+}
+
 // 0177 (runs 114 / 118: the first match refused at battle frame 1, "the match's rules differ", though the guest took the host's SETTINGS
 // at the set-up): the descriptor's "~rules.bytes" names the offsets; a guest that takes the host's rules at the agreement
 // ("~rules.take=will", Config::rulesTake) agrees and plays; without the take (as 0159 - 0176) the same descriptors are refused; the
@@ -3522,6 +3620,7 @@ int main()
 	TestPacks0151();                                 // 0151
 	TestEach0152();                                  // 0152
 	TestMesh0173();                                  // 0173
+	TestAdvantage0220();                             // 0220
 	TestRulesTake0177();                             // 0177
 	printf(s_fail ? "%d FAILED\n" : "net mapping test: all passed\n", s_fail);
 	return s_fail ? 1 : 0;

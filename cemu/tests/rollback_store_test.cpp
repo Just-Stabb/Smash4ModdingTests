@@ -159,7 +159,7 @@
 // calls modelled; B1 adds the 9th entry from the package's data and nothing without it or with it wrong; P1 on result 10 restarts the
 // page in place, undoes a fade, asks for the friends window (Smash4Friends.cpp linked: its request taken), CEMU_SMASH4_FRIENDS=off's
 // note; the other results' cmplwi; CEMU_SMASH4_ADD_FRIEND=off and a changed word place no hook).
-// Build and run against a Cemu tree with patches 0101-0214 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0220 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -32893,6 +32893,174 @@ static void TestFriendRooms0216()
 		"out of the room; an F6 role as before\n");
 }
 
+// 0220: 3 - 4 players (docs/multiplayer-design.md stage A1, the F7 bats): the settings that play it, the stand-in controllers CafeSystem.cpp
+// makes (Controllers 2 - N on KPAD 1 - (N - 1)), the ports' pads from the hellos, the input's size
+static void TestMesh0220()
+{
+	using Smash4Net::Kind;
+	using Smash4Net::PadId;
+	const auto cfg0 = s_netCfg;
+	const int rb0 = s_rbMode;
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0220_mesh.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	// 1. the settings: PLAYERS=4 played with iroh, remap and copy; each missing one said and 2 PCs as before
+	setenv("CEMU_SMASH4_NET", "host", 1);
+	setenv("CEMU_SMASH4_NET_TRANSPORT", "iroh", 1);
+	setenv("CEMU_SMASH4_NET_PADS", "remap", 1);
+	setenv("CEMU_SMASH4_NET_MATCH", "copy", 1);
+	setenv("CEMU_SMASH4_NET_PLAYERS", "4", 1);
+	RbNetReadSettings();
+	CHECK(s_netMesh && s_netPlayersWanted == 4 && s_irohOpt.maxPeers == 3 && VirtualStandinCount() == 3);
+	CHECK(logText().find("[net] 0220: CEMU_SMASH4_NET_PLAYERS=4: a room of 4 PCs") != std::string::npos);
+	setenv("CEMU_SMASH4_NET_MATCH", "pick", 1);
+	RbNetReadSettings();
+	CHECK(!s_netMesh && s_netPlayersWanted == 4 && VirtualStandinCount() == 1);
+	CHECK(logText().find("CEMU_SMASH4_NET_PLAYERS=4: NOT played by 4 (CEMU_SMASH4_NET_MATCH=copy is needed") != std::string::npos);
+	setenv("CEMU_SMASH4_NET_MATCH", "copy", 1);
+	setenv("CEMU_SMASH4_NET_TRANSPORT", "udp", 1);
+	RbNetReadSettings();
+	CHECK(!s_netMesh && logText().find("(CEMU_SMASH4_NET_TRANSPORT=iroh is needed)") != std::string::npos);
+	setenv("CEMU_SMASH4_NET_TRANSPORT", "iroh", 1);
+	setenv("CEMU_SMASH4_NET_PADS", "same", 1);
+	RbNetReadSettings();
+	CHECK(!s_netMesh && logText().find("(CEMU_SMASH4_NET_PADS=remap is needed)") != std::string::npos);
+	setenv("CEMU_SMASH4_NET_PADS", "remap", 1);
+	setenv("CEMU_SMASH4_NET_PLAYERS", "2", 1);
+	RbNetReadSettings();
+	CHECK(!s_netMesh && s_netPlayersWanted == 2 && VirtualStandinCount() == 1);
+	setenv("CEMU_SMASH4_NET_PLAYERS", "3", 1);
+	setenv("CEMU_SMASH4_NET", "join", 1);
+	RbNetReadSettings();
+	CHECK(s_netMesh && s_netPlayersWanted == 3 && VirtualStandinCount() == 2 && logText().find("this PC joins the room in mesh mode") != std::string::npos);
+	// 0215's settings preset: it holds none of F7's settings (it can't turn 3 - 4 players on or off); with it on (normal play, no bat) the
+	// With Friends room's level 7 comes from it and a room's match plays 2 whatever PLAYERS says; an F7 bat's run (CEMU_SMASH4_PROBE2_OFF
+	// set) has it off, so the bat's settings alone decide
+	{
+		const int pf0 = s_presetForce;
+		s_presetForce = 1;
+		for (const char* k : { "CEMU_SMASH4_NET", "CEMU_SMASH4_NET_PLAYERS", "CEMU_SMASH4_NET_MATCH", "CEMU_SMASH4_NET_TRANSPORT",
+			"CEMU_SMASH4_NET_LEAVE", "CEMU_SMASH4_NET_CSS", "CEMU_SMASH4_NET_ENTRY", "CEMU_SMASH4_NET_OTHER_PANEL" })
+			CHECK(PresetValue(k) == nullptr);
+		CHECK(PresetValue("CEMU_SMASH4_NET_PADS") != nullptr && std::string(PresetValue("CEMU_SMASH4_NET_PADS")) == "remap");
+		setenv("CEMU_SMASH4_NET_PLAYERS", "4", 1);
+		setenv("CEMU_SMASH4_NET", "host", 1);
+		RbNetReadSettings();
+		CHECK(!s_netMesh && VirtualStandinCount() == 1);   // (the preset's level 7: the room's match, 2 players)
+		s_presetForce = -1;
+		PresetResetForTests();
+		setenv("CEMU_SMASH4_PROBE2_OFF", "1", 1);
+		CHECK(!PresetOn());
+		RbNetReadSettings();
+		CHECK(s_netMesh && s_netPlayersWanted == 4 && VirtualStandinCount() == 3);
+		unsetenv("CEMU_SMASH4_PROBE2_OFF");
+		s_presetForce = pf0;
+		PresetResetForTests();
+		setenv("CEMU_SMASH4_NET_PLAYERS", "3", 1);
+		setenv("CEMU_SMASH4_NET", "join", 1);
+		RbNetReadSettings();
+		CHECK(s_netMesh && s_netPlayersWanted == 3);
+	}
+
+	// 2. the stand-in controllers, asked again after each one made (CafeSystem.cpp's loop): KPAD 1 - (N - 1), Cemu's Controllers 2 - N
+	s_netCfg.kind = Kind::Host;
+	s_rbMode = RB_NET;
+	auto made = [&](uint32 players, bool* w, bool* p, std::vector<int>& chans, std::string& last) {
+		s_netPlayersWanted = players;
+		chans.clear();
+		for (int k = 0; k < VirtualStandinCount(); k++)
+		{
+			size_t pi = 99;
+			const int ch = VirtualStandinWanted(w, 7, p, 8, pi, last);
+			if (ch < 0)
+				break;
+			chans.push_back(ch * 10 + (int)pi);
+			w[ch] = true;
+			p[pi] = true;
+		}
+	};
+	{
+		bool w[7] = { true }, p[8] = { true };       // Controller 1 a Pro on kpad0
+		std::vector<int> c;
+		std::string why;
+		made(4, w, p, c, why);
+		CHECK(c == std::vector<int>({ 11, 22, 33 }) && why.find("the stand-in on kpad3 (pad index 5)") != std::string::npos);
+		size_t pi = 0;
+		CHECK(VirtualStandinWanted(w, 7, p, 8, pi, why) == -1 && why.find("every stand-in channel (kpad1 - kpad3)") != std::string::npos);
+	}
+	{
+		bool w[7] = { true, false, true }, p[8] = { true, false, true };   // Controller 3 set by the player (on kpad2): kept, the others made
+		std::vector<int> c;
+		std::string why;
+		made(4, w, p, c, why);
+		CHECK(c == std::vector<int>({ 11, 33 }));
+	}
+	{
+		bool w[7] = { true }, p[8] = { true };
+		std::vector<int> c;
+		std::string why;
+		made(3, w, p, c, why);
+		CHECK(c == std::vector<int>({ 11, 22 }));
+		bool w0[7] = {}, p0[8] = {};                  // no Controller 1 on kpad0: none made (it would land there)
+		made(3, w0, p0, c, why);
+		CHECK(c.empty() && why.find("Controller 1 has to be") != std::string::npos);
+	}
+	s_netMesh = false;                                // two players: one, as 0155 (TestOnePad0155)
+	s_netPlayersWanted = 2;
+	{
+		bool w[7] = { true }, p[8] = { true };
+		std::vector<int> c;
+		std::string why;
+		made(2, w, p, c, why);
+		CHECK(c == std::vector<int>({ 11 }));
+	}
+
+	// 3. the ports from the hellos: port p = player p + 1 on every PC; the host's own on its own pad, the others' on KPAD 1 - 3; the
+	// input 4 records; every port's delay its PC's own
+	s_netMesh = true;
+	s_netPlayersWanted = 4;
+	const std::vector<std::string> hellos = { "pad=kpad0\n~padtype=31,22\n~delay=2\n", "pad=kpad0\n~padtype=31,22\n~delay=3\n",
+		"pad=vpad0\n~delay=1\n", "pad=kpad0\n~padtype=31,22\n~delay=4\n" };
+	RbNetSetPortsAll(hellos);
+	CHECK(s_netPlayers == 4 && s_netLocalSlot == 0 && s_netPortsSet && RbNetInBytes() == 4 * Smash4Net::PAD_RECORD_SIZE);
+	CHECK(s_netPort[0] == (PadId{ Smash4Net::PAD_KPAD, 0 }) && s_netPort[1] == (PadId{ Smash4Net::PAD_KPAD, 1 }) &&
+		s_netPort[2] == (PadId{ Smash4Net::PAD_KPAD, 2 }) && s_netPort[3] == (PadId{ Smash4Net::PAD_KPAD, 3 }));
+	for (uint32 p = 0; p < 4; p++)
+		CHECK(s_netPortDelay[p] == Smash4Net::GekkoDelay(p == 0 ? 2 : p == 1 ? 3 : p == 2 ? 1 : 4, s_netCfg.late));
+	CHECK(s_netRest[2][0] == Smash4Net::PAD_VPAD && s_netRest[1][0] == Smash4Net::PAD_KPAD);   // (each port's rest its player's own pad's kind)
+	CHECK(logText().find("[net] 0220: the battle's 4 ports: port 1 (player 1, this PC) on kpad0") != std::string::npos);
+	s_netCfg.kind = Kind::Replay;                     // a replay: its recording's host's layout
+	RbNetSetPortsAll({ hellos[0], hellos[1], hellos[2] });
+	CHECK(s_netPlayers == 3 && s_netLocalSlot == -1 && s_netPort[2] == (PadId{ Smash4Net::PAD_KPAD, 2 }) && s_netPort[3] == PadId());
+	CHECK(logText().find("the battle's 3 ports (a replay: its recording's host's layout)") != std::string::npos);
+	RbNetSetPortsAll({ hellos[0], hellos[1] });       // two: 0147's (nothing here)
+	CHECK(s_netPlayers == 3);
+
+	s_netPlayers = 2;
+	s_netLocalSlot = -1;
+	s_netLeftMask = 0;
+	s_netPortsSet = false;
+	for (const char* e : { "CEMU_SMASH4_NET", "CEMU_SMASH4_NET_TRANSPORT", "CEMU_SMASH4_NET_PADS", "CEMU_SMASH4_NET_MATCH", "CEMU_SMASH4_NET_PLAYERS" })
+		unsetenv(e);
+	RbNetReadSettings();
+	CHECK(!s_netMesh && s_netPlayersWanted == 2);
+	s_netCfg = cfg0;
+	s_rbMode = rb0;
+	if (s_fail)
+		printf("%s\n", logText().c_str());
+	s_log.close();
+	std::remove(lp.c_str());
+	printf("0220: 3 - 4 players: the settings (PLAYERS=3 / 4 played with iroh, remap and copy; each missing one said, 2 PCs as before), the "
+		"stand-in controllers (KPAD 1 - (N - 1), one kept when the player set it, none without Controller 1; two players one), the ports "
+		"(the host's own on its pad, the others on KPAD 1 - 3, each its PC's delay; a replay's the recording host's layout)\n");
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -33502,6 +33670,7 @@ int main()
 	TestAddFriend0214();                                 // 0214
 	TestPreset0215();                                    // 0215
 	TestFriendRooms0216();                               // 0216
+	TestMesh0220();                                      // 0220
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

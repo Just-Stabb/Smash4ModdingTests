@@ -1,6 +1,7 @@
 # Online matches of 3 - 4 players: audit and design (2026-12-14)
 
-Status: **design only, nothing built here.** Base: patches 0101 - 0209 (5703995). This page also takes into account two patches still
+Status: **stage 0 read and stage A1 built in 0220** (§10: the readings with their addresses, what A1 built, the measuring run the
+user makes); the rest is design. Base: patches 0101 - 0209 (5703995). This page also takes into account two patches still
 being built while it was written: 0212 (each PC keeps its own 60 fps) and 0213+ (Friend Codes: `docs/friend-codes.md` on that branch).
 It brings `docs/rollback-4p.md` up to date. That page was written at 0173, before the With Friends room existed (0183 - 0209). Its
 stage 1 (the net core: an iroh mesh, GekkoNet with N players, the host's match hub) is built in 0173. Its stages 2 - 4 assumed the F2 - F4
@@ -58,7 +59,7 @@ From the readings already in the repo (docs/with-friends-piggyback.md, the READM
 | Spectators | **none in With Friends.** The Online menu's Spectate (`WifiWatchSequenceScene`) bets on uploaded replays served by Nintendo's server; it isn't live watching | docs/online-menus-research.md 1, 4 |
 | CPUs | none in With Friends rooms (inferred: the room's select has no CPU panels; 0156's CPU panel was the F2 / F3 path's placeholder) | inferred |
 | Teams | With Friends is believed to offer team battles (the D slot's team byte +5 / +0x1D, PLAYERINFO +5, the results' team ranks RESULT +0x12688: docs/room-design.md 1.2, 1.5). **Where the room keeps the team rule (among the host record's rule bytes +0x154 - +0x16B?) and how a station picks its team in the room's select is not read** | inferred |
-| A player leaving mid-battle | not read. The start sync's per-frame 0x029F2200 has "a station count change" check (0204's reading lists it without following it) | to read (stage 0) |
+| A player leaving mid-battle | 0x029F2200 has **no** per-frame station-count check (its +0x1C / +0x3F compare runs only at state 4's entry); NETROOM's "station left" 0x029E450C writes R only (panels, slot data, the rule chooser), posts no network error and doesn't end the battle. What does end it is a lost session (0x029EF804's check, every frame: With Friends 0x029F07F0(obj, 2), else NETROOM's error -0x3EB), §10.1 | proven (0220, §10.1) |
 | Joining while a battle runs | not read (inferred: the joiner waits in the room's select or waiting stage until the others come back; the app data's [1] bit 2 marks "full") | to read |
 
 So the game's own screens, gates and decisions already handle 2 - 4 stations. Our job is the transport under them (the bridge), the
@@ -90,7 +91,7 @@ docs/rollback-4p.md's "The probe" table and are only summarised here (2.8). The 
 | `s_fp7Link` / `s_fp7Mux` / `s_fp7Peer` (Smash4Probe.cpp ~29968) | one `RoomLink` (CH_ROOM = 4, "S4RL" v1, reliable and ordered, 8 s timeout), one peer record (pid, name, Mii, greeting, presence, picture hash) | an array per station: a `RoomLink` on CH_ROOM of every mesh pair, and a peer record keyed by pid. The pump (`RbFp7Pump`) reads every link |
 | The send hook 0x033949DC (0180 / 0183) | the game's types 0x7F and up go "to all", "to the host" (this PC a guest), or "to a station that is the other PC's id" | routed by destination: to all -> every link; to the host -> the host's link; to station X -> the link whose peer pid is X; anything else is kept (logged). Pia is a mesh too (inferred), so a guest's "to all" (its 0x9A ready flags, its 0x92 record) goes straight to every PC |
 | The inbox (`s_fp7Inbox`, 0183 / 0191) | one queue. Delivered when `m.src == s_fp7Peer.pid` ("the sender isn't in this PC's room" otherwise). The head is retried for 3 s; a guest's messages wait for its join state 2 after the host's 0x8E | one queue per sender (each sender's order kept, as Pia's), delivered round robin; the "together" test becomes "the sender is a station of this PC's room". 0191's join wait stays (the joiner waits after the host's 0x8E) |
-| **Delivery during a battle** | `RbFp7Frame` delivers room messages every frame, battles included. A delivery writes NETROOM, which lives in a heap inside the rollback store (inferred: nothing excludes it; the root heap is stored whole) | **a restore can undo a delivered message, and the re-run won't deliver it again.** With 2 PCs, little room traffic happens mid-battle. With N, a joiner, a guest's leave or a mid-battle 0x92 / 0x9A from 3 PCs make it likelier. Either hold the inbox while a rollback session runs (deliver at the battle's end), or prove NETROOM is outside every region a restore puts back. **Stage 0 checks which** |
+| **Delivery during a battle** | `RbFp7Frame` delivers room messages every frame, battles included. A delivery writes NETROOM, which lives in a heap inside the rollback store (**proven in 0220**: NETROOM at 0x129904C0 in the field logs lies in the root region 0x11039068 - 0x2E000000, §10.1) | **a restore can undo a delivered message, and the re-run won't deliver it again.** With 2 PCs, little room traffic happens mid-battle. With N, a joiner, a guest's leave or a mid-battle 0x92 / 0x9A from 3 PCs make it likelier. Either hold the inbox while a rollback session runs (deliver at the battle's end), or prove NETROOM is outside every region a restore puts back. **Stage 0 checks which** |
 | The friend list (0172 / 0183 / 0185 nn_fp answers, `FriendsProbeFriend`) | one made-up friend = the other PC; notifications 6 / 9 for it | every connected PC (and, with Friend Codes stage 2, every online mutual friend) is a friend entry with a stable pid; the presence's app data (the game's own UpdateGameMode: players, full) shows 3 / 4 and full as the game does |
 | The session block (0183) | guest: members the host and this PC; the host gains the guest as a member | every station a member (16 entries exist) |
 | Principal ids | made-up, one per Cemu; the station id = the pid | must be unique in a room. With Friend Codes: derived from the code (0213's design, "a stable made-up principal id from the code"); a collision refused at the join |
@@ -411,9 +412,10 @@ non-friends, which adds the relay's detour to exactly the guest pairs the mesh i
 
 - **A guest leaves mid-match** (its links drop, or GekkoNet's disconnect): the others play on with its fighter standing still (0173's
   `LeaveMode::Play`, the user's 2026-12-11 choice). The room's part: **NETROOM's station left (0x029EBAFC) is deferred to the battle's
-  end**. Calling it mid-battle (a) writes NETROOM inside the rollback store at a frame that isn't agreed between the PCs, and (b) may
-  trip the start sync's in-battle "station count change" check (0x029F2200: to read), which could end the battle for everyone. At the
-  results it runs on every PC, and the game shows its own "a player left".
+  end**. Calling it mid-battle writes NETROOM inside the rollback store at a frame that isn't agreed between the PCs (§10.1: NETROOM
+  is in the root region a restore puts back). It would not end the battle: 0220 read 0x029F2200 and 0x029E450C and found no
+  in-battle station-count check and no error post for a guest's leave (§10.1). At the results it runs on every PC, and the game shows
+  its own "a player left".
 - **The host leaves mid-match**: the battle itself doesn't need the host (a mesh). The room does: the next 'S', the rules, the stage
   plan. Two choices (§9 Q6): the room closes after the match (each guest gets -0x3EB, as with 2 PCs today), or **the host role
   migrates** to the next station (the game's own host change 0x029EBFC4 -> R's 0x029E79DC, which 0192 found; our side moves 'S' / 'P'
@@ -540,10 +542,11 @@ Host migration (5.3), a CPU taking over a leaver (§9 Q5), dropping a desynced P
    re-runs (4.5) a guest-class PC judders about 6 times a second, and its late inputs cost the other 3 PCs rollbacks.
 2. **The slowest member sets the room's pace**: the window makes the others wait for it, and 0212's stretch then runs them at its
    rate (2.9). One weak PC or one long link degrades all 4.
-3. **Room messages undone by a restore** (2.2, inferred): NETROOM written during a battle frame that is later rolled back. Rare with
-   2 PCs, likelier with 4.
-4. **The base game's mid-battle reaction to a station leaving** (5.3, to read): if 0x029F2200 ends the battle on a station-count
-   change, a leave must stay invisible to NETROOM until the battle ends.
+3. **Room messages undone by a restore** (2.2, proven in 0220 that NETROOM is in a restored region: §10.1): NETROOM written during a
+   battle frame that is later rolled back. Rare with 2 PCs, likelier with 4: stage B holds the inbox during a rollback session.
+4. **The base game's mid-battle reaction to a station leaving** (5.3; read in 0220, §10.1): no station-count check ends the battle,
+   and a guest's leave posts no error. Only a lost session ends it (0x029EF804's per-frame check), which the bridge's session must
+   keep up while the room lives; the user's answer for the host's leave (the room closes) needs nothing more.
 5. **Per-console words in 4 fighter entries** (E1 / S1): more words, the 96-word cap, more ways for the take to fail and the match to
    be refused.
 6. **NATs**: 6 connections for 4 PCs; one pair that can't connect blocks the room's battle; pairs on iroh's relay pay its detour.
@@ -552,6 +555,15 @@ Host migration (5.3), a CPU taking over a leaver (§9 Q5), dropping a desynced P
 8. **Test capacity**: 4 real PCs are needed to see 4.3 for real; one PC with 4 Cemus can't.
 
 ## 9. Open questions for the user
+
+**Answered by the user (2026-12-14, recorded with 0220):**
+- Q2: **4-player free-for-all first** (teams later: stage C).
+- Q5: **a player who leaves mid-match: their fighter stands still for the rest of the match.** Their inputs become neutral,
+  deterministically on every PC, from a frame all the PCs agree on (0173's `LeaveMode::Play`, the default; 0220's tests check it).
+- Q6: **the room closes when the host leaves** (no host migration).
+- Q8: **the input delay is one per PC, the lowest for each** (each PC its own delay from its own round trips: 0220).
+
+The questions still open:
 
 1. **Max players**: 4 (the game's own limit: 4 stations, 4 KPAD channels, "full" at 4). 3 first, then 4, or straight to 4?
 2. **Free-for-all first or 2v2 first?** (FFA needs no team reading; 2v2 needs stage C.)
@@ -579,3 +591,76 @@ Host migration (5.3), a CPU taking over a leaver (§9 Q5), dropping a desynced P
 14. **Stage choice "Player Random" with 3 - 4 picks**: uniform over the players' picks (0195's F2), or the base game's "most picked
     wins, ties drawn"?
 15. **Showing a slow PC**: should the room's select say which player's PC lost frames last match (4.4)?
+
+## 10. Stage 0 as read, stage A1 as built (0220)
+
+### 10.1 The readings (stage 0)
+
+Read with `tools/rollback/rpx_disasm.py` in the three exes (cross_f v288, be400445, the user's current exe): every word in the ranges
+below is the same in all three (0x029F2200 - 0x029F2468, 0x029EF804 - 0x029EF864, 0x029EB78C - 0x029EB7A8, 0x032D14A4 - 0x032D14B0,
+0x029F075C - 0x029F07F0, 0x029F08A0 - 0x029F09DC, 0x02A15864 - 0x02A1598C, 0x02818E10 - 0x02818E48, 0x029E450C - 0x029E4870,
+0x029098C4 - 0x0290996C, 0x03014D3C - 0x03014E28, 0x029EBAFC - 0x029EBB68), and the only relocations in them are the ADDR16
+halves of data addresses ($DATA / $TEXT; `rpx_reloc_at.py`). 0220 hooks none of them.
+
+- **The start sync's per-frame 0x029F2200 has no station-count check.** Each frame it: latches the battle's end reason (0x02A158B4,
+  0x029F075C); runs the session check **0x029EF804(NETROOM = [0x102F711C])**: true while NETROOM +0x13719 is set and [0x10423140] > 0,
+  else it reads the error manager [[0x103408F4]] byte 0. When the check says the session is lost: in With Friends with [0x10423140] = 0
+  it calls 0x029F07F0(obj, 2) (this PC's battle ends), else NETROOM's error -0x3EB (0x029EB730 + 0x029EB7FC). Otherwise it takes the
+  largest latency over the 4 station entries (0x029F08A0) and, in mode 0 only, runs the lockstep input 0x029F1D6C (0203 makes the
+  rollback room battles mode 1, so it doesn't run there). The only compare of the stations present (+0x1C against +0x3F) is at state 4's
+  entry 0x029F23FC (0x029F2438 - 0x029F2450), before the battle; the 20 s timeout 0x029F2468 skips present stations in mode 1. So a
+  station leaving doesn't end a battle by itself; a lost session does.
+- **0x029E450C(R, station), "a player left", has no phase test** and does the same in phase 9 as in the select: for the host station,
+  0x029DA8B4 and its own +0x128 |= 0x800; else the panels (0x029E2D14 / 0x029E3F94); the host-only hand-over of the rule chooser
+  (0x029E409C / 0x029E40D8); 0x029E2910, 0x029E2CF0 -> 0x029E1434; the slot data cleared through 0x029E23BC and 0x02A1DA58; the host
+  record's +0x134 / +0x150 (0x029EE590), 0x029E4114; for battle types 0x17 / 0x18 a message (0x02FFCF7C, 0x031272B4, 0x033EFD88);
+  0x0290C8CC; 0x029E4414(R, 0, -2). It writes R (inside NETROOM) only: no network error is posted and the battle isn't ended.
+- **The select's place -> station map 0x029098C4(place)** (MENUSAVE 0x0300266C, D 0x02868080) returns the first of the 8 D slots whose
+  MENUSAVE[+0x490 + the slot's +0x21] equals the place, else -1: general for any count of stations.
+- **PLAYERINFO P3 / P4**: the build loop at 0x03014D3C (base 0x10472888, from 0x0300074C(0x104D162C)), stride 0x3A0 (0x03014E0C), 8
+  entries (0x03014DF0): P3 = 0x10472FC8 (+0x740), P4 = 0x10473368 (+0xAE0). All in the data region the store keeps.
+- **NETROOM is inside a restored region.** Its object (0x137D0 bytes; R = NETROOM +0x2E00) was at 0x129904C0 in the field logs, inside
+  the store's root region 0x11039068 - 0x2E000000. So a room message delivered (`RbFp7Frame`) in a frame that is later rolled back is
+  undone, and the re-run doesn't deliver it again: stage B must hold the room's inbox while a rollback session runs (§2.2). Outside
+  every region: lib::net's session ([0x104292F0] -> 0x7FF00880) and the name block (0x0E2063C8).
+- **Not read yet**: whether the host's NETROOM takes a 0x8D (a join) in phase 9; where the room keeps the team rule (stage C).
+
+### 10.2 The measuring run (stage 0; the user's)
+
+`cemu/phase3/M4_cost.bat`, on one PC with no network. It runs a local Smash battle of CPUs only under Cemu's own rollback test
+(`CEMU_SMASH4_RB=sync`, every 4th frame 2 frames back and re-run, from battle frame 240; F4's guards; fixed seeds), once with 2
+fighters (press 2: a level 9 CPU Donkey Kong vs a level 9 CPU Mario) and once with 4 (press 4: Donkey Kong, Mario, Link, Pikachu),
+both on Battlefield, Time 2 minutes, items off, nobody touching the controller. Its logs are zipped as `M4_2F_logs.zip` /
+`M4_4F_logs.zip`. Run both on the same PC with nothing else running, on a host-class PC and on a guest-class one if possible. What
+to compare, 4 fighters against 2: the `[rb] session N totals` line (saves, restores, re-run ms a frame), 0065's busy time of a live
+pass, 0202's draw side, 0060's parts of a rollback. Their ratio is §4.3's factor (guessed 1.3 - 1.8).
+
+### 10.3 What A1 built (0220)
+
+The battle of 3 - 4 PCs on the F7 bats (`cemu/phase3/F7_host.bat`, `F7_join.bat`; docs/friend-beta-guide.md): the F4 path (the
+Online button, iroh, one controller per PC, the host's set-up copied), not the With Friends room. Every item of §6's A1:
+- **`CEMU_SMASH4_NET_PLAYERS`** 3 / 4 is played with iroh, remap and copy (anything else: 2 PCs as before, logged). The room is iroh's
+  mesh mode, every PC connected to every other (0173's `Mesh`); the Online press waits until the mesh is ready.
+- **The probe's arrays of 4** (the frame records' inputs, the ports, the rests, the delays) and **the local player's own slot = its
+  mesh slot**: port p is player p + 1 = the game's place P(p + 1) on every PC.
+- **The stand-ins** kpad1 - kpad3: every other player's port on KPAD 1 + k (k its rank among the other slots; `Smash4Net::PortPad`),
+  and **0155's virtual Controllers 2 - 4** made for them.
+- **RemapWords per pair**: the agreement is per link (0173), so 0147's check compares each pair's own pad with the other's stand-in.
+- **The match set-up copied from the host to every guest**, the host picking for all (P1 its own, P2 - PN the CPU panels it fills in,
+  made humans on the stand-in pads at the confirm); each guest maps every place's pad to its own side.
+- **E1 / S1 for N entries**: those takes are the With Friends room's (0199 / 0201) and stay off on F7; the host's rules are taken from
+  the host only. E1's word cap with 4 entries remains stage B's question.
+- **GekkoNet's frame advantage per remote** (`AdvantageMeter`, GekkoNet's own arithmetic over 'A' stamps; GekkoNet itself unpatched),
+  **0212's pacing on the least** of them.
+- **Each PC its own input delay** (§9 Q8).
+- **A desync ends the match for everyone**, the PC that found it named (its 'Z').
+- **The leaver's fighter stands still** (0173's leave; the probe knows who left).
+- **The replay carries N ports** (`[port1]` - `[portN]`).
+- Not in A1: the 1on1 name-tag exchange (names and controls are the defaults with 3 - 4), a guest's own pick (the host picks), teams,
+  the With Friends room (stage B), A2's routing. Two-PC play is unchanged (every earlier test passes as it was).
+
+What the user runs: first `M4_cost.bat` (10.2). Then F7 with 3 Cemus on one PC (each in its own folder with a `portable` folder: a
+correctness run, not timing), then on 2 PCs (2 + 1 Cemus), then on 3 - 4 PCs; each PC sends its `F7H_` / `F7J_` zip. What to watch:
+the players on the right places and controllers on every screen, every frame the same (no desync), a leave (one guest closes Cemu
+mid-match: its fighter stands still on the others), the 0212 / 0220 lines (lost vsyncs, catch-ups, waits at the window, frames ahead per
+player) per PC.

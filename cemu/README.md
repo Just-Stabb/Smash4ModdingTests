@@ -3858,6 +3858,8 @@ simulation frame) are agreed at the barrier. A desync writes both checksums, the
 | `CEMU_SMASH4_NET_RECORD` | a file name, default `smash4_net_replay.bin`; `off` | the recording (host / join), in the log folder |
 | `CEMU_SMASH4_NET_REPLAY` | a file name, default `smash4_net_replay.bin` | `replay`: the recording to play back |
 | `CEMU_SMASH4_NET_TAG` | `input` (0136's default), `frame` | 0136: `input`: the pad records carry no frame tag, GekkoNet re-runs only the frames it mispredicted; `frame`: 0125's tag (every frame run on a prediction re-run, runs 70 - 77). Both sides (and a recording and its replay) must agree: the hello refuses a mix. Other values: a line, `input` |
+| `CEMU_SMASH4_NET_PLAYERS` | 2 (default) - 4 | 0173: read; 0220: 3 - 4 played (the F7 bats) when `CEMU_SMASH4_NET=host` / `join`, `CEMU_SMASH4_NET_TRANSPORT=iroh`, `CEMU_SMASH4_NET_PADS=remap` and `CEMU_SMASH4_NET_MATCH=copy` (each missing one logged: "NOT played by N (...): the match is played by 2 PCs, as before"): the room in mesh mode, the host's set-up copied to every guest, a GekkoNet session of N players (port p = player p + 1 = P(p + 1) on every PC; this PC's own on its own pad, the others' on KPAD 1 - (N - 1), 0155's virtual Controllers 2 - N), each PC its own input delay, the pacing on the least frame advantage, a desync the end of the match on every PC. A replay reads the count from its recording |
+| `CEMU_SMASH4_NET_LEAVE` | `play` (default), `end` | 0173: a player who leaves mid-match: `play`: the others play on, the leaver's input neutral (their fighter stands still, 0220) from the frame every PC agrees on; `end`: the match ends |
 
 The log: the startup `[net] GekkoNet (0120 - 0127, ...) drives the rollbacks: ...` line, `[net] this side's pad: ...`, the hello's
 hashes, `[net] waiting for the other side ...` every 5 s at the barrier, `[net] agreed with the other side ... in N ms` (or the
@@ -11155,6 +11157,103 @@ Checked here (0215 - 0216):
 - built-from-commit 88e7c03; patches-applied ends with 0216 (115 patches); the kit's 277 files are 0213's list, the bats match the
   repo, the guide is the repo's (section 6h added). Sent with the button's data package (`add_friend_button.zip`, sha1
   7c38b2e3...). Not yet played on two PCs: the button's look and press in the game, Create Room / Join between two homes.
+
+### 0220: online matches of 3 - 4 players on a test bat (F7; docs/multiplayer-design.md stages 0 and A1)
+
+The user's answers (docs/multiplayer-design.md §9): 4-player free-for-all first; a player who leaves mid-match: their fighter stands
+still for the rest of the match (their input neutral on every PC from a frame all the PCs agree on); the room closes when the host
+leaves; the input delay is one per PC, each PC's lowest. 0220 builds stage A1 on the F4 path (the Online button, iroh, one controller
+per PC, the host's set-up copied), not in the With Friends room (stage B). Two players are untouched: every 2-PC path, message and
+hello is as before (the hello stays `0101-0206`), and every earlier test passes unchanged.
+
+**Stage 0's readings** (all in docs/multiplayer-design.md §2.4 / §5.3 "Stage 0 as read", with addresses; every word the same in
+cross_f v288, be400445 and the user's current exe, none at a relocation): 0x029F2200 has no per-frame station-count check (its +0x1C
+/ +0x3F compare is only at state 4's entry; in mode 1, 0203's rollback battles, its 20 s timeout skips present stations); 0x029E450C
+("a player left") writes NETROOM's R only (panels, the slot cleared, the host's rule chooser handed over), posts no network error and
+doesn't end the battle; 0x029098C4 (place -> station) is general for any count; PLAYERINFO P3 / P4 are 0x10472FC8 / 0x10473368 (base
+0x10472888, stride 0x3A0, 8 entries; the data region); NETROOM (0x137D0 bytes, in the field logs at 0x129904C0) lies inside the root
+heap the store puts back, so a room message delivered in a frame that is rolled back is undone (stage B must hold the inbox during a
+battle). The measuring run (`cemu/phase3/M4_cost.bat`, a rollback's cost with 2 and 4 fighters on one PC) is the user's to run.
+
+**The net core (`Smash4Net.h` / `.cpp`)**, all for meshes (`Config::peerMuxes`, 0173) only:
+- **Frame advantage per remote** (`Smash4Net::AdvantageMeter`). GekkoNet's `gekko_frames_ahead` is the largest over the remotes; a
+  mesh's pacing wants the least (behind any one player: catch up). Each PC measures it itself with GekkoNet's own arithmetic (its
+  AdvantageHistory: 26 frames, ((avg local) - (avg remote)) / 2, local = the current frame - the newest input frame from that remote + the
+  delay): each live frame every link sends an 'A' control message ("stamp advantage delay": its frame + its delay, its advantage over
+  that PC, its press-to-use; unacknowledged, the newest kept). `Session::FramesAhead` (what 0212's `PaceOwn` reads) is the least over the
+  players still in (`MeshAhead`); a left player is skipped. The 600-frame stats line adds "0220: frames ahead per player ...".
+- **Each PC its own input delay.** 0173's hold decided one delay from the slowest pair; now each PC's from its own median round trip
+  (`Game::HoldDelay`, 0137's rule), sent to the others as 'K' (every 10 ms once decided, and at the hold's end) and in every 'A'.
+  `Session::PeerDelays` / `PeerDelay(slot)`; `HoldInfo::delays`. GekkoNet already takes a delay per local player only, so nothing else
+  changes: the others' records arrive when they arrive.
+- **A desync ends the match for everyone.** The PC whose GekkoNet finds it sends 'Z' ("slot frame withSlot", resent every 20 ms while
+  it lingers, at least 300 ms) to every PC and ends with its own words. A PC that takes a 'Z' plays on for up to 500 ms (`Z_GRACE_MS`) so
+  that its own GekkoNet can name the desync itself; otherwise it ends with "player N's PC found a desync with player M at frame F: the
+  match ends for everyone" (`Game::MatchEnded`, `Session::EndedBy`). A disconnect after a 'Z' is that end, not a leave.
+- **The leave.** 0173's GekkoNet leave (the leaver's input neutral from the frame every PC agrees on) is kept; the probe now knows who
+  left (`Game::PlayerLeft`: a mask, a note "player N left: their fighter stands still for the rest of the match") and doesn't count the
+  leaver's neutral records as predictions.
+- **The replay of N ports**: the recording's `[port1]` - `[portN]` hellos are read back (`Session::Players` gives N), the build compare
+  skips the per-PC keys (`slot`, `players`, `mesh`).
+- `Config::testDesyncAt` (tests only).
+
+**The probe (`Smash4Probe.cpp`, `Smash4Probe.h`, `Smash4RoomMatch.inl`, `CafeSystem.cpp`):**
+- **`CEMU_SMASH4_NET_PLAYERS=3` / `4` played** when `CEMU_SMASH4_NET=host` / `join`, `_TRANSPORT=iroh`, `_PADS=remap` and
+  `_MATCH=copy` (each missing one logged: "NOT played by N (...): the match is played by 2 PCs, as before"; a With Friends room plays 2).
+  The iroh room then opens in mesh mode (`maxPeers` 3) and a `Smash4Net::Mesh` is pumped on its own thread (every 3 ms); the Online
+  press waits until every PC is connected to every other one (`Mesh::Ready`).
+- **The ports**: port p is player p + 1 (the room's slot p, the game's place P(p + 1)) on every PC. This PC's own port plays on its own
+  pad; every other port on a stand-in, the k-th other slot in slot order on KPAD channel 1 + k (`Smash4Net::PortPad` /
+  `StandinRank`; two players: KPAD 1, as 0147). `RbNetSetPortsAll` sets every port's pad, rest record and delay from the hellos; each
+  port's GekkoNet delay follows its PC's own once the session learns it (`RbNetMeshDelays`). The input is N records (`RbNetInBytes`);
+  the probe's frame records, ports, rests and delays are arrays of 4.
+- **The stand-ins**: 0155's virtual controller made once per other player (Controllers 2 - N on KPAD 1 - (N - 1);
+  `VirtualStandinCount`, CafeSystem.cpp asks again after each one made; a channel the player set in Cemu is used as it is).
+- **The match link**: a guest's link to the host is its mesh link to the host; the host's posts ('T', 'N', 'M', 'S') go to every guest
+  (`MatchHub::PostAll`) and every guest's hello (with its `slot`) to the host. The host sets the whole match up: its own fighter in P1,
+  the other players' in P2 - PN (CPU panels it picks for them); at the confirm (`RbF2MeshPlaces`) P2 - PN become humans on the
+  stand-in pads, places past N none, and 'M' says so (flags bit 4). Each guest writes the set-up with every place's pad mapped to its
+  own side (`PortPad`): its own place on its own pad, the others on its stand-ins. The 1on1 names exchange (0150) is 2-player only: in a
+  room of 3 - 4 the names and controls are the defaults.
+- **The battle**: `RbNetBoundary` gives the session the mesh's links and slot and puts `mesh=N` / `slot=S` in the hello. E1 / S1 (the
+  room's entries and start take, 0199 / 0201) belong to the With Friends room's matches and stay off here; the host's rules are taken
+  only from the host (`rulesTake` filtered to role host).
+- **RemapWords per pair**: 0173's agreement is per link, so 0147's controller check already compares each pair's own pad with the
+  other's stand-in; in a room every stand-in is a virtual Pro Controller of the same kind.
+- **0215's settings preset and 0216's friends' rooms**: the preset holds none of F7's settings (`CEMU_SMASH4_NET`, `_PLAYERS`,
+  `_MATCH`, `_TRANSPORT`, `_LEAVE`, `_CSS`, `_ENTRY`, `_OTHER_PANEL`), so it can't turn 3 - 4 players on or off. The F7 bats (and
+  `M4_cost.bat`) set `CEMU_SMASH4_PROBE2_OFF`, so their runs have the preset off and their own settings alone decide. With the preset on
+  (normal play, no bat) the With Friends room's level 7 comes from it and the room's match plays 2 whatever `PLAYERS` says (logged). In
+  `RbIrohInstall` the friends' rooms' early return (0216) comes after the mux line, which gives a mesh no single mux.
+
+**Bats**: `cemu/phase3/F7_host.bat` / `F7_join.bat` (CRLF; F4's iroh, pad and guard settings, `CEMU_SMASH4_NET_PLAYERS` asked at the
+start (3 or 4, the same on every PC), `_MATCH=copy`, `_CSS=normal` (the Smash select's 4 places), `_ENTRY=online`, `_OTHER_PANEL=cpu`,
+`_LEAVE=play`; logs `F7H_` / `F7J_`, zipped; the friend kit artifact carries them and M4_cost.bat). `cemu/phase3/M4_cost.bat` (stage 0's measuring run: one PC, no network, a CPU-only
+Smash battle with 2 or 4 fighters under `CEMU_SMASH4_RB=sync` every 4th frame 2 frames back; logs `M4_2F_` / `M4_4F_`). No hook, no
+exe word, no cave, no writable data added: the site check and the loaded-words check are unchanged.
+
+**tools/iroh_spike's `mesh_of_three` flake (about 1 run in 3 timed out waiting for g1's close).** The cause was the test, not iroh:
+g1 and g2 dial the host at the same time, and the host numbers the connections it accepts in the order their handshakes finish. The
+test took host connection 0 for g1, so whenever g2's handshake finished first it waited for the close of g2's connection, which never
+closes (g1's close itself was always seen, within about 2 ms). The test now identifies each connection by its tagged datagrams (which
+sender a receiving connection hears), waits on g1's own connections at the host and at g2, and checks that g2's other connections stay
+up and still carry datagrams. 15 runs of 15 passed (before, about 1 run in 3 failed).
+
+Checked here (0220):
+- `iroh_link_test` (all passed): battles of 3 and 4 PCs (in memory and with the simulated link) with every frame's state equal on
+  every PC (frames - 9 compared), every player's inputs, 'A' stamps sent and a least frames-ahead found for every other player; leaves
+  (4 players, player 4 at frame 200: neutral from 202; player 2 at 250 with the simulated link: from 252; 3 players, player 1 at 220:
+  from 222; on every PC the same frame and the same states); a desync found by player 2's PC alone ends the match on every PC (3 and 4
+  players, frames 251 - 260, named); each PC its own delay (2 - 4 / 2 - 5: 970 / 1454 loads, no desync); a battle of 3 recorded and
+  played back (302 frames, the recording's states). 0173's tests pass unchanged.
+- `net_mapping_test` (all passed): the advantage meter (two PCs 3 frames apart: +3 / -3; delays 4 vs 2; three PCs: the least -1 where
+  GekkoNet's largest is +2; the skip mask; int8 clamps) and the port layout for 2 - 4 players.
+- `rollback_store_test` (TestMesh0220, after 0215 / 0216's tests; all passed): the settings (PLAYERS=3 / 4 played only with iroh,
+  remap and copy; each missing one said; 0215's preset holds none of them, a room's match with it on plays 2, a bat's run has it off), the stand-ins (KPAD 1 - 3, a set one kept, none without Controller 1, one for 2 players), the ports from the hellos (the
+  host's layout, a replay's), the input's size.
+- tools/iroh_spike `cargo test --release --locked`: all passed.
+- Not seen here (needs 3 - 4 PCs or Cemus): the select with P2 - P4 picked by the host, the virtual Controllers 3 - 4 in Cemu, the
+  room's connections over real NATs, the pacing with 4 players, Sudden Death in a room of 3 - 4.
 
 ## Updating the base
 
