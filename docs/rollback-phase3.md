@@ -3962,6 +3962,45 @@ before the game's install reads `smash4_rollback.ini`.
 - **Unconfirmed until a run:** Steam Input in Cemu started from Steam, and the bats' cmd flow on Windows. Neither can run here.
   Details: cemu/README.md "0207".
 
+**0208** (no run yet): a desync "after Link shot an arrow" in a group of matches on kit 0205 (items on, frequency 2; the logs' session
+2). The host's correction across frame 4107 was declined by 0122 ("the file resource heap allocated or freed since save point 4106"),
+and GekkoNet reported the desync at 4105 (checksums abe0d4e1 / 0608fad3). The arrow changed nothing in that heap (no weapon spawn
+did). Both sides logged the same heap-change frames: 278 / 286 (the start), 841 and 2902 (an item out), 2614 / 2621 and 4107 / 4114
+(5 and 12 frames after the last instance went at 2609 / 4102). The dump at 4115 shows the item: a Poke Ball's Gogoat (kind 0x10B),
+ridden by Jigglypuff. Session 4 had the same pattern: 9 changes mid-match. The host had also declined a correction across 841, but no
+desync followed it.
+- **The cause:** the item resource manager X (`[0x103391D4]`, an entry of 0x28 bytes per item kind: the holders at +0) unloads a
+  kind 5 frames after its last holder releases it (release `0x0307C244` -> the unloader U `[0x104183F8]`'s schedule `0x0307A468`;
+  U's tick `0x0307CCFC` from the item manager's update; the unload frees the models, the effect resource and the loader
+  `0x030C25D8`). It loads the kind again at the next request (`0x0307C03C`, 0 -> 1: `0x030C242C`). The battle's preload
+  (`0x03054650`) holds the lot's normal items (flags 0), the always list (curry, bunny hood, ... `0x101512D0`), each fighter's items
+  (`0x101513A0`: Link's bombs, Diddy's bananas, Peach's turnips ... 19 fighters) and the stage's. It doesn't hold the Assist
+  Trophies' characters (flags 0xA, 71 kinds) or the Poke Balls' Pokemon (0x12, 51 kinds): each is loaded when one comes out and
+  freed 5 frames after it goes. That makes a heap change mid-match, each a barrier for rollbacks (0122, and 0033's file commands).
+  Fighters' weapons (Link's arrows, every article) are in the fighter's own pack: nothing loads.
+- **The fix (Cemu, every fighter and every item kind, no added delay or buffering):** during a rollback session, on the logic
+  thread, a hook at the schedule's `mflr r0` (`0x0307A468`, r3 = U, r4 = one of X's entries) returns 1 without adding the entry. The
+  kind stays loaded with its one holder, as in U's 5 frames. The next request makes it 2 holders: no load, no new files. The
+  releases balance as before. X's end at the battle's end (`0x0307A5D0` from `0x03059320`) unloads every entry with holders left,
+  so the heap is freed when the battle ends, as it would have been. The heap is always left 32 MiB free
+  (`CEMU_SMASH4_RB_ITEM_PIN_RESERVE_MB`); below that, an unload goes as the game's. `CEMU_SMASH4_RB_ITEM_PIN=0` turns it off. Both
+  sides play the same battle either way, because create_item waits for its kind's load in the same frame (`0x030555A8`). So the hello
+  stays 0101-0206.
+- **What is left:** a kind's first load in a battle is still a heap change (an allocation and file commands: 0122 / 0033 still
+  decline a correction across it, for up to the reach's frames). With the fix, session 2 would have had 1 mid-match change (841)
+  instead of 6, and session 4 1 (2230) instead of 9.
+- **Checked here:** TestItemPin0208 models X / U as the code reads. Alone, a kind out twice is loaded and freed twice, 5 frames
+  after its release. In a session it is loaded once, with no free mid-match, the holders balanced, and X's end frees it. Also tested:
+  re-runs, off the logic thread, not U / not an entry, stopped, the setting, the reserve, and the install's words.
+  check_gameplay_sites has 44 code sites and 2 data words, the same in cross_f v288, be400445 and the newest chain exe; the hook isn't
+  at a relocation.
+- **Unconfirmed until a run:**
+  - the pin in game;
+  - that the +12 free comes from U's unload chain;
+  - the heap's room for every kind a long match brings out (they stay loaded to its end).
+
+  Details: cemu/README.md "0208".
+
 Built: 0183 in Actions run 48952392471 (Cemu.exe sha1 b1d17f4a...), kit `cemu-smash4-0183-friend-kit-F6.zip` sent (run 128); 0184 - 0187 in Actions run 48965391535 (Cemu.exe sha1 c38bff63...; 0186's first build failed on MSVC, fixed in d89357f), kit `cemu-smash4-0187-friend-kit-F6.zip` sent. 0188 - 0189 in Actions run 48973344270 (Cemu.exe sha1 e556aeeb...), kit `cemu-smash4-0189-friend-kit-F6.zip` sent. 0190 - 0191 in Actions run 48999973643 (Cemu.exe sha1 df8829cc...), kit `cemu-smash4-0191-friend-kit-F6.zip` sent. 0192 - 0193 in Actions run 49011863983 (Cemu.exe sha1 7aafcd0f...), kit `cemu-smash4-0193-friend-kit-F6.zip` sent. 0194 - 0196 in Actions run 49050992807 (Cemu.exe sha1 3dfb0ab2...), kit `cemu-smash4-0196-friend-kit-F6.zip` sent. 0197 in Actions run 49071122529 (Cemu.exe sha1 62e8cda2...), kit `cemu-smash4-0197-friend-kit-F6.zip` sent. 0198 in Actions run 49077051281 (Cemu.exe sha1 ef86b529...), kit `cemu-smash4-0198-friend-kit-F6.zip` sent; 0199 in Actions run 49085424598 (Cemu.exe sha1 5c09c99d...), kit `cemu-smash4-0199-friend-kit-F6.zip` sent; 0200 in Actions run 49137909588 (Cemu.exe sha1 1df27884...), kit `cemu-smash4-0200-friend-kit-F6.zip` sent. 0201 in Actions run 49149035021 (Cemu.exe sha1 b4a0ff53...), kit `cemu-smash4-0201-friend-kit-F6.zip` sent. 0202 - 0203 in Actions run 49161670816 (Cemu.exe sha1 306f2ec3...), kit `cemu-smash4-0203-friend-kit-F6.zip` sent. 0204 in Actions run 49170679953 (Cemu.exe sha1 75d38dcb...), kit `cemu-smash4-0204-friend-kit-F6.zip` sent. 0205 in Actions run 49179420369 (Cemu.exe sha1 09d25860...), kit `cemu-smash4-0205-friend-kit-F6.zip` sent. 0206 in Actions run 49192007101 (Cemu.exe sha1 38706dbc...), kit `cemu-smash4-0206-friend-kit-F6.zip` sent. 0207 in Actions run 49202087661 (Cemu.exe sha1 497854dc...), kit `cemu-smash4-0207-friend-kit-F6.zip` sent.
 
 ## The friends beta (the target, 2026-12-09)

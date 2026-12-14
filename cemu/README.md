@@ -3830,6 +3830,8 @@ simulation frame) are agreed at the barrier. A desync writes both checksums, the
 | `CEMU_SMASH4_RB_TEARDOWN_GUARD` | on (default), `0` / `off` | 0142: the model teardown's and destructors' vtable loads (15 sites) checked in a session: a member whose object isn't readable, whose vtable isn't in the game's read-only data or whose release isn't code is left, not released (leaked; counted, the first 16 logged) |
 | `CEMU_SMASH4_RB_QUARANTINE` | `on` (default; 0144: `keep` for host / join when unset), `keep`, `0` / `off` | 0142: NU's graphics allocator's frees of rendering-area blocks by the logic thread while rollbacks run, or in the probe's calls, held until out of reach and 4 saves past the last batch that went back past them, then made; `on`: the held bytes poisoned (0xDEADB10C) and compared at the release; `keep`: left as they are, a copy compared; a second free not made (a double free); a taken-back free the re-run doesn't make given back to the game; `0`: the frees are the game's |
 | `CEMU_SMASH4_RB_QUARANTINE_MB` | 1 - 256, default 16 | 0142: the most bytes the quarantine holds; past it the oldest are freed early (logged) |
+| `CEMU_SMASH4_RB_ITEM_PIN` | on (default), `0` / `off` | 0208: during a rollback session an item kind (an Assist Trophy's character, a Poke Ball's Pokemon, any item) stays loaded after its last instance goes, to the battle's end: no file resource heap frees (0122's barrier) mid-match, no load again; `0`: the game's 5-frame unload |
+| `CEMU_SMASH4_RB_ITEM_PIN_RESERVE_MB` | 0 - 1024, default 32 | 0208: below this much free in the file resource heap an unload goes as the game's |
 | `CEMU_SMASH4_RB_FACE_GPU` | on (default), `0` / `off` | 0142: the bone-bound parts' matrix blocks and the palettes' elements recorded and looked up in Latte's draws: which palette epoch the GPU drew each actor's parts with against its body (measured only) |
 | `CEMU_SMASH4_RB_CM_KEEP`, `CEMU_SMASH4_RB_LAST_RENDER`, `CEMU_SMASH4_RB_CM_GUARD` | host / join, when unset (0144): `0`, `0` (on only with the keep set on), `1`; elsewhere 0131's / 0133's defaults (on, on, on) | 0144: run 72's draw path (run 86's N10B) by default in a game session: NU's command buffer not kept with the save points, the batch's last re-run render not made, the node / item guards on. Any of the three set: the bat's settings (the rest 0144's); `CEMU_SMASH4_RB_CM_KEEP=1` is the old path for an A / B. The startup line `[rb] 0144: the draw path: ...` says which and why |
 | `CEMU_SMASH4_RB_CM_RETIRE_FIX` | on (default), `0` / `off` | 0144: with `CEMU_SMASH4_RB_CM_KEEP=1`, 0131's put-back retires the live list's nodes it drops first (their vt +0x24, as the hand-over would; no guest thread: counted as leaked) and puts the save point's retire list back with only its nodes not retired since (relinked, the CommandInitialState head kept); `off`: 0131's put-back as it was (its update nodes retired twice). The retire counter runs on every path either way |
@@ -10314,6 +10316,118 @@ Checked here (0207):
 shortcut (the user's report says it does); the bats' cmd flow on Windows (`choice`, `tasklist`, `findstr`, the PowerShell path, the
 `set CEMU_SMASH4_` list; read, not run); that the Steam virtual controller shows in Cemu's XInput list; the Steam menu names in the
 guide.
+
+### 0208: the item resources' unloads held for a rollback session (a Poke Ball's Pokemon / an Assist Trophy mid-match)
+
+The report: a desync "after Link shot an arrow" in a group of matches on kit 0205, with items on (frequency 2). The logs show:
+- **Host:** `[rb] rollback at frame 4107 skipped: the file resource heap (control block 0x10577064, ...) allocated or freed since
+  save point 4106 ... (0122)`. The correction brought other inputs and was declined. GekkoNet's desync came at session frame 4105
+  (battle 4107), checksums abe0d4e1 / 0608fad3. The host had also skipped a correction at 841, with no desync after it.
+- **Both sides:** the same heap-change frames. Session 2: 278, 286 (the start), 841, 2614, 2621, 2902, 4107, 4114. Session 4: 278,
+  286, 288, then 2230, 5449, 5456, 5816, 7023, 7030, 7707, 8188, 8195.
+- **The G lines' items:** an item comes out at 841 / 2902 (session 2) and 2230 / 5816 / 7707 (session 4). Its last instance goes at
+  2609 / 4102 and 5444 / 7018 / 8183. Each change is at an item's first spawn (a load) or 5 and 12 frames after its last instance goes.
+- **The dump at 4115:** the item slots hold kind `+4 = 0x10B`, `gogoat` (a Poke Ball's Pokemon), ridden by player 1's Jigglypuff.
+- **Link:** in his bow status (338) around 4080. His arrow (a weapon, 4022 - 4055) changed nothing in the heap; no weapon spawn did.
+
+**The cause.** The game's item resource manager X (`[0x103391D4]`; its impl `[X]`, the entries from `+4` to `+8`, 0x28 bytes per
+item kind, indexed like the item kind table `0x104157A0`) counts holders per kind:
+- **Holders:** `+0`. The effect resource is `+0xC` / `+0x15`, the loader `+0x10`.
+- **Request** `0x0307C03C` (create_item `0x0305542C` at `0x0305559C`, then a wait in the same frame at `0x030555A8` - `0x030555CC`
+  while `0x0307AA6C` says 1, loading): the holders go up. On 0 -> 1 the kind's files are registered (`0x030C242C`: the heap's
+  allocations and file commands). A request finding the kind in the unloader's list takes it out (`0x0307A4E4`) and gives back
+  that holder.
+- **Release** `0x0307C244` (from an item's end `0x030282C8`, and `0x03053D28`; the variants `0x0307B004` / `0x0307B288`, the
+  Assist Trophy / Poke Ball content requests `0x0307ACE0`): above 1 holder, one fewer. At 1 the kind goes to the unloader U
+  (`[0x104183F8]`, made with X at the battle's set-up `0x03058CE0`) through `0x0307A468(U, entry)`: `{5, entry}` added to U's
+  list, 1 returned (0 when it is there already). The holders stay at 1.
+- **U's tick** (`0x0307CCFC` -> `0x0307CBBC`, from the item manager's update `0x03055C14`) counts each entry down from 5. At 0 it
+  unloads: the models (`0x0330592C`, `0x032FF61C`), the effect resource (`0x0334C6E4`, `0x0334CB98`) and the loader (`0x030C25D8`).
+  Then the holders are 0 and the entry is erased. These are the heap's frees at the last instance + 5. The one at + 12 is assumed to
+  be the resource system finishing the loader's release.
+
+The battle's preload (`0x03054650`; the lot loop `0x030547B4` -> `0x0307B4AC`) holds these for the whole battle:
+- every kind in the lot except those flagged 2 (fighters' and stages' items), 0x100 (Smash Run's) and 0x200 (containers: Poke Ball,
+  Assist Trophy, ... unless mode 1 / 3);
+- the always list `0x101512D0`: curry, curryshot, usagihat, badge, superleaf, superleaftail, rocketbelt, screw, backshield,
+  ripstickflower;
+- each player's fighter items, from `0x030542F8` / `0x0305429C` and the table `0x101513A0`:
+
+  | Fighters | Items |
+  |---|---|
+  | rockman | metalblade |
+  | wiifit | wiifitball |
+  | diddy | banana, diddypeanuts |
+  | link / toonlink | linkbomb / toonlinkbomb |
+  | peach | peachdaikon, finalpeach, bombhei, doseisan, beamsword |
+  | robot | robotgyro |
+  | wario | wariobike, wariobikea - e |
+  | murabito | wood, murabitofruit |
+  | reflet | book, thundersword |
+  | pacman | 8 fruits, poweresa |
+  | sheik | explosionbomb |
+  | gekkouga | log, doll, pokeball |
+  | koopajr | mechakoopa |
+  | pikachu, purin, lucario, lizardon | pokeball |
+  | gamewatch | tabemono |
+
+- the stage's lists (`0x03054554`: stages 0xC, 0xF, 0x25).
+
+Not preloaded, so loaded when one comes out and freed 5 frames after it goes:
+- the Assist Trophies' characters (flags 0xA, 71 kinds);
+- the Poke Balls' Pokemon (flags 0x12, 51 kinds, Gogoat among them).
+
+Any other kind left out of a lot goes the same way. Each such load and unload is a heap change mid-match. 0122 declines a correction
+across it, and the net window is 0 for the reach. 0033 does the same for the file commands. A misprediction there means a desync.
+Fighters' weapons and articles (Link's arrows, Hero's spells, every port's) are in the fighter's pack: no item load.
+
+**What 0208 does (Cemu).** It covers every X entry (every item kind, so every fighter's and every Assist Trophy / Pokemon), with no
+input delay or buffering added:
+- **The hook:** `0x0307A468`'s first word `mflr r0` (`0x7C0802A6`), checked with the release's call `0x0307C404` (`bl 0x307a468`,
+  `0x4BFFE065`). It acts only while a rollback session is active (`RbActive()`), on the logic thread, with r3 = `[0x104183F8]` (U) and
+  r4 = one of X's entries (inside `[[0x103391D4]] + 4` - `+ 8`, on a 0x28 boundary). Then it returns 1 to the caller without adding
+  the entry to U's list.
+- **What follows:** the kind stays loaded with its one holder, as during U's 5 frames. The next request makes it 2 holders, so
+  nothing is loaded and no file command runs. The next release makes it 1 again, with no schedule. The holders balance as the game's do.
+- **The battle's end:** X's end (`0x0307A5D0`, from the item manager's teardown at `0x03059320`) unloads every entry with holders
+  directly (`0x0307A8B0` - `0x0307A998`, not through U). The kinds kept are freed when the battle ends, as before.
+- **Everything else passes through** (the displaced `mflr r0` run, on at `+4`): no session, another thread, another object, the
+  setting off.
+- **The heap's reserve:** while the file resource heap (`0x10577064`: size `+0xB4`, used `+0xB8`) has less than
+  `CEMU_SMASH4_RB_ITEM_PIN_RESERVE_MB` free (default 32, up to 1024), an unload goes as the game's. The first such unload is logged.
+  The heap is 0x1CC00000 bytes (704 MiB with the extended memory).
+- **The log:** `[rb] 0208: the item resources' unloader (0x0307a468) hooked: ...` at the install. During a session, `[rb] 0208: frame
+  F: gogoat (0x10b) kept loaded (its last holder released, from 0x0307c404) ...` once per kind (16 at most). At the session's end,
+  `[rb] 0208: end of session: N unloads held (K kinds kept loaded: ...)`. Re-run passes do the same and aren't counted.
+- **The setting:** `CEMU_SMASH4_RB_ITEM_PIN=0` (or `off`) leaves the game's unloads.
+- **The hello stays 0101-0206.** A battle is the same with or without 0208, because a request waits in its frame for its load
+  (`0x030555A8`), so a 0207 PC plays with a 0208 one. The build shows `patches 0101-0208 (protocol 0101-0206)`.
+
+**What is left.** A kind's first load in a battle (the Assist Trophy's or Pokemon's first appearance) is still an allocation with
+file commands: 0122 / 0033 still decline a correction across it, for up to the reach's frames. Loading those kinds at the battle's
+start would remove that too, but costs heap and loading time for 122 kinds. With 0208, the report's session 2 would have had 1
+mid-match heap change (841) in place of 6, and session 4 1 (2230) in place of 9. The desync at 4107 came at an unload, which is gone.
+
+Checked here (0208):
+- `rollback_store_test.cpp` `TestItemPin0208` (X's request / release, U's schedule / cancel / 5-frame tick and X's end modelled as
+  read, the schedule through the hook):
+  - Alone: a Gogoat out twice (two holders the first time) and a Bob-omb are loaded 3 times, freed at 205 / 325 / 455 (5 frames after
+    each release).
+  - In a session: each is loaded once, no free mid-match, one holder each after the match, and X's end frees both. The kind lines and
+    the session's line are logged.
+  - A re-run: kept the same, not counted.
+  - Left to the game: off the logic thread; r3 not U; r4 past / before / between X's entries; no X; stopped; `CEMU_SMASH4_RB_ITEM_PIN`
+    `off` / `0`.
+  - The reserve: 16 MiB free is unloaded as the game does, logged; room again is kept; a used count above the size is ignored.
+  - The install: the hook word in place; another word at the call or the site means no hook, the site left as it was; the setting off.
+- `check_gameplay_sites.py`: 44 code sites (the schedule, cancel, request, release, U's tick and its caller, X's end and its caller,
+  an item's end's release, create_item's request) and 2 data words (the kind table's 0x10B entry, its name). 0 differ in cross_f v288,
+  be400445 and the newest chain exe (77d11bc6). `rpx_reloc_at.py`: no relocation at `0x0307A468` or `0x0307C404` in the three.
+
+**Unconfirmed until a run:**
+- the pin in game, and that no other code expects an entry of 1 holder to be in U's list;
+- that the + 12 free is U's unload chain (the resource system's release), so it goes with it;
+- how much heap a long match's kinds take, kept to its end (the reserve stops the pin if it runs low).
 
 ### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
 

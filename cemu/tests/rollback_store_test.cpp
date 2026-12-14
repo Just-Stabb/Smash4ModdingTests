@@ -144,7 +144,10 @@
 // 0207: every setting the F6 bats set read from smash4_rollback.ini (TestSettings0207: each F6 bat's settings written as F6_*_steam.bat
 // writes them, read the same as from the environment before and at the install; the With Friends level at the account's load, the GPU
 // settings and the write-watch from the file as Cemu started, kept when it changes; the environment wins; CEMU_SMASH4_INI a missing file).
-// Build and run against a Cemu tree with patches 0101-0207 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0208: the item resources' unloads held for a session (TestItemPin0208: the item resource manager's requests / releases and its
+// unloader modelled, the schedule through the hook; the game's unloads and loads again alone, none mid-match in a session, the holders
+// balanced, the battle's end; re-runs, the cases left to the game, the setting, the heap's reserve, the install's words).
+// Build and run against a Cemu tree with patches 0101-0208 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -7014,7 +7017,7 @@ static void TestGame0130()
 	CHECK(r0.k["started"] == 0 && r0.k["over"] == 1 && !RbNetVirtualOn());
 	// (0177: the refusal names both builds: this one's "~build", the recording's none)
 	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0206 here, "
-		"0101-0127 there; this build: patches 0101-0207 (protocol 0101-0206), commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
+		"0101-0127 there; this build: patches 0101-0208 (protocol 0101-0206), commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
 		"PCs need the same build";
 	CHECK(s_netResult.find("not started: [net] the replay isn't played: the recording's build or setup differs: " + refusedLet) == 0);
 	CHECK(s_netResult.find("only the build differs: CEMU_SMASH4_NET_REPLAY_BUILD=any") != std::string::npos);
@@ -15615,7 +15618,7 @@ static void TestRules0177()
 	setenv("CEMU_SMASH4_NET", "join", 1);
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	RbNetReadSettings();
-	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0207 (protocol 0101-0206), commit local (the protocol "
+	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0208 (protocol 0101-0206), commit local (the protocol "
 		"both PCs need: patches 0101-0206") != std::string::npos);
 	setenv("CEMU_SMASH4_NET_RULES_TAKE", "off", 1);
 	RbNetReadSettings();
@@ -15628,10 +15631,10 @@ static void TestRules0177()
 	RbNetReadSettings();
 	// 2. the hello: the protocol 0101-0206 (compared; 0181: the music out of the rules; 0183: the room channel; 0185: the room link's
 	// hello's tail) and the build (not; 0184 / 0186: the build only)
-	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0207 local");
+	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0208 local");
 	{
 		const std::string h = RbNetHello();
-		CHECK(h.find("\npatches=0101-0206\n") != std::string::npos && h.find("\n~build=0207 local\n") != std::string::npos);
+		CHECK(h.find("\npatches=0101-0206\n") != std::string::npos && h.find("\n~build=0208 local\n") != std::string::npos);
 		std::string other = Smash4Net::DescSetKey(Smash4Net::DescSetKey(h, "~build", "0178 abcdef1"), "role", "host");
 		other = Smash4Net::DescSetKey(other, "pad", "kpad3");
 		CHECK(other.find("~build=0178 abcdef1\n") != std::string::npos && Smash4Net::Compare(h, other).empty());
@@ -21314,7 +21317,7 @@ static void TestFriendsProbe0185()
 	CHECK(has(fmt::format("[fp] 0185: the With Friends list (1 hook; {} more code words checked, the same in both exes)", std::size(s_fp185Words))));
 	CHECK(has(fmt::format("[fp] 0183: pass 7 (2 hooks; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs "
 		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0206)", std::size(s_fp7Words) + std::size(s_fp185Words))));
-	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0207 local");
+	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0208 local");
 	// the name's clear (iosu_fpd's GetFriendScreenName): the count's at level 7
 	CHECK(FriendsProbeScreenNameClear(1) == 1 && FriendsProbeScreenNameClear(3) == 3);
 
@@ -22191,7 +22194,7 @@ static void TestRoomMatch0189()
 		"session as the room link's host (port 1), on its iroh connection's CH_BATTLE (no new connect)", std::size(s_rmmWords))));
 	// the session on the room link: the battle's config takes the room link's own mux (CH_BATTLE beside its CH_ROOM)
 	CHECK(s_netCfg.mux == other->mine && s_fp7Mux == other->mine);
-	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0207 local");
+	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0208 local");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -27268,7 +27271,7 @@ static void TestRoomPlayers0197()
 		has(fmt::format("the name tags' controls: 0150's hook at 0x030b97a0 placed ({} code words checked)", std::size(s_f2CtlWords))));
 	CHECK(has(fmt::format("[rm] 0198: placed (H2 0x03012E0C, H3 0x0222E638; {} code words as read, the same in both exes): "
 		"CEMU_SMASH4_ROOM_PLAYERS=host", std::size(s_rc8Words))) && has("CEMU_SMASH4_ROOM_PLAYERS_LATE=fix"));
-	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0207 local");
+	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0208 local");
 	auto bridge = [&](bool inRoom, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -31083,6 +31086,322 @@ static void TestSettings0207()
 	s_log.close();
 }
 
+// 0208 (kit 0205's desync "after Link shot an arrow": a Poke Ball's Gogoat unloaded 5 frames after it went, the file resource heap's
+// frees at 4107 / 4114, 0122 declining the correction across them): the item resource manager X's requests / releases and the
+// unloader U modelled as the code reads (0x0307C03C, 0x0307C244, 0x0307A468, 0x0307A4E4, U's 5-frame countdown, X's end 0x0307A5D0),
+// the schedule through the hook
+namespace ItemPinModel
+{
+	constexpr uint32 XOBJ = 0x41600000, IMPL = 0x41600100, ENT = 0x41601000, UOBJ = 0x41680000, NAME = 0x10C00000;
+	constexpr uint32 GOGOAT = 0x10B, BOMBHEI = 0x56;
+	struct IpModel
+	{
+		std::vector<std::pair<uint32, uint32>> pending;   // U's list: {frames left, entry}
+		uint32 loads = 0, frees = 0, hooked = 0, passed = 0;
+		std::vector<uint64> freeFrames;
+	};
+	static IpModel g_ipm;
+	static uint32 IpEntry(uint32 kind) { return ENT + kind * RB_IP_ENTRY; }
+	static uint32 IpHolders(uint32 kind) { return memory_readU32(IpEntry(kind)); }
+	static void IpSetup()
+	{
+		g_ipm = IpModel();
+		memset(memory_base + ENT, 0, RB_IP_KIND_N * RB_IP_ENTRY);
+		memory_writeU32(RB_IP_X, XOBJ);
+		memory_writeU32(XOBJ, IMPL);
+		memory_writeU32(IMPL + 4, ENT);
+		memory_writeU32(IMPL + 8, ENT + RB_IP_KIND_N * RB_IP_ENTRY);
+		memory_writeU32(RB_IP_U, UOBJ);
+		memcpy(memory_base + NAME, "gogoat\0bombhei\0", 15);
+		memory_writeU32(RB_IP_KINDS + GOGOAT * RB_IP_KIND_SIZE + RB_IP_KIND_NAME, NAME);
+		memory_writeU32(RB_IP_KINDS + BOMBHEI * RB_IP_KIND_SIZE + RB_IP_KIND_NAME, NAME + 7);
+	}
+	// 0x0307A468 through the hook: the hook's return (r3 1 at the caller's LR), or the game's own add (pass-through to +4)
+	static uint32 IpSchedule(uint32 u, uint32 entry, uint32 lr = 0x0307C408)
+	{
+		PPCInterpreter_t cpu{};
+		cpu.gpr[3] = u;
+		cpu.gpr[4] = entry;
+		cpu.spr.LR = lr;
+		HLE_RbItemPin(&cpu);
+		if (cpu.instructionPointer == lr)
+		{
+			g_ipm.hooked++;
+			return cpu.gpr[3];
+		}
+		CHECK(cpu.instructionPointer == RB_IP_SITE + 4 && cpu.gpr[0] == lr);  // the displaced mflr r0
+		g_ipm.passed++;
+		for (auto& p : g_ipm.pending)
+			if (p.second == entry)
+				return 0;
+		g_ipm.pending.push_back({ 5, entry });
+		return 1;
+	}
+	static bool IpCancel(uint32 entry)                      // 0x0307A4E4
+	{
+		for (size_t i = 0; i < g_ipm.pending.size(); i++)
+			if (g_ipm.pending[i].second == entry)
+			{
+				g_ipm.pending.erase(g_ipm.pending.begin() + i);
+				return true;
+			}
+		return false;
+	}
+	static void IpRequest(uint32 kind)                      // 0x0307C03C
+	{
+		const uint32 e = IpEntry(kind);
+		const uint32 n = memory_readU32(e) + 1;
+		memory_writeU32(e, n);
+		if (n == 1)
+			g_ipm.loads++;                                // 0x030C242C: the kind's files registered (the heap's allocation)
+		if (IpCancel(e) && memory_readU32(e) > 1)
+			memory_writeU32(e, memory_readU32(e) - 1);    // the unload's own holder given back
+	}
+	static void IpRelease(uint32 kind)                      // 0x0307C244
+	{
+		const uint32 e = IpEntry(kind), n = memory_readU32(e);
+		if (n > 1)
+			memory_writeU32(e, n - 1);
+		else if (n == 1)
+			IpSchedule(memory_readU32(RB_IP_U), e);
+	}
+	static void IpTick()                                    // U's tick 0x0307CCFC -> 0x0307CBBC: > 0 counted down, else unloaded
+	{
+		for (size_t i = 0; i < g_ipm.pending.size();)
+			if (g_ipm.pending[i].first > 0)
+				g_ipm.pending[i].first--, i++;
+			else
+			{
+				memory_writeU32(g_ipm.pending[i].second, 0);
+				g_ipm.frees++;                            // the models, the effect, the loader: the heap's frees
+				g_ipm.freeFrames.push_back(s_frame);
+				g_ipm.pending.erase(g_ipm.pending.begin() + i);
+			}
+	}
+	static void IpEnd()                                     // X's end 0x0307A5D0: every entry with holders unloaded
+	{
+		for (uint32 k = 0; k < RB_IP_KIND_N; k++)
+			if (IpHolders(k))
+			{
+				IpCancel(IpEntry(k));
+				memory_writeU32(IpEntry(k), 0);
+				g_ipm.frees++;
+			}
+		g_ipm.pending.clear();
+	}
+	// a match: a Gogoat out at 100 - 200 (two holders: the ball's content and the ride) and again at 400 - 450, a Bob-omb at 300 - 320
+	static void IpMatch(uint64 from = 0, uint64 to = 600)
+	{
+		for (uint64 f = from; f < to; f++)
+		{
+			s_frame = f;
+			if (f == 100)
+			{
+				IpRequest(GOGOAT);
+				IpRequest(GOGOAT);
+			}
+			if (f == 150)
+				IpRelease(GOGOAT);
+			if (f == 200)
+				IpRelease(GOGOAT);
+			if (f == 300)
+				IpRequest(BOMBHEI);
+			if (f == 320)
+				IpRelease(BOMBHEI);
+			if (f == 400)
+				IpRequest(GOGOAT);
+			if (f == 450)
+				IpRelease(GOGOAT);
+			IpTick();
+		}
+	}
+}
+
+static void TestItemPin0208()
+{
+	using namespace ItemPinModel;
+	const uint32 mode0 = s_rbMode, logic0 = s_logicThread;
+	const bool session0 = s_rbSession, stopped0 = s_rbStopped, rerun0 = s_rbRerun, on0 = s_rbIpOn, resOn0 = s_rbResHeapOn;
+	const uint64 frame0 = s_frame;
+	const uint32 reserve0 = s_rbIpReserveMb;
+	std::vector<uint8> resHeap0(memory_base + RB_RESHEAP, memory_base + RB_RESHEAP + RB_RESHEAP_SIZE);
+	const uint32 u0 = memory_readU32(RB_IP_U), x0 = memory_readU32(RB_IP_X);
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0208_pin.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	s_logicThread = 0;                                    // CurThreadDet() is 0 here: the logic thread
+	s_rbStopped = false;
+	s_rbRerun = false;
+	s_rbResHeapOn = false;
+	auto session = [&](bool on) {
+		s_rbMode = on ? RB_NET : RB_OFF;
+		s_rbSession = on;
+		RbIpLog("test:");
+	};
+
+	// 1. the game alone (no session): each kind unloaded 5 frames after its last holder went (the report's 4102 -> 4107), and
+	// loaded again at its next request
+	IpSetup();
+	session(false);
+	IpMatch();
+	CHECK(g_ipm.loads == 3 && g_ipm.frees == 3 && g_ipm.hooked == 0 && g_ipm.passed == 3);
+	CHECK(g_ipm.freeFrames == std::vector<uint64>({ 205, 325, 455 }));  // 5 frames after the release (the report's 4102 -> 4107)
+	CHECK(IpHolders(GOGOAT) == 0 && IpHolders(BOMBHEI) == 0);
+	IpEnd();
+	CHECK(g_ipm.frees == 3);
+
+	// 2. a session: no unload mid-match, no second load; the holders balance (one kept for the unload that didn't come); X's end
+	// unloads them at the battle's end
+	IpSetup();
+	session(true);
+	IpMatch();
+	// (the second Gogoat's request finds the kept holder: 1 -> 2, its release 2 -> 1, no schedule at all)
+	CHECK(g_ipm.loads == 2 && g_ipm.frees == 0 && g_ipm.hooked == 2 && g_ipm.passed == 0 && g_ipm.pending.empty());
+	CHECK(IpHolders(GOGOAT) == 1 && IpHolders(BOMBHEI) == 1);
+	CHECK(s_rbIpPins == 2 && s_rbIpKinds.size() == 2);
+	CHECK(has("[rb] 0208: frame 200: gogoat (0x10b) kept loaded (its last holder released, from 0x0307c404): no unload in 5 frames"));
+	CHECK(has("[rb] 0208: frame 320: bombhei (0x56) kept loaded"));
+	CHECK(!has("[rb] 0208: frame 450:"));               // a kind logged once
+	RbIpLog("end of");
+	CHECK(has("[rb] 0208: end of session: 2 unloads held (2 kinds kept loaded: bombhei (0x56), gogoat (0x10b))"));
+	CHECK(s_rbIpPins == 0 && s_rbIpKinds.empty());
+	IpEnd();
+	CHECK(g_ipm.frees == 2 && IpHolders(GOGOAT) == 0);   // the battle's end frees what the match kept
+
+	// 3. a re-run pass: kept the same (the restored entry at 1 holder), not counted again
+	IpSetup();
+	session(true);
+	s_rbRerun = true;
+	IpMatch(0, 260);
+	CHECK(g_ipm.frees == 0 && g_ipm.hooked == 1 && IpHolders(GOGOAT) == 1 && s_rbIpPins == 0 && s_rbIpKinds.empty());
+	s_rbRerun = false;
+
+	// 4. the cases left to the game: off the logic thread; not U; not one of X's entries (outside, between two); stopped; the setting off
+	IpSetup();
+	session(true);
+	s_logicThread = 0x1234;
+	IpMatch();
+	CHECK(g_ipm.frees == 3 && g_ipm.hooked == 0);
+	s_logicThread = 0;
+	IpSetup();
+	auto passes = [&](uint32 u, uint32 e) {               // the game's add made (U's list emptied first)
+		g_ipm.pending.clear();
+		const uint32 n = g_ipm.passed;
+		return IpSchedule(u, e) == 1 && g_ipm.passed == n + 1 && g_ipm.hooked == 0;
+	};
+	CHECK(!passes(UOBJ, IpEntry(GOGOAT)));                // (the entry itself: kept)
+	g_ipm.hooked = 0;
+	CHECK(passes(UOBJ + 0x10, IpEntry(GOGOAT)));          // not U
+	CHECK(passes(0, IpEntry(GOGOAT)));
+	CHECK(passes(UOBJ, ENT + RB_IP_KIND_N * RB_IP_ENTRY)); // past the entries
+	CHECK(passes(UOBJ, IpEntry(GOGOAT) + 4));             // between two
+	CHECK(passes(UOBJ, ENT - RB_IP_ENTRY));               // before them
+	memory_writeU32(XOBJ, 0);                             // X's impl gone
+	CHECK(passes(UOBJ, IpEntry(GOGOAT)));
+	memory_writeU32(RB_IP_X, 0);                          // X gone
+	CHECK(passes(UOBJ, IpEntry(GOGOAT)));
+	IpSetup();
+	s_rbStopped = true;
+	IpMatch();
+	CHECK(g_ipm.frees == 3 && g_ipm.hooked == 0);
+	s_rbStopped = false;
+	unsetenv("CEMU_SMASH4_RB_ITEM_PIN");
+	unsetenv("CEMU_SMASH4_RB_ITEM_PIN_RESERVE_MB");
+	Rb_ReadSettings();
+	CHECK(s_rbIpOn && s_rbIpReserveMb == 32);
+	setenv("CEMU_SMASH4_RB_ITEM_PIN", "off", 1);
+	setenv("CEMU_SMASH4_RB_ITEM_PIN_RESERVE_MB", "100", 1);
+	Rb_ReadSettings();
+	CHECK(!s_rbIpOn && s_rbIpReserveMb == 100);
+	IpSetup();
+	session(true);
+	IpMatch();
+	CHECK(g_ipm.frees == 3 && g_ipm.hooked == 0);
+	setenv("CEMU_SMASH4_RB_ITEM_PIN", "0", 1);
+	Rb_ReadSettings();
+	CHECK(!s_rbIpOn);
+	unsetenv("CEMU_SMASH4_RB_ITEM_PIN");
+	unsetenv("CEMU_SMASH4_RB_ITEM_PIN_RESERVE_MB");
+	Rb_ReadSettings();
+	CHECK(s_rbIpOn && s_rbIpReserveMb == 32);
+
+	// 5. the heap's reserve: under 32 MiB free an unload goes as the game's (logged once); with room again kept
+	memset(memory_base + RB_RESHEAP, 0, RB_RESHEAP_SIZE);
+	for (uint32 i = 1; i <= 8; i++)
+		memory_writeU32(RB_RESHEAP + i * 4, RB_RESHEAP_FILL);
+	CHECK(RbResHeapArm());
+	memory_writeU32(RB_RESHEAP + 0xB4, 0x1CC00000);
+	memory_writeU32(RB_RESHEAP + 0xB8, 0x1CC00000 - (16u << 20));
+	IpSetup();
+	session(true);
+	IpMatch();
+	CHECK(g_ipm.frees == 3 && g_ipm.hooked == 0 && s_rbIpLow == 3);
+	CHECK(has("[rb] 0208: frame 200: gogoat (0x10b) unloaded as the game does: the file resource heap has 16.0 MiB free, under "
+		"CEMU_SMASH4_RB_ITEM_PIN_RESERVE_MB=32"));
+	RbIpLog("end of");
+	CHECK(has("[rb] 0208: end of session: 0 unloads held (0 kinds kept loaded: ); 3 unloaded as the game does (the heap under its reserve)"));
+	memory_writeU32(RB_RESHEAP + 0xB8, 0x10000000);
+	IpSetup();
+	session(true);
+	IpMatch();
+	CHECK(g_ipm.frees == 0 && g_ipm.hooked == 2 && s_rbIpLow == 0);
+	memory_writeU32(RB_RESHEAP + 0xB8, 0x1CC00000 + 0x100);   // used above the size: not a reading to trust, kept
+	IpSetup();
+	IpMatch();
+	CHECK(g_ipm.frees == 0 && g_ipm.hooked == 2);
+	session(false);
+
+	// 6. the install: the site and the release's call as read: the site hooked; another word at either: no hook, the site left
+	memory_writeU32(RB_IP_SITE, RB_IP_WORD);
+	memory_writeU32(RB_IP_CALL, RB_IP_CALL_WORD);
+	CHECK(RbIpInstall() && s_rbIpHooked);
+	CHECK(memory_readU32(RB_IP_SITE) == ((1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "rbItemPin")));
+	memory_writeU32(RB_IP_SITE, RB_IP_WORD);
+	memory_writeU32(RB_IP_CALL, 0x4BFFE061);              // a bl elsewhere: another exe
+	CHECK(!RbIpInstall() && !s_rbIpHooked && memory_readU32(RB_IP_SITE) == RB_IP_WORD);
+	CHECK(has("[rb] 0208: no hook: 0x0307c404 holds 0x4bffe061, expected 0x4bffe065"));
+	memory_writeU32(RB_IP_CALL, RB_IP_CALL_WORD);
+	memory_writeU32(RB_IP_SITE, 0x9421FFF0);              // stwu: not the mflr
+	CHECK(!RbIpInstall() && !s_rbIpHooked && memory_readU32(RB_IP_SITE) == 0x9421FFF0);
+	memory_writeU32(RB_IP_SITE, RB_IP_WORD);
+	s_rbIpOn = false;
+	CHECK(!RbIpInstall() && memory_readU32(RB_IP_SITE) == RB_IP_WORD);
+	memory_writeU32(RB_IP_SITE, 0);
+	memory_writeU32(RB_IP_CALL, 0);
+
+	memset(memory_base + ENT, 0, RB_IP_KIND_N * RB_IP_ENTRY);
+	memset(memory_base + NAME, 0, 16);
+	memory_writeU32(RB_IP_KINDS + GOGOAT * RB_IP_KIND_SIZE + RB_IP_KIND_NAME, 0);
+	memory_writeU32(RB_IP_KINDS + BOMBHEI * RB_IP_KIND_SIZE + RB_IP_KIND_NAME, 0);
+	memory_writeU32(RB_IP_U, u0);
+	memory_writeU32(RB_IP_X, x0);
+	memcpy(memory_base + RB_RESHEAP, resHeap0.data(), RB_RESHEAP_SIZE);
+	RbIpLog("test:");
+	s_rbIpLow = 0;
+	s_rbIpOn = on0;
+	s_rbIpReserveMb = reserve0;
+	s_rbResHeapOn = resOn0;
+	s_rbMode = mode0;
+	s_rbSession = session0;
+	s_rbStopped = stopped0;
+	s_rbRerun = rerun0;
+	s_logicThread = logic0;
+	s_frame = frame0;
+	s_log.close();
+	std::error_code ec;
+	fs::remove(lp, ec);
+	printf("0208: the item resources' unloads (X / U modelled): alone a Gogoat out twice and a Bob-omb load 3 times and free in frames "
+		"205 / 325 / 455; in a session loaded once each, no free mid-match, the holders balanced, X's end frees them; re-runs the same; "
+		"off the logic thread, not U, not an entry, stopped, the setting off: the game's; the heap's reserve; the install's words\n");
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -31684,6 +32003,7 @@ int main()
 	TestRoomRules0205();                                 // 0205
 	TestRoomEnd0206();                                   // 0206
 	TestSettings0207();                                  // 0207
+	TestItemPin0208();                                   // 0208
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }
