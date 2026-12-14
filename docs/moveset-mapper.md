@@ -15,7 +15,7 @@ A frame number, a bone name and a hitbox drawn on the model can't be misread. A 
 file is kept with the fighter, so a later fix changes one entry instead of rebuilding the port from memory.
 
 It is not specific to any game. The input is what every game's ripping tools can export (Noesis, UModel, Blender plugins and so on):
-**FBX or glTF** for the model and its animations. Games the repo already reads (MHUR / UE4, Xenoverse 2, Ultimate) are an optional
+**FBX** for the model and its animations (the user: FBX is the only format needed for now, since the model files go to Claude as well). Games the repo already reads (MHUR / UE4, Xenoverse 2, Ultimate) are an optional
 extra and are never required.
 
 ## Decisions (the user)
@@ -25,7 +25,7 @@ extra and are never required.
 
 ## The user's workflow
 
-1. **Project:** choose the base Smash 4 fighter (its model, motions and scripts folder), and the exported source model and animations.
+1. **Project:** choose the base Smash 4 fighter (its model, motions and scripts folder), and the exported source model and animations (FBX).
 2. **Skeleton:** map the source rig's bones to the base fighter's (hips, spine, arms, hands, head, ...).
    - The app suggests matches by name and position. The user corrects the rest.
    - The map is saved once per source rig and reused.
@@ -81,7 +81,7 @@ viewer, the motion and script readers) by project reference or shared source. It
 the same Mono `xbuild` + Roslyn build and the same headless tests work here.
 
 - **Stage 1:**
-  - an FBX (the repo's fbx_bin / fbx_anim logic, ported) and glTF reader;
+  - an FBX reader (the repo's fbx_bin / fbx_anim logic, ported);
   - the skeleton map;
   - the slot list, clip assignment and trimming;
   - save / load of the mapping file;
@@ -102,4 +102,3 @@ the same Mono `xbuild` + Roslyn build and the same headless tests work here.
 ## Open questions
 
 - The first real fighter to test it on: it finds the rough edges early.
-- glTF and FBX both from the start, or FBX first.
