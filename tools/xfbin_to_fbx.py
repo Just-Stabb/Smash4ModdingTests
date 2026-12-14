@@ -2,6 +2,7 @@
 """CyberConnect2 .xfbin (JoJo's Bizarre Adventure: All-Star Battle R, PC) -> binary FBX 7.4 for the Moveset Mapper.
 
   python3 tools/xfbin_to_fbx.py SRC_DIR CODE OUT_DIR [--only ANM ...] [--no-anims] [--no-models] [--anim-file F ...]
+                                [--prm CODEprm.bin.xfbin CODEprm_gha.bin.xfbin ...]
 
 SRC_DIR holds the character's files (CODEbod1.xfbin, CODEcol0-3, CODEmot1 ...). Writes into OUT_DIR:
   CODE_model.fbx        the main model (CODEbod1's clump): skeleton, meshes (positions, normals, UVs, vertex colours,
@@ -16,8 +17,11 @@ SRC_DIR holds the character's files (CODEbod1.xfbin, CODEcol0-3, CODEmot1 ...). 
                         the same animation moves (Highway Star in Yuya's), when that skeleton's file is in SRC_DIR;
   anims/ANM.json        sidecar: frames, every clump the animation moves (converted or not), effect locators with
                         their visible frames and nearest character bone, cameras / lights, and the Particle / Trail
-                        chunks of the same name with the bones and effects they reference;
-  CODE_anims.csv        every animation: name, file, frames, keys, the clumps, converted or why not.
+                        chunks of the same name with the bones and effects they reference; with --prm, rate_sets:
+                        each PRM entry that plays the animation, its playback rate changes (anm frames, Mapper
+                        rates), hitboxes (bone, offset, half sizes, live frames) and cancel frames
+                        (tools/asbr_prm.py; docs/xfbin-conversion.md, "Rate sets and hitboxes");
+  CODE_anims.csv        every animation: name, file, frames, keys, the clumps, rate sets, converted or why not.
 
 Conventions (docs/xfbin-conversion.md): the file is Y up (GlobalSettings UpAxis Y, FrontAxis +Z, CoordAxis +X, as
 Blender's FBX exporter writes), units centimetres (UnitScaleFactor 1, ASBR's own units), 30 fps (TimeMode 6). ASBR's
@@ -45,6 +49,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import fbx_write as W  # noqa: E402
+import asbr_prm  # noqa: E402
 import xfbin as X  # noqa: E402
 
 FPS = 30.0
@@ -713,7 +718,7 @@ def _model_info(sk, meshes, tex_rel, src):
                 materials=mats, textures=tex_rel)
 
 
-def convert(src, code, out, only=None, anims=True, models=True, anim_files=None, log=print):
+def convert(src, code, out, only=None, anims=True, models=True, anim_files=None, log=print, prm=None):
     os.makedirs(out, exist_ok=True)
     files = sorted(f for f in os.listdir(src) if f.endswith('.xfbin'))
     load = {}
@@ -765,6 +770,7 @@ def convert(src, code, out, only=None, anims=True, models=True, anim_files=None,
     if not anims:
         return summary
     afiles = anim_files or [f for f in files if re.match(r'^%s(mot\d|ghh\d)' % code, f)]
+    prm_by_anm = asbr_prm.by_anm(prm or [])
     adir = os.path.join(out, 'anims')
     os.makedirs(adir, exist_ok=True)
     rows, seen = [], set()
@@ -777,7 +783,7 @@ def convert(src, code, out, only=None, anims=True, models=True, anim_files=None,
             nframes, at = anim_frames(a)
             name = c.name if c.name not in seen else '%s@%s' % (c.name, f[:-6])
             seen.add(name)
-            conv, written = {}, []
+            conv, written, first_sk = {}, [], None
             main_ci = None
             for ci, cl in enumerate(a['clumps']):
                 if cl['name'] not in skels:
@@ -796,9 +802,20 @@ def convert(src, code, out, only=None, anims=True, models=True, anim_files=None,
                     if 'anims/' + fn in conv.values():
                         fn = '%s@%s_%d.fbx' % (name, cl['name'], ci)
                 write_anim(os.path.join(adir, fn), sk, locs, nframes, name)
+                first_sk = first_sk or sk
                 conv[ci] = 'anims/' + fn
                 written.append(fn)
             side = anim_sidecar(a, c, skels, conv, at, main_ci)
+            # every FBX of this anm (the main skeleton's and its companions', ANM@4hws01bod1.fbx ...) shares its rates
+            side['rate_sets'] = [dict(asbr_prm.rate_set(e), applies_to=['anims/' + fn for fn in written])
+                                 for e in prm_by_anm.get(c.name, [])]
+            hsk = skels[a['clumps'][main_ci]['name']] if main_ci is not None else first_sk
+            for rs in side['rate_sets']:
+                for h in rs['hitboxes']:
+                    h['bone_raw'] = h['bone']
+                    h['bone'] = asbr_prm.resolve_bone(h['bone'], hsk.names) if hsk else None
+                    if h['bone'] is None:
+                        h['unsure'].append('bone: %r is not a bone of the skeleton' % h['bone_raw'])
             with open(os.path.join(adir, name + '.json'), 'w') as fh:
                 json.dump(side, fh, indent=1)
             fmts = sorted({cv['format_name'] for e in a['entries'] for cv in e['curves']})
@@ -807,7 +824,11 @@ def convert(src, code, out, only=None, anims=True, models=True, anim_files=None,
                              fps=('%g' % FPS), clumps=' '.join(cl['name'] for cl in a['clumps']),
                              fbx=' '.join(written), effects=len(side['effects']),
                              cameras=sum(o['kind'] == 'camera' for o in side['others']),
-                             particle_trail=len(side['chunks']), key_formats=' '.join(fmts),
+                             particle_trail=len(side['chunks']), rate_sets=len(side['rate_sets']),
+                             rate_changes=sum(len(r['rates']) > 1 or r['rates'][0]['rate'] != 1
+                                              for r in side['rate_sets']),
+                             hitboxes=sum(len(r['hitboxes']) for r in side['rate_sets']),
+                             key_formats=' '.join(fmts),
                              status='converted' if main_ci is not None else
                              ('converted (other skeleton only)' if written else 'skipped: no converted skeleton')))
             if not written:
@@ -818,6 +839,8 @@ def convert(src, code, out, only=None, anims=True, models=True, anim_files=None,
         w.writerows(rows)
     summary['anims'] = sum(1 for r in rows if r['fbx'])
     summary['anim_rows'] = len(rows)
+    summary['anims_with_rate_sets'] = sum(1 for r in rows if r['rate_sets'])
+    summary['prm'] = [os.path.basename(p) for p in prm or []]
     log('%d animations: %d written, %d skipped' % (len(rows), summary['anims'], len(summary['skipped'])))
     return summary
 
@@ -831,8 +854,10 @@ def main():
     ap.add_argument('--no-anims', action='store_true')
     ap.add_argument('--no-models', action='store_true')
     ap.add_argument('--anim-file', nargs='*', help='animation files to read (default: CODEmot*, CODEghh*)')
+    ap.add_argument('--prm', nargs='*', default=[], help='PRM files (CODEprm.bin.xfbin, CODEprm_gha.bin.xfbin): '
+                    'each animation\'s sidecar gets the rate sets of the entries that play it')
     a = ap.parse_args()
-    s = convert(a.src, a.code, a.out, a.only, not a.no_anims, not a.no_models, a.anim_file)
+    s = convert(a.src, a.code, a.out, a.only, not a.no_anims, not a.no_models, a.anim_file, prm=a.prm)
     with open(os.path.join(a.out, '%s_summary.json' % a.code), 'w') as fh:
         json.dump(s, fh, indent=1)
 

@@ -4,11 +4,15 @@ animation FBX of the same skeleton, with tools/nud_preview.py's software rasteri
 tools/fbx_bin.py, so it checks what the Moveset Mapper gets.
 
   python3 tools/fbx_preview.py MODEL.fbx OUT.png [--anim ANIM.fbx --frames 0,5,10] [--yaw 0,90] [--size 360]
+                                [--hitboxes ANIM.json [--rate-set N]]
 
 One tile a (frame, yaw); yaw 0 looks at the model's front (+Z toward the viewer, Y up), 90 at its side.
 Skinning: v = sum of w x bone world (posed) x cluster Transform x v (Blender's clusters: Transform = the mesh in
 the bone's bind space). The pose: each animated bone's Lcl Translation / Rotation (Euler XYZ) / Scaling at that
 frame (linear keys, the file's TimeMode frame rate), the others at their rest Lcl values.
+
+--hitboxes: an xfbin_to_fbx sidecar; its rate set N's (default 0) hitboxes live on each frame (on <= frame <= off)
+are drawn as red wire boxes, a green cross at the bone they follow (hitbox_world: docs/xfbin-conversion.md).
 """
 import argparse
 import bisect
@@ -184,15 +188,70 @@ def meshes(sc):
     return out
 
 
+def posed_worlds(sc, anim=None, frame=0.0):
+    """{model id: world}: the model's rest, or posed by the animation (bones by name)"""
+    if anim is None:
+        return sc.worlds()
+    ours = sc.bone_by_name()
+    theirs = anim.bone_by_name()
+    curves = {ours[n]: anim.curves[i] for n, i in theirs.items() if n in ours and i in anim.curves}
+    return sc.worlds(frame, curves)
+
+
+def skeleton_root(sc):
+    bones = sc.bone_by_name()
+    ids = set(bones.values())
+    return [i for i in bones.values() if sc.parent.get(i) not in ids][0]
+
+
+def hitbox_world(sc, w, rest, hb):
+    """(centre [3], axes [3, 3] (columns: the character's left, up, forward), half sizes [3]) of a sidecar hitbox in
+    the FBX scene: the bone's world position + the offset in the character's frame, which is the FBX axes at rest
+    turned by the root bone's world rotation relative to its rest"""
+    bones = sc.bone_by_name()
+    root = skeleton_root(sc)
+    rot = w[root][:3, :3] @ np.linalg.inv(rest[root][:3, :3])
+    centre = w[bones[hb['bone']]][:3, 3] + rot @ np.asarray(hb['offset'], float)
+    return centre, rot, np.asarray(hb['half_size'], float)
+
+
+def live(hb, f):
+    on = 0 if hb['on'] == 'Start' else hb['on']
+    off = math.inf if hb['off'] == 'End' else hb['off']
+    return on <= f <= off
+
+
+def box_lines(c, ax, half):
+    signs = ((-1, -1, -1), (1, -1, -1), (1, 1, -1), (-1, 1, -1), (-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1))
+    corners = [c + ax @ (half * np.array(s)) for s in signs]
+    edges = ((0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7))
+    return [(corners[a], corners[b]) for a, b in edges]
+
+
+def draw_boxes(img, boxes, size, view, yaw):
+    """red wire boxes (and a green cross at each bone) over a drawn tile"""
+    from PIL import Image, ImageDraw
+    th = math.radians(yaw)
+    R = np.array([[math.cos(th), 0, math.sin(th)], [0, 1, 0], [-math.sin(th), 0, math.cos(th)]])
+    cx, cy, span = view
+
+    def scr(p):
+        q = R @ p
+        return (((q[0] - cx) / span + 0.5) * size, (0.5 - (q[1] - cy) / span) * size)
+    im = Image.fromarray(img)
+    d = ImageDraw.Draw(im)
+    for c, ax, half, bone in boxes:
+        for a, b in box_lines(c, ax, half):
+            d.line([scr(a), scr(b)], fill=(255, 60, 60), width=2)
+        x, y = scr(bone)
+        d.line([(x - 5, y), (x + 5, y)], fill=(80, 255, 80), width=2)
+        d.line([(x, y - 5), (x, y + 5)], fill=(80, 255, 80), width=2)
+    return np.asarray(im)
+
+
 def pose(sc, items, anim=None, frame=0.0):
     """posed copies of the mesh items: bone worlds from the model's rest, or the animation's (bones by name)"""
-    if anim is None:
-        w = sc.worlds()
-    else:
-        ours = sc.bone_by_name()
-        theirs = anim.bone_by_name()
-        curves = {ours[n]: anim.curves[i] for n, i in theirs.items() if n in ours and i in anim.curves}
-        w = sc.worlds(frame, curves)
+    w = posed_worlds(sc, anim, frame)
     out = []
     for it in items:
         P = np.c_[it['pos'], np.ones(len(it['pos']))]
@@ -226,7 +285,7 @@ def sheet(tiles, cols):
     return Image.fromarray(can)
 
 
-def render(model, out, anim=None, frames=None, yaws=(0, 90), size=360, title=''):
+def render(model, out, anim=None, frames=None, yaws=(0, 90), size=360, title='', hitboxes=()):
     sc = Scene(model)
     items = meshes(sc)
     an = Scene(anim) if anim else None
@@ -235,17 +294,28 @@ def render(model, out, anim=None, frames=None, yaws=(0, 90), size=360, title='')
         frames = sorted(set(int(round(x)) for x in np.linspace(0, n, 6)))
     frames = frames if an is not None else [None]
     posed = [pose(sc, items, an, f) for f in frames]
+    rest = sc.worlds()
+    bones = sc.bone_by_name()
+    boxes = []
+    for f in frames:
+        w = posed_worlds(sc, an, f)
+        boxes.append([hitbox_world(sc, w, rest, hb) + (w[bones[hb['bone']]][:3, 3],) for hb in hitboxes
+                      if hb.get('bone') in bones and live(hb, f or 0)])
     view = None
     tiles = []
     for yaw in yaws:
-        for f, ps in zip(frames, posed):
-            v = NP.fit(ps, yaw, 1.25)
+        for f, ps, bx in zip(frames, posed, boxes):
+            extra = [dict(pos=np.array([p for x in bx for e in box_lines(*x[:3]) for p in e]))] if bx else []
+            v = NP.fit(ps + extra, yaw, 1.25)
             view = view or {}
             view[yaw] = (v[0], v[1], max(view.get(yaw, (0, 0, 0))[2], v[2]))
     for yaw in yaws:
-        for f, ps in zip(frames, posed):
+        for f, ps, bx in zip(frames, posed, boxes):
             img = NP.draw(ps, size, view[yaw], yaw)
-            tiles.append(NP.label(img, '%s %s yaw %d' % (title, 'rest' if f is None else 'f%d' % f, yaw)))
+            if bx:
+                img = draw_boxes(img, bx, size, view[yaw], yaw)
+            note = ' (%d hitbox%s)' % (len(bx), 'es' if len(bx) > 1 else '') if bx else ''
+            tiles.append(NP.label(img, '%s %s yaw %d%s' % (title, 'rest' if f is None else 'f%d' % f, yaw, note)))
     sheet(tiles, len(frames)).save(out)
     return out
 
@@ -259,9 +329,17 @@ def main():
     ap.add_argument('--yaw', default='0,90')
     ap.add_argument('--size', type=int, default=360)
     ap.add_argument('--title', default='')
+    ap.add_argument('--hitboxes', help='an xfbin_to_fbx animation sidecar (ANM.json): draw its hitboxes')
+    ap.add_argument('--rate-set', type=int, default=0, help='which of the sidecar\'s rate sets (default 0)')
     a = ap.parse_args()
     frames = [int(x) for x in a.frames.split(',')] if a.frames else None
-    render(a.model, a.out, a.anim, frames, [float(y) for y in a.yaw.split(',')], a.size, a.title)
+    hbs = []
+    if a.hitboxes:
+        import json
+        with open(a.hitboxes) as fh:
+            rs = json.load(fh).get('rate_sets', [])
+        hbs = rs[a.rate_set]['hitboxes'] if a.rate_set < len(rs) else []
+    render(a.model, a.out, a.anim, frames, [float(y) for y in a.yaw.split(',')], a.size, a.title, hbs)
 
 
 if __name__ == '__main__':
