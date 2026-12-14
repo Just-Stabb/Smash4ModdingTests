@@ -416,6 +416,32 @@ def bake_layers(meshes, out_dir, tex_rel, col_rel=None, log=print):
     return out
 
 
+def alpha_cutouts(meshes, out_dir, tex_rel):
+    """{material: {triangles, of, meshes}}: the triangles whose diffuse texel at their centre (first UV layer) has
+    alpha under 128. ASBR draws those cut out: Yuya's eyelashes are cards of solid black texels whose alpha holds the
+    lashes (75% of the card texels alpha 0), and drawn opaque they are thick black patches round the eyes. The Mapper
+    alpha-tests any texture with alpha (texels under 128 dropped), so does fbx_preview; the FBX carries no flag
+    (Blender: set the material's blend mode to Alpha Clip)."""
+    from PIL import Image
+    out, cache = {}, {}
+    for me in meshes:
+        names = [t.name for t in me['mat_chunk'].parsed()['textures'][0]] if me['mat_chunk'] is not None and \
+            me['mat_chunk'].parsed()['textures'] else []
+        tn = (me.get('slots') or material_slots(names)).get('DiffuseColor')
+        if tn not in tex_rel or not me['uvs'] or not len(me['faces']):
+            continue
+        if tn not in cache:
+            cache[tn] = np.asarray(Image.open(os.path.join(out_dir, tex_rel[tn])).convert('RGBA'))
+        img = cache[tn]
+        cut = int((_sample(img, me['uvs'][0][me['faces']].mean(1))[:, 3] < 128).sum())
+        o = out.setdefault(me['material'], dict(triangles=0, of=0, meshes=[]))
+        o['of'] += len(me['faces'])
+        if cut:
+            o['triangles'] += cut
+            o['meshes'].append(me['name'])
+    return {k: v for k, v in out.items() if v['triangles']}
+
+
 def write_model(path, sk, meshes, tex_rel, info_extra=None):
     """the model FBX: skeleton, meshes skinned to it, materials and textures (tex_rel: {texture name: relative path
     of its PNG})"""
@@ -826,7 +852,7 @@ def export_textures(xfs, out_dir, sub=''):
 
 
 # ---------------------------------------------------------------- driver
-def _model_info(sk, meshes, tex_rel, src, layers=None):
+def _model_info(sk, meshes, tex_rel, src, layers=None, cutouts=None):
     mats = {}
     for me in meshes:
         if me['mat_chunk'] is not None and me['material'] not in mats:
@@ -838,6 +864,10 @@ def _model_info(sk, meshes, tex_rel, src, layers=None):
                                         glare=mp['glare'])
             if layers and me['material'] in layers:
                 mats[me['material']]['layer'] = layers[me['material']]
+            if cutouts and me['material'] in cutouts:
+                mats[me['material']]['alpha_cutout'] = dict(cutouts[me['material']], note=(
+                    'triangles whose diffuse texel at the centre has alpha < 128 (Yuya: the eyelash cards): drawn '
+                    'cut out in the game; the Mapper and fbx_preview alpha-test them, Blender needs Alpha Clip'))
     return dict(source=src, clump=sk.name, bones=[dict(name=n, parent=sk.names[p] if p >= 0 else None)
                                                   for n, p in zip(sk.names, sk.parents)],
                 meshes=[dict(name=m['name'], model=m['model'], material=m['material'], vertices=len(m['pos']),
@@ -892,7 +922,7 @@ def convert(src, code, out, only=None, anims=True, models=True, anim_files=None,
             meshes = model_meshes(sk, X.all_models(cl))
             layers = bake_layers(meshes, out, tex_rel, col_rel, log)
             write_model(os.path.join(out, stem + '.fbx'), sk, meshes, tex_rel)
-            info = _model_info(sk, meshes, tex_rel, f, layers)
+            info = _model_info(sk, meshes, tex_rel, f, layers, alpha_cutouts(meshes, out, tex_rel))
             with open(os.path.join(out, stem + '.json'), 'w') as fh:
                 json.dump(info, fh, indent=1)
             summary['models'].append(dict(file=stem + '.fbx', clump=cname, bones=len(sk.names), meshes=len(meshes),

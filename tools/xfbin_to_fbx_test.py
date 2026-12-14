@@ -20,8 +20,8 @@ read back and converted:
     PRM) read back by asbr_prm.py, and its rate sets in the converted animation's sidecar and CSV;
   - a made-up two-layer eye (9eye01: an eye white on UV set 0 from col0 / col1, an ARGB8 iris with its pupil at the
     corners on UV set 1, and an opaque NU_blendParam 0 layer that must not be baked): the baked PNG, the UV layers,
-    each vertex's colour = the game's two layers there, fbx_preview reads it, and an animated material curve in the
-    sidecar's material_anims.
+    each vertex's colour = the game's two layers there, fbx_preview reads it, an animated material curve in the
+    sidecar's material_anims, and a card on alpha-0 texels listed as alpha_cutout and not drawn by fbx_preview.
 
 Real (--real DIR, or $ASBR_XFBIN_DIR; nothing from it is kept): each CODE with CODEbod1.xfbin in DIR (4fgm01, 4hws01
 ...) converted into a temporary folder: every anm converts, every FBX's bone count is its clump's, its frame count
@@ -29,7 +29,8 @@ the anm header's, no NaN key anywhere; with every CODEprm*.xfbin in DIR given to
 parses to its end, Yuya's 5L / 5M / 5H / 2L / 2M / 2H rates are the known ones, and they reach the sidecars; no
 animation changes an eye material; every model's second colour layer is baked (or a 0 blend, or its textures are
 not in the files), and Yuya's eyes show, at every vertex, the iris-over-white colour the game draws, the pupil at
-the front. The files are only read (python3 -I recommended).
+the front; the skin's alpha_cutout triangles are Yuya's eyelash cards (solid black texels near the eyes). The files
+are only read (python3 -I recommended).
 
   python3 -I tools/xfbin_to_fbx_test.py [--real DIR] [--code CODE ...]
 """
@@ -435,7 +436,8 @@ EBONES = [('TransN', -1, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
           ('9eye01t0 head', 0, (0.0, 0.0, 150.0), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0))]
 W_, R_, G_, B_, K_, T_ = (255, 255, 255, 255), (200, 30, 30, 255), (90, 90, 90, 255), (30, 60, 200, 255), \
     (0, 0, 0, 255), (0, 0, 0, 0)
-EBASE = [[W_, W_, R_, R_]] * 4                           # col0: the eye white on the left half (u < 0.5)
+Z_ = (0, 0, 0, 0)
+EBASE = [[W_, W_, Z_, Z_]] * 4       # col0: the eye white on the left half (u < 0.5), cut-out black on the right
 EBASE1 = [[G_, G_, R_, R_]] * 4                          # col1: a grey one
 EIRIS = [[K_, T_, T_, B_], [T_, T_, T_, T_], [T_, T_, T_, T_], [B_, T_, T_, B_]]   # pupil + iris at the corners
 EOPAQUE = [[G_] * 4] * 4                                 # an opaque second colour texture (a blend layer)
@@ -443,6 +445,7 @@ EOPAQUE = [[G_] * 4] * 4                                 # an opaque second colo
 EYE_UV0 = [(0.1, 0.1), (0.3, 0.1), (0.1, 0.4), (0.3, 0.4)]
 EYE_UV1 = [(0.0, 0.0), (0.75, 0.0), (0.25, 0.25), (0.5, 0.5)]
 EYE_POS = [(-1, -5, 150), (1, -5, 150), (-1, -5, 152), (1, -5, 152)]
+FACE_UV0 = [(0.6, 0.1), (0.9, 0.1), (0.6, 0.4), (0.9, 0.4)]   # the face card: on the cut-out (alpha 0) half
 
 
 def make_ntp3_px(rows, fmt=17):
@@ -505,8 +508,9 @@ def build_eye_bod():
                             struct.pack('>hHi2I', 2, 0, 0, base, tex[second]))
     clump_li = pg.idx('nuccChunkClump', EPATH, ECODE + 'bod1')
     models = []
-    for name, mat, blend in (('9eye01t0 eye_r', '9eye01bod1_eye', None), ('9eye01t0 face', '9eye01bod1_skin', 0.0)):
-        nud = make_nud2(name, EYE_POS, EYE_UV0, EYE_UV1, 2, blend)
+    for name, mat, blend, uv0 in (('9eye01t0 eye_r', '9eye01bod1_eye', None, EYE_UV0),
+                                  ('9eye01t0 face', '9eye01bod1_skin', 0.0, FACE_UV0)):
+        nud = make_nud2(name, EYE_POS, uv0, EYE_UV1, 2, blend)
         models.append(pg.add('nuccChunkModel', EPATH, name, struct.pack(
             '>HHHBBIIIII', 0, 1, 0, 0, 0, 0, clump_li, 0, 1, len(nud)) + nud + struct.pack('>HI', 1, mats[mat]),
             ver=0x7A))
@@ -623,6 +627,21 @@ def eye_unit(tmp):
     items = {it['name']: it for it in FP.meshes(FP.Scene(os.path.join(out, ECODE + '_model.fbx')))}
     it = [v for k, v in items.items() if k.startswith('9eye01t0 eye_r')][0]
     ok(it['img'].tolist() == baked.tolist(), 'eye: fbx_preview (the Mapper\'s reading) draws the baked texture')
+    # alpha cut-outs (the eyelash cards): listed, and alpha-tested by fbx_preview as the Mapper does
+    cut = info['materials']['9eye01bod1_skin'].get('alpha_cutout', {})
+    ok(cut.get('triangles') == 2 and cut.get('of') == 2 and 'alpha_cutout' not in info['materials']['9eye01bod1_eye'],
+       'eye: the card on alpha 0 texels is listed as alpha_cutout (2 of 2 triangles); the baked eye is not')
+    face = [v for k, v in items.items() if k.startswith('9eye01t0 face')][0]
+    ok(face['alpha_test'] and not it['alpha_test'], 'eye: fbx_preview alpha-tests the textures with alpha only')
+    import nud_preview as NP
+    posed = FP.pose(FP.Scene(os.path.join(out, ECODE + '_model.fbx')), [face])
+    view = NP.fit(posed, 0, 1.5)
+    bg = NP.draw([dict(posed[0], img=np.zeros((4, 4, 4), np.uint8) + 1, alpha_test=False)], 32, view)[0, 0]
+    on = NP.draw(posed, 32, view)
+    off = NP.draw([dict(posed[0], alpha_test=False)], 32, view)
+    ok((on == bg).all() and (off != bg).any(axis=-1).sum() > 50,
+       'eye: with the alpha test the cut-out card draws nothing; without it, a solid patch (%d px)' %
+       (off != bg).any(axis=-1).sum())
     # the sidecar: material curves that change during the animation
     side = json.load(open(os.path.join(out, 'anims', ECODE + '_look.json')))
     ma = side.get('material_anims')
@@ -971,6 +990,19 @@ def real_eyes(src, code, out):
     cl = X.load(os.path.join(src, '4fgm01bod1.xfbin')).clumps()[0]
     game = {m['name']: m['uvs'] for m in XF.model_meshes(XF.Skeleton(cl), X.all_models(cl))}
     items = {it['name']: it for it in FP.meshes(FP.Scene(os.path.join(out, '4fgm01_model.fbx')))}
+    # the eyelash cards: cut-out triangles of solid black texels round the eyes, nowhere else
+    cut = info['materials']['4fgm01bod1_skin'].get('alpha_cutout', {})
+    meshes = {m['name']: m for m in XF.model_meshes(XF.Skeleton(cl), X.all_models(cl))}
+    eyes_c = [meshes[n]['pos'].mean(0) for n in meshes if ' eye_' in n]
+    face = meshes[[n for n in meshes if n.startswith('4fgm01t0 face (1)')][0]]
+    cen = face['uvs'][0][face['faces']].mean(1)
+    tx = XF._sample(img['t_4fgm01_body01_d_#0'], cen)
+    sel = tx[:, 3] < 128
+    dist = np.min([np.linalg.norm(face['pos'][face['faces']].mean(1)[sel] - e, axis=1) for e in eyes_c], 0)
+    ok(cut.get('triangles') == int(sel.sum()) > 100 and cut.get('meshes') == [face['name']] and
+       (tx[sel, :3].max(1) < 40).all() and dist.max() < 10,
+       '4fgm01: alpha_cutout = %d face triangles, all solid black texels within %.1f of an eye (the eyelash cards)'
+       % (sel.sum(), dist.max()))
     for side in ('eye_r', 'eye_l'):
         name = [n for n in game if '4fgm01t0 %s ' % side in n][0]
         uv0, uv1 = game[name]

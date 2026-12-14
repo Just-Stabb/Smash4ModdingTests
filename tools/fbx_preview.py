@@ -16,6 +16,9 @@ are drawn as red wire boxes, a green cross at the bone they follow (hitbox_world
 
 --focus: frame only the meshes whose names contain one of these (e.g. 'face,eye' for a close-up of the head; every
 mesh is still drawn); --zoom F: a view F times closer.
+
+Textures with alpha are alpha-tested as the Moveset Mapper does (any texel alpha under 250: texels under 128 are not
+drawn): ASBR's eyelashes are black cards cut out by their alpha. --no-alpha-test draws them whole.
 """
 import argparse
 import bisect
@@ -32,6 +35,7 @@ import fbx_bin as F  # noqa: E402
 import nud_preview as NP  # noqa: E402
 
 TICKS = 46186158000
+NO_ALPHA_TEST = False              # --no-alpha-test: draw every texel (as before; for comparisons)
 TIME_MODES = {0: 30, 1: 120, 2: 100, 3: 60, 4: 50, 5: 48, 6: 30, 7: 30, 10: 25, 11: 24}
 
 
@@ -185,9 +189,12 @@ def meshes(sc):
                         p = os.path.join(base, fn)
                         cache[fn] = np.asarray(Image.open(p).convert('RGBA')) if os.path.exists(p) else None
                     img = cache[fn]
+        # the Mapper's rule (Preview.cs): a texture with any alpha under 250 is alpha-tested, texels under 128 dropped
+        at = img is not None and bool((img[..., 3] < 250).any())
         if img is None:
             img = np.full((4, 4, 4), 200, np.uint8)
-        out.append(dict(name=sc.names[mid], pos=pos, uv=uv, tri=tri, clusters=clusters, img=img, wrap=(1, 1), cull=0))
+        out.append(dict(name=sc.names[mid], pos=pos, uv=uv, tri=tri, clusters=clusters, img=img, wrap=(1, 1), cull=0,
+                        alpha_test=at and not NO_ALPHA_TEST))
     return out
 
 
@@ -339,7 +346,10 @@ def main():
     ap.add_argument('--rate-set', type=int, default=0, help='which of the sidecar\'s rate sets (default 0)')
     ap.add_argument('--focus', default='', help='frame only the meshes whose names contain one of these (a,b,..)')
     ap.add_argument('--zoom', type=float, default=1.0, help='view this many times closer')
+    ap.add_argument('--no-alpha-test', action='store_true', help='draw texels with alpha under 128 too')
     a = ap.parse_args()
+    global NO_ALPHA_TEST
+    NO_ALPHA_TEST = a.no_alpha_test
     frames = [int(x) for x in a.frames.split(',')] if a.frames else None
     hbs = []
     if a.hitboxes:
