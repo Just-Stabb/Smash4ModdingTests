@@ -3820,6 +3820,8 @@ simulation frame) are agreed at the barrier. A desync writes both checksums, the
 | `CEMU_SMASH4_NET_DELAY` | `auto` (0137's default), 0 - 8 | this side's input delay in frames: a number fixes it (2 before 0137; 0 allowed since 0139); `auto` (0139): starts at `CEMU_SMASH4_NET_DELAY_MIN` and is set at the session's first frames, before GO (0138), by Orca's rule: the fewest frames that leave at most `CEMU_SMASH4_NET_ROLLBACK_MARGIN` frames of the one-way trip (GekkoNet's round trip / 2 / 16.7 ms) to rollbacks, `ceil(one-way - margin)`, between the floor and `CEMU_SMASH4_NET_DELAY_MAX` (0137 - 0138: `ceil(one-way)`, at least 2). A press read in frame P is used at P + delay + 1 (0139's press lines). 0143: with `CEMU_SMASH4_NET_LATE=on` (host / join's default) the delay is the press-to-use: a press read in frame P is used at P + delay (GekkoNet's own delay is the delay - 1), and 0 becomes 1 (logged); `auto` is decided on the median of GekkoNet's round trips sampled since the session's start, at the first boundary from battle frame 180 with 5 or more samples, else at 200 (the samples logged). 0145: with the free countdown (host / join's default) `auto` is decided in the hold before the first input, on the larger of the two sides' median link round trips (GekkoNet's own reads about 13 - 20 ms more), and the session runs at it from frame 0 (0143's decision at frames 180 - 200 not made); a number is set there too |
 | `CEMU_SMASH4_NET_DELAY_MAX` | 1 - 8, default 6 (4 before 0139) | 0137: the most `CEMU_SMASH4_NET_DELAY=auto` sets the delay to |
 | `CEMU_SMASH4_NET_DELAY_MIN` | 0 - 8, default 2 (0145; 1 before) | 0139: the least `auto` sets the delay to, and the delay the session starts at until it's decided (0 would leave every input change to a rollback at 1 frame or more; the maximum is raised to it if lower). 0143: 0 becomes 1 with the late input on (logged) |
+| `CEMU_SMASH4_LOBBY_DELAY` | on (default), `0` / `off` | 0227: the friend lobby's input delay box on the room's character select (ZR / ZL: Auto, 1 - 8, saved in `smash4_net_delay.txt` next to Cemu's settings, used from the next room match); `off`: no box, no hook. `CEMU_SMASH4_NET_DELAY` set in the environment or `smash4_rollback.ini` wins over the box's value |
+| `CEMU_SMASH4_LOBBY_DELAY_BOX` | `x0,y0,x1,y1` (0 - 1 of the game's picture), default `0.0867,0.0417,0.2336,0.0972` | 0227: the box's rectangle (x 111 - 299, y 30 - 70 at 1280 x 720: between the back arrow and the rules bar) |
 | `CEMU_SMASH4_NET_ROLLBACK_MARGIN` | 0 - 6 frames (a decimal), default 2.4 (0145; Orca's 1.75 before) | 0139: the frames of the one-way trip `auto` leaves to rollbacks; 0: the delay covers the whole trip, run 82's rule; anything else: a line, 2.4. 0145's 2.4 keeps the average rollback depth at about 3 frames or less on runs 87 / 88's measurements (2 up to a round trip of 146.7 ms, 3 to 180, 4 to 213.3, 5 to 246.7) |
 | `CEMU_SMASH4_NET_COUNTDOWN` | `free` (the default for host / join), `lockstep` / `0` / `off` | 0145: `free`: every pad record before the control frame is the filler on both sides (every port reads at rest), the window open there (nothing is ever corrected), lockstep from the control frame to `RB_FROM`; GekkoNet's start held and agreed (`CEMU_SMASH4_NET_HOLD_MS`). `lockstep`: 0144's start (the window 0 before `RB_FROM`, no hold). Both sides must agree (the hello's `countdown=free:C`; a mix refused). A replay plays its recording's. Other values: a line, the default |
 | `CEMU_SMASH4_NET_CONTROL_AT` | 3 - 100000, default 221 | 0145: the battle frame the players get control in (FighterManager::start_battle sets FighterManager +0xA7 there; the fighters read their pads only with it set): the first frame whose pad records are real with the free countdown. The 600-frame `0145:` line gives the frame +0xA7 was first seen set in (a WARNING if before this one). Out of range: a line, 221 |
@@ -11446,6 +11448,100 @@ Checked here (0223):
 - built-from-commit 502c5df; patches-applied ends with 0223 (119 patches); the kit's 280 files as 0221's; the bats match the
   repo; the guide is the repo's. Kit `cemu-smash4-0223-friend-kit-F6.zip` sent. Not yet run in the game: the title in the
   real font, the guest's Join on two PCs, the join itself, "full" on a third friend's list.
+
+### 0227: the friend lobby's input delay setting (the room's character select, between the back arrow and the rules bar)
+
+The user: "add input delay settings in the friend lobby where the voice chat button normally is", then, of the places offered, "use
+the spot between the back arrow and the rules"; the voice chat box stays as it is. The setting is this PC's own input delay for its
+room matches.
+
+- **The screen**: the room's character select is CharacterSelectFriendScene (With Friends: Create Room, a joined room). Its vtable is
+  0x10007350, stored at the scene's +0x54 by its ctor 0x0203F4B8, and its per-frame is vt +0xDC = **0x0203F824**. The per-frame calls
+  the station icons' per-frame (+0x3C8, 0x028ADED0), the voice chat box's (+0x3CC, 0x029C54D0) and the selects' shared update
+  0x020532A4.
+- **The voice chat box (read, left as it is)**: the scene's start (vt +0xEC, 0x0203F574) loads the "voicechat" layout (+0x3D0, via
+  0x0309CFD4) and makes its controller 0x029C5F90 (+0x3CC), released by the dtor 0x0203F99C. Its per-frame 0x029C54D0 only shows the
+  state: lumen animations 0x03269AD0 / 0x03269C80 / 0x03268704, with the state taken from the popup manager [0x102F707C]
+  (0x02A5DA68 / 0x02A5DFE8 / 0x02A5E140), which reads the GamePad's headset through the pad objects (0x03372158, 0x033722D0's +0x2C
+  byte). Its button input wasn't found in the menu input's tests. Its lumen isn't in the user's files.
+- **The box (Cemu's, drawn over the picture)**: the select's layout isn't in the user's files, so nothing of the game's movie or text
+  is changed. LatteRenderTarget.cpp draws the box with ImGui on the TV picture, as 0184 draws its name frame, in the game's own box
+  style, taken from the Training speed box in the user's clip: a flat, square-cornered grey box (rgb(90,90,92) at 85 %) with white
+  bold text. It holds "Delay", the value ("Auto" or 1 - 8) and white ZL / ZR pills (dimmed when a bat or the ini fixes the delay).
+  The edge lights up for 0.35 s after a change.
+  - **Size and place**: x 0.0867 - 0.2336, y 0.0417 - 0.0972 of the picture: x 111 - 299, y 30 - 70 at 1280 x 720, and x 333 - 897,
+    y 90 - 210 at 3840 x 2160. That leaves 11 px at 720p (33 px at 4K) clear of the back arrow (x 40 - 100, y 25 - 75) and of the
+    rules bar (from x 310), and the box sits in the arrow's row. Cemu letterboxes the 16:9 picture into the window, so the fractions
+    hold at any output size.
+  - **Calibration**: `CEMU_SMASH4_LOBBY_DELAY_BOX=x0,y0,x1,y1` moves the box.
+- **When it shows**: hook D1 is placed on the per-frame's first word (mflr r0, displaced: the HLE puts LR in r0 and goes on at +4).
+  It acts only when r3's +0x54 is 0x10007350, and the box is drawn while that ran within the last 120 ms. D1 is placed with the room's
+  matches on the rollback session (0189's `RmmInstall`), after 13 words are checked: the per-frame's, the ctor's three and the
+  vtable's +0xDC data word. All 13 are the same in the vanilla exe, be400445 and lgfix's out.rpx, and neither D1 word is at a
+  relocation (`rpx_reloc_at.py`: exit 0 in all three).
+- **The buttons: ZR one step forward (Auto -> 1 -> ... -> 8 -> Auto), ZL one step back.**
+  - **Why they are free**: the select's input goes through the menu input's tests (0x03098A50 and its variants 0x03098A60 / A70 /
+    A80 -> 0x03098818) and the per-player wrappers 0x02903B10 / 0x02903B74 / 0x02903BE0. A call-graph walk from every method of the
+    Friend scene's vtable (direct calls and the code its vtables name, 6 - 7 calls deep) reaches only tests of decide (1), back (2)
+    and the directions (0x4 - 0x200; the pad helper class 0x0289DC1C - 0x0289E034, 0x028A1584 / 0x028A15C4). It reaches none of the
+    other menu bits (0x400 - 0x80000: the shoulder buttons, +, X / Y). − is the voice chat's.
+  - **How they are read**: Cemu's VPADRead (the GamePad: VPAD_ZR 0x40 / VPAD_ZL 0x80 in the hold) and KPADRead(Ex) (a Pro Controller's
+    `uc.hold` / a Classic's `cl.hold`: 0x4 / 0x80) report each pad's last read to `Smash4Probe::LobbyDelayPad`. D1 takes the presses
+    on the game thread.
+  - **The press rules**: a button held does one step. A button already held when the select appears (not run for 250 ms) is not a
+    press. A pad not read for 500 ms doesn't count. A Wiimote alone has no ZR / ZL.
+- **Values and range: Auto, 1 - 8, default Auto.** 8 is the most any delay setting takes (`CEMU_SMASH4_NET_DELAY`'s `min(n, 8)`,
+  0189's 'S' 1 - 8, 0220's 'K'). 0 isn't offered: with the late input (the preset's `CEMU_SMASH4_NET_LATE=on`) the number is the
+  press-to-use delay and 0 becomes 1. **Auto** puts back the settings' own delay exactly: 0145's rule (`CEMU_SMASH4_NET_DELAY_MIN` -
+  `_MAX`, the margin), and in a room match the room's delay from the host's 'S' (0189), as before 0227.
+- **Saved and applied**:
+  - **Saved**: the value goes to `smash4_net_delay.txt` next to Cemu's settings (`ActiveSettings::GetConfigPath`), one line "auto"
+    or 1 - 8, written atomically (a temporary file, then a rename). It is read at the next start; anything else there means Auto,
+    with a log line.
+  - **Applied**: the value is written into this PC's netplay settings (`s_netDelayAuto`, `s_netCfg.delay`, `s_netDelayBase`, under
+    `s_fp7Mu`) at a select frame with no match under way (0189's mark clear and no GekkoNet session). So it counts from the next
+    match, never inside one: a change made while one runs waits and says so. 0137's reset at each battle start
+    (`RbNetBattleStart`) then starts the match at it.
+  - **Logged**: the delay in use is logged at each room match's start (`[ds] 0227: this match's input delay on this PC: ...`).
+- **Each PC its own (0220)**: the host's 'S' now always carries the room's auto delay (`RmmStartDelay`: 0145's rule on the larger of
+  the two medians), whatever the host plays. Before, a host with a fixed `CEMU_SMASH4_NET_DELAY` sent its own number, and an Auto
+  guest took it. A fixed PC plays its own number (`RmmHoldDelay` is for Auto only, unchanged). An Auto host sends the same 'S' as
+  before. The hello stays `0101-0206`: both PCs need not agree on a delay.
+- **Settings that win**: `CEMU_SMASH4_NET_DELAY` set in the environment (a bat) or in `smash4_rollback.ini` (not the preset's
+  `auto`) wins. The box then shows that value with dimmed pills, and a press says where the setting is (a "Netplay: Input delay: set
+  by ..." note). `CEMU_SMASH4_LOBBY_DELAY=off`: no box, no hook.
+- **Rollback safety**: D1 runs only in the select (a menu scene, like 0214 / 0221's hooks). It reads r3's +0x54 and writes no game
+  memory, so it changes nothing the two PCs compare. No cave, no writable data, no exe change. A battle frame gains nothing: the
+  delay is only the one the player chose, and with Auto it is what it was.
+- **The "Buffer" badge**: the user's answer: it is a leftover from 4xM that only sets handicap damage (the handicap badge). It adds no
+  input delay, so 0227 leaves it as it is and doesn't show its delay there.
+- **Not confirmed in the game**:
+  - The button mapping: the menu input maps abstract bits to buttons through tables filled at run time (input +8 per bit, 0x0290379C,
+    per-kind tables at +0x40 + kind * 0x64). A path outside the walked graph could still read ZR / ZL on this screen.
+  - The box's look over the real select, in Cemu's font (the render below is a schematic).
+  - Whether the GamePad's own screen shows the select: the box is drawn on the TV picture only.
+  - The delay's feel at each value.
+
+Checked here (0227):
+- `rollback_store_test` (TestDelaySetting0227): 72 checks: the install (a word not as read, the voice chat's call or the vtable's
+  +0xDC: not placed and the hook's word as it was; `off`; placed, and again with it there); D1's displaced mflr and the other scene;
+  the box's rectangle and its 120 ms show, clear of the arrow and the rules bar at 1280 / 1920 / 3840; ZR from Auto through 1 - 8 and
+  back to Auto, ZL Auto -> 8 -> 7, a Pro Controller's (pad 3), a held button once, a button held as the select shows and a pad not read
+  for 600 ms no press, each change in the file and in the settings; the file at the next start (5, a BOM and spaces, AUTO; 9 / 0 / x9 /
+  empty / "3 frames": Auto and the line); a change during a match waiting (its line once), the match start's line, applied back at the
+  select; `HoldDelay` fixed whatever the round trip; no line outside a room match; Auto's `HoldDelay` the same as before at 5 / 40 /
+  90 / 200 ms and another ini's auto (1 - 8, margin 2.5) put back exactly; `RmmStartDelay` the same for a fixed host; a bat's and the
+  ini's `CEMU_SMASH4_NET_DELAY` winning (the box's value, the note); `CEMU_SMASH4_LOBBY_DELAY_BOX` taken and refused; the scene's word
+  unwritten; the summary line. The whole store test (0101-0227 on fresh2223's tree): all passed (a first run's one failure was
+  0186's clock timing, `vs >= 85 && vs <= 92`; the next run passed).
+- `check_gameplay_sites.py`: 0 of 3533 sites differ in the three exes (+13 code sites, 1 data site). `check_loaded_words.py`: 0
+  ERROR in the three. `rpx_reloc_at.py` 0x0203F824 / 0x0203F828: exit 0 (no relocation) in the three.
+- The render (`render0227.py`): before / after at 1280 x 720 and 3840 x 2160, drawn on a schematic of the select's top row (the arrow
+  and the rules bar outlined at the measured places; the select's lumen isn't in the user's files, so `tools/lm_render.py` can't draw
+  it). The box's contents fit (178 of 188 px at 720p, 532 of 564 at 4K), with no overlap.
+- Fresh tree (the commit archived, Cemu 29f2f1f, every patch applied): pending.
+- Needs the game: the box on the real select at 720p and 4K; ZR / ZL changing it on the GamePad and a Pro Controller; nothing else
+  on the screen reacting to them; the value at the next match (the log line), on both PCs.
 
 ## Updating the base
 

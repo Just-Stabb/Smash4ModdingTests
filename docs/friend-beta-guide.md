@@ -321,6 +321,25 @@ Friends but not the preset. While the preset is on, this Cemu never goes online 
 Tools > Smash 4 friends and press **Save logs**: send the zip it makes (section 6g). The bats still work exactly as before (they keep
 their own settings and their own zips) and stay as test tools.
 
+### Your input delay (patch 0227)
+
+On the With Friends room's character select (after Create Room or Join), a small grey box sits between the back arrow and the rules
+bar: **Delay** and its value, with **ZL ZR** next to it.
+
+- **ZR**: one step up: Auto, 1, 2, ... 8, then back to Auto. **ZL**: one step down. On the GamePad or a Pro Controller (a Classic
+  Controller too); the buttons do nothing else on that screen. Holding a button changes it only once.
+- **Auto** (the default) is what every match used before: Cemu picks the delay from the connection with your friend, the least that
+  keeps the game smooth. A **number** is a fixed delay in frames, whatever the connection: 1 is the least (a press is used the
+  frame after); a higher number means fewer corrections (smoother on a far connection), but your presses come later.
+- It is **yours alone**: your friend sets theirs on their own PC; your number doesn't change their delay.
+- It is **saved** (in `smash4_net_delay.txt` in Cemu's settings folder) and kept the next time you start Cemu.
+- It counts **from the next match**: a change never applies inside a match. The log says the delay each match was played with
+  (`[ds] 0227: this match's input delay on this PC: ...`).
+- If you set `CEMU_SMASH4_NET_DELAY` in a bat or in `smash4_rollback.ini`, that setting wins: the box shows it and the buttons only
+  say where it is set. Remove it there to choose in the lobby. `CEMU_SMASH4_LOBBY_DELAY=off` (in `smash4_rollback.ini`) hides the box.
+- The "Buffer" badge some modpacks show on the character select is not this: it is the handicap badge (a 4xM leftover that only sets
+  handicap damage). It adds no input delay, and 0227 leaves it as it is.
+
 ## 6i. Test bat: F7, 3 - 4 players (patch 0220)
 
 A test of matches with **3 or 4 players**, each on their own PC (a free-for-all: every player for themselves). It works like the F4
