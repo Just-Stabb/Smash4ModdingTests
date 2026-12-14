@@ -272,6 +272,29 @@ Cemu.exe while it runs (a Cemu started by Steam gets nothing else from the bat).
 stays and a Cemu started on its own would open in the room mode, offline: run any F6 bat once (it removes it) or delete the file. If
 you keep your own `smash4_rollback.ini` there, the bat sets it aside as `smash4_rollback.ini.before_steam` and puts it back.
 
+## 6g. Friend Codes: Cemu's Friends window (patch 0213, stage 1)
+
+This is the start of the Friend system that will replace the bats for normal play. For now it lets you and your friends add each
+other and see each other online; playing still goes through the F6 bats (the next stage puts your friends' rooms into the game's
+With Friends list).
+
+1. Start Cemu (no bat needed) and open **Tools > Smash 4 friends (Friend Codes)**.
+2. **Your Friend Code** is at the top: press **Copy** and send it to your friend (Discord, a message). It never changes, so you only
+   do this once per friend. It is kept in `smash4_friend_key.bin` in Cemu's folder (`%APPDATA%\Cemu`, or `portable`): don't delete it
+   (you would get a new code) and don't send that file to anyone.
+3. Your friend sends you theirs: press **Paste**, then **Add Friend**. The window checks the code as you type (a wrong letter, your own
+   code, or a room invite code from the F4 / F6 window are refused).
+4. In the list your friend shows **Waiting for them to add your code** until they add yours too; then **Online** (in Cemu, playing
+   Smash 4, or in a room), with their name and greeting. You see each other only once **both** of you added the other.
+5. **Remove** takes a friend off your list (they see "waiting" again).
+
+What a friend sees of you: your netplay name, your greeting and your Mii (with your name on it), and whether you're in Cemu, in
+Smash 4 or in a room. Never your address: the friends connection always goes through the relay.
+
+**Save logs** (in the same window): when something went wrong, press it. It zips the logs of this session and of the one before into
+`smash4_logs` in Cemu's folder (your Windows user name and home folder are taken out) and opens the folder: send that zip. Cemu keeps
+the logs of your last 5 game starts there by itself, so this works without a bat; the bats still zip their own as in section 8.
+
 ## 7. The messages (top of the Cemu window, "Netplay: ...")
 
 | message | what it means |

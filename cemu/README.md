@@ -10758,6 +10758,49 @@ Checked here (0209):
 - built-from-commit 0749289; patches-applied ends with 0209 (109 patches); the kit's 277 files are 0207's list, the 12 F*
   bats match the repo and 0207's, the guide is unchanged. Not yet played on two PCs.
 
+### 0213: Friend Codes, stage 1 (the friends service, Cemu's Friends window, the logs of normal play; docs/friend-codes.md)
+
+The user: one way to start (no bat), friends added once by a permanent code, a friend's room in the game's With Friends list. Stage 1
+(this patch) builds the parts that don't touch the game; docs/friend-codes.md has the whole design, the Online menu's addresses for
+the Add Friend button (stage 1b, needs the user's `wifi.lm` / `menu.msbt` / `ui_button_sequence.bin`) and stage 2 (the friends in the
+game's list, joining from it, the F6 bats' settings as defaults).
+
+What 0213 adds (Cemu and `tools/iroh_spike`; no game hook, nothing written to the game's memory, no input delay; the exes unchanged):
+- **The Friend Code** (`code.rs` version 2: the room invite code's 60-character encoding of an iroh endpoint id, nonce 0; a room code
+  and a Friend Code never decode as each other). The key: `smash4_friend_key.bin` next to Cemu's settings (`S4FKEY1\n` + 32 random
+  bytes), made the first time the Friends window opens; the list: `smash4_friends.txt` (`CODE<TAB>name`).
+- **The friends service** (`tools/iroh_spike/src/friends.rs`, C API `s4f_*` in `smash4_iroh.h`): one relay-only iroh endpoint per Cemu
+  (ALPN `smash4-friends/1`; no IP address leaves the PC), started once the key exists. It accepts only listed codes (others closed with
+  "not added" and counted), dials every listed one, keeps one connection per pair (the smaller id's dial), and exchanges a profile
+  (name, greeting, the Mii renamed to that name with its creator name blanked) and a presence (Cemu / Smash 4 / in a room + the game's
+  own nn_fp GameMode). A friend shows as Online only when both added each other; otherwise "Waiting for them to add your code".
+- **Cemu's Friends window** (Tools > Smash 4 friends (Friend Codes); `Smash4FriendsWindow.cpp`): your code + Copy, Add Friend (Paste,
+  checked as typed: typo, own code, a room code), the list (name, status, greeting, the code's first group) with Remove, the status
+  line, **Save logs**. MainWindow's timer polls the service and keeps this player's profile / presence current (`Smash4NetName`'s name,
+  0185's greeting, `iosu_act`'s Mii, `iosu_fpd`'s `UpdateGameMode`). `CEMU_SMASH4_FRIENDS=off` never starts it;
+  `CEMU_SMASH4_FRIENDS_RELAY` (else `CEMU_SMASH4_NET_RELAY`) a relay of one's own.
+- **The logs of normal play** (`Smash4Logs.cpp` / `.inl`): at each game start the last session's files move to
+  `smash4_logs/sessions/<date-time>/` (the newest 5 kept, 1 GiB in all: `CEMU_SMASH4_LOG_SESSIONS`, `CEMU_SMASH4_LOG_KEEP_MB`;
+  `CEMU_SMASH4_LOG_SESSIONS=0` as before); within a session the probe log and the checksums roll into `.1.log` at a battle's start past
+  `CEMU_SMASH4_LOG_CAP_MB` (256). Save logs zips this session's files, the newest earlier session, `log.txt` and `smash4_friends.log`
+  into `smash4_logs/smash4_logs_<date>_<time>.zip`, the home folder and user name in the text files replaced by `<home>` / `<user>`
+  (crash dumps left out).
+- **The hello stays 0101-0206**: the room link's wire format is unchanged; the friends service has its own ALPN. The F bats are kept as
+  test tools and work as before.
+
+Checked here (0213):
+- `cargo test --release --locked` (tools/iroh_spike): the code tests (friend codes round trip, never room codes, every one-character
+  typo caught), `tests/friends.rs` (three players on a local relay: one-sided pending and refused, mutual online with profile /
+  presence, a presence change, a stranger refused, no duplicates, a restart with the same key, remove -> pending), and the existing
+  loopback tests.
+- `cemu/tests/run_friends_test.sh CEMU_TREE` (also with `RB_TEST_ASAN=1`): `Smash4Friends.cpp` for two players in two folders over the
+  local relay (key, code checks, pending, mutual online with names / greetings / Miis / presence, a room presence, the file, removal,
+  restart, a foreign key file kept) and `Smash4Logs.cpp` (sessions moved, pruned by count and size, scrubbing).
+- `rollback_store_test` (builds `Smash4Probe.cpp` with the log cap): all passed. `check_gameplay_sites.py` / `check_loaded_words.py`:
+  unchanged (0213 adds no site).
+- Not built here: the wx window (no wx on this machine; CI's Windows build compiles it). Needs two PCs: n0's relays between two homes,
+  the window's states, the Mii / greeting from a real save, the room presence when a room is created, Save logs on Windows.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,

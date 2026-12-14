@@ -10,6 +10,7 @@
 
 pub mod code;
 mod ffi;
+pub mod friends;
 
 use std::{
     collections::VecDeque,
@@ -48,6 +49,12 @@ pub mod err {
     pub const CONNECTION_LOST: i32 = -15;
     pub const RELAY_MISMATCH: i32 = -16;
     pub const RUNTIME: i32 = -17;
+    /// 0213: a room invite code where a Friend Code is wanted
+    pub const NOT_FRIEND_CODE: i32 = -18;
+    /// 0213: the friends service: this code is this player's own
+    pub const OWN_CODE: i32 = -19;
+    /// 0213: the friends service: the list is full (friends::MAX_FRIENDS)
+    pub const LIST_FULL: i32 = -20;
 
     pub fn text(code: i32) -> &'static str {
         match code {
@@ -70,6 +77,9 @@ pub mod err {
             CONNECTION_LOST => "connection lost",
             RELAY_MISMATCH => "the code needs the same relay setting as the host",
             RUNTIME => "could not start the network thread",
+            NOT_FRIEND_CODE => "that's a room invite code, not a Friend Code",
+            OWN_CODE => "that's your own Friend Code",
+            LIST_FULL => "the friend list is full",
             _ => "unknown error",
         }
     }
@@ -149,7 +159,7 @@ const _: () = assert!(std::mem::size_of::<Status>() == 96);
 pub const HINT_NONE: u8 = 0;
 pub const HINT_CUSTOM: u8 = 5;
 
-fn n0_relay(hint: u8) -> Option<RelayUrl> {
+pub(crate) fn n0_relay(hint: u8) -> Option<RelayUrl> {
     let host = match hint {
         1 => prod::NA_EAST_RELAY_HOSTNAME,
         2 => prod::NA_WEST_RELAY_HOSTNAME,
@@ -631,12 +641,13 @@ impl Drop for Net {
     }
 }
 
-fn code_error(e: CodeError) -> i32 {
+pub(crate) fn code_error(e: CodeError) -> i32 {
     match e {
         CodeError::Length => err::CODE_LENGTH,
         CodeError::Character => err::CODE_CHAR,
         CodeError::Checksum => err::CODE_CHECKSUM,
         CodeError::Version => err::CODE_VERSION,
+        CodeError::NotFriendCode => err::NOT_FRIEND_CODE,
     }
 }
 
