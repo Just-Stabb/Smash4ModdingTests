@@ -106,7 +106,26 @@ The user's next port, mapped in the Mapper once it is ready (the user: Mapper fi
 - **Trait:** Technical. Its addition to docs/character-traits.md and `kirby_copy_trait()` is on hold. It goes in when a change
   next requires rebuilding Kirby's MSC (the user: "Don't rebuild Kirby's msc until a change requires it").
 - **Highway Star** (his stand): part of his model, or its own entity, is decided once ASBR's files and his moves are seen.
-- **Files:** the user sends his model and animations as FBX.
+- **Files:** ASBR's character codes are **4fgm01** (Yuya) and **4hws01** (Highway Star, a character file set of its own). Both
+  are in the game's `patch220` CPK, under `data/spc/`:
+  - `bod1` (model: nuccChunkClump / Model / Material / Texture / Coord, plus Dynamics on Yuya);
+  - `col0`-`col3` (colour textures);
+  - `mot1` (animations, nuccChunkAnm, with cameras, particles and trails). The names use fighting-game numpad notation: `atk_5l` /
+    `5m` / `5h` (standing light / medium / heavy), `2l` ... (crouching), `atk_4nage` / `6nage` (throws), and Highway Star's
+    `atk_s_*` / `bas_s_*` ("stand on" mode);
+  - `eff1` (effects);
+  - `ghh1` (the GHA / Heat Attack);
+  - `prm.bin`, `prm_gha.bin`, `prm_load.bin` (move parameters: the motions' timing, skill slots, sounds);
+  - `anmofs`;
+  - `<other character>mot1_4fgm01` (the other characters' animations against him: throws, GHA).
+  
+  Other folders: `skill/4fgm01_x.xfbin`, `spm/`, `spc_param/`, `cpu/`, `sound/` (voice `4fgm01_pl`).
+- **Getting readable files:** files pulled out of the CPK with CPKBrowser stay compressed and scrambled (no `NUCC` header; a
+  44,675-byte SPM file comes out as 3,568 bytes). The community's unpacked CPK folders (files starting with `NUCC`) are what the tools
+  read. The Love Deluxe Toolbox (PRM / SPM / Skill / MessageInfo / CommandListParam editors) reads only those, and extracts through
+  `nuccbin-asbr.exe`.
+- **Reading the files:** the XFBIN Blender addon (maxcabd's `cc2_xfbin_blender_anm`, Blender 3.6 - 3.9) imports them, and FBX is
+  exported from Blender. Its library (xfbin_lib, MIT) can also be read here directly.
 
 ## Later: the stage editor on ASBR's Rocky Mountain (Part 7)
 
