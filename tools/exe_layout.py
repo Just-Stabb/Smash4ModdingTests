@@ -98,6 +98,12 @@ REGIONS = [
      'Kirby copies Incineroar (0x43) as Bowser\'s copy: one more row in gigamac_copy\'s copy list, his motion folder / '
      'hat names chained in front of kirby_cem_copy\'s stubs (kirby_copies_v1, on Incineroar v3\'s 4edb0479; '
      '0x04C22000 - 0x04C24000 left for the Incineroar ropes cave); the text grows to here'),
+    ('acmd_vars', 0x04C25000, 0x04C28000, 'tools/acmd_vars_cave.py',
+     'variables in the number fields of the effect, speed, motion-rate, position / rotation and the mod\'s own ACMD '
+     'commands (exe_chain.py step acmd_vars, acmd_vars v1): the interpreter\'s handler call 0x02BEE854 (`mtctr r0` -> '
+     'trampoline 0x037EE504, back by 0x037EE500), the motion step\'s FRAME_HOOK and WM_RESET chains (trampoline 0x037EE508): code, the '
+     'command descriptors, the FOLLOW table at the end (writable: the snapshot\'s cave range runs to the text end); '
+     'the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)

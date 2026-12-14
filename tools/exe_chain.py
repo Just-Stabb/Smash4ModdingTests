@@ -13,6 +13,10 @@ The chain (docs/kind-expansion.md "The series symbol"):
   -> 4edb0479 v3 -> 192d299e Kirby builder -> 34572ef7 v4 -> c5f30431 v5)
 - series: tools/series_cave.py --add 0x2B:dragonquest --add 0x2C:myheroacademia (the cave 0x04B8B000 - 0x04B8C000
   rebuilt with 0x2A minecraft kept; test tools/series_test.py OUT IN --add ...)
+- acmd_vars: tools/acmd_vars_cave.py (acmd_vars v1: variables in the number fields of the effect, speed, motion-rate,
+  position / rotation and the mod's own ACMD commands; region acmd_vars 0x04C25000 - 0x04C28000, the text grown to it,
+  trampolines 0x037EE500 / 0x037EE504 / 0x037EE508; test tools/acmd_vars_test.py OUT IN; order-free with the other
+  steps: it reads the hooks' targets from its input)
 - (next steps go here, each in its own region: tools/exe_layout.py)
 """
 import argparse
@@ -28,6 +32,7 @@ SERIES_ADD = ['--add', '0x2B:dragonquest', '--add', '0x2C:myheroacademia']
 STEPS = [
     ('series', ['series_cave.py', '--rpx', '{rpx}'] + SERIES_ADD,
      ['series_test.py', '{out}', '{rpx}'] + SERIES_ADD),
+    ('acmd_vars', ['acmd_vars_cave.py', '--rpx', '{rpx}'], ['acmd_vars_test.py', '{out}', '{rpx}']),
 ]
 
 

@@ -4340,3 +4340,25 @@ Read from v288 for Got_Hit_Check (docs/acmd-extra-commands.md); all static readi
   +0x18 the attacker's id). A shield shape hit outside the guard statuses 0x1B - 0x1E is a counter's (ShieldModule group 1)
   or Link's shield.
 
+
+## The ACMD interpreter's command call, the frame step and the set-up (acmd_vars v1: `tools/acmd_vars_cave.py`)
+
+Read from the c5f30431 chain (v288 underneath) for variables in commands' number fields (docs/acmd-extra-commands.md
+"Variables in effect, speed and other commands"); unicorn-tested (`tools/acmd_vars_test.py`), not yet in game.
+- The interpreter loop `0x02BEE63C`: `0x02BEE84C` is the mod's `b 0x04B90098` (the command-table fetch chain with the
+  mod's fallbacks); every path comes back to `0x02BEE854 mtctr r0` with r0 the handler and r7 the command's index;
+  `0x02BEE858` on: `stb r12, 8(r27)`, `addi r7, r8, 4` (the parameters), `mr r6 ... r3`, `bctrl`. The handler gets
+  r3 the accessor, r5 the script state (+4 the command pointer, stepped by the handler only while +8 is -1), r6 the
+  exec block, r7 the parameters. The exec block is a stack block the outer caller `0x02BEE950` builds per call
+  ({+0 the rate, +4 the frame, +8 a byte}) and drops after it: `Set_Frame_Duration` writes its +0.
+- Variables: WorkModule `[acc+0x28]`, vt `+0x44` get_float, `+0x84` get_int. MSC wrappers used from a cave:
+  PostureModuleF `0x030B2AF0` (PostureModule `[acc+0x18]` vt `+0x154`; op 0 the facing; returns at `0x030B2B14`),
+  MotionModule `0x030B2A48` (`[acc+0x44]` vt `+0x2D4`; op 7 the motion kind; returns at `0x030B2A6C`).
+- The motion step after a frame's ACMD: `0x02C5F430` (a `b` to the mod's per-frame chain, `0x04C1C9D4` in c5f30431):
+  every object, every frame it moves (not in hitlag). The object's set-up (WorkModule reset): `0x02BF5864` (a `b` to
+  the reset chain's trampoline `0x037EE518`).
+- EffectModule `[acc+0xA0]`: `+0x14` the last effect's handle (vt `+0x2FC` = `0x02C32068`: `lwz r3, 0x14(r3); blr`),
+  what `LAST_EFFECT_SET_...` act on. The effect manager `[0x10353CA4]`: record `handle >> 24` (below 100) at `+0x4040 +
+  0x1C0 i` holds the live handle.
+- The Havok cave's zero run `0x037EE4DC`-`0x037EE510` holds the three trampolines (`0x037EE500` back to `0x02BEE858`,
+  `0x037EE504` to `av_fetch`, `0x037EE508` to `av_wmr`): `0x04C25000` is out of a `b`'s reach from `0x02BEE854`.
