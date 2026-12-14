@@ -38,6 +38,8 @@ use crate::{code, code_error, err, flags, n0_relay, HINT_CUSTOM, HINT_NONE};
 pub const ALPN: &[u8] = b"smash4-friends/1";
 /// The most friends in a list.
 pub const MAX_FRIENDS: usize = 100;
+/// 0216: the most distinct refused endpoint ids kept for the incoming count.
+pub const MAX_INCOMING: usize = 1000;
 /// The largest profile / presence blob (bytes).
 pub const MAX_PROFILE: usize = 512;
 pub const MAX_PRESENCE: usize = 256;
@@ -143,7 +145,10 @@ pub struct ServiceStatus {
     pub refused: u32,
     /// Counts up whenever anything `friend_info` gives changed.
     pub updates: u32,
-    pub reserved: u32,
+    /// 0216: the players who added this code and aren't in this list (distinct endpoint ids whose connection was refused since the
+    /// service started; one added to the list leaves the count). The window shows the count only (the user's choice): a
+    /// stranger's profile is never accepted.
+    pub incoming: u32,
 }
 
 /// A secret key's Friend Code. `custom_relay`: the code names the configured relay (both players must configure the same
@@ -207,6 +212,8 @@ struct Inner {
     presence: Vec<u8>,
     seq: u32,
     refused: u32,
+    /// 0216: the endpoint ids refused (distinct, at most MAX_INCOMING; `status` counts those not in the list)
+    incoming: Vec<[u8; 32]>,
     updates: u32,
     next_token: u64,
     retry_min_ms: u64,
@@ -301,6 +308,7 @@ impl Friends {
                 presence: Vec::new(),
                 seq: 1,
                 refused: 0,
+                incoming: Vec::new(),
                 updates: 0,
                 next_token: 1,
                 retry_min_ms: 5_000,
@@ -439,7 +447,7 @@ impl Friends {
             pending: g.friends.iter().filter(|f| f.state == FriendState::Pending).count() as i32,
             refused: g.refused,
             updates: g.updates.wrapping_add(g.friends.iter().fold(0u32, |a, f| a.wrapping_add(f.updates))),
-            reserved: 0,
+            incoming: g.incoming.iter().filter(|id| !g.friends.iter().any(|f| f.id == **id)).count() as u32,
         }
     }
 
@@ -683,6 +691,9 @@ fn install(shared: Arc<Shared>, conn: Connection, dialed: bool) {
             conn.close(varint(close::NOT_ADDED), b"not in the list");
             let mut g = shared.lock();
             g.refused = g.refused.wrapping_add(1);
+            if !g.incoming.contains(&remote) && g.incoming.len() < MAX_INCOMING {
+                g.incoming.push(remote);
+            }
             g.updates = g.updates.wrapping_add(1);
             return;
         };

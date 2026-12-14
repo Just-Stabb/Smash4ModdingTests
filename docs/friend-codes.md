@@ -4,7 +4,8 @@ Status: **stage 1 built (patch 0213)**: the codes, the friends file, the mutual 
 Friends window (Add Friend, the list, Remove, Save logs) and the logs of normal play (kept per session, capped, zipped on request).
 Stage 1b (the game's Online menu's **Add Friend** button) is **built (patch 0214 + the data package from
 `tools/add_friend_button.py`, section 7)**, not yet seen in game. Stage 2 (the friends in
-the game's With Friends list, joining a friend's room from it, the bats' settings as defaults) is designed below (section 8), not built.
+the game's With Friends list, joining a friend's room from it, the bats' settings as defaults) is **built (patches 0215 - 0216,
+section 8)**, checked against models here, not yet played on two PCs.
 
 The user's goal: one way to start (Cemu started normally, or from Steam: no bat), friends added once by a code, a friend's room shown
 in the game's With Friends list and joined from there, as close to the base game's With Friends as can be done without Nintendo.
@@ -18,7 +19,7 @@ friends service runs on its own threads and never touches a battle); the host ke
 
 | Piece | Where | What |
 |---|---|---|
-| The key | `smash4_friend_key.bin` next to Cemu's settings (`%APPDATA%\Cemu`, or `portable\`) | 40 bytes: `S4FKEY1\n` + a random 32-byte ed25519 secret. Made the first time the Friends window opens. Never sent anywhere; never overwritten (a file there that isn't a key stays, and the window says so). |
+| The key | `smash4_friend_key.bin` next to Cemu's settings (`%APPDATA%\Cemu`, or `portable\`) | 40 bytes: `S4FKEY1\n` + a random 32-byte ed25519 secret. Made the first time the Friends window opens (0216: at Cemu's start, Friends being on by default). Never sent anywhere; never overwritten (a file there that isn't a key stays, and the window says so). |
 | The Friend Code | shown in the Friends window (Copy) | the key's public half (the iroh endpoint id) + the relay hint, 60 Crockford base32 letters/digits in 12 groups of 5 (71 characters with dashes). Permanent while the key file is kept. |
 | The friends file | `smash4_friends.txt`, same folder | one line per friend: `CODE<TAB>name last seen`. Up to 100. Hand-editable (a `#` line is a comment). |
 | The friends service | `tools/iroh_spike/src/friends.rs` (Rust, in the iroh staticlib Cemu already links) via `smash4_iroh.h`'s `s4f_*` | one iroh endpoint per Cemu, ALPN `smash4-friends/1`, **relay-only** (no direct address ever leaves the PC), started while Cemu runs once the key exists. |
@@ -88,8 +89,8 @@ short code would need a directory server, which the design rules out.
 Stage 1 is entirely Cemu-side: no game code is hooked or changed. What it reads of the game:
 
 - **The own Mii**: `iosu_act` `FillAccountData` for the running account (`Smash4Friends::NoteOwnMii`, the FFLStoreData 0x60 bytes).
-- **The greeting**: 0185's read of the save (`Smash4Probe::FriendsOwnGreeting`, today filled at With Friends probe level 7; stage 2
-  reads it always).
+- **The greeting**: 0185's read of the save (`Smash4Probe::FriendsOwnGreeting`, filled at With Friends probe level 7, which the
+  0215 preset turns on in normal play).
 - **The game's presence**: nn_fp `UpdateGameMode` (`iosu_fpd`, no NEX session: the game's GameMode, 0x2C bytes: joinFlagMask,
   matchmakeType, joinGameId, joinGameMode, hostPid, groupId, appSpecificData[0x14]) noted by `Smash4Friends::NoteGameMode`. A
   non-zero joinFlagMask = "in a room" (the game sets it joinable when Create Room opens the room; 0172 / 0185 read this).
@@ -185,7 +186,7 @@ for normal play: "I'm fine with having test bats, but not for normal play. Logs 
 | F5_probe | the With Friends probe, one PC, its log levels | nothing (a research tool) | a test bat |
 | F6 (host / join, `_steam`) | the With Friends room on two PCs (`NET_FRIENDS_PROBE=7`, `NET_FRIENDS_ROLE=host/join`, `ROOM_MATCH=rollback`, `CHECKSUM=1`, the RB guards ...), name prompt, the room window's invite code, logs zipped | **all of it**: Cemu started normally (or from Steam); the role is decided in game (who presses Create Room is the host; whoever joins a friend's room is the guest); the name comes from the Profile screen (0183's setting); logs kept per session and zipped by Save logs | a test bat (fixed role, extra logging) |
 
-Stage 2 (not built in 0213):
+Stage 2 as designed (built in 0215 - 0216: "Stage 2 as built" below):
 
 1. **The settings preset**: when Friends are on (the default once stage 2 ships; `CEMU_SMASH4_FRIENDS=off` turns it off), `Setting` /
    `StartSetting` gain a third layer under the environment and `smash4_rollback.ini`: the F6 bats' values (the 46 set ones: the RB
@@ -199,6 +200,60 @@ Stage 2 (not built in 0213):
    the greeting as the comment), with their presence's GameMode, so the game's With Friends list shows "in a room" and its Join works.
    The game's own join then goes through the room link exactly as F6's does today (0190 - 0207).
 4. **The lobby's look**: the game's own With Friends screens, Miis and name plates (0196 pictures, 0197 plates) as now.
+
+### Stage 2 as built (0215 - 0216)
+
+No exe change and no new hook: 0216 works inside the With Friends hooks 0172 - 0207 already place (the nn_fp HLE answers, the
+TaskMatching start / update hooks 0x033A8EFC / 0x033A8F30, 0185's greeting read). `check_gameplay_sites.py` gains five words it
+reads (not hooks): the list's Join 0x0217F114 and 0x029DAEB8's copy of the friend record into the controller's +0x404 / +0x408.
+
+**0215: the settings preset.** `Setting` and `StartSetting` read the environment, then `smash4_rollback.ini` (or `CEMU_SMASH4_INI`),
+then the preset: the F6 bats' 45 set values without the role and the invite code (the list: cemu/README.md "0215"). A line in the
+file with no value (`CEMU_SMASH4_X=`) unsets that setting (the preset's value isn't taken), as `set X=` does in a bat. The preset is
+off, and every setting is the environment's and the file's alone, when:
+- `CEMU_SMASH4_FRIENDS=off` (environment or file): no friends, and none of F6's settings;
+- `CEMU_SMASH4_PRESET=off`: friends on, the settings as before 0215 (for testing one setting against the base);
+- `CEMU_SMASH4_PROBE2_OFF` is set in the environment or the file: every F bat sets it (the Steam F6 bats write it into the file),
+  so a bat's run keeps exactly the settings it had before 0215.
+It is decided once, at Cemu's start (`[0215]` line in `smash4_probe.log`: on, and the count, or off and why).
+
+The logs: the preset keeps F6's `CEMU_SMASH4_CHECKSUM=1` (a checksum every frame) and `CEMU_SMASH4_GAMEPLAY_VALUES=60`. Measured from
+the user's F6 logs (about one million battle frames, `smash4_probe.log`'s per-600-frame timing lines): the checksum's cost is 0.057 ms a
+frame on average (0.34 % of a 16.67 ms frame; the G checksum about 0.037 ms, GekkoNet's own about 0.048 ms), the median of the
+600-frame windows' worst frame 0.16 ms, the 95th percentile 0.4 ms; 5 of 1728 windows had one frame over 1 ms (the worst 7.55 ms,
+with the frame's other work, at a session's start). Negligible, so the rate stays every frame: GekkoNet's desync check and the logs
+of normal play then catch a desync at its frame.
+
+**0216: the rooms.** When the With Friends level is 7 (the preset's), Cemu has iroh, no `CEMU_SMASH4_NET_FRIENDS_ROLE` is set and
+Friends aren't off, the run is in "friends' rooms" mode (`[rm] 0216: the room's matches on the rollback session with the role decided
+in the game`):
+- **Create Room** (the game's TaskMatching kind 3): this PC is the host. It opens a room of its own on the friends' mux (the same
+  iroh room F4 / F6 use, `Smash4Net::IrohRoom`) and its one-time invite code goes into this player's presence blob (v2, below)
+  while the room waits for a guest; it leaves the presence when the guest is in, or this PC leaves its room. A room lost before a
+  guest is in is made again (a new code).
+- **Join** from the With Friends list (kind 5): the friend the game asks for (the controller's +0x404, the friend record the list
+  gave) is looked up in the friends list; its presence's invite code is joined (`s4i_join` through `IrohRoom::Join`). The game's
+  task is held at "still running" (the TaskMatching result 0) while the room connects, then given 1 (joined) as F6's join is,
+  or 2 ("couldn't join") when the room failed, was lost or didn't answer in 30 s. A friend in a room without a code (full) gets 2 at
+  once. The guest's room closes 2 s after it is out of the game's room.
+- **The list**: nn_fp's friend answers (`iosu_fpd`) hold every online mutual friend: the id `PidOfCode` (0x7E + 24 bits of the code's
+  FNV-1a, the same on every PC; a player's own id is its code's, so the host's station id is the friend the guest's list holds), the
+  profile's name, its Mii (renamed to that name, CRC fixed), the greeting from its save as the comment and the greeting balloon's
+  extras, and a presence: a friend in Smash 4 shows in this game; in a room with a code, joinable (0183's made-up gathering, the
+  host game's own GameMode fields); in a room without one, full. Offline and pending friends aren't listed (the game's list is of
+  online friends here). The friend notifications (6 online / 9 presence changed / 6 offline) follow each one.
+- **The rules stay with the host**: the room's matches are 0177 / 0205's, unchanged (the guest takes the host's rules on every match).
+- **Pending adds**: a count only, in the Friends window's status (`IncomingLine`: "2 players added your Friend Code: add theirs to see
+  each other") and in `smash4_friends.log`. The service counts the codes that connected while not in the list (`S4fStatus.incoming`,
+  at most 1000 remembered); their names are never taken.
+- **Presence v2** (`"S4R", 2`): v1's state and GameMode, then the invite code (a length byte, at most 100 characters, Crockford base32
+  and dashes only; a v2 blob with any other character is refused) and the profile extras (1 byte ok, the +8 byte, the +4 word). A
+  v1 blob (0213 - 0215) still decodes (no code). Only a room's presence keeps a code.
+- **The F6 bats** (a role set) and builds without iroh: as before (the room window, the role from the bat, one friend: the link's
+  other PC).
+
+Lock order (0216): the friends' rooms' `s_frMu` is taken under `s_fpMutex` (the HLE answers), never the other way; under `s_frMu`
+`s_fp7Mu` or `s_irohMutex` is taken, one at a time; the pump keeps its own order (`s_fp7Mu` then `s_irohMutex`).
 
 ## 9. The logs of normal play (0213, built)
 
@@ -254,11 +309,32 @@ msbt's old labels kept; the bin's only changes the entry and page 2's list; two 
 What needs two PCs: real n0 relays and discovery between two homes; the window's states; the Mii and greeting read from a real save;
 the room presence from the game's `UpdateGameMode` when one creates a room; Save logs on Windows (paths, the zip, the folder opening).
 
-## 12. Open questions for the user
+0215 - 0216 (`rollback_store_test`'s TestPreset0215 and TestFriendRooms0216, `run_friends_test.sh`'s stage-2 part, the crate's
+`tests/friends.rs`):
+- the preset: F6_host.bat's own lines parsed and compared with the preset's 45 values (and its empty ones unset); the file over the
+  preset, an empty line unsetting, the environment over both, a bat's run (`PROBE2_OFF` in the environment, or in a Steam bat's file)
+  without the preset, `CEMU_SMASH4_FRIENDS=off` (environment or file), `CEMU_SMASH4_PRESET=off`, decided once;
+- the rooms: four friends (in a room with a code, in Smash 4, in a room that's full, offline): three in nn_fp's list with their ids,
+  names, Miis, greetings, statuses and the game's join fields, the notifications per friend; Join: the room joined with the friend's
+  code, the game's task held then given 1, 2 after 30 s, 2 at once for a full room, the guest's room closed out of the game's room;
+  Create Room: the host's room, its code in the presence while it waits (round trip through the presence blob), none once the guest
+  is in, a new room and code when it was lost, none out of the room; an F6 role as before; no iroh: as before;
+- the friends service: presence v2 (the code, the extras, a bad character refused, a v1 blob read, only a room's code kept); three
+  players: A hosts with its code in its presence, B (mutual) gets it with A's id, greeting and extras, C (added A, not added back) gets
+  nothing of A's and A counts one pending add, also with no friend in its list; once A adds C, C gets the code and the count is 0;
+  the key made by the poll with Friends on, nothing with Friends off.
 
-1. The Add Friend button (0214, the "+" icon): a screenshot of the Online menu with it, and of it selected.
-2. Friends on by default (stage 2's preset), or opt-in at first?
-3. Incoming requests: show "someone added your code" with their name? (Today: only a count, since a non-friend's profile isn't
-   accepted.) Showing a name means accepting a stranger's profile blob.
-4. The greeting: the save's (as now), or one typed in the window?
-5. A relay of one's own (a VPS) for the group, or n0's public relays (the default)?
+What only two PCs show (stage 2): the room opened by Create Room and joined from the list over n0's relays between two homes; that the
+game's Join really hands the friend record at the controller's +0x404 (modelled from 0x029DAEB8); the list showing N friends with their
+Miis and greetings; the restart of a lost room; the guest's room closed after leaving.
+
+## 12. Questions for the user, and the answers
+
+1. The Add Friend button (0214): **a "+" icon** (as built). A screenshot of the Online menu with it, and of it selected, is still
+   wanted.
+2. Friends on by default (stage 2's preset), or opt-in at first? **On by default** (0215; `CEMU_SMASH4_FRIENDS=off` turns them off).
+3. Incoming requests: show "someone added your code" with their name? **A count only** (0216: the Friends window's status line and
+   `smash4_friends.log`; a non-friend's profile is never accepted).
+4. The greeting: the save's, or one typed in the window? **The save's** (0185's read; the friend's list comment and balloon).
+5. A relay of one's own (a VPS) for the group, or n0's public relays? **Still open**; n0's public relays stay the default
+   (`CEMU_SMASH4_FRIENDS_RELAY` names one's own).
