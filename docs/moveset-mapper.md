@@ -1,6 +1,7 @@
 # Moveset Mapper: a GUI for describing a fighter port from any game (design)
 
-**Status:** design only. Building starts after the current netplay kit.
+**Status:** stage 1 built: `tools/MovesetMapper/` (v0.1.0; build, use and tests in its README), the mapping file below, and
+`tools/moveset_mapper.py` (reads and checks a mapping file). Stages 2 and 3 are still the design below.
 
 ## Purpose
 
@@ -98,6 +99,94 @@ the same Mono `xbuild` + Roslyn build and the same headless tests work here.
   - the check pass shown in the app.
 - **The pipeline side** (Python, in tools/): it reads the mapping file and builds motions, then scripts. It generalises
   tools/ue4_fighter.py's `build_motions` and Cementoss's motions.json format.
+
+## The mapping file
+
+What the Mapper saves (File > Save): `NAME.mapping.json` and, next to it, the bone map `NAME.bonemap.json`. Both are UTF-8 JSON,
+written the same way every time (fixed key order, slots and bones sorted, 2-space indent, short lists on one line, numbers in their
+shortest exact form), so a file that is opened and saved again doesn't change, and a change shows as a small diff.
+`python3 tools/moveset_mapper.py NAME.mapping.json` checks one and prints the summary, the errors, the warnings and the question
+list (`--json` for the same as JSON); Claude's side starts there. The Mapper keeps fields it doesn't know (top level and per slot)
+and writes them back after its own, so a later version's fields survive an older Mapper.
+
+**Paths** are relative where possible, with `/`: `base.fighter`, `bonemap` and every source's `file` to the mapping file's folder;
+`base.model`, `base.motion` and `base.script` to the fighter folder. A path on another drive stays absolute.
+
+**Frames:** frame 0 of a clip is its take's (animation stack's) first frame: `LocalStart` (else `ReferenceStart`, else the first
+key). A clip has `round((stop - start) x fps) + 1` frames, and `last` is included, so a whole 30-frame clip is `first 0, last 29`.
+Frames are the clip's own (its fps); retiming to Smash 4's 60 fps happens in the build, from `length`.
+
+### NAME.mapping.json
+
+```json
+{
+  "format": "moveset-mapper",
+  "version": 1,
+  "_comment": "...",
+  "name": "yuya",
+  "base": {"fighter": "../mario", "model": "model/body/c00/model.vbn", "motion": "motion", "script": "script/animcmd/body"},
+  "bonemap": "yuya.bonemap.json",
+  "defaults": {"yaw": 0},
+  "sources": [
+    {"id": "yuya", "file": "fbx/yuya.fbx", "clips": [{"name": "Armature|Idle", "frames": 61, "fps": 30}]}
+  ],
+  "slots": {
+    "body": {
+      "A00Wait1": {"name": "Wait1", "use": "source", "pieces": [{"source": "yuya", "clip": "Armature|Idle", "first": 0, "last": 60}],
+                   "length": "base", "yaw": null, "height": null, "hold": 0},
+      "A02Run": {"name": "Run", "use": "base"},
+      "D00SpecialNHold": {"name": "SpecialNHold", "use": "source", "new": true, "pieces": ["..."], "length": "source",
+                          "yaw": null, "height": null, "hold": 0, "notes": "Held while B is held."},
+      "E01ThrowF": {"name": "ThrowF", "use": null, "notes": "A command grab?"}
+    }
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `format`, `version` | `"moveset-mapper"`, `1`. A reader refuses another format and a version it doesn't know. |
+| `name` | the port's name (free text). |
+| `base` | the base Smash 4 fighter: its folder (`fighter/NAME`), its `model.vbn`, its motion folder (holding `body/main.pac`, `bodyentry/`, `bodyresult/` ...), its game scripts folder (`script/animcmd/body`, optional: null). |
+| `bonemap` | the bone map file. |
+| `defaults.yaw` | the facing turn (degrees about Y) of every slot whose `yaw` is null. |
+| `sources[]` | the FBX files: `id` (unique; the file name by default), `file`, and `clips`: every take in the file when it was mapped (`name`, `frames`, `fps`), so a later check sees a re-exported file whose takes changed. |
+| `slots.FOLDER.KEY` | one entry per motion slot that has a decision, notes or marks (untouched slots aren't written). FOLDER is the motion folder (`body`, `bodyentry`, `bodyresult`, ...); KEY the motion's key in the pac (`C00Attack11` from `FitMarioBodyMainC00Attack11.omo`). |
+| `.name` | the script name Sm4shCommand shows (the key without its first 3 characters: `Attack11`). |
+| `.use` | `"source"` (clips from the FBX files), `"base"` (keep the base fighter's animation) or `null` (undecided: the checker lists it as a question). |
+| `.new` | `true`: a slot the base hasn't got (a new move). Its key is a capital letter, two digits and a name (`D00SpecialNHold`); it gets a ModAnimNames.txt line and a motion.mtable entry in the build. It can't use `"base"`. |
+| `.pieces[]` | with `use "source"`: the clips joined in order, each `{source (an id), clip (a take name), first, last}`. |
+| `.length` | `"source"` (the pieces' own length), `"base"` (retimed to the base motion's frame count, so the base's script timing still fits) or a number of frames. |
+| `.yaw` | the facing turn in degrees about Y; null: `defaults.yaw`. |
+| `.height` | the hips held at this height (in the base's units); null: the source's own. |
+| `.hold` | the last frame held this many more frames. |
+| `.notes` | free text for what isn't an animation (charging, holding, stances, command grabs, multi-part specials). Shown in the app as a text box; the checker lists every slot's notes as questions. |
+| `.marks` | **stage 2, reserved** (the Mapper keeps it as read; the checker already checks it): `hits[]` (`id`, `first`, `last`, `bone` (a base bone or an extra source bone), `size`, `offset` [x, y, z], `strength` {`damage`, `angle`, `kbg`, `bkb`, ...} or `like` {`fighter`, `script`, `scale`}), `projectiles[]` (`frame`, `bone`, `what`), `cancel` (the IASA frame), `effects[]` / `sounds[]` (`frame`, `bone`, `name`), `invincible[]` (`first`, `last`, `bones`). Frames count in the slot's result (after `length` and `hold`). |
+| other top-level keys | reserved for stage 3 (`states`: special sketches, `stats`: numbers or "like fighter X", `trait`); kept as read. |
+
+### NAME.bonemap.json
+
+```json
+{
+  "format": "moveset-mapper-bonemap",
+  "version": 1,
+  "_comment": "...",
+  "rig": {"bones": 37, "signature": "8c96283747954f7e"},
+  "base": "mario",
+  "bones": {
+    "hand_r": {"action": "map", "to": "RHandN", "by": "name"},
+    "spine_02": {"action": "extra", "by": "auto"},
+    "weapon_r": {"action": "map", "to": "RHaveN", "by": "position"},
+    "ik_foot_l": {"action": "drop", "by": "auto"}
+  }
+}
+```
+
+One per source rig (File > Save bone map, Load bone map): another port from the same game's rig reuses it. `rig.signature` is the
+first 16 hex digits of the SHA-1 of the rig's bone names, sorted and one a line (the checker warns when the sources' rig differs).
+`bones`: every source bone (an FBX LimbNode / Limb / Root model, or a model a skin cluster links): `action` `map` (to the base bone
+`to`), `extra` (kept as an extra bone under its mapped parent) or `drop`; `by` is how it was decided: `name`, `position` (the
+Mapper's suggestions) or `user`, or `auto` for the leftover extra / drop. A base bone no source bone maps to keeps the base's pose.
 
 ## The first fighter: Yuya Fungami (JoJo's Bizarre Adventure: All-Star Battle R)
 

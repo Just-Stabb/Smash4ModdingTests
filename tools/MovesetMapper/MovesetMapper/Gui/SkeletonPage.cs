@@ -1,0 +1,216 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Windows.Forms;
+using MovesetMapper.Core;
+
+namespace MovesetMapper.Gui
+{
+    /// <summary>Tab 2: every source bone -> a base bone (map), or kept as an extra bone, or dropped. Auto-suggested by
+    /// name and position; the user's own choices are marked "user" and kept by later suggestions.</summary>
+    public class SkeletonPage : UserControl
+    {
+        readonly MainForm main;
+        public readonly ListView Bones = new ListView { View = View.Details, FullRowSelect = true, HideSelection = false, Dock = DockStyle.Fill, MultiSelect = true };
+        public readonly RadioButton MapRadio = new RadioButton { Text = "Map to the base bone:", AutoSize = true };
+        public readonly RadioButton ExtraRadio = new RadioButton { Text = "Keep as an extra bone", AutoSize = true };
+        public readonly RadioButton DropRadio = new RadioButton { Text = "Drop", AutoSize = true };
+        public readonly ComboBox Target = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 230 };
+        public readonly Label Selected = new Label { AutoSize = true, Font = new Font(SystemFonts.DefaultFont, FontStyle.Bold) };
+        public readonly Label Summary = new Label { AutoSize = true, ForeColor = Color.DimGray, MaximumSize = new Size(330, 0) };
+        public readonly PosePreview Preview = new PosePreview { Dock = DockStyle.Fill };
+        bool loading;
+        List<BoneInfo> src = new List<BoneInfo>(), dst = new List<BoneInfo>();
+
+        public static readonly Color Undecided = Color.FromArgb(255, 225, 225), ExtraColor = Color.FromArgb(225, 235, 255), DropColor = Color.FromArgb(238, 238, 238);
+
+        public SkeletonPage(MainForm main)
+        {
+            this.main = main;
+            Padding = new Padding(8);
+            foreach (var c in new[] { "Source bone", "Action", "Base bone", "By", "Score" })
+                Bones.Columns.Add(c, c == "Source bone" ? 260 : c == "Base bone" ? 140 : 70);
+            Bones.SelectedIndexChanged += (s, e) => ShowSelected();
+
+            var side = new Panel { Dock = DockStyle.Right, Width = 360, Padding = new Padding(8, 0, 0, 0) };
+            var flow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 330, FlowDirection = FlowDirection.TopDown, WrapContents = false };
+            var suggest = new Button { Text = "Auto-suggest (keep my choices)", AutoSize = true };
+            var suggestAll = new Button { Text = "Auto-suggest everything again", AutoSize = true };
+            var load = new Button { Text = "Load a bone map...", AutoSize = true };
+            var save = new Button { Text = "Save the bone map as...", AutoSize = true };
+            suggest.Click += (s, e) => { main.Project.SuggestBones(true); main.MarkDirty(); Rebuild(); };
+            suggestAll.Click += (s, e) => { main.Project.SuggestBones(false); main.MarkDirty(); Rebuild(); };
+            load.Click += (s, e) => LoadBoneMapDialog();
+            save.Click += (s, e) => SaveBoneMapDialog();
+            var row = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false };
+            row.Controls.Add(MapRadio);
+            row.Controls.Add(Target);
+            flow.Controls.AddRange(new Control[] { Selected, row, ExtraRadio, DropRadio, new Label { Height = 6 }, suggest, suggestAll, load, save,
+                                                   new Label { Height = 4 }, Summary });
+            MapRadio.CheckedChanged += (s, e) => Apply();
+            ExtraRadio.CheckedChanged += (s, e) => Apply();
+            DropRadio.CheckedChanged += (s, e) => Apply();
+            Target.SelectedIndexChanged += (s, e) => { if (!loading) { loading = true; MapRadio.Checked = true; loading = false; Apply(); } };
+            side.Controls.Add(Preview);
+            side.Controls.Add(flow);
+
+            Controls.Add(Bones);
+            Controls.Add(side);
+        }
+
+        public void Rebuild()
+        {
+            loading = true;
+            var p = main.Project;
+            src = p.SourceBones();
+            dst = p.BaseBones();
+            if (src.Count > 0 && dst.Count > 0 && p.BoneMap.Bones.Count == 0) p.SuggestBones(true);
+            var sel = Bones.SelectedItems.Cast<ListViewItem>().Select(i => (string)i.Tag).ToList();
+            Bones.BeginUpdate();
+            Bones.Items.Clear();
+            foreach (var b in src)
+            {
+                var it = new ListViewItem(new string(' ', 3 * b.Depth) + b.Name) { Tag = b.Name };
+                it.SubItems.AddRange(new[] { "", "", "", "" });
+                Fill(it);
+                Bones.Items.Add(it);
+                if (sel.Contains(b.Name)) it.Selected = true;
+            }
+            Bones.EndUpdate();
+            var names = new List<string> { "" };
+            names.AddRange(dst.Select(b => b.Name));
+            Target.Items.Clear();
+            Target.Items.AddRange(names.ToArray());
+            int map = p.BoneMap.Bones.Count(kv => kv.Value.Action == "map"), byName = p.BoneMap.Bones.Count(kv => kv.Value.Action == "map" && kv.Value.By == "name"),
+                byPos = p.BoneMap.Bones.Count(kv => kv.Value.Action == "map" && kv.Value.By == "position");
+            int undecided = src.Count(b => !p.BoneMap.Bones.ContainsKey(b.Name));
+            Summary.Text = src.Count == 0 ? "Add the source FBX files (1. Project)." : dst.Count == 0 ? "Load the base fighter (1. Project)." :
+                string.Format("{0} source bones: {1} mapped ({2} by name, {3} by position, {4} yours), {5} extra, {6} dropped, {7} undecided.\n" +
+                              "Base bones with no source bone keep the base's pose: {8}.",
+                              src.Count, map, byName, byPos, map - byName - byPos, p.BoneMap.Bones.Count(kv => kv.Value.Action == "extra"),
+                              p.BoneMap.Bones.Count(kv => kv.Value.Action == "drop"), undecided,
+                              string.Join(", ", dst.Select(b => b.Name).Where(n => !p.BoneMap.Bones.Values.Any(e => e.Action == "map" && e.To == n)).Take(12)) +
+                              (dst.Count - map > 12 ? " ..." : ""));
+            loading = false;
+            ShowSelected();
+        }
+
+        void Fill(ListViewItem it)
+        {
+            BoneEntry e;
+            main.Project.BoneMap.Bones.TryGetValue((string)it.Tag, out e);
+            it.SubItems[1].Text = e == null ? "(undecided)" : e.Action;
+            it.SubItems[2].Text = e != null && e.Action == "map" ? e.To : "";
+            it.SubItems[3].Text = e == null ? "" : e.By ?? "";
+            it.SubItems[4].Text = e != null && e.Action == "map" && e.By != "user" ? e.Score.ToString("0.00", CultureInfo.InvariantCulture) : "";
+            it.BackColor = e == null ? Undecided : e.Action == "extra" ? ExtraColor : e.Action == "drop" ? DropColor : SystemColors.Window;
+            it.ForeColor = e != null && e.Action == "drop" ? Color.Gray : SystemColors.WindowText;
+        }
+
+        void ShowSelected()
+        {
+            loading = true;
+            var items = Bones.SelectedItems.Cast<ListViewItem>().ToList();
+            Selected.Text = items.Count == 0 ? "Select a bone (or several)." : items.Count == 1 ? (string)items[0].Tag : items.Count + " bones";
+            BoneEntry e = null;
+            if (items.Count > 0) main.Project.BoneMap.Bones.TryGetValue((string)items[0].Tag, out e);
+            MapRadio.Checked = e != null && e.Action == "map";
+            ExtraRadio.Checked = e != null && e.Action == "extra";
+            DropRadio.Checked = e != null && e.Action == "drop";
+            Target.SelectedItem = e != null && e.Action == "map" ? e.To : "";
+            foreach (Control c in new Control[] { MapRadio, ExtraRadio, DropRadio, Target }) c.Enabled = items.Count > 0;
+            loading = false;
+            UpdatePreview();
+        }
+
+        /// <summary>The radio buttons / the target -> the selected bones' entries (marked as the user's).</summary>
+        void Apply()
+        {
+            if (loading) return;
+            var items = Bones.SelectedItems.Cast<ListViewItem>().ToList();
+            if (items.Count == 0) return;
+            string act = MapRadio.Checked ? "map" : ExtraRadio.Checked ? "extra" : DropRadio.Checked ? "drop" : null;
+            if (act == null) return;
+            string to = Target.SelectedItem as string;
+            if (act == "map" && string.IsNullOrEmpty(to)) return;
+            foreach (var it in items)
+            {
+                SetBone((string)it.Tag, act, to);
+                Fill(it);
+                if (act == "map") break;          // one source bone a base bone
+            }
+            main.MarkDirty();
+            UpdatePreview();
+        }
+
+        /// <summary>One source bone's decision, as the user's (a bone already mapped to the same target loses it: extra).</summary>
+        public void SetBone(string name, string action, string to)
+        {
+            var bm = main.Project.BoneMap.Bones;
+            if (action == "map")
+                foreach (var kv in bm.Where(kv => kv.Key != name && kv.Value.Action == "map" && kv.Value.To == to).ToList())
+                {
+                    bm[kv.Key] = new BoneEntry { Action = "extra", By = "user" };
+                    var other = Bones.Items.Cast<ListViewItem>().FirstOrDefault(i => (string)i.Tag == kv.Key);
+                    if (other != null) Fill(other);
+                }
+            bm[name] = new BoneEntry { Action = action, To = action == "map" ? to : null, By = "user" };
+            main.Project.UpdateRig();
+        }
+
+        void UpdatePreview()
+        {
+            var p = main.Project;
+            var sel = new HashSet<string>(Bones.SelectedItems.Cast<ListViewItem>().Select(i => (string)i.Tag));
+            Preview.LeftSkel.Title = "source rig (rest)";
+            Preview.LeftSkel.Pos = src.Select(b => b.Pos).ToArray();
+            Preview.LeftSkel.Parent = src.Select(b => b.Parent).ToArray();
+            Preview.LeftSkel.Highlight = new HashSet<int>(src.Select((b, i) => i).Where(i => sel.Contains(src[i].Name)));
+            Preview.LeftSkel.Dim = new HashSet<int>(src.Select((b, i) => i).Where(i => { BoneEntry e; return p.BoneMap.Bones.TryGetValue(src[i].Name, out e) && e.Action == "drop"; }));
+            var targets = new HashSet<string>(sel.Select(n => { BoneEntry e; return p.BoneMap.Bones.TryGetValue(n, out e) && e.Action == "map" ? e.To : null; }).Where(x => x != null));
+            Preview.RightSkel.Title = p.Base == null ? "base (not loaded)" : "base: " + p.Base.Name;
+            Preview.RightSkel.Pos = dst.Select(b => b.Pos).ToArray();
+            Preview.RightSkel.Parent = dst.Select(b => b.Parent).ToArray();
+            Preview.RightSkel.Highlight = new HashSet<int>(dst.Select((b, i) => i).Where(i => targets.Contains(dst[i].Name)));
+            Preview.Invalidate();
+        }
+
+        public void LoadBoneMapDialog()
+        {
+            using (var d = new OpenFileDialog { Filter = "Bone maps (*.bonemap.json)|*.bonemap.json|JSON files (*.json)|*.json|All files|*.*", Title = "Load a bone map" })
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    var m = BoneMap.Load(d.FileName);
+                    int n = main.Project.ApplyBoneMap(m);
+                    var rig = main.Project.RigScene;
+                    main.MarkDirty();
+                    Rebuild();
+                    main.Warn(string.Format("{0} bone decisions applied from {1}.{2}", n, Path.GetFileName(d.FileName),
+                        rig != null && m.RigSignature != null && m.RigSignature != rig.Signature ? "\nIt was made for another rig (signature " + m.RigSignature + "): bones matched by name." : ""));
+                }
+                catch (Exception e) { main.Warn("Can't load the bone map:\n" + e.Message); }
+            }
+        }
+
+        public void SaveBoneMapDialog()
+        {
+            using (var d = new SaveFileDialog { Filter = "Bone maps (*.bonemap.json)|*.bonemap.json", Title = "Save the bone map (reusable for this rig)", FileName = "rig.bonemap.json" })
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    main.Project.UpdateRig();
+                    main.Project.BoneMap.Save(d.FileName);
+                    main.Project.Mapping.BoneMapPath = Path.GetFullPath(d.FileName);
+                    main.MarkDirty();
+                }
+                catch (Exception e) { main.Warn("Can't save the bone map:\n" + e.Message); }
+            }
+        }
+    }
+}

@@ -11,3 +11,7 @@ tools/Sm4shCommand/SALT/SALT/bin/
 tools/Sm4shCommand/SALT/SALT/obj/
 tools/Sm4shCommand/SM4SHCommand/bin/
 tools/Sm4shCommand/SM4SHCommand/obj/
+
+# Moveset Mapper build outputs
+tools/MovesetMapper/MovesetMapper/bin/
+tools/MovesetMapper/MovesetMapper/obj/

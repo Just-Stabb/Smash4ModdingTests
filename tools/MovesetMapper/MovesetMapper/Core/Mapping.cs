@@ -1,0 +1,359 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+
+namespace MovesetMapper.Core
+{
+    /// <summary>File paths as the mapping file stores them: relative to a folder where possible, '/' separators.</summary>
+    public static class Paths
+    {
+        static StringComparison Cmp { get { return Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal; } }
+
+        /// <summary>target relative to the folder (with "../" as needed), or absolute when they share no root.</summary>
+        public static string Relative(string fromDir, string target)
+        {
+            if (string.IsNullOrEmpty(target)) return target;
+            string a = Path.GetFullPath(fromDir).TrimEnd('/', '\\'), b = Path.GetFullPath(target);
+            var sa = a.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
+            var sb = b.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
+            bool rootA = a.StartsWith("/") || a.StartsWith("\\"), rootB = b.StartsWith("/") || b.StartsWith("\\");
+            if (sa.Length == 0 || sb.Length == 0 || rootA != rootB || !string.Equals(sa[0], sb[0], Cmp) || (a.StartsWith("\\\\") != b.StartsWith("\\\\")))
+                return b.Replace('\\', '/');
+            int k = 0;
+            while (k < sa.Length && k < sb.Length && string.Equals(sa[k], sb[k], Cmp)) k++;
+            var parts = new List<string>();
+            for (int i = k; i < sa.Length; i++) parts.Add("..");
+            for (int i = k; i < sb.Length; i++) parts.Add(sb[i]);
+            return parts.Count == 0 ? "." : string.Join("/", parts);
+        }
+
+        /// <summary>A stored path (relative to the folder, or absolute) -> a full path.</summary>
+        public static string Resolve(string dir, string stored)
+        {
+            if (string.IsNullOrEmpty(stored)) return null;
+            string p = stored.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+            bool abs = Path.IsPathRooted(p) || (stored.Length > 2 && stored[1] == ':' && (stored[2] == '/' || stored[2] == '\\'));
+            return Path.GetFullPath(abs ? p : Path.Combine(dir, p));
+        }
+    }
+
+    /// <summary>One piece of a slot's animation: frames first..last (inclusive, 0 = the clip's first frame) of a clip.</summary>
+    public class Piece
+    {
+        public string Source, Clip;
+        public int First, Last;
+        public int Count { get { return Last - First + 1; } }
+        public Piece Clone() { return (Piece)MemberwiseClone(); }
+    }
+
+    /// <summary>A slot's entry: what goes in one motion of the base fighter (or a new one).</summary>
+    public class SlotEntry
+    {
+        public string Name;                  // the script name (Sm4shCommand's), e.g. Attack11
+        public string Use;                   // "source", "base" or null (undecided)
+        public bool New;                     // a motion the base lacks
+        public readonly List<Piece> Pieces = new List<Piece>();
+        public string Length = "source";     // "source", "base" or "frames"
+        public int LengthFrames;             // with Length "frames"
+        public double? Yaw;                  // degrees about Y; null: the file's defaults.yaw
+        public double? Height;               // the hips held at this height (the base's units); null: the source's own
+        public int Hold;                     // the last frame held this many more frames
+        public string Notes = "";
+        public object Marks;                 // stage 2 (hits, projectiles, cancel, effects, sounds, invincible): kept as read
+        public readonly Dictionary<string, object> Extra = new Dictionary<string, object>(StringComparer.Ordinal);
+
+        /// <summary>Nothing to save (an undecided, untouched slot).</summary>
+        public bool IsEmpty { get { return Use == null && !New && string.IsNullOrEmpty(Notes) && MarksEmpty && Extra.Count == 0; } }
+
+        public bool MarksEmpty
+        {
+            get
+            {
+                var d = Marks as Dictionary<string, object>;
+                if (Marks == null) return true;
+                if (d == null) return false;
+                return d.Values.All(v => v == null || (v is List<object> && ((List<object>)v).Count == 0));
+            }
+        }
+
+        /// <summary>The frames the slot's animation lasts (pieces joined, then the length mode, then the hold);
+        /// baseFrames: the base motion's length (null if none).</summary>
+        public int? ResultFrames(int? baseFrames)
+        {
+            if (Use != "source") return Use == "base" ? baseFrames : null;
+            int n = Length == "base" ? (baseFrames ?? 0) : Length == "frames" ? LengthFrames : Pieces.Sum(p => Math.Max(0, p.Count));
+            return n + Hold;
+        }
+    }
+
+    /// <summary>A source FBX file in the mapping: an id (pieces name it) and the clips it had when mapped.</summary>
+    public class SourceRef
+    {
+        public string Id, File;              // File: a full path in memory
+        public readonly List<ClipRef> Clips = new List<ClipRef>();
+    }
+
+    public class ClipRef
+    {
+        public string Name;
+        public int Frames;
+        public double Fps;
+    }
+
+    /// <summary>The mapping file (docs/moveset-mapper.md "The mapping file"): format "moveset-mapper", version 1.</summary>
+    public class MappingFile
+    {
+        public const string Format = "moveset-mapper";
+        public const int Version = 1;
+
+        public string Name = "";
+        public string BaseFighter, BaseModel, BaseMotion, BaseScript;    // full paths in memory
+        public string BoneMapPath;                                       // full path in memory
+        public double DefaultYaw;
+        public readonly List<SourceRef> Sources = new List<SourceRef>();
+        /// <summary>motion folder -> motion key -> entry</summary>
+        public readonly SortedDictionary<string, SortedDictionary<string, SlotEntry>> Slots =
+            new SortedDictionary<string, SortedDictionary<string, SlotEntry>>(StringComparer.Ordinal);
+        public readonly Dictionary<string, object> Extra = new Dictionary<string, object>(StringComparer.Ordinal);
+
+        public SlotEntry Slot(string folder, string key, bool create = false)
+        {
+            SortedDictionary<string, SlotEntry> f;
+            if (!Slots.TryGetValue(folder, out f))
+            {
+                if (!create) return null;
+                Slots[folder] = f = new SortedDictionary<string, SlotEntry>(StringComparer.Ordinal);
+            }
+            SlotEntry e;
+            if (!f.TryGetValue(key, out e) && create) f[key] = e = new SlotEntry();
+            return e;
+        }
+
+        public SourceRef Source(string id) { return Sources.FirstOrDefault(s => s.Id == id); }
+
+        static readonly string[] TopKeys = { "format", "version", "_comment", "name", "base", "bonemap", "defaults", "sources", "slots" };
+        static readonly string[] SlotKeys = { "name", "use", "new", "pieces", "length", "yaw", "height", "hold", "notes", "marks" };
+
+        // ------------------------------------------------------------ writing
+        public string ToJson(string path)
+        {
+            string dir = Path.GetDirectoryName(Path.GetFullPath(path));
+            var o = new JObj();
+            o.Add("format", Format);
+            o.Add("version", Version);
+            o.Add("_comment", "Moveset Mapper mapping file (tools/MovesetMapper); the fields: docs/moveset-mapper.md \"The mapping file\"");
+            o.Add("name", Name ?? "");
+            var b = new JObj();
+            b.Add("fighter", BaseFighter == null ? null : Paths.Relative(dir, BaseFighter));
+            string fdir = BaseFighter ?? dir;
+            b.Add("model", BaseModel == null ? null : Paths.Relative(fdir, BaseModel));
+            b.Add("motion", BaseMotion == null ? null : Paths.Relative(fdir, BaseMotion));
+            b.Add("script", BaseScript == null ? null : Paths.Relative(fdir, BaseScript));
+            o.Add("base", b);
+            o.Add("bonemap", BoneMapPath == null ? null : Paths.Relative(dir, BoneMapPath));
+            var df = new JObj();
+            df.Add("yaw", DefaultYaw);
+            o.Add("defaults", df);
+            var src = new List<object>();
+            foreach (var s in Sources)
+            {
+                var so = new JObj();
+                so.Add("id", s.Id);
+                so.Add("file", s.File == null ? null : Paths.Relative(dir, s.File));
+                so.Add("clips", s.Clips.Select(c =>
+                {
+                    var co = new JObj();
+                    co.Add("name", c.Name); co.Add("frames", c.Frames); co.Add("fps", c.Fps);
+                    return (object)co;
+                }).ToList());
+                src.Add(so);
+            }
+            o.Add("sources", src);
+            var slots = new JObj();
+            foreach (var f in Slots)
+            {
+                var fo = new JObj();
+                foreach (var kv in f.Value)
+                    if (!kv.Value.IsEmpty) fo.Add(kv.Key, SlotJson(kv.Value));
+                if (fo.Count > 0) slots.Add(f.Key, fo);
+            }
+            o.Add("slots", slots);
+            foreach (var k in Extra.Keys.Where(k => !TopKeys.Contains(k)).OrderBy(k => k, StringComparer.Ordinal))
+                o.Add(k, Extra[k]);
+            return Json.Write(o);
+        }
+
+        static JObj SlotJson(SlotEntry e)
+        {
+            var o = new JObj();
+            o.Add("name", e.Name ?? "");
+            o.Add("use", e.Use);
+            if (e.New) o.Add("new", true);
+            if (e.Use == "source")
+            {
+                o.Add("pieces", e.Pieces.Select(p =>
+                {
+                    var po = new JObj();
+                    po.Add("source", p.Source); po.Add("clip", p.Clip); po.Add("first", p.First); po.Add("last", p.Last);
+                    return (object)po;
+                }).ToList());
+                o.Add("length", e.Length == "frames" ? (object)e.LengthFrames : e.Length == "base" ? "base" : "source");
+                o.Add("yaw", e.Yaw);
+                o.Add("height", e.Height);
+                o.Add("hold", e.Hold);
+            }
+            if (!string.IsNullOrEmpty(e.Notes)) o.Add("notes", e.Notes);
+            if (!e.MarksEmpty) o.Add("marks", e.Marks);
+            foreach (var k in e.Extra.Keys.Where(k => !SlotKeys.Contains(k)).OrderBy(k => k, StringComparer.Ordinal))
+                o.Add(k, e.Extra[k]);
+            return o;
+        }
+
+        public void Save(string path)
+        {
+            File.WriteAllText(path, ToJson(path), new UTF8Encoding(false));
+        }
+
+        // ------------------------------------------------------------ reading
+        public static MappingFile Load(string path)
+        {
+            string text = File.ReadAllText(path, Encoding.UTF8);
+            return Parse(text, Path.GetDirectoryName(Path.GetFullPath(path)));
+        }
+
+        public static MappingFile Parse(string text, string dir)
+        {
+            var d = Json.Obj(Json.Parse(text));
+            if (d == null || Json.GetString(d, "format") != Format)
+                throw new JsonException("not a Moveset Mapper file (\"format\" is not \"" + Format + "\")");
+            var ver = Json.GetInt(d, "version");
+            if (ver != Version)
+                throw new JsonException("version " + (ver.HasValue ? ver.ToString() : "?") + ": this Mapper reads version " + Version +
+                                        (ver > Version ? " (the file was written by a newer Mapper)" : ""));
+            var m = new MappingFile { Name = Json.GetString(d, "name") ?? "" };
+            var b = Json.Obj(Json.Get(d, "base"));
+            if (b != null)
+            {
+                m.BaseFighter = Paths.Resolve(dir, Json.GetString(b, "fighter"));
+                string fdir = m.BaseFighter ?? dir;
+                m.BaseModel = Paths.Resolve(fdir, Json.GetString(b, "model"));
+                m.BaseMotion = Paths.Resolve(fdir, Json.GetString(b, "motion"));
+                m.BaseScript = Paths.Resolve(fdir, Json.GetString(b, "script"));
+            }
+            m.BoneMapPath = Paths.Resolve(dir, Json.GetString(d, "bonemap"));
+            m.DefaultYaw = Json.GetNumber(Json.Obj(Json.Get(d, "defaults")), "yaw") ?? 0;
+            foreach (var so in (Json.List(Json.Get(d, "sources")) ?? new List<object>()).Select(Json.Obj).Where(x => x != null))
+            {
+                var s = new SourceRef { Id = Json.GetString(so, "id"), File = Paths.Resolve(dir, Json.GetString(so, "file")) };
+                foreach (var co in (Json.List(Json.Get(so, "clips")) ?? new List<object>()).Select(Json.Obj).Where(x => x != null))
+                    s.Clips.Add(new ClipRef { Name = Json.GetString(co, "name"), Frames = (int)(Json.GetInt(co, "frames") ?? 0), Fps = Json.GetNumber(co, "fps") ?? 0 });
+                m.Sources.Add(s);
+            }
+            var slots = Json.Obj(Json.Get(d, "slots"));
+            if (slots != null)
+                foreach (var f in slots)
+                {
+                    var fo = Json.Obj(f.Value);
+                    if (fo == null) continue;
+                    foreach (var kv in fo)
+                    {
+                        var so = Json.Obj(kv.Value);
+                        if (so == null) continue;
+                        var e = m.Slot(f.Key, kv.Key, true);
+                        e.Name = Json.GetString(so, "name") ?? "";
+                        e.Use = Json.GetString(so, "use");
+                        e.New = Json.Get(so, "new") is bool && (bool)Json.Get(so, "new");
+                        foreach (var po in (Json.List(Json.Get(so, "pieces")) ?? new List<object>()).Select(Json.Obj).Where(x => x != null))
+                            e.Pieces.Add(new Piece
+                            {
+                                Source = Json.GetString(po, "source"), Clip = Json.GetString(po, "clip"),
+                                First = (int)(Json.GetInt(po, "first") ?? 0), Last = (int)(Json.GetInt(po, "last") ?? 0),
+                            });
+                        var len = Json.Get(so, "length");
+                        if (len is string) e.Length = (string)len == "base" ? "base" : "source";
+                        else if (Json.GetInt(so, "length").HasValue) { e.Length = "frames"; e.LengthFrames = (int)Json.GetInt(so, "length").Value; }
+                        e.Yaw = Json.GetNumber(so, "yaw");
+                        e.Height = Json.GetNumber(so, "height");
+                        e.Hold = (int)(Json.GetInt(so, "hold") ?? 0);
+                        e.Notes = Json.GetString(so, "notes") ?? "";
+                        e.Marks = Json.Get(so, "marks");
+                        foreach (var x in so.Where(x => !SlotKeys.Contains(x.Key))) e.Extra[x.Key] = x.Value;
+                    }
+                }
+            foreach (var x in d.Where(x => !TopKeys.Contains(x.Key))) m.Extra[x.Key] = x.Value;
+            return m;
+        }
+    }
+
+    /// <summary>One source bone's decision in the bone map.</summary>
+    public class BoneEntry
+    {
+        public string Action;                // "map", "extra" or "drop"
+        public string To;                    // the base bone (map)
+        public string By;                    // "name", "position" or "user"
+        public double Score;                 // the suggestion's confidence (not saved)
+        public BoneEntry Clone() { return (BoneEntry)MemberwiseClone(); }
+    }
+
+    /// <summary>The bone map file: one source rig's bones -> the base's (format "moveset-mapper-bonemap", version 1).
+    /// Saved once per source rig and reused across mappings.</summary>
+    public class BoneMap
+    {
+        public const string Format = "moveset-mapper-bonemap";
+        public const int Version = 1;
+        public int RigBones;
+        public string RigSignature, Base;
+        public readonly SortedDictionary<string, BoneEntry> Bones = new SortedDictionary<string, BoneEntry>(StringComparer.Ordinal);
+
+        public string ToJson()
+        {
+            var o = new JObj();
+            o.Add("format", Format);
+            o.Add("version", Version);
+            o.Add("_comment", "Moveset Mapper bone map: source bone -> {action map (to a base bone) / extra (kept) / drop}; docs/moveset-mapper.md");
+            var rig = new JObj();
+            rig.Add("bones", RigBones);
+            rig.Add("signature", RigSignature);
+            o.Add("rig", rig);
+            o.Add("base", Base);
+            var bones = new JObj();
+            foreach (var kv in Bones)
+            {
+                var e = new JObj();
+                e.Add("action", kv.Value.Action);
+                if (kv.Value.Action == "map") e.Add("to", kv.Value.To);
+                if (!string.IsNullOrEmpty(kv.Value.By)) e.Add("by", kv.Value.By);
+                bones.Add(kv.Key, e);
+            }
+            o.Add("bones", bones);
+            return Json.Write(o);
+        }
+
+        public void Save(string path) { File.WriteAllText(path, ToJson(), new UTF8Encoding(false)); }
+
+        public static BoneMap Load(string path)
+        {
+            var d = Json.Obj(Json.Parse(File.ReadAllText(path, Encoding.UTF8)));
+            if (d == null || Json.GetString(d, "format") != Format || Json.GetInt(d, "version") != Version)
+                throw new JsonException("not a version-" + Version + " bone map (\"format\": \"" + Format + "\")");
+            var m = new BoneMap();
+            var rig = Json.Obj(Json.Get(d, "rig"));
+            m.RigBones = (int)(Json.GetInt(rig, "bones") ?? 0);
+            m.RigSignature = Json.GetString(rig, "signature");
+            m.Base = Json.GetString(d, "base");
+            var bones = Json.Obj(Json.Get(d, "bones"));
+            if (bones != null)
+                foreach (var kv in bones)
+                {
+                    var e = Json.Obj(kv.Value);
+                    if (e == null) continue;
+                    string act = Json.GetString(e, "action");
+                    if (act != "map" && act != "extra" && act != "drop") continue;
+                    m.Bones[kv.Key] = new BoneEntry { Action = act, To = Json.GetString(e, "to"), By = Json.GetString(e, "by") };
+                }
+            return m;
+        }
+    }
+}
