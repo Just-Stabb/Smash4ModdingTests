@@ -99,6 +99,16 @@ the same Mono `xbuild` + Roslyn build and the same headless tests work here.
 - **The pipeline side** (Python, in tools/): it reads the mapping file and builds motions, then scripts. It generalises
   tools/ue4_fighter.py's `build_motions` and Cementoss's motions.json format.
 
-## Open questions
+## The first fighter: Yuya Fungami (JoJo's Bizarre Adventure: All-Star Battle R)
 
-- The first real fighter to test it on: it finds the rough edges early.
+The user's next port, mapped in the Mapper once it is ready (the user: Mapper first, then Yuya):
+- **Base:** Mario's, as Cementoss (a new kind on the kind-expansion chain; the next free kind is 0x4A).
+- **Trait:** Technical. Its addition to docs/character-traits.md and `kirby_copy_trait()` is on hold. It goes in when a change
+  next requires rebuilding Kirby's MSC (the user: "Don't rebuild Kirby's msc until a change requires it").
+- **Highway Star** (his stand): part of his model, or its own entity, is decided once ASBR's files and his moves are seen.
+- **Files:** the user sends his model and animations as FBX.
+
+## Later: the stage editor on ASBR's Rocky Mountain (Part 7)
+
+The user wants to test the current stage editor (docs/sm4sheasystageeditor.md) by porting ASBR's Part 7 Rocky Mountain stage.
+This comes after Yuya.
