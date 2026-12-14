@@ -46,6 +46,7 @@
     <Compile Include="Core\BaseFighter.cs" />
     <Compile Include="Core\Preview.cs" />
     <Compile Include="Core\Renderer.cs" />
+    <Compile Include="Core\Timing.cs" />
     <Compile Include="Core\Retarget.cs" />
     <Compile Include="Core\BoneMatcher.cs" />
     <Compile Include="Core\Json.cs" />

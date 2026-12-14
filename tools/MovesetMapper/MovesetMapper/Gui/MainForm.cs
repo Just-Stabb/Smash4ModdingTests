@@ -18,7 +18,7 @@ namespace MovesetMapper.Gui
         public readonly MovesetPage MovesetPage;
         readonly ToolStripStatusLabel status = new ToolStripStatusLabel { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
 
-        public const string AppVersion = "0.2.0";
+        public const string AppVersion = "0.3.0";
 
         public MainForm()
         {

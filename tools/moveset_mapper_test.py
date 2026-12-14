@@ -284,6 +284,28 @@ def test_mappings(fx):
     r3 = broken('a hit on an extra source bone is allowed', setp(['slots', 'body', 'C00Attack11', 'marks', 'hits', 0, 'bone'], 'spine_02'),
                 'slots:', where='summary')
     check('  ... with no errors', r3.errors, [])
+    # motion rates (docs/moveset-mapper.md "Timing"): rows checked, each source slot's game-frame length in the summary
+    rp = ['slots', 'body', 'C00Attack11', 'rates']
+    broken('a rate of 0', setp(rp, [{'from': 0, 'rate': 0}]), 'rate 1: rate 0 from frame 0 (must be more than 0)')
+    broken('a rate row past the clips', setp(rp, [{'from': 0, 'rate': 2}, {'from': 30, 'rate': 1}]),
+           'rate 2: from frame 30 outside the clips\' frames 0 - 29')
+    broken('rate rows out of order', setp(rp, [{'from': 5, 'rate': 2}, {'from': 5, 'rate': 1}]), 'rate 2: from frame 5 after 5')
+    broken('a rate row without a whole frame', setp(rp, [{'from': 1.5, 'rate': 2}]), 'an object with a whole "from" frame')
+    broken('rates not a list', setp(rp, {'0': 2}), 'rates {')
+    broken('rates_from not text', setp(['slots', 'body', 'C00Attack11', 'rates_from'], 3), 'rates_from 3')
+    r4 = broken('rates in the summary: 30 frames at 60 fps, {0: 2, 10: 0.5} = 10 x 0.5 + 20 x 2 = 45 game frames',
+                setp(rp, [{'from': 0, 'rate': 2.0, 'origin': 'a_prm.xfbin'}, {'from': 10, 'rate': 0.5}]),
+                'body/C00Attack11: 45 game frames (30 source frames, 60 fps, rates 0: 2, 10: 0.5 = 45 game frames)', where='summary')
+    check('  ... with no errors', r4.errors, [])
+    has('summary: a fixed length and the hold (16 frames at 30 fps = 32, fitted to 45, +3 held)', r.summary,
+        'body/C03AttackS4S: 48 game frames (16 source frames, 30 fps = 32 game frames, fitted to 45 (every rate x0.71), +3 held)')
+    # the worked example by hand: 10 frames at 30 fps, {0: 2, 3: 1, 5: 1.5} = 3 + 4 + 20/3 = 13.67 -> 14
+    t = mm.slot_timing([{'first': 0, 'last': 9}], [{'from': 0, 'rate': 2}, {'from': 3, 'rate': 1}, {'from': 5, 'rate': 1.5}],
+                       'source', None, 0, lambda p: 30.0)
+    check('slot_timing: the worked example (D, natural, total)', (round(t['d'], 4), t['natural'], t['total']), (13.6667, 14, 14))
+    t = mm.slot_timing([{'first': 2, 'last': 5, 'fps': 30}, {'first': 10, 'last': 12, 'fps': 60}],
+                       [{'from': 2, 'rate': 1}, {'from': 6, 'rate': 2}], 'source', None, 0, lambda p: p['fps'])
+    check('slot_timing: two clips joined (frames 2 - 8; 4 x 2 + 3 x 0.5 = 9.5 -> 10)', (t['d'], t['total']), (9.5, 10))
     broken('the bone map: an unknown base bone', lambda d: None, "bonemap hand_l -> LHandX: no such bone in the base's model.vbn",
            bmchange=setp(['bones', 'hand_l', 'to'], 'LHandX'))
     broken('the bone map: a bad action', lambda d: None, "bonemap hand_l: action 'keep'", bmchange=setp(['bones', 'hand_l', 'action'], 'keep'))
@@ -357,6 +379,41 @@ def test_csharp(fx, exp, anim_import):
         worst = max(float(np.abs(np.array(d[n]).reshape(-1, 3) - theirs[n]).max()) for n in theirs)
         near('C# skin of %s posed by %s at frame %g as tools/fbx_preview.py (%d meshes)' % (
             os.path.basename(mp), os.path.basename(ap), fr, len(theirs)), worst, 0, 1e-3)
+    # the hitboxes of a clip's rate data: the C# placement against tools/fbx_preview.py's hitbox_world (the converter's
+    # own), on the fixture's wave (its "character"-space sphere and box) and MOVESET_MAPPER_HITBOX_CHECK=ANIM.fbx:F[:F...][,...]
+    # (converted game files, local only); centres within 0.05 cm, the box's axes and half sizes
+    checks = [(os.path.join(fx, 'skinned', 'anims', 'wave.fbx'), [2.0, 4.0, 6.0])]
+    for item in filter(None, os.environ.get('MOVESET_MAPPER_HITBOX_CHECK', '').split(',')):
+        parts = item.split(':')
+        checks.append((parts[0], [float(x) for x in parts[1:]]))
+    for ap, frames in checks:
+        d = json.loads(subprocess.run(['mono', exe, 'hitboxes', ap] + [repr(f) for f in frames], capture_output=True, text=True,
+                                      check=True).stdout)
+        with open(os.path.splitext(ap)[0].split('@')[0] + '.json') as f:
+            sets = json.load(f)['rate_sets']
+        an = fp.Scene(ap)
+        rest = an.worlds()
+        worst, n, missing = 0.0, 0, []
+        for fr in frames:
+            w = fp.posed_worlds(an, an, fr)
+            for si, rs in enumerate(sets):
+                for hb in rs['hitboxes']:
+                    if hb.get('space', 'character') != 'character' or not fp.live(hb, fr):
+                        continue
+                    key = '%d#%d' % (si, hb['id'])
+                    if key not in d.get('%g' % fr, {}):
+                        missing.append('%s@%g' % (key, fr))
+                        continue
+                    c, ax, half = fp.hitbox_world(an, w, rest, dict(hb, half_size=hb.get('half_size') or [0, 0, 0]))
+                    mine = d['%g' % fr][key]
+                    worst = max(worst, float(np.abs(np.array(mine['centre']) - c).max()))
+                    if 'axes' in mine:
+                        worst = max(worst, float(np.abs(np.array(mine['axes']).T - ax).max()) * 100,
+                                    float(np.abs(np.array(mine['half']) - half).max()))
+                    n += 1
+        check('hitboxes of %s: every live one placed' % os.path.basename(ap), missing, [])
+        near('hitboxes of %s at %s: C# = fbx_preview.hitbox_world (%d boxes; worst %.2g cm)' % (
+            os.path.basename(ap), ', '.join('%g' % f for f in frames), n, worst), worst, 0, 0.05)
     # the mapping files the C# tests write (mapper_test.cs: FX/out/)
     rc = subprocess.run(['mono', exe, fx], capture_output=True, text=True)
     check('C# tests: exit 0', rc.returncode, 0)

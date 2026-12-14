@@ -15,6 +15,7 @@ slot_group(folder, key) -> the slot's group in the Mapper's list.
 """
 import hashlib
 import json
+import math
 import os
 import re
 import struct
@@ -470,6 +471,7 @@ def check(path):
         slots = {}
     used_clips = set()
     decided = {}
+    timing_lines = []
     notes = []
     folders = binfo['folders'] if binfo else {}
     for folder, entries in sorted(slots.items()):
@@ -518,10 +520,20 @@ def check(path):
                 if not _is_int(hold) or hold < 0:
                     r.errors.append('%s: hold %r (a number of frames, 0 or more)' % (where, hold))
                     hold = 0
+                rates = _check_rates(r, where, s.get('rates'), s.get('pieces') if total is not None else None)
+                if 'rates_from' in s and s['rates_from'] is not None and not isinstance(s['rates_from'], str):
+                    r.errors.append('%s: rates_from %r (the rate data set\'s entry, "" or null)' % (where, s['rates_from']))
                 if total is not None:
                     n = total if ln == 'source' else base_frames if ln == 'base' else ln
                     if n is not None:
                         _check_marks(r, where, s.get('marks'), base_bones, entries_bm(bm), n + (hold or 0))
+                    if rates is not None and (ln != 'base' or base_frames is not None):
+                        t = slot_timing(s['pieces'], rates, ln, base_frames, hold or 0, lambda p: _fps(infos, p))
+                        timing_lines.append('%s: %d game frames (%d source frames, %s fps%s = %s game frames%s%s)' % (
+                            where, t['total'], t['n'], '/'.join('%g' % f for f in sorted(set(t['fps']))),
+                            ', rates ' + ', '.join('%d: %g' % (x['from'], x['rate']) for x in rates) if rates else '',
+                            _g(t['d']), '' if ln == 'source' else ', fitted to %d (every rate x%s)' % (t['length'], _g(t['d'] / max(1, t['length']))),
+                            ', +%d held' % t['hold'] if t['hold'] else ''))
             elif s.get('marks'):
                 _check_marks(r, where, s.get('marks'), base_bones, entries_bm(bm), base_frames)
             if new and use == 'source':
@@ -553,6 +565,7 @@ def check(path):
         r.summary.append('slots: %d from the source, %d keep the base, %d undecided, %d new' % (
             nsrc, nbase, und, sum(1 for e in slots.values() if isinstance(e, dict) for s in e.values()
                                   if isinstance(s, dict) and s.get('new'))))
+    r.summary.extend(timing_lines)
     for sid, i in infos.items():
         if i:
             r.summary.append('source %s: FBX %s %d, %d bones, %d clips, %d meshes, %g fps' % (
@@ -563,6 +576,80 @@ def check(path):
     for where, text in notes:
         r.questions.append('%s notes: %s' % (where, text))
     return r
+
+
+def _g(x):
+    return ('%.2f' % x).rstrip('0').rstrip('.')
+
+
+def _fps(infos, piece):
+    i = infos.get(piece.get('source'))
+    c = [x for x in (i or {}).get('clips', []) if x['name'] == piece.get('clip')]
+    return c[0]['fps'] if c and c[0]['fps'] > 0 else 60.0
+
+
+def _check_rates(r, where, rates, pieces):
+    """a slot's motion rate rows: a list of {from, rate[, origin]}; from a whole joined source frame inside the clips'
+    frames (the first piece's first .. + the frames - 1), strictly increasing; rate more than 0. The rows (or [] for
+    none), None when they are wrong."""
+    if rates is None:
+        return []
+    if not isinstance(rates, list):
+        r.errors.append('%s: rates %r (a list of {"from": frame, "rate": r})' % (where, rates))
+        return None
+    ok = True
+    j0 = n = None
+    if isinstance(pieces, list) and pieces:
+        j0 = pieces[0]['first']
+        n = sum(p['last'] - p['first'] + 1 for p in pieces)
+    prev = None
+    for k, x in enumerate(rates):
+        w = '%s rate %d' % (where, k + 1)
+        if not isinstance(x, dict) or not _is_int(x.get('from')) or not _is_num(x.get('rate')):
+            r.errors.append('%s: %r (an object with a whole "from" frame and a number "rate")' % (w, x))
+            ok = False
+            continue
+        if x['rate'] <= 0:
+            r.errors.append('%s: rate %g from frame %d (must be more than 0)' % (w, x['rate'], x['from']))
+            ok = False
+        if j0 is not None and not j0 <= x['from'] <= j0 + n - 1:
+            r.errors.append('%s: from frame %d outside the clips\' frames %d - %d (counted as first / last, joined across '
+                            'the clips)' % (w, x['from'], j0, j0 + n - 1))
+            ok = False
+        if prev is not None and x['from'] <= prev:
+            r.errors.append('%s: from frame %d after %d (the rows go in increasing order)' % (w, x['from'], prev))
+            ok = False
+        if 'origin' in x and x['origin'] is not None and not isinstance(x['origin'], str):
+            r.errors.append('%s: origin %r (text)' % (w, x['origin']))
+            ok = False
+        prev = x['from']
+    return rates if ok else None
+
+
+def slot_timing(pieces, rates, length, base_frames, hold, fps):
+    """a slot's timing in 60 fps game frames, as the Mapper's Core/Timing.cs (docs/moveset-mapper.md "Timing"): joined
+    frame j lasts d_j = 60 / (fps_j x r_j); D = sum d_j; natural = ceil(D); length = natural ("source"), base_frames
+    ("base") or N; total = length + hold"""
+    durs, fpss = [], []
+    j0 = pieces[0]['first']
+    rows = sorted((x for x in rates if x['rate'] > 0), key=lambda x: x['from'])
+    j = 0
+    for p in pieces:
+        f = fps(p)
+        fpss.append(f)
+        for _k in range(p['last'] - p['first'] + 1):
+            rr = 1.0
+            for x in rows:
+                if x['from'] <= j0 + j:
+                    rr = x['rate']
+                else:
+                    break
+            durs.append(60.0 / (f * rr))
+            j += 1
+    d = sum(durs)
+    nat = (max(1, int(round(d)) if abs(d - round(d)) < 1e-9 else math.ceil(d))) if durs else 0
+    ln = base_frames if length == 'base' else length if _is_int(length) else nat
+    return {'n': len(durs), 'd': d, 'natural': nat, 'length': ln, 'hold': hold, 'total': ln + hold, 'fps': fpss}
 
 
 def entries_bm(bm):

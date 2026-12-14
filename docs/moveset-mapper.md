@@ -1,9 +1,11 @@
 # Moveset Mapper: a GUI for describing a fighter port from any game (design)
 
-**Status:** stage 1 built: `tools/MovesetMapper/` (v0.2.0; build, use and tests in its README), the mapping file below, and
+**Status:** stage 1 built: `tools/MovesetMapper/` (v0.3.0; build, use and tests in its README), the mapping file below, and
 `tools/moveset_mapper.py` (reads and checks a mapping file). v0.2.0 adds a 3D preview: the source model (from the FBX,
 skinned and textured, with extra models such as a stand) posed by the clip, beside the base fighter's model playing its own
-motion, and the clip on the base skeleton through the bone map. Stages 2 and 3 are still the design below.
+motion, and the clip on the base skeleton through the bone map. v0.3.0 plays everything in Smash game frames (60 a second)
+at a viewing speed, adds motion rate changes partway through a slot ("Timing" below), fills them from a clip's rate data
+and draws that data's hitboxes. Stages 2 and 3 are still the design below.
 
 ## Purpose
 
@@ -92,6 +94,9 @@ the same Mono `xbuild` + Roslyn build and the same headless tests work here.
   - (v0.2.0) the 3D preview: the source model skinned by the clip (meshes, n-gons, textures, skin clusters read from the FBX;
     animation-only files drive a model FBX by bone name; `ANIM@SKELETON.fbx` files pose the extra models), the base model
     through Sm4shCommand's viewer code, the mapped skeleton; a software renderer, so no OpenGL.
+  - (v0.3.0) game frames: the preview, the timeline and Play in 60 fps game frames, speeds 1/8x - 2x, frame steps; motion
+    rate rows per slot (`rates`), filled from a converter's sidecar `rate_sets`; that data's hit frames, cancel frames
+    and hitboxes on the timeline and in the source and mapped views.
 - **Stage 2:**
   - the retargeted preview in the viewer;
   - the timeline with hit marks;
@@ -119,7 +124,8 @@ and writes them back after its own, so a later version's fields survive an older
 
 **Frames:** frame 0 of a clip is its take's (animation stack's) first frame: `LocalStart` (else `ReferenceStart`, else the first
 key). A clip has `round((stop - start) x fps) + 1` frames, and `last` is included, so a whole 30-frame clip is `first 0, last 29`.
-Frames are the clip's own (its fps); retiming to Smash 4's 60 fps happens in the build, from `length`.
+Frames are the clip's own (its fps); `first`, `last` and the rate rows' `from` count in them. The slot's result is in Smash 4's
+60 fps game frames, from the clips' fps, the rates, `length` and `hold` ("Timing" below).
 
 ### NAME.mapping.json
 
@@ -164,13 +170,81 @@ Frames are the clip's own (its fps); retiming to Smash 4's 60 fps happens in the
 | `.use` | `"source"` (clips from the FBX files), `"base"` (keep the base fighter's animation) or `null` (undecided: the checker lists it as a question). |
 | `.new` | `true`: a slot the base hasn't got (a new move). Its key is a capital letter, two digits and a name (`D00SpecialNHold`); it gets a ModAnimNames.txt line and a motion.mtable entry in the build. It can't use `"base"`. |
 | `.pieces[]` | with `use "source"`: the clips joined in order, each `{source (an id), clip (a take name), first, last}`. |
-| `.length` | `"source"` (the pieces' own length), `"base"` (retimed to the base motion's frame count, so the base's script timing still fits) or a number of frames. |
+| `.length` | `"source"` (the pieces' own length in game frames, with the rates), `"base"` (retimed to the base motion's frame count, so the base's script timing still fits) or a number of game frames. A fixed length keeps the rates' shape and scales every rate by one factor ("Timing"). |
 | `.yaw` | the facing turn in degrees about Y; null: `defaults.yaw`. |
 | `.height` | the hips held at this height (in the base's units); null: the source's own. |
-| `.hold` | the last frame held this many more frames. |
+| `.hold` | the last frame held this many more game frames. |
+| `.rates` | (v0.3.0, optional; none: rate 1 all through) motion rate changes, like ASBR's `ME_ANM_SPEED_SET`: `[{"from": F, "rate": R, "origin": "..."}]`. From source frame F on, the clips play R times as fast (2 = twice as fast, 0.5 half as fast). F counts as `first` / `last` do: the clip's own frame numbers; with several pieces they go on across the joined pieces (the second piece's first frame is the first piece's `first` + its frame count, and so on). The first row starts at the first piece's `first`; before any row the rate is 1. Rows go in increasing `from`, each inside the joined frames, rate more than 0 (the checker errors otherwise). `origin` (optional): where an auto-filled row came from (the rate data's file, e.g. `CODEprm.bin.xfbin`); absent on the user's own rows. |
+| `.rates_from` | (v0.3.0, optional) the rate data set the rows were filled from (its `entry`, e.g. `PL_ANM_ATK_5L`); `""`: the user chose "none / manual"; absent: never filled. |
 | `.notes` | free text for what isn't an animation (charging, holding, stances, command grabs, multi-part specials). Shown in the app as a text box; the checker lists every slot's notes as questions. |
-| `.marks` | **stage 2, reserved** (the Mapper keeps it as read; the checker already checks it): `hits[]` (`id`, `first`, `last`, `bone` (a base bone or an extra source bone), `size`, `offset` [x, y, z], `strength` {`damage`, `angle`, `kbg`, `bkb`, ...} or `like` {`fighter`, `script`, `scale`}), `projectiles[]` (`frame`, `bone`, `what`), `cancel` (the IASA frame), `effects[]` / `sounds[]` (`frame`, `bone`, `name`), `invincible[]` (`first`, `last`, `bones`). Frames count in the slot's result (after `length` and `hold`). |
+| `.marks` | **stage 2, reserved** (the Mapper keeps it as read; the checker already checks it): `hits[]` (`id`, `first`, `last`, `bone` (a base bone or an extra source bone), `size`, `offset` [x, y, z], `strength` {`damage`, `angle`, `kbg`, `bkb`, ...} or `like` {`fighter`, `script`, `scale`}), `projectiles[]` (`frame`, `bone`, `what`), `cancel` (the IASA frame), `effects[]` / `sounds[]` (`frame`, `bone`, `name`), `invincible[]` (`first`, `last`, `bones`). Frames count in the slot's result (game frames, after the rates, `length` and `hold`). |
 | other top-level keys | reserved for stage 3 (`states`: special sketches, `stats`: numbers or "like fighter X", `trait`); kept as read. |
+
+### Timing (v0.3.0): game frames and motion rates
+
+The Mapper shows and plays a slot in Smash's game frames (60 a second); `Core/Timing.cs` (`SlotTiming`) and
+`tools/moveset_mapper.py`'s `slot_timing` compute it the same way:
+
+- **Joined frames.** The pieces end to end, numbered from the first piece's `first` (J0) on: with one piece they are the
+  clip's own frame numbers. Joined frame j (0-based, J0 + j) is frame `first + k` of its piece.
+- **Each frame's length:** `d_j = 60 / (fps_j x r_j)` game frames. `fps_j` is its clip's frame rate (60 when unknown);
+  `r_j` is the rate of the last row with `from <= J0 + j` (1 before the first row). A 30 fps clip at rate 1 takes two
+  game frames a source frame.
+- **The natural length:** `D = sum of d_j`; `G = ceil(D)` (a D within 1e-9 of a whole number counts as it).
+- **The length** L is G (`"source"`), the base motion's frame count (`"base"`) or N (a number); the hold adds `hold` game
+  frames: the slot's total is `L + hold`.
+- **A fixed length and the rates:** the rates shape the timing, then one uniform scale fits it to L: `s = D / L`, i.e.
+  every rate multiplied by `D / L` (1 for `"source"`). The rates' proportions stay.
+- **Sampling:** game frame g < L shows time `t = g x s`: the joined frame j with `T_j <= t < T_j + d_j`
+  (`T_j = d_0 + ... + d_(j-1)`), interpolated `(t - T_j) / d_j` of the way to the next frame (0 on a piece's last frame:
+  nothing to blend toward). Game frames L .. L + hold - 1 show the last frame.
+- **A source frame's first game frame** (a click on the timeline): `ceil(T_j / s)`.
+
+Worked example (the C# and Python tests use it): a 10-frame clip at 30 fps, rates {0: 2.0, 3: 1.0, 5: 1.5}. Frames 0-2
+last `60 / (30 x 2) = 1` each (3), frames 3-4 last 2 each (4), frames 5-9 last `4/3` each (20/3). D = 41/3 = 13.67, so
+14 game frames. Game frames 0 .. 13 show source frames 0, 1, 2, 3, 3.5, 4, 4.5, 5, 5.75, 6.5, 7.25, 8, 8.75, 9. Fitted to 7
+frames, every rate is x1.95 and game frame 6 shows 8.54. With rates {0: 2, 3: 1, 5: 2} it is exactly 3 + 4 + 5 = 12.
+
+The source clip's frame 0 .. N - 1 each take their full length, so a clip whose keys run 0 .. 10 (an anm 10 frames long,
+as tools/xfbin_to_fbx.py writes them) has 11 frames; trim `last` to 9 to play the anm's 10 frame-intervals.
+
+**The base view** shows, for the game frame g: frame g of the base motion when the length is `"base"`, else the same
+point of it (`round(g / (total - 1) x (base frames - 1))`). Without a clip, the timeline is the base motion's frames.
+
+**Playback** is for viewing only (the mapping doesn't change): a clock plays 60 game frames a second times the speed
+(1/8x, 1/4x, 1/2x, 1x, 2x); when frames come due late (a slow draw, a coarse timer) they are skipped rather than slowing
+the motion down. The frame buttons and the timeline's keys (Left / Right, Home / End) step one game frame.
+
+### Rate data and hitboxes from a clip's sidecar (v0.3.0)
+
+The Mapper reads only one key of a clip's sidecar `ANIM.json` (next to `ANIM.fbx`; an `ANIM@SKELETON.fbx` companion shares
+its main clip's `ANIM.json`): `"rate_sets"`, as `tools/xfbin_to_fbx.py --prm` writes it (docs/xfbin-conversion.md "Rate sets
+and hitboxes"). Each set: `entry`, `source`, `rates` [{from, rate}] (the clip's own frames), `hits` [{hitbox, from, to}],
+`hitboxes`, `cancels` [{frame, op}]. Frames are numbers or `"Start"` (0) / `"End"` (the clip's end).
+
+- **Auto-fill.** When a clip is added to a slot with no rate rows (`rates_from` absent), the rows are filled from its
+  first set: trimmed to the piece (rows before `first` dropped, except the one in effect at `first`, which starts there),
+  and with several pieces each piece's rows moved to its place in the joined frames (a later piece without data plays at
+  rate 1). Each such row shows its origin ("from CODEprm.bin.xfbin"); the file keeps the rows, their `origin` and
+  `rates_from`.
+- **The rows stay the user's once edited.** Rows still exactly the data's follow the pieces (filled again when a clip is
+  added, trimmed, removed or moved); an added, changed or removed row stops that and is never overwritten. "Fill from the
+  clip's data" applies the data again on purpose. "Rates from:" picks another set (an anm can be played by several
+  entries) or "none / manual" (`rates_from: ""`: the data's rows go, the user's stay).
+- **Hit and cancel frames** of the set in use show on the timeline: a red bar a hitbox (on .. off, both included; the
+  label gives the game frames), green ticks for the cancel frames (`set` / `add` / `sub`). Information only.
+- **Hitboxes** of the set in use are drawn in the source view as translucent boxes (spheres and capsules too, for data
+  that has them), live from `on` through the whole of frame `off` (both included; a game frame between keys, 11.33,
+  counts as frame 11) at the clip frame shown, so the rates time them. As
+  `fbx_preview.hitbox_world` places them: `R = rootWorld(f).rotation x rootWorldRest.rotation^-1` (the root: the first
+  bone with no bone above it), `centre = boneWorld(f).position + R x offset`, corners `centre +- R x half_size`; offsets
+  and sizes in cm (divided by the FBX's UnitScaleFactor, 1 for the converter's files). A hitbox with `"space": "bone"`
+  turns with its bone instead. The "hitboxes" checkbox (on by default) shows or hides them; the data's `unsure` notes
+  are in its tooltip, and the view says "size / shape not confirmed".
+- **The mapped view** puts each hitbox at its source bone's mapped base bone (the nearest mapped bone up the source's
+  chain; none, as for the root: the base's root), turned by the same R taken from the mapped root (the top mapped base
+  bone's turn from its bind pose), offset and size scaled by the two hip heights' ratio (base / source).
+- **The base view** doesn't draw the base fighter's own ACMD hitboxes yet.
 
 ### NAME.bonemap.json
 

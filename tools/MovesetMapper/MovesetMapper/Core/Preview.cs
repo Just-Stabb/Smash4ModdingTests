@@ -47,12 +47,42 @@ namespace MovesetMapper.Core
         public int Count { get { return Pos.Length / 3; } }
     }
 
+    /// <summary>A live hitbox in a view, in world space (Y up): a sphere (A, Radius), a capsule (A to B, Radius) or a box
+    /// (centre A, its three axes Axes scaled by Half).</summary>
+    public class RHitbox
+    {
+        public string Shape = "sphere", Label = "";
+        public Vec3 A, B;
+        public double Radius;
+        public Vec3[] Axes;
+        public Vec3 Half;
+        public Color Color = Color.Red;
+
+        /// <summary>Smash's hitbox viewer colours, by id (red, orange-ish ... as the Hitbox Viewer cycles them).</summary>
+        public static Color ColorFor(int id)
+        {
+            var c = new[] { Color.FromArgb(255, 0, 0), Color.FromArgb(255, 140, 0), Color.FromArgb(255, 0, 255), Color.FromArgb(0, 255, 255),
+                            Color.FromArgb(255, 255, 0), Color.FromArgb(0, 255, 0), Color.FromArgb(0, 0, 255), Color.FromArgb(128, 0, 255) };
+            return c[((id % c.Length) + c.Length) % c.Length];
+        }
+
+        /// <summary>The box's 8 corners.</summary>
+        public Vec3[] Corners()
+        {
+            var o = new List<Vec3>();
+            for (int i = 0; i < 8; i++)
+                o.Add(A + Axes[0] * (Half.X * ((i & 1) == 0 ? -1 : 1)) + Axes[1] * (Half.Y * ((i & 2) == 0 ? -1 : 1)) + Axes[2] * (Half.Z * ((i & 4) == 0 ? -1 : 1)));
+            return o.ToArray();
+        }
+    }
+
     /// <summary>What one 3D view shows at a frame.</summary>
     public class RScene
     {
         public string Title = "";
         public readonly List<RMesh> Meshes = new List<RMesh>();
         public readonly List<RSkeleton> Skeletons = new List<RSkeleton>();
+        public readonly List<RHitbox> Hitboxes = new List<RHitbox>();
         public readonly List<string> Notes = new List<string>();
         /// <summary>Changes when what is shown changes (another model / clip / motion): the view refits its camera.</summary>
         public string FitKey = "";
