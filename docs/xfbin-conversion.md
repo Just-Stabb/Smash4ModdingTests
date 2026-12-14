@@ -2,8 +2,11 @@
 
 ```
 python3 -I tools/xfbin_to_fbx.py SRC_DIR CODE OUT_DIR [--only ANM ...] [--no-anims] [--no-models] [--anim-file F ...]
+                                 [--prm PRM.xfbin ...]
 python3 -I tools/xfbin_info.py FILE.xfbin ... [--json] [--chunks] [--bones] [--anim NAME ...]
+python3 -I tools/asbr_prm.py CODEprm.bin.xfbin ... [--json] [--commands] [--anm NAME ...] [--all]
 python3 -I tools/fbx_preview.py MODEL.fbx OUT.png [--anim ANIM.fbx --frames 0,6,12] [--yaw 0,90] [--size 360]
+                                [--hitboxes ANIM.json [--rate-set N]]
 python3 -I tools/xfbin_to_fbx_test.py [--real SRC_DIR] [--code CODE ...]
 ```
 
@@ -26,7 +29,10 @@ commit them, or anything converted from them, to this repository.
 - `tools/xfbin_info.py` dumps a file: its chunks, clump bones, models and meshes, materials and textures, and its
   animations with their frame counts and key formats.
 - `tools/fbx_preview.py` renders any skinned FBX that these tools wrote, at rest or posed by an animation FBX. It uses
-  `nud_preview`'s rasteriser and draws a contact sheet.
+  `nud_preview`'s rasteriser and draws a contact sheet. With `--hitboxes ANM.json` it draws the sidecar's live hitboxes
+  as red wire boxes, with a green cross at the bone each follows.
+- `tools/asbr_prm.py` reads the move parameter files (`CODEprm.bin.xfbin`, `CODEprm_gha.bin.xfbin`): each `PL_ANM_*`
+  entry's anm, playback speed changes, hitboxes and cancel frames (see "Rate sets and hitboxes").
 
 ## Output (OUT_DIR)
 
@@ -72,6 +78,137 @@ animation was chosen over one file with many takes because `fbx_anim.py` reads o
 - `chunks`: the `nuccChunkParticle` / `nuccChunkTrail` / `nuccChunkBillboard` chunks with the animation's name. Each
   lists the bones and effects named by its page's references (for example a trail on `r foot` and `r calf`). The chunk
   bodies themselves are not decoded (`decoded: false`).
+- `rate_sets`: written when `--prm` is given, and empty when no PRM entry plays the anm. See "Rate sets and hitboxes".
+
+### Rate sets and hitboxes (`--prm`)
+
+Convert each character with every PRM file of both characters:
+
+```
+--prm 4fgm01prm.bin.xfbin 4fgm01prm_gha.bin.xfbin 4hws01prm.bin.xfbin 4hws01prm_gha.bin.xfbin
+```
+
+Rate sets are matched to an anm by its name across all the files given. Each PRM names only its own character's anms:
+Yuya's plays `4fgm01_*` (including his body in the stand moves, `4fgm01_atk_s_*`) and Highway Star's plays `4hws01_*`.
+
+An anm can be played by several entries with different speeds (`4fgm01_atk_s_5h` by `PL_ANM_ATK_S_5H` and by
+`PL_ANM_STY_S_IN` at 1.3), so every one is listed. One anm can move several skeletons: the GHA `4fgm01ghh1_atk` moves
+Yuya and Highway Star's body, feet and disks. They are one anm on one clock, so its rate sets hold for every FBX
+written from it, all listed in `applies_to`.
+
+Each sidecar's `rate_sets` is a list:
+
+```
+{"entry": "PL_ANM_ATK_5L",                       // the PL_ANM event name, or "(entry N)" when it has none
+ "source": "4fgm01prm.bin.xfbin@4fgm01prm_mot 0x00D868",   // file @ chunk, the entry's offset in the chunk
+ "rates": [{"from": 0, "rate": 2.0}, {"from": 3, "rate": 1.0}, {"from": 5, "rate": 1.5}],
+ "hits": [{"hitbox": 1, "from": 4, "to": 4, "damage": "DAMAGE_ID_SMALL_UC"}],      // summary of "hitboxes"
+ "hitboxes": [ ...see below... ],
+ "cancels": [{"frame": "Start", "op": "set"}, {"frame": 4, "op": "add"}, ...],      // ME_CANCEL_OP_SET / ADD / SUB
+ "applies_to": ["anims/4fgm01_atk_5l.fbx"]}       // every FBX of this anm
+```
+
+**Rates.**
+- `rates` are anchored to anm frames: `from` is an anm (source) frame, and `rate` is the PRM's `ME_ANM_SPEED_SET`
+  speed from that frame on.
+- Rate 1 plays one anm frame per two 60 fps game frames, the clip's own 30 fps. So a speed is the Moveset Mapper's
+  rate for the clip as it is.
+- The list starts at frame 0, with rate 1 unless the entry sets another there; a speed at `Start` counts as frame 0.
+- It is in frame order. Within one frame the file's last speed wins. Only changes are kept. Speeds at `End` (reset
+  after the anm) are left out.
+- `hits`, `hitboxes`, `cancels` and the frames in them are anm frames too: `Start`, `End` or a number.
+
+**Hitboxes** come from each `ME_ATKHIT[n]_ON` command (opcodes 0x20 / 0x22 / 0x24 / 0x26 / 0x28) and its
+`ME_ATKHIT[n]_OFF` (0x21 / 0x23 / ...):
+
+```
+{"id": 0,                       // index in the entry, frame order
+ "group": 1,                    // n of ME_ATKHIT[n]_ON
+ "on": 4, "off": 4,             // anm frames: ON, and the next OFF of the same group ("End" if none)
+ "bone": "4fgm01t0 spine",      // the skeleton's bone (the PRM's name, "spine", is in "bone_raw")
+ "bone_raw": "spine",
+ "offset": [0.0, -25.0, 50.0],  // cm, the character's frame: [left, up, forward]
+ "shape": "box",
+ "half_size": [40.0, 50.0, 20.0],   // cm, half extents along the same axes: [side, up, forward]
+ "radius": null, "end": null,   // no sphere / capsule seen
+ "damage": "DAMAGE_ID_SMALL_UC",    // the name in the command's damage block
+ "fields": {"i_0x38": 20, "i_0x3C": 50, "i_0x40": 40, "i_0x44": 50, "i_0x48": -25, "f_0x4C": 0.0,
+            "command": "0x00E0D4"},  // raw values; command = its offset in the chunk
+ "unsure": ["half_size: ...", "fields.f_0x4C: ...", "off: ..."]}
+```
+
+**Where a hitbox is: the space.** The box follows its bone's **position** only, not the bone's rotation. Its offset and
+axes are in the **character's frame**:
+- At rest, the character's frame is the FBX scene's axes: +X the character's left, +Y up, +Z forward (in the source
+  rig, -Y forward and +Z up). Units are cm, as the FBX skeleton.
+- In an animation, the frame turns with the root bone (`trall`): its world rotation relative to its rest.
+
+So, in the FBX scene at frame f (`fbx_preview.hitbox_world`):
+
+```
+R      = rootWorld(f).rotation x rootWorldRest.rotation^-1
+centre = boneWorld(f).translation + R x offset
+box    = centre +- R x (half_size per axis)          // corners
+live   = on <= f <= off   (Start = 0, End = the anm's end)
+```
+
+The test checks this formula on the FBX against the game-space one, `A x (bone position + root-turned (0, -D, E))`, on a
+made-up animation with a turning root.
+
+**How the fields were read** (all checked against the data, not from the analyser's labels alone; the
+command's i32 at +0x38 .. +0x48 and the float at +0x4C):
+- +0x44 = forward and +0x48 = up, from the bone's position in the character's frame. Checked on Yuya's 5L, 5M, 5H, 2L,
+  2M, 2H, 8L, 8M, 8H and Highway Star's stand normals: the centre lands next to the striking limb, within 6-30 cm.
+  Reading them in the bone's own axes puts them 30-120 cm away. The test (`--real`) checks that the 5L and 5H boxes, at
+  their ON frame, hold Yuya's left foot.
+- +0x38 is the forward half-length. `4fgm01_spa_03_02`'s box grows from 60 to 110 while +0x44 - +0x38 stays 50, so its
+  near end stays put.
+- +0x3C as the up half-height and +0x40 as the side half-width are inferred. +0x40 is 40 on nearly every box, the axis
+  a 3D fighter tunes least.
+- The shape is a box, inferred. ME_ATK_HIT_SIZE / ME_ATK_HIT_HEIGHT opcodes exist, so the game might use vertical
+  cylinders (radius +0x38) instead.
+- +0x4C is a float of unknown meaning: 0 on body-anchored boxes, 10-30 on Yuya's limb ones, -30 to -50 on Highway
+  Star's.
+- Whether the OFF frame is still live is unknown. 5L turns its box on and off on frame 4.
+- The throw `atk_nage_str` puts two boxes at the root with up 0 and half-height 60, half below the floor. Throws may test
+  only the footprint.
+- Damage values are not given. The analyser's damage byte reads 13 for 5L, which does not match the community's 15.
+  Only the `DAMAGE_ID_*` name is certain.
+
+**Not decoded:** hurtbox changes (`ME_DMGHIT_SET_OFFSET` / `_SIZE`), the damage block's numbers, and boxes from opcodes
+other than ATKHIT (`ME_DAMAGE_SET_DIRECT`, `ME_GENERIC_TIMING`).
+
+**PRM layout** (`tools/asbr_prm.py`, little-endian):
+- A motion PRM chunk has 1001 (0x3E9) at +0x04 and its entry count at +0x28; its entries start at +0x2C.
+- Each entry is a 0x9C header followed by its commands:
+  - the header holds the event name at +0x00, the anm at +0x20 and the command count at +0x6C;
+  - each command is 0xC8 bytes: name at +0x08, frame u16 at +0x30 (0x270E Start, 0x270F End), opcode u16 at +0x34;
+  - commands 0x20 / 0x22 / 0x24 / 0x26 / 0x28 / 0x30 / 0xC1 carry a 0x1F0 damage block after them, which is not
+    counted. It holds a `DAMAGE_ID_*` name at +0x18 when there is one.
+- Every motion chunk of 4fgm01 / 4hws01 parses to its exact end this way.
+
+**Results with all four PRM files:**
+
+| Character | Animations with rate sets | Hitboxes | Bones resolved |
+|---|---|---|---|
+| 4fgm01 | 183 of 193 (21 with several entries) | 70 | all |
+| 4hws01 | 59 of 65 | 88 | all |
+
+- 4fgm01 animations with no entry: `bas_air_recovery_lp`, `dmg_air_lp`, `dmg_ghha_foot(_lp)`, `dmg_stan_ed`,
+  `spa_09`, and the four `ghh1_hws_foot*`.
+- 4hws01 animations with no entry: `atk_2h`, and five `*_lp` loops.
+
+**Yuya's and Highway Star's speeds differ in four stand moves.** Yuya's prm has a `PL_ANM_*` entry for his own body in
+each move; Highway Star's prm has one for his. For the same event, 228 pairs agree and 4 differ:
+
+| Event | Yuya (`4fgm01_*`) | Highway Star (`4hws01_*`) |
+|---|---|---|
+| ATK_S_5M (`atk_s_5m`) | 0: 1, 1: 2, 4: 1, 5: 2, 10: 1, 15: 2 | 0: 1, 1: 2, 4: 1, 7: 3, 13: 1 |
+| ATK_S_2H (`atk_s_2h`) | 0: 1.5, 7: 1, 10: 1.5 | 0: 1.5, 7: 1, 11: 6, 17: 1 |
+| SPA_S_12 (`spa_07`) | 0: 0.8, 9: 1, 14: 0.87, 23: 1 | 0: 0.8, 9: 1, 14: 0.87 |
+| SPA_S_16 (`spa_09_hit`) | 0: 1, 8: 1.5, 16: 1 | 0: 1 |
+
+Each anm keeps its own character's entry, which is what the game plays, so nothing had to be guessed.
 
 ## Conventions
 
@@ -298,8 +435,10 @@ Key formats seen in 4fgm01 / 4hws01:
 ## Approximations and gaps
 
 - **30 fps** comes from the PRM and the community frame data, not from the Blender addon (see "Why 30 fps").
-- **PRM playback speeds are not applied.** `ME_ANM_SPEED_SET` changes within a move are not in the FBX. To match the
-  game's timing, retime from `CODEprm.bin`.
+- **PRM playback speeds are not in the FBX.** `ME_ANM_SPEED_SET` changes within a move are not applied to the keys.
+  With `--prm`, the sidecar gives them as `rate_sets` for the Mapper to apply.
+- **Hitbox fields are partly inferred:** the box shape, the up / side half sizes, +0x4C and the OFF frame (see "Rate
+  sets and hitboxes").
 - **Integer frames only.** Keys are sampled at integer frames, so anms with 50 ticks per key lose their half-frame keys
   (the motion between integer frames is interpolated).
 - **Euler interpolation.** Every key is exact at its frame, but in between the FBX interpolates Euler values linearly.

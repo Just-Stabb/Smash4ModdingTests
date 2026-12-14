@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks tools/xfbin.py, tools/xfbin_to_fbx.py and tools/xfbin_info.py.
+"""Checks tools/xfbin.py, tools/xfbin_to_fbx.py, tools/xfbin_info.py and tools/asbr_prm.py.
 
 Unit (always; no game data): a made-up character written here as xfbin files (9tst01bod1: a 4-bone clump, a skinned
 and a rigid NUD model, a material and an XRGB8 NTP3 texture; 9tst01mot1: one animation moving the 4 bones with
@@ -14,11 +14,16 @@ read back and converted:
     the animation's known locals at every key, the skin deformed by the FBX's bones = A x the game's, Euler XYZ
     continuous over a 400 degree turn;
   - the sidecar (effect locator: visible frames, parent bone, nearest bone; camera; Trail chunk bones), the CSV and
-    xfbin_info.
+    xfbin_info;
+  - a made-up PRM (9tst01prm.bin: a motion chunk with three entries, speed changes out of frame order, at Start /
+    End and twice on one frame, a hitbox with its damage block, a 2-byte opcode; and a chunk that is not a motion
+    PRM) read back by asbr_prm.py, and its rate sets in the converted animation's sidecar and CSV.
 
 Real (--real DIR, or $ASBR_XFBIN_DIR; nothing from it is kept): each CODE with CODEbod1.xfbin in DIR (4fgm01, 4hws01
 ...) converted into a temporary folder: every anm converts, every FBX's bone count is its clump's, its frame count
-the anm header's, no NaN key anywhere. The files are only read (python3 -I recommended).
+the anm header's, no NaN key anywhere; with every CODEprm*.xfbin in DIR given to --prm: every motion PRM chunk
+parses to its end, Yuya's 5L / 5M / 5H / 2L / 2M / 2H rates are the known ones, and they reach the sidecars. The
+files are only read (python3 -I recommended).
 
   python3 -I tools/xfbin_to_fbx_test.py [--real DIR] [--code CODE ...]
 """
@@ -38,6 +43,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import fbx_anim as FA  # noqa: E402
 import fbx_bin as FB  # noqa: E402
+import asbr_prm  # noqa: E402
 import xfbin as X  # noqa: E402
 import xfbin_info  # noqa: E402
 import xfbin_to_fbx as XF  # noqa: E402
@@ -297,6 +303,124 @@ def build_mot():
     return b.build()
 
 
+# ---------------------------------------------------------------- a made-up PRM
+def prm_command(frame, op, name='', speed=None, damage=None, box=None):
+    c = bytearray(asbr_prm.COMMAND)
+    c[0x08:0x08 + len(name)] = name.encode()
+    struct.pack_into('<HH', c, 0x30, frame, 0)
+    struct.pack_into('<H', c, 0x34, op)
+    if speed is not None:
+        struct.pack_into('<f', c, 0x4C, speed)
+    if box is not None:
+        struct.pack_into('<5if', c, 0x38, *box)
+    if op in asbr_prm.TAIL_OPS:
+        t = bytearray(asbr_prm.TAIL)
+        if damage:
+            t[0x18:0x18 + len(damage)] = damage.encode()
+        c += t
+    return bytes(c)
+
+
+def prm_entry(event, anm, commands):
+    h = bytearray(asbr_prm.HEADER)
+    h[0:len(event)] = event.encode()
+    h[0x20:0x20 + len(anm)] = anm.encode()
+    struct.pack_into('<I', h, 0x6C, len(commands))
+    return bytes(h) + b''.join(commands)
+
+
+PRM_BOX = (20, 30, 40, 50, -25, 12.5)           # +0x38 .. +0x48 ints, +0x4C float
+PRM_ENTRIES = [
+    ('PL_ANM_ATK_5L', CODE + '_atk', [
+        prm_command(asbr_prm.START, 0x8D), prm_command(asbr_prm.START, 0x48, speed=0.5),
+        prm_command(0, 0x48, speed=2.0), prm_command(4, 0x20, 'hand', damage='DAMAGE_ID_TEST', box=PRM_BOX),
+        prm_command(5, 0x48, speed=1.5), prm_command(3, 0x48, speed=1.0), prm_command(7, 0x48, speed=1.0),
+        prm_command(7, 0x48, speed=1.25), prm_command(6, 0x21), prm_command(4, 0x8B), prm_command(9, 0x105),
+        prm_command(asbr_prm.END, 0x48, speed=1.0)]),
+    ('', CODE + '_atk', [prm_command(2, 0x48, speed=1.5), prm_command(8, 0xC1, damage='')]),
+    ('PL_ANM_NUT', CODE + '_nut', []),
+]
+PRM_RATES = [[{'from': 0, 'rate': 2.0}, {'from': 3, 'rate': 1.0}, {'from': 5, 'rate': 1.5}, {'from': 7, 'rate': 1.25}],
+             [{'from': 0, 'rate': 1.0}, {'from': 2, 'rate': 1.5}],
+             [{'from': 0, 'rate': 1.0}]]
+
+
+def build_prm(entries=PRM_ENTRIES):
+    body = b''.join(prm_entry(*e) for e in entries)
+    head = bytearray(0x2C)
+    struct.pack_into('<I', head, 4, asbr_prm.MAGIC)
+    struct.pack_into('<I', head, 0x28, len(entries))
+    data = bytes(head) + body
+    data = struct.pack('>I', len(data) - 4) + data[4:]
+    b = Builder()
+    pg = b.page()
+    pg.add('nuccChunkBinary', 'c\\9tst01\\prm\\9tst01prm_load.bin', CODE + 'prm_load', bytes(64))
+    pg.add('nuccChunkBinary', 'c\\9tst01\\prm\\9tst01prm_mot.bin', CODE + 'prm_mot', data)
+    return b.build(), data
+
+
+def prm_unit(tmp, src, model_out):
+    raw, data = build_prm()
+    path = os.path.join(src, CODE + 'prm.bin.xfbin')
+    with open(path, 'wb') as f:
+        f.write(raw)
+    es = asbr_prm.load(path)
+    ok(len(es) == 3 and [e['chunk'] for e in es] == [CODE + 'prm_mot'] * 3,
+       'prm: three entries from the motion chunk (the other binary chunk skipped)')
+    ok([e['event'] for e in es] == ['PL_ANM_ATK_5L', '', 'PL_ANM_NUT'] and [e['anm'] for e in es] ==
+       [CODE + '_atk', CODE + '_atk', CODE + '_nut'], 'prm: event and anm names')
+    ok([e['rates'] for e in es] == PRM_RATES,
+       'prm: rates in frame order, Start / End, last on a frame wins, unchanged rates dropped, from 0')
+    ok(es[0]['hits'] == [{'hitbox': 1, 'from': 4, 'to': 6, 'damage': 'DAMAGE_ID_TEST'}] and
+       es[1]['commands'][1]['damage'] is None, 'prm: hitbox on / off frames, damage blocks read and skipped')
+    ok(es[0]['cancels'] == [{'frame': 'Start', 'op': 'set'}, {'frame': 4, 'op': 'add'}] and
+       es[0]['commands'][10]['opcode'] == 0x105, 'prm: cancel frames, a 2-byte opcode')
+    ok(es[0]['offset'] == 0x2C and es[1]['offset'] == 0x2C + len(prm_entry(*PRM_ENTRIES[0])),
+       'prm: entry offsets')
+    bad = data[:0x28] + struct.pack('<I', 4) + data[0x2C:]
+    try:
+        asbr_prm.parse_chunk(bad)
+        raised = False
+    except asbr_prm.PrmError:
+        raised = True
+    ok(raised, 'prm: a chunk whose entries do not end at its end is refused')
+    out = os.path.join(tmp, 'out_prm')
+    XF.convert(src, CODE, out, models=False, log=lambda *_: None, prm=[path])
+    side = json.load(open(os.path.join(out, 'anims', CODE + '_atk.json')))
+    rs = side['rate_sets']
+    ok([r['rates'] for r in rs] == PRM_RATES[:2] and [r['entry'] for r in rs] == ['PL_ANM_ATK_5L', '(entry 1)'],
+       'sidecar: both entries playing the anm, with their rates')
+    ok(rs[0]['source'] == '%sprm.bin.xfbin@%sprm_mot 0x00002C' % (CODE, CODE) and
+       rs[0]['applies_to'] == ['anims/%s_atk.fbx' % CODE] and rs[0]['hits'][0]['from'] == 4,
+       'sidecar: rate set source, the FBX it applies to, hits')
+    rows = list(csv.DictReader(open(os.path.join(out, CODE + '_anims.csv'))))
+    ok(rows[0]['rate_sets'] == '2' and rows[0]['rate_changes'] == '2' and rows[0]['hitboxes'] == '1',
+       'csv: rate set and hitbox counts')
+    hb = rs[0]['hitboxes'][0] if rs[0]['hitboxes'] else {}
+    ok(len(rs[0]['hitboxes']) == 1 and hb['on'] == 4 and hb['off'] == 6 and hb['group'] == 1 and hb['id'] == 0,
+       'hitbox: ATKHIT_ON / OFF frames, group, id')
+    ok(hb.get('bone') == '9tst01t0 hand' and hb.get('bone_raw') == 'hand' and hb['shape'] == 'box' and
+       hb['offset'] == [0.0, -25.0, 50.0] and hb['half_size'] == [40.0, 30.0, 20.0] and hb['radius'] is None and
+       hb['end'] is None and hb['damage'] == 'DAMAGE_ID_TEST' and hb['fields']['f_0x4C'] == 12.5 and
+       hb['fields']['i_0x38'] == 20 and hb['unsure'], 'hitbox: bone resolved, offset / half sizes / raw fields')
+    # the space: centre = the bone's position + the offset in the character's frame (turned with the root)
+    import fbx_preview as FP
+    sc = FP.Scene(os.path.join(model_out, CODE + '_model.fbx'))
+    an = FP.Scene(os.path.join(out, 'anims', CODE + '_atk.fbx'))
+    rest = sc.worlds()
+    sk = XF.Skeleton(X.load(os.path.join(src, CODE + 'bod1.xfbin')).clumps()[0])
+    worst = 0
+    for k in range(NFRAMES + 1):
+        c, ax, half = FP.hitbox_world(sc, FP.posed_worlds(sc, an, k), rest, hb)
+        gw = sk.worlds(expected_locals(k))
+        rot = gw[0][:3, :3] @ np.linalg.inv(sk.world[0][:3, :3])
+        game = gw[3][:3, 3] + rot @ (np.array([0, -1.0, 0]) * 50 + np.array([0, 0, 1.0]) * -25)
+        worst = max(worst, np.abs(c - XF.A[:3, :3] @ game).max())
+    ok(worst < 0.05, 'hitbox: fbx_preview.hitbox_world on the FBX = A x (hand position + root-turned (forward 50, '
+       'up -25)) in game space, every frame, worst %.2g cm' % worst)
+    ok(FP.live(hb, 4) and FP.live(hb, 6) and not FP.live(hb, 3) and not FP.live(hb, 7), 'hitbox: live on 4 - 6')
+
+
 # ---------------------------------------------------------------- reading FBX back
 def fbx_scene(path):
     _v, nodes = FB.load(path)
@@ -496,15 +620,62 @@ def unit(tmp):
        'xfbin_info: the animation, 10 frames, 4 bones (the material not counted)')
     ok('9tst01t0 hand' in xfbin_info.text(xfbin_info.info(os.path.join(src, CODE + 'bod1.xfbin'), True, True, ())),
        'xfbin_info: text dump lists the bones')
+    ok(side.get('rate_sets') == [], 'sidecar: no --prm, no rate sets')
+    prm_unit(tmp, src, out)
+
+
+# Yuya's rates (4fgm01prm.bin, 4fgm01prm_mot), docs/xfbin-conversion.md
+KNOWN_RATES = {
+    '4fgm01_atk_5l': [(0, 2.0), (3, 1.0), (5, 1.5)],
+    '4fgm01_atk_5m': [(0, 2.0), (6, 1.0), (8, 2.0)],
+    '4fgm01_atk_5h': [(0, 1.5), (7, 1.0), (12, 4.0), (20, 0.8)],
+    '4fgm01_atk_2l': [(0, 1.0), (4, 1.5)],
+    '4fgm01_atk_2m': [(0, 2.0), (5, 1.5), (7, 2.0)],
+    '4fgm01_atk_2h': [(0, 1.5), (8, 1.0), (10, 1.5)],
+}
 
 
 # ---------------------------------------------------------------- real files
 def real(src, codes, tmp):
     files = sorted(os.listdir(src))
     codes = codes or sorted({f[:-len('bod1.xfbin')] for f in files if re.match(r'^[0-9a-z]+bod1\.xfbin$', f)})
+    prms = [os.path.join(src, f) for f in files if re.match(r'^[0-9a-z]+prm.*\.xfbin$', f)]
+    try:
+        entries = {os.path.basename(p): asbr_prm.load(p) for p in prms}
+        perr = None
+    except asbr_prm.PrmError as e:
+        entries, perr = {}, str(e)
+    ok(perr is None, 'prm: every motion PRM chunk of %d files parses to its end (%d entries)%s' % (
+        len(prms), sum(len(v) for v in entries.values()), ': ' + perr if perr else ''))
+    by = asbr_prm.by_anm(prms) if perr is None else {}
+    for anm, want in KNOWN_RATES.items():
+        if '4fgm01prm.bin.xfbin' in entries:
+            got = [(r['from'], round(r['rate'], 4)) for r in by[anm][0]['rates']] if anm in by else None
+            ok(got == want, 'prm: %s rates %s' % (anm, got))
     for code in codes:
         out = os.path.join(tmp, code)
-        sm = XF.convert(src, code, out, models=False, log=lambda *_: None)
+        sm = XF.convert(src, code, out, models=False, log=lambda *_: None, prm=prms)
+        if code == '4fgm01' and '4fgm01prm.bin.xfbin' in entries:
+            rs = json.load(open(os.path.join(out, 'anims', '4fgm01_atk_5l.json')))['rate_sets']
+            ok(rs and [(r['from'], r['rate']) for r in rs[0]['rates']] == KNOWN_RATES['4fgm01_atk_5l'],
+               '4fgm01: atk_5l sidecar rate set')
+        print('     %s: %d of %d animations with rate sets' % (code, sm['anims_with_rate_sets'], sm['anim_rows']))
+        if code == '4fgm01' and '4fgm01prm.bin.xfbin' in entries:
+            sk = XF.Skeleton(X.load(os.path.join(src, code + 'bod1.xfbin')).clumps()[0])
+            anms = {c.name: c for c in X.load(os.path.join(src, code + 'mot1.xfbin')).anms()}
+            for anm, limb in (('4fgm01_atk_5l', 'foot'), ('4fgm01_atk_5h', 'foot')):
+                hb = json.load(open(os.path.join(out, 'anims', anm + '.json')))['rate_sets'][0]['hitboxes'][0]
+                a = anms[anm].parsed()
+                at = np.array([float(hb['on'])])
+                ci = [i for i, c in enumerate(a['clumps']) if c['name'] == sk.name][0]
+                locs = XF.clump_locals(a, ci, sk, at)
+                gw = sk.worlds([locs[i][0] if i in locs else sk.rest[i] for i in range(len(sk.names))])
+                rot = gw[0][:3, :3] @ np.linalg.inv(sk.world[0][:3, :3])
+                axes = rot @ np.array([[1.0, 0, 0], [0, 0, 1], [0, -1, 0]]).T   # left, up, forward in game space
+                centre = gw[sk.index[hb['bone']]][:3, 3] + axes @ np.array(hb['offset'])
+                inside = [n for n in sk.names if limb in n and
+                          (np.abs(axes.T @ (gw[sk.index[n]][:3, 3] - centre)) <= np.array(hb['half_size'])).all()]
+                ok(inside, '%s: frame %s hitbox (%s) holds %s' % (anm, hb['on'], hb['bone'], inside or 'no ' + limb))
         anm_files = [f for f in files if re.match(r'^%s(mot\d|ghh\d)' % code, f)]
         chunks = [(f, c) for f in anm_files for c in X.load(os.path.join(src, f)).anms()]
         rows = list(csv.DictReader(open(os.path.join(out, '%s_anims.csv' % code))))
