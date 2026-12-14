@@ -10662,6 +10662,90 @@ Checked here (0208):
   Steam wrappers new) and the guide is docs/friend-beta-guide.md with CRLF line ends (section "Using Steam Input").
   The cmd flow of the Steam bats is unrun on Windows.
 
+### 0209: a netplay battle's music picked from the mod files' rates on both PCs (kit 0205's Minecraft World match refused at battle frame 1; `CEMU_SMASH4_NET_MUSIC`)
+
+The user: "There was a desync on Minecraft World this session. We both saw Birch Forest but desynced." Kit 0205 (d9de236, both
+PCs on exe edbe403f, Cemu's hash fabccc19), eight room matches: 0 - 6 played; match 7 (session 8: Minecraft World, the shared
+biome 1 "birch forest" on both, P1 the host's Giga Mac, P2 the guest's Greninja) was refused at battle frame 1 by 0147's compare:
+`g`, `g.e1` and `g.rng` differ.
+
+What the logs show:
+- **`g.rng`**: 0161's load draws (the checksum logs' `RP 8` lines): the host 28, the guest 27. The host's has `03119290:03119144:3`
+  (one draw of RNG instance 3 at 0x03119290) that the guest's lacks; the rest is the same sequence, the biome cave's
+  `024f6c20:04b7f560:1` included. In sessions 1 - 7 both PCs made the 0x03119290 draw.
+- **`g.e1`** (+0xA4, +0xB0, +0x13C, +0x9E4) is not a second cause: these are the per-PC set-up words of the room's FighterEntries
+  that differ in every room match (the G lines' `e0` / `e1` differ at frame 0 in all eight sessions) and that 0199's E1 take writes
+  at the agreement (the guest's log: "5 words written: e1 +0xa4 ..., e1 +0x9e4 ..." in match 0, 7 in matches 2 - 6, the same four
+  words among them). Smash4Net's `TakeableDiff` lets the take run only when nothing else differs; with `g.rng` differing it doesn't,
+  and the refusal names every differing key.
+- **The PLAYERINFO "also" part** (the pad index / local-player words) is information (`~pi.` keys, never compared), as in every room
+  match.
+- 0206 / 0207 (main 70bce5c) touch none of this: no music, BGM or RNG code.
+
+What was read (cross_f v288, be400445 and edbe403f: 0x03118EF8 - 0x03119594 the same in all three; none of the words at a
+relocation):
+- **0x03119290 is the battle's music pick's draw.** SoundBGM's request (0x0311A8D4 `bl 0x03118FB0`; r3 SoundBGM, r4 the My Music
+  group's name, the stage's) finds the group (0x0311D418: bgm_mymusic.mmb's 0x30-byte groups of 0x40-byte songs) and walks its songs
+  twice. Walk 1 (0x031190A4 - 0x03119230) sums the eligible songs' weights in r25; **0x03119234 `cmpwi r25, 0` / 0x0311923C `beq`: a
+  sum of 0 makes no draw**; otherwise one draw of instance 3 (the xorshift 0x03119240 - 0x03119290), r24 = draw % sum + 1. Walk 2
+  (0x031192BC - 0x031194B4) sums again until r24 <= the sum: that song (r24 = 0: the first eligible one).
+- **A song's weight comes from this PC's save**: 0 when 0x03118F2C says it isn't available (0x03119104 / 0x0311931C; the song's index
+  in the sound db 0x02947D34, -1: available; else 0x0301BAD4 -> 0x0293EAEC(4) / 0x0293FD40, the save's collection bit: the song
+  unlocked); else its +0x3C, **the save's My Music rate** (0x0311915C / 0x03119374; copied in by 0x0311D420, reset to -1 by
+  0x0311D53C), or +8, bgm_mymusic.mmb's own rate, when that is -1; then times the multiplier SoundBGM +0x2EC's list gives it
+  (0x03119170 / 0x03119388; {count +4, {id, float} at +8}; only the ctor's 0 was found in SoundBGM's code). The other tests (+6 against
+  SoundBGM +0x2F0, +0xC / +0xE through 0x02A635B8: the region, the stage, the battle mode; the "MainField" name) are the same on both
+  PCs.
+- So each PC's save decided whether the battle's load drew from instance 3. Minecraft World's songs are the mod's (`tools/minecraft_music.py`:
+  sound ids 600 and up, past the base game's 0 - 599, its own My Music group): on the guest every song's weight was 0 (no draw), on
+  the host not. 0181 had taken the song itself out of the compare (SETTINGS' music words; its store-test case "the music
+  differs (here 0x684, there 0x680)" is that: each PC's own song, the rules the same); the draw count behind the pick it didn't cover
+  (the RNG is compared, and here it was the draw, not the song, that differed: +0xB0 was 0x0001 on both PCs). Whether the
+  guest's 0 came from the collection bits (songs past the base game's 600) or from My Music rates of 0 isn't in the logs (no save was
+  sent); both are this PC's save, and 0209 takes both out.
+
+What 0209 does (Cemu; the exes unchanged; nothing sent, nothing written to the game's memory, no input delay or buffering):
+
+| Hook | Site (word) | In a netplay battle (armed or its session) |
+|---|---|---|
+| B1 x2 | 0x03119108 / 0x03119320 (`2C030000` cmpwi r3, 0, after the availability call) | r3 = 1: every song available |
+| B2 x2 | 0x0311915C / 0x03119374 (`801F003C` lwz r0, 0x3c(r31)) | r0 = -1: no My Music rate, the mod files' +8 |
+| B3 x2 | 0x03119170 / 0x03119388 (`819D02EC` lwz r12, 0x2ec(r29)) | r12 = 0: no multiplier |
+| B4 | 0x03119234 (`2C190000` cmpwi r25, 0, walk 1's sum) | logged: the save's sum next to the defaults' |
+
+- **The gate**: a netplay battle armed (its seed: `s_detArmed`, the battle's load) or its session running (`s_session`), with netplay
+  on (`StNet()`: host, join or a replay; the room's matches are host / join). Both PCs arm at the same point, before the load's pick.
+  Out of it (the menus, the results, a local battle, the waiting stage's practice) each PC's own save picks, as before.
+- **Both PCs then weigh every song of the group by the mod files' own rates** (bgm_mymusic.mmb; the files the hello compares), make
+  the same number of draws (one, or none on both) from the same RNG state, and pick **the same song** from the shared seed. In a
+  netplay battle a player's My Music sliders and locked songs don't apply (any song of the stage can play). Every stage and its
+  group is covered, not only Minecraft World.
+- **51 code words checked** (`Smash4Music.inl` `s_bmWords`: the pick's two walks, the availability call and the save's bit it reads,
+  the rates' copy / reset, the draw), all or none, the same in both exes and the kit's (`check_gameplay_sites.py`: 51 0209 sites);
+  none at an import relocation (`rpx_reloc_at.py`: no relocation at any of them).
+- **The log**: `[bgm] 0209: the battle's music pick: placed (B1 - B4, 7 hooks; 51 code words as read ...)` at the install; per pick in
+  a netplay battle (64 lines, then only the ones below) `[bgm] 0209: a netplay battle's music pick (SoundBGM .., the My Music group
+  "..", the battle's load): N songs; this PC's save: L locked, R with a My Music rate, M with a multiplier: its weights' sum S;
+  the mod files' rates ... sum T, used: one draw of RNG instance 3 (0x03119290), the same on both PCs`; when the save alone would have
+  drawn a different number of times, `-- the cause 0209 removes: this PC's save alone would have made NO draw here (its sum 0), ...
+  (kit 0205's Minecraft World room match refused: g.rng)`. The summary file: `0209 (a netplay battle's music pick): placed; picks in
+  netplay battles N (...)`.
+- **`CEMU_SMASH4_NET_MUSIC`**: unset or `defaults` (the above), `save` each PC's own save as before 0209 (for comparing; a stage
+  whose weights sum to 0 on one PC only is refused at battle frame 1 again).
+- **The hello stays 0101-0206**: nothing on the wire changes. A 0209 PC can pair with an older one; their battle's music then comes
+  from different rules (the older PC's save), so a stage whose save-weights sum to 0 on the older PC only is still refused at battle
+  frame 1 as in kit 0205. Both PCs need 0209 for the fix. The build shows `patches 0101-0209 (protocol 0101-0206)` (`SMASH4_PATCH_LAST` 0209, on top of 0208).
+
+Checked here (0209):
+- `rollback_store_test.cpp` `TestMusic0209`: a model of 0x03118FB0's two walks and its draw run through B1 - B4 at their sites, three
+  saves (the host's: every song there, no rate; the guest's: every song locked, kit 0205's case; another with its own rates, one at 0,
+  and a x0 multiplier): in a netplay battle's load and in its session, one draw on all three, the same RNG state and the same song;
+  out of one (nothing armed, no session; netplay off) each save's own (the guest no draw); the install (no netplay: nothing; a word not
+  as read: nothing, the site named; the hook sites among the checked words); the log lines; the multiplier's rounding; the summary.
+  **Without the fix** (`CEMU_SMASH4_NET_MUSIC=save`, each PC's save as before): 2 expectations fail (the host drew once, the guest
+  none: the RNGs differ; the songs differ).
+- `check_gameplay_sites.py`: the 51 0209 sites (0 differ on cross_f v288, be400445 and the kit's edbe403f).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,

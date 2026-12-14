@@ -147,7 +147,10 @@
 // 0208: the item resources' unloads held for a session (TestItemPin0208: the item resource manager's requests / releases and its
 // unloader modelled, the schedule through the hook; the game's unloads and loads again alone, none mid-match in a session, the holders
 // balanced, the battle's end; re-runs, the cases left to the game, the setting, the heap's reserve, the install's words).
-// Build and run against a Cemu tree with patches 0101-0208 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0209: a netplay battle's music pick the same on both PCs (TestMusic0209: the pick 0x03118FB0's two walks and its draw modelled,
+// B1 - B4 at their sites; three saves (the songs there, every song locked as kit 0205's guest, own rates and a x0 multiplier): one draw
+// and the same song in a netplay battle's load and session, each save's own out of one; the install's words, the log lines).
+// Build and run against a Cemu tree with patches 0101-0209 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -7017,7 +7020,7 @@ static void TestGame0130()
 	CHECK(r0.k["started"] == 0 && r0.k["over"] == 1 && !RbNetVirtualOn());
 	// (0177: the refusal names both builds: this one's "~build", the recording's none)
 	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0206 here, "
-		"0101-0127 there; this build: patches 0101-0208 (protocol 0101-0206), commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
+		"0101-0127 there; this build: patches 0101-0209 (protocol 0101-0206), commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
 		"PCs need the same build";
 	CHECK(s_netResult.find("not started: [net] the replay isn't played: the recording's build or setup differs: " + refusedLet) == 0);
 	CHECK(s_netResult.find("only the build differs: CEMU_SMASH4_NET_REPLAY_BUILD=any") != std::string::npos);
@@ -15618,7 +15621,7 @@ static void TestRules0177()
 	setenv("CEMU_SMASH4_NET", "join", 1);
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	RbNetReadSettings();
-	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0208 (protocol 0101-0206), commit local (the protocol "
+	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0209 (protocol 0101-0206), commit local (the protocol "
 		"both PCs need: patches 0101-0206") != std::string::npos);
 	setenv("CEMU_SMASH4_NET_RULES_TAKE", "off", 1);
 	RbNetReadSettings();
@@ -15631,10 +15634,10 @@ static void TestRules0177()
 	RbNetReadSettings();
 	// 2. the hello: the protocol 0101-0206 (compared; 0181: the music out of the rules; 0183: the room channel; 0185: the room link's
 	// hello's tail) and the build (not; 0184 / 0186: the build only)
-	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0208 local");
+	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0209 local");
 	{
 		const std::string h = RbNetHello();
-		CHECK(h.find("\npatches=0101-0206\n") != std::string::npos && h.find("\n~build=0208 local\n") != std::string::npos);
+		CHECK(h.find("\npatches=0101-0206\n") != std::string::npos && h.find("\n~build=0209 local\n") != std::string::npos);
 		std::string other = Smash4Net::DescSetKey(Smash4Net::DescSetKey(h, "~build", "0178 abcdef1"), "role", "host");
 		other = Smash4Net::DescSetKey(other, "pad", "kpad3");
 		CHECK(other.find("~build=0178 abcdef1\n") != std::string::npos && Smash4Net::Compare(h, other).empty());
@@ -21317,7 +21320,7 @@ static void TestFriendsProbe0185()
 	CHECK(has(fmt::format("[fp] 0185: the With Friends list (1 hook; {} more code words checked, the same in both exes)", std::size(s_fp185Words))));
 	CHECK(has(fmt::format("[fp] 0183: pass 7 (2 hooks; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs "
 		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0206)", std::size(s_fp7Words) + std::size(s_fp185Words))));
-	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0208 local");
+	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0209 local");
 	// the name's clear (iosu_fpd's GetFriendScreenName): the count's at level 7
 	CHECK(FriendsProbeScreenNameClear(1) == 1 && FriendsProbeScreenNameClear(3) == 3);
 
@@ -22194,7 +22197,7 @@ static void TestRoomMatch0189()
 		"session as the room link's host (port 1), on its iroh connection's CH_BATTLE (no new connect)", std::size(s_rmmWords))));
 	// the session on the room link: the battle's config takes the room link's own mux (CH_BATTLE beside its CH_ROOM)
 	CHECK(s_netCfg.mux == other->mine && s_fp7Mux == other->mine);
-	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0208 local");
+	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0209 local");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -27271,7 +27274,7 @@ static void TestRoomPlayers0197()
 		has(fmt::format("the name tags' controls: 0150's hook at 0x030b97a0 placed ({} code words checked)", std::size(s_f2CtlWords))));
 	CHECK(has(fmt::format("[rm] 0198: placed (H2 0x03012E0C, H3 0x0222E638; {} code words as read, the same in both exes): "
 		"CEMU_SMASH4_ROOM_PLAYERS=host", std::size(s_rc8Words))) && has("CEMU_SMASH4_ROOM_PLAYERS_LATE=fix"));
-	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0208 local");
+	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0209 local");
 	auto bridge = [&](bool inRoom, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -31402,6 +31405,289 @@ static void TestItemPin0208()
 		"off the logic thread, not U, not an entry, stopped, the setting off: the game's; the heap's reserve; the install's words\n");
 }
 
+// ---- 0209: a netplay battle's music pick from the mod files' rates on both PCs (kit 0205's Minecraft World match refused: g.rng) ----
+// A model of the pick 0x03118FB0 as read (walk 1's sum, the one draw of RNG instance 3 when it isn't 0, walk 2's song), run through the
+// probe's B1 - B4 handlers at their sites, for two PCs whose saves differ: the host's has the group's songs (rates -1: the mod files'),
+// the guest's has them locked (kit 0205's room match 7: the guest's sum 0, no draw).
+struct BmSave
+{
+	bool available[4];
+	uint32 rate[4];                                      // +0x3C: -1 none
+	uint32 list;                                         // SoundBGM +0x2EC
+};
+struct BmResult
+{
+	uint32 draws = 0, song = 0xFFFFFFFF, rng[4] = {}, sum = 0;
+};
+constexpr uint32 BM_BGM = 0x10E50000, BM_SONGS = 0x10E51000, BM_NAME = 0x10E52000, BM_LIST = 0x10E53000, BM_PAIRS = 0x10E53100;
+static BmResult BmModelPick(const BmSave& save, const uint32 rng0[4])
+{
+	BmResult r;
+	memcpy(r.rng, rng0, sizeof(r.rng));
+	PPCInterpreter_t cpu{};
+	memory_writeU32(BM_BGM + RB_BM_LIST, save.list);
+	for (uint32 i = 0; i < 4; i++)
+		memory_writeU32(BM_SONGS + 0x40 * i + RB_BM_RATE, save.rate[i]);
+	cpu.gpr[29] = BM_BGM;
+	cpu.gpr[27] = BM_NAME;
+	// the weight of song i as walk k makes it (B1 at the availability's cmpwi, B2 the rate's lwz, B3 the list's lwz)
+	auto weight = [&](uint32 i, int k) {
+		const uint32 e = BM_SONGS + 0x40 * i;
+		cpu.gpr[31] = e;
+		cpu.gpr[3] = save.available[i] ? 1 : 0;
+		cpu.instructionPointer = RB_BM_B1[k];
+		HLE_BmLock(&cpu);
+		CHECK(cpu.instructionPointer == RB_BM_B1[k] + 4);
+		const bool locked = cpu.cr[2] != 0;              // cmpwi r3, 0: EQ -> li r24, 1
+		cpu.instructionPointer = RB_BM_B2[k];
+		HLE_BmRate(&cpu);
+		CHECK(cpu.instructionPointer == RB_BM_B2[k] + 4);
+		uint32 w = cpu.gpr[0] == 0xFFFFFFFF ? memory_readU32(e + RB_BM_DEFAULT) : cpu.gpr[0];
+		cpu.gpr[0] = w;
+		cpu.instructionPointer = RB_BM_B3[k];
+		HLE_BmMult(&cpu);
+		CHECK(cpu.instructionPointer == RB_BM_B3[k] + 4);
+		if (locked)
+			w = 0;
+		const uint32 list = cpu.gpr[12];
+		if (list && memory_readU32(list + 4))
+			for (uint32 p = 0; p < memory_readU32(list + 4); p++)
+				if (memory_readU32(memory_readU32(list + 8) + 8 * p) == memory_readU32(e))
+				{
+					const uint32 mb = memory_readU32(memory_readU32(list + 8) + 8 * p + 4);
+					float m;
+					memcpy(&m, &mb, 4);
+					w = (uint32)(sint32)((float)w * m);
+				}
+		return w;
+	};
+	uint32 sum = 0;
+	for (uint32 i = 0; i < 4; i++)
+		sum += weight(i, 0);
+	cpu.gpr[25] = sum;
+	cpu.instructionPointer = RB_BM_B4;
+	HLE_BmSum(&cpu);
+	CHECK(cpu.instructionPointer == RB_BM_B4 + 4 && (cpu.cr[2] != 0) == (sum == 0));
+	r.sum = sum;
+	uint32 pick = 0;
+	if (sum)
+	{
+		// 0x03119240 - 0x03119290: instance 3's xorshift (+0x30 - +0x3C), then % the sum + 1
+		const uint32 x = r.rng[0], t = x ^ (x << 11), w3 = r.rng[3];
+		const uint32 n = (w3 ^ (w3 >> 19)) ^ (t ^ (t >> 8));
+		r.rng[0] = r.rng[1];
+		r.rng[1] = r.rng[2];
+		r.rng[2] = w3;
+		r.rng[3] = n;
+		r.draws++;
+		pick = n % sum + 1;
+	}
+	uint32 run = 0;
+	for (uint32 i = 0; i < 4; i++)
+	{
+		run += weight(i, 1);
+		if (pick <= run)
+		{
+			r.song = memory_readU32(BM_SONGS + 0x40 * i);
+			break;
+		}
+	}
+	return r;
+}
+
+static void TestMusic0209()
+{
+	using Smash4Net::Kind;
+	const auto cfg0 = s_netCfg;
+	const uint32 mode0 = s_rbMode;
+	const bool armed0 = s_detArmed, session0 = s_session;
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0209_music.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	std::string failText;
+	uint32 fails = 0;
+	auto without = [&](const char* what, bool failsWithout) {
+		if (!failsWithout)
+			return;
+		fails++;
+		failText += failText.empty() ? what : std::string("; ") + what;
+	};
+	unsetenv("CEMU_SMASH4_NET_MUSIC");
+	const uint32 sites[7] = { RB_BM_B1[0], RB_BM_B1[1], RB_BM_B2[0], RB_BM_B2[1], RB_BM_B3[0], RB_BM_B3[1], RB_BM_B4 };
+	const uint32 hk = (1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "bmLock");
+	auto code = [&] {
+		for (const RbF2Word& w : s_bmWords)
+			memory_writeU32(w.a, w.w);
+	};
+	auto placed = [&] {
+		for (uint32 a : sites)
+			if (memory_readU32(a) != hk)
+				return false;
+		return true;
+	};
+	auto asRead = [&] {
+		for (const RbF2Word& w : s_bmWords)
+			if (memory_readU32(w.a) != w.w)
+				return false;
+		return true;
+	};
+	code();
+	// the hook words are among the ones checked (the sites' own words, as read)
+	for (uint32 a : sites)
+	{
+		bool in = false;
+		for (const RbF2Word& w : s_bmWords)
+			in = in || w.a == a;
+		CHECK(in);
+	}
+
+	// A. the install: no netplay: nothing placed; netplay (host): the 7 hooks; a word not as read: none (all or none)
+	s_netCfg = Smash4Net::Config();
+	s_rbMode = RB_OFF;
+	BmInstall();
+	CHECK(!s_bmOn && asRead());
+	s_rbMode = RB_NET;
+	s_netCfg.kind = Kind::Host;
+	memory_writeU32(0x03119160, 0x2C000000);           // walk 1's cmpwi r0, -1 not as read
+	BmInstall();
+	CHECK(!s_bmOn && memory_readU32(RB_BM_B1[0]) == RB_BM_W_B1 && has("[bgm] 0209: the battle's music pick: NOT placed (0x03119160 is 0x2c000000"));
+	code();
+	BmInstall();
+	CHECK(s_bmOn && placed() && has("[bgm] 0209: the battle's music pick: placed (B1 - B4, 7 hooks; 51 code words as read"));
+	CHECK(std::size(s_bmWords) == 51);
+	// a hook site's own word not as read (another exe, or a hook already there): nothing placed, the site named
+	code();
+	memory_writeU32(RB_BM_B4, 0x2C190001);
+	BmInstall();
+	CHECK(!s_bmOn && asRead() == false && memory_readU32(RB_BM_B1[0]) == RB_BM_W_B1 && has("0x03119234 is 0x2c190001, expected 0x2c190000"));
+	code();
+	BmInstall();
+	CHECK(s_bmOn && placed());
+
+	// the group: four songs (+0 the id, +8 bgm_mymusic.mmb's rate), the name
+	const uint32 ids[4] = { 0x2001, 0x2002, 0x2003, 0x2004 }, defaults[4] = { 100, 50, 25, 100 };
+	for (uint32 i = 0; i < 4; i++)
+	{
+		memset(memory_base + BM_SONGS + 0x40 * i, 0, 0x40);
+		memory_writeU32(BM_SONGS + 0x40 * i, ids[i]);
+		memory_writeU32(BM_SONGS + 0x40 * i + RB_BM_DEFAULT, defaults[i]);
+	}
+	memcpy(memory_base + BM_NAME, "NewStage01", 11);
+	const uint32 rng0[4] = { 0x2545F491, 0x9E3779B9, 0x6A09E667, 0xBB67AEF0 };   // the draw % 275 + 1 = 2: the first song
+	const BmSave host = { { true, true, true, true }, { 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF }, 0 };
+	const BmSave guest = { { false, false, false, false }, { 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF }, 0 };
+	// another save: every song there, its own My Music rates (one at 0) and a multiplier list (song 0x2004 x 0)
+	memory_writeU32(BM_LIST + 4, 1);
+	memory_writeU32(BM_LIST + 8, BM_PAIRS);
+	memory_writeU32(BM_PAIRS, 0x2004);
+	memory_writeU32(BM_PAIRS + 4, 0x00000000);           // 0.0f
+	const BmSave tuned = { { true, true, true, true }, { 0, 0, 100, 0xFFFFFFFF }, BM_LIST };
+
+	// B. out of a netplay battle (no battle armed, no session: the menus): each PC's own save, as the game (nothing logged)
+	s_detArmed = s_session = false;
+	{
+		const BmResult h = BmModelPick(host, rng0), g = BmModelPick(guest, rng0), t = BmModelPick(tuned, rng0);
+		CHECK(h.draws == 1 && h.sum == 275 && g.draws == 0 && g.sum == 0 && t.sum == 100 && t.song == 0x2003);
+		CHECK(s_bmPicks == 0 && s_bmPicksOut == 3 && !has("[bgm] 0209: a netplay battle's music pick"));
+	}
+	// C. CEMU_SMASH4_NET_MUSIC=save (before 0209's behaviour) in an armed netplay battle: kit 0205's refusal: the host draws, the guest doesn't
+	setenv("CEMU_SMASH4_NET_MUSIC", "save", 1);
+	code();
+	BmInstall();
+	CHECK(s_bmOn && !s_bmWanted && has("CEMU_SMASH4_NET_MUSIC=save: NOT applied"));
+	s_detArmed = true;
+	{
+		const BmResult h = BmModelPick(host, rng0), g = BmModelPick(guest, rng0);
+		CHECK(h.draws == 1 && g.draws == 0 && memcmp(h.rng, g.rng, sizeof(h.rng)) != 0);
+		without("the two PCs' RNG instance 3 the same after the battle's load (the host's save drew once, the guest's none: g.rng refused)",
+			memcmp(h.rng, g.rng, sizeof(h.rng)) != 0);
+		const BmResult t = BmModelPick(tuned, rng0);
+		without("the same song on both PCs (0181: each PC's My Music picked its own)", t.song != h.song);
+	}
+	unsetenv("CEMU_SMASH4_NET_MUSIC");
+	code();
+	BmInstall();
+	CHECK(s_bmOn && s_bmWanted);
+
+	// D. 0209 in the battle's load (armed): the three saves give one draw each, the same RNG state and the same song
+	s_detArmed = true;
+	s_session = false;
+	{
+		const BmResult h = BmModelPick(host, rng0), g = BmModelPick(guest, rng0), t = BmModelPick(tuned, rng0);
+		CHECK(h.draws == 1 && g.draws == 1 && t.draws == 1 && h.sum == 275 && g.sum == 275 && t.sum == 275);
+		CHECK(memcmp(h.rng, g.rng, sizeof(h.rng)) == 0 && memcmp(h.rng, t.rng, sizeof(h.rng)) == 0);
+		CHECK(h.song == g.song && h.song == t.song && h.song == ids[0]);
+		CHECK(s_bmPicks == 3 && s_bmDraws == 3 && s_bmSaveNoDraw == 1 && s_bmSaveDiffers == 2);
+		CHECK(has("[bgm] 0209: a netplay battle's music pick (SoundBGM 0x10e50000, the My Music group \"NewStage01\", the battle's load): 4 songs; "
+			"this PC's save: 0 locked, 0 with a My Music rate, 0 with a multiplier: its weights' sum 275; the mod files' rates (every song "
+			"available, the same on both PCs) sum 275, used: one draw of RNG instance 3 (0x03119290), the same on both PCs"));
+		CHECK(has("this PC's save: 4 locked, 0 with a My Music rate, 0 with a multiplier: its weights' sum 0; the mod files' rates (every song "
+			"available, the same on both PCs) sum 275, used: one draw of RNG instance 3 (0x03119290), the same on both PCs -- the cause 0209 "
+			"removes: this PC's save alone would have made NO draw here (its sum 0), the mod files' rates one"));
+		CHECK(has("this PC's save: 0 locked, 3 with a My Music rate, 1 with a multiplier: its weights' sum 100;"));
+	}
+	// in the session (a pick there, e.g. Sudden Death's): the same; a group whose mod-file rates are all 0: no draw on either PC
+	s_detArmed = false;
+	s_session = true;
+	{
+		const BmResult h = BmModelPick(host, rng0), g = BmModelPick(guest, rng0);
+		CHECK(h.draws == 1 && g.draws == 1 && h.song == g.song && has("the My Music group \"NewStage01\", session "));
+		for (uint32 i = 0; i < 4; i++)
+			memory_writeU32(BM_SONGS + 0x40 * i + RB_BM_DEFAULT, 0);
+		const BmResult h0 = BmModelPick(host, rng0), t0 = BmModelPick(tuned, rng0);
+		CHECK(h0.draws == 0 && t0.draws == 0 && h0.song == ids[0] && t0.song == ids[0] && memcmp(h0.rng, rng0, sizeof(h0.rng)) == 0);
+		CHECK(has("the cause 0209 removes: this PC's save alone would have made a draw here (its sum 100), the mod files' rates none"));
+		for (uint32 i = 0; i < 4; i++)
+			memory_writeU32(BM_SONGS + 0x40 * i + RB_BM_DEFAULT, defaults[i]);
+	}
+	// netplay off (a local battle with determinism on: armed, no netplay): the save's
+	s_netCfg.kind = Kind::Off;
+	{
+		const BmResult g = BmModelPick(guest, rng0);
+		CHECK(g.draws == 0);
+	}
+	s_netCfg.kind = Kind::Host;
+	// the multiplier as the game rounds it (fctiwz; past 2^31 the top bit)
+	{
+		bool found = false;
+		memory_writeU32(BM_PAIRS + 4, 0x40000000);       // 2.0f
+		CHECK(BmTimes(BM_LIST, 0x2004, 30, &found) == 60 && found);
+		CHECK(BmTimes(BM_LIST, 0x2003, 30, &found) == 30 && !found);
+		CHECK(BmTimes(BM_LIST, 0x2004, 0x60000000, &found) == 0xC0000000u && found);
+		CHECK(BmTimes(0, 0x2004, 30, &found) == 30 && !found);
+	}
+	{
+		std::ofstream f(ActiveSettings::GetUserDataPath("rbtest_0209_summary.txt").string(), std::ios::trunc);
+		BmSummary(f);
+		f.close();
+		std::ifstream in(ActiveSettings::GetUserDataPath("rbtest_0209_summary.txt").string());
+		const std::string t((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		CHECK(t.find("0209 (a netplay battle's music pick): placed; picks in netplay battles 7") == 0);
+		std::remove(ActiveSettings::GetUserDataPath("rbtest_0209_summary.txt").string().c_str());
+	}
+
+	code();
+	s_bmOn = false;
+	s_netCfg = cfg0;
+	s_rbMode = mode0;
+	s_detArmed = armed0;
+	s_session = session0;
+	CHECK(fails == 2);
+	s_log.close();
+	std::remove(lp.c_str());
+	printf("0209: a netplay battle's music pick (B1 - B4 at the pick 0x03118FB0's availability / rate / multiplier reads and walk 1's sum: "
+		"the mod files' rates in a netplay battle's load and session, each PC's save otherwise; a host whose save has the songs and a guest "
+		"whose save has them locked: one draw on both, the same RNG and song): with each PC's own save (before 0209) %u expectation fails: %s\n", fails,
+		failText.c_str());
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -32004,6 +32290,7 @@ int main()
 	TestRoomEnd0206();                                   // 0206
 	TestSettings0207();                                  // 0207
 	TestItemPin0208();                                   // 0208
+	TestMusic0209();                                     // 0209
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

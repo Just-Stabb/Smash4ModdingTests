@@ -1,0 +1,371 @@
+diff --git a/src/Cafe/CMakeLists.txt b/src/Cafe/CMakeLists.txt
+index ac5643cd..db937aa6 100644
+--- a/src/Cafe/CMakeLists.txt
++++ b/src/Cafe/CMakeLists.txt
+@@ -29,6 +29,7 @@ add_library(CemuCafe
+   Smash4/Smash4RoomMatch.inl
+   Smash4/Smash4RoomMatch.h
+   Smash4/Smash4Stages.inl
++  Smash4/Smash4Music.inl
+   Smash4/Smash4Net.cpp
+   Smash4/Smash4Net.h
+   Smash4/Smash4NetName.cpp
+diff --git a/src/Cafe/Smash4/Smash4Music.inl b/src/Cafe/Smash4/Smash4Music.inl
+new file mode 100644
+index 00000000..e3ff0872
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4Music.inl
+@@ -0,0 +1,288 @@
++// patch 0209: a netplay battle's music picked the same way on both PCs (kit 0205's Minecraft World room match refused at battle frame
++// 1: "g.rng: here .., there .."). Included by Smash4Probe.cpp inside namespace Smash4Probe, after Smash4Stages.inl (StNet, StCString).
++//
++// What the code does (read in cross_f v288, be400445 and the kit's edbe403f: 0x03118EF8 - 0x03119594 the same in all three; none of the
++// words below at a relocation):
++//  - SoundBGM's request (0x0311A8D4 `bl 0x03118FB0`, r3 SoundBGM [[0x102F7050] + 0x2A8], r4 the My Music group's name: the stage's
++//    "NewStage01", "BattleField_f", ...) picks the song: 0x0311D418 finds the group (bgm_mymusic.mmb's, 0x30-byte groups, 0x40-byte songs),
++//    then two walks over its songs. Walk 1 (0x031190A4 - 0x03119230) sums each eligible song's weight into r25; 0x03119234 `cmpwi r25, 0`:
++//    0 -> no draw (r24 = 0); else ONE draw of RNG instance 3 (the xorshift at 0x03119240 - 0x03119290, stored back at 0x03119290),
++//    r24 = draw % r25 + 1. Walk 2 (0x031192BC - 0x031194B4) sums the same weights again until r24 <= the sum: that song.
++//  - A song's weight (both walks): 0 when 0x03118F2C says it isn't available (0x03119104 / 0x0311931C: the song's index in the sound db
++//    0x02947D34, -1 -> available; else 0x0301BAD4 -> 0x0293EAEC(4) / 0x0293FD40: THIS PC'S SAVE's collection bit, i.e. the song
++//    unlocked); else the song's +0x3C (0x0311915C / 0x03119374: THIS PC'S SAVE's My Music rate, copied in by 0x0311D420 / reset to -1 by
++//    0x0311D53C) or, when it is -1, +8 (bgm_mymusic.mmb's own rate); then times the multiplier SoundBGM +0x2EC's list gives the song
++//    (0x03119170 / 0x03119388: {count +4, {id, float} pairs at +8}; only its ctor's 0 found in SoundBGM's code). The other conditions
++//    (+6 against SoundBGM +0x2F0, +0xC / +0xE through 0x02A635B8: the region, the stage, the battle mode; the "MainField" name) are the
++//    same on both PCs.
++//  - So each PC's save decided whether the battle's load drew from RNG instance 3. Kit 0205's room match 7 (Minecraft World,
++//    the birch forest; its songs are the mod's, sound ids 600+): the host's weights summed to more than 0 (its 0161 RP line has
++//    03119290:03119144:3), the guest's to 0 (no draw: 27 draws to the host's 28), so instance 3 differed at battle frame 1 and 0147's
++//    compare refused the match (g.rng; the g.e1 words in the same refusal are the room's per-PC set-up words 0199's take writes in every
++//    room match, never taken because the RNG differed). Matches 0 - 6 drew once on both PCs (0181: the songs could differ, the draws
++//    didn't).
++//
++// The hooks (HookExact; each runs its displaced instruction): while a netplay battle is armed or its session runs (s_detArmed /
++// s_session with StNet(): the host / join / a replay; the room's matches too), and CEMU_SMASH4_NET_MUSIC isn't "save":
++//  B1 0x03119108 / 0x03119320 "cmpwi r3, 0" (after the availability call): r3 = 1 (every song available)
++//  B2 0x0311915C / 0x03119374 "lwz r0, 0x3c(r31)": r0 = -1 (no My Music rate: bgm_mymusic.mmb's +8)
++//  B3 0x03119170 / 0x03119388 "lwz r12, 0x2ec(r29)": r12 = 0 (no multiplier)
++//  B4 0x03119234 "cmpwi r25, 0" (walk 1's sum): logged: the save's sum (as the game would have made it) next to the defaults' sum
++// Both PCs then weigh every song by the mod files' own rates (the same files: the hello compares them), make the same number of draws
++// (one, or none on both) from the same RNG state and pick the same song. Nothing is written to the game's memory and nothing is sent;
++// out of a netplay battle (menus, a local battle, the waiting stage's practice) each PC's own save picks, as before.
++
++constexpr uint32 RB_BM_PICK_CALL = 0x0311A8D4;      // bl 0x03118FB0: SoundBGM's request's pick
++constexpr uint32 RB_BM_B1[2] = { 0x03119108, 0x03119320 };   // cmpwi r3, 0: the save's "available" (walk 1, walk 2)
++constexpr uint32 RB_BM_B2[2] = { 0x0311915C, 0x03119374 };   // lwz r0, 0x3c(r31): the save's My Music rate
++constexpr uint32 RB_BM_B3[2] = { 0x03119170, 0x03119388 };   // lwz r12, 0x2ec(r29): the multipliers' list
++constexpr uint32 RB_BM_B4 = 0x03119234;                      // cmpwi r25, 0: walk 1's sum
++constexpr uint32 RB_BM_W_B1 = 0x2C030000, RB_BM_W_B2 = 0x801F003C, RB_BM_W_B3 = 0x819D02EC, RB_BM_W_B4 = 0x2C190000;
++constexpr uint32 RB_BM_RATE = 0x3C, RB_BM_DEFAULT = 8, RB_BM_LIST = 0x2EC;
++
++// the words the hooks rely on (cross_f v288, be400445 and edbe403f the same; tools/rollback/check_gameplay_sites.py: 0209)
++static const RbF2Word s_bmWords[] = {
++	{ 0x0311A8D4, 0x4BFFE6DD, "bl 0x3118fb0: SoundBGM's request: the My Music pick" },
++	{ 0x03118FB0, 0x7C0802A6, "the pick 0x03118FB0: mflr r0" },
++	{ 0x03118FD8, 0x7C7D1B78, "mr r29, r3: SoundBGM" },
++	{ 0x03118FDC, 0x7C9B2379, "or. r27, r4, r4: the group's name" },
++	{ 0x03118FF0, 0x48004429, "bl 0x311d418: the My Music group by its name" },
++	{ 0x03119098, 0x3B200000, "li r25, 0: walk 1's sum" },
++	{ 0x031190F8, 0x809F0000, "lwz r4, 0(r31): the song's id" },
++	{ 0x03119104, 0x4BFFFE29, "bl 0x3118f2c: the song available (this PC's save)" },
++	{ 0x03119108, 0x2C030000, "cmpwi r3, 0 (HOOK B1, walk 1)" },
++	{ 0x0311910C, 0x40820008, "bne 0x3119114" },
++	{ 0x03119110, 0x3B000001, "li r24, 1: not available: the weight 0" },
++	{ 0x03119158, 0x418200C8, "beq 0x3119220: the song's condition (0x02A635B8) not met" },
++	{ 0x0311915C, 0x801F003C, "lwz r0, 0x3c(r31): the save's My Music rate (HOOK B2, walk 1)" },
++	{ 0x03119160, 0x2C00FFFF, "cmpwi r0, -1" },
++	{ 0x03119164, 0x40820008, "bne 0x311916c" },
++	{ 0x03119168, 0x801F0008, "lwz r0, 8(r31): bgm_mymusic.mmb's rate" },
++	{ 0x0311916C, 0x2C180000, "cmpwi r24, 0" },
++	{ 0x03119170, 0x819D02EC, "lwz r12, 0x2ec(r29): the multipliers (HOOK B3, walk 1)" },
++	{ 0x03119174, 0x41820008, "beq 0x311917c" },
++	{ 0x03119178, 0x38000000, "li r0, 0: not available" },
++	{ 0x0311917C, 0x2C0C0000, "cmpwi r12, 0" },
++	{ 0x03119180, 0x4182009C, "beq 0x311921c: no list: the weight as it is" },
++	{ 0x0311921C, 0x7F390214, "add r25, r25, r0: the sum" },
++	{ 0x03119234, 0x2C190000, "cmpwi r25, 0: walk 1's sum (HOOK B4)" },
++	{ 0x0311923C, 0x41820058, "beq 0x3119294: the sum 0: no draw" },
++	{ 0x03119274, 0x7D67CB96, "divwu r11, r7, r25: the draw (RNG instance 3) % the sum" },
++	{ 0x0311928C, 0x3B080001, "addi r24, r8, 1: + 1" },
++	{ 0x0311929C, 0x3B200000, "li r25, 0: walk 2's sum" },
++	{ 0x0311931C, 0x4BFFFC11, "bl 0x3118f2c: the song available (walk 2)" },
++	{ 0x03119320, 0x2C030000, "cmpwi r3, 0 (HOOK B1, walk 2)" },
++	{ 0x03119324, 0x40820008, "bne 0x311932c" },
++	{ 0x03119328, 0x3AE00001, "li r23, 1" },
++	{ 0x03119374, 0x801F003C, "lwz r0, 0x3c(r31) (HOOK B2, walk 2)" },
++	{ 0x03119378, 0x2C00FFFF, "cmpwi r0, -1" },
++	{ 0x0311937C, 0x40820008, "bne 0x3119384" },
++	{ 0x03119380, 0x801F0008, "lwz r0, 8(r31)" },
++	{ 0x03119384, 0x2C170000, "cmpwi r23, 0" },
++	{ 0x03119388, 0x819D02EC, "lwz r12, 0x2ec(r29) (HOOK B3, walk 2)" },
++	{ 0x03119390, 0x38000000, "li r0, 0" },
++	{ 0x03119394, 0x2C0C0000, "cmpwi r12, 0" },
++	{ 0x0311949C, 0x7F390214, "add r25, r25, r0" },
++	{ 0x031194A0, 0x7C18C840, "cmplw r24, r25: the draw's song" },
++	{ 0x03118F2C, 0x7C0802A6, "0x03118F2C (the song available): mflr r0" },
++	{ 0x03118F58, 0x4B82EDDD, "bl 0x2947d34: the song's index in the sound db" },
++	{ 0x03118F5C, 0x2C03FFFF, "cmpwi r3, -1: none: available" },
++	{ 0x03118F94, 0x4BF02B41, "bl 0x301bad4: the save's collection bit" },
++	{ 0x0301BAEC, 0x38600004, "li r3, 4: the save's part 4" },
++	{ 0x0301BAF0, 0x4B922FFD, "bl 0x293eaec" },
++	{ 0x0301BAFC, 0x4B924245, "bl 0x293fd40: its bit" },
++	{ 0x0311D508, 0x914B003C, "stw r10, 0x3c(r11): 0x0311D420 copies the save's rates into the songs" },
++	{ 0x0311D560, 0x9149003C, "stw r10, 0x3c(r9): 0x0311D53C resets them to -1" },
++};
++
++static bool s_bmOn = false, s_bmWanted = true;
++static std::string s_bmWhy;
++static uint32 s_bmPicks = 0, s_bmPicksOut = 0, s_bmLines = 0, s_bmDraws = 0, s_bmSaveDiffers = 0, s_bmSaveNoDraw = 0;
++// walk 1 of the pick running now (the log's: what this PC's save would have given)
++static uint32 s_bmEntry = 0, s_bmEntryRate = 0xFFFFFFFF;
++static bool s_bmEntryLocked = false;
++static uint32 s_bmSongs = 0, s_bmLocked = 0, s_bmRated = 0, s_bmMults = 0, s_bmSaveSum = 0;
++
++// the gate: a netplay battle's load (armed) or its session, and the defaults wanted
++static bool BmGate() { return s_bmOn && s_bmWanted && StNet() && (s_detArmed || s_session); }
++
++// a weight times a multiplier as 0x03119184 - 0x03119218 make it: the list {count +4, pairs +8}; the song's id found: (u32)(w * mult)
++// (fctiwz, past 2^31 less 2^31 and the top bit added); not found, or no list: w
++static uint32 BmTimes(uint32 list, uint32 id, uint32 w, bool* found)
++{
++	*found = false;
++	if (!list || !memory_isAddressRangeAccessible(list + 4, 8))
++		return w;
++	const uint32 n = memory_readU32(list + 4), arr = memory_readU32(list + 8);
++	if (!n || n > 0x10000 || !memory_isAddressRangeAccessible(arr, n * 8))
++		return w;
++	for (uint32 i = 0; i < n; i++)
++	{
++		if (memory_readU32(arr + 8 * i) != id)
++			continue;
++		*found = true;
++		const uint32 mb = memory_readU32(arr + 8 * i + 4);
++		float m;
++		memcpy(&m, &mb, 4);
++		const float f = (float)(double)w * m;
++		if (!(f == f) || f <= 0.0f)
++			return 0;
++		if (f < 2147483648.0f)
++			return (uint32)(sint32)f;
++		const float g = f - 2147483648.0f;
++		return (g < 2147483648.0f ? (uint32)(sint32)g : 0x7FFFFFFFu) + 0x80000000u;
++	}
++	return w;
++}
++
++// B1 "cmpwi r3, 0" after the availability call (r3 the save's answer, r31 the song)
++static void HLE_BmLock(PPCInterpreter_t* hCPU)
++{
++	const uint32 site = hCPU->instructionPointer;
++	if (BmGate())
++	{
++		if (site == RB_BM_B1[0])
++		{
++			s_bmEntry = hCPU->gpr[31];
++			s_bmEntryLocked = hCPU->gpr[3] == 0;
++			s_bmEntryRate = 0xFFFFFFFF;
++		}
++		hCPU->gpr[3] = 1;                             // every song available
++	}
++	RunDisplacedDet(hCPU, site, RB_BM_W_B1);
++}
++// B2 "lwz r0, 0x3c(r31)": the save's My Music rate (-1 none)
++static void HLE_BmRate(PPCInterpreter_t* hCPU)
++{
++	const uint32 site = hCPU->instructionPointer;
++	RunDisplacedDet(hCPU, site, RB_BM_W_B2);
++	if (!BmGate())
++		return;
++	if (site == RB_BM_B2[0] && hCPU->gpr[31] == s_bmEntry)
++		s_bmEntryRate = hCPU->gpr[0];
++	hCPU->gpr[0] = 0xFFFFFFFF;                        // no rate: the mod files' +8
++}
++// B3 "lwz r12, 0x2ec(r29)": the multipliers' list (0 none); walk 1 also notes the song's weight as this PC's save would have made it
++static void HLE_BmMult(PPCInterpreter_t* hCPU)
++{
++	const uint32 site = hCPU->instructionPointer;
++	RunDisplacedDet(hCPU, site, RB_BM_W_B3);
++	if (!BmGate())
++		return;
++	if (site == RB_BM_B3[0] && hCPU->gpr[31] == s_bmEntry)
++	{
++		const uint32 e = s_bmEntry;
++		s_bmSongs++;
++		uint32 w = 0;
++		if (s_bmEntryLocked)
++			s_bmLocked++;
++		else
++		{
++			if (s_bmEntryRate != 0xFFFFFFFF)
++				s_bmRated++;
++			w = s_bmEntryRate != 0xFFFFFFFF ? s_bmEntryRate : (memory_isAddressRangeAccessible(e + RB_BM_DEFAULT, 4) ? memory_readU32(e + RB_BM_DEFAULT) : 0);
++		}
++		bool found = false;
++		w = BmTimes(hCPU->gpr[12], memory_isAddressRangeAccessible(e, 4) ? memory_readU32(e) : 0, w, &found);
++		if (found)
++			s_bmMults++;
++		s_bmSaveSum += w;
++		s_bmEntry = 0;
++	}
++	hCPU->gpr[12] = 0;                                // no multiplier
++}
++// B4 "cmpwi r25, 0": walk 1's sum (r25; r27 the group's name, r29 SoundBGM): the pick logged
++static void HLE_BmSum(PPCInterpreter_t* hCPU)
++{
++	if (BmGate())
++	{
++		s_bmPicks++;
++		const uint32 sum = hCPU->gpr[25];
++		const bool draws = sum != 0, saveDraws = s_bmSaveSum != 0;
++		if (draws)
++			s_bmDraws++;
++		const bool differs = s_bmSaveSum != sum;
++		if (differs)
++			s_bmSaveDiffers++;
++		if (draws != saveDraws)
++			s_bmSaveNoDraw++;
++		if (s_bmLines < 64 || draws != saveDraws)
++		{
++			s_bmLines++;
++			Log("[bgm] 0209: a netplay battle's music pick (SoundBGM 0x{:08x}, the My Music group \"{}\", {}): {} songs; this PC's save: {} "
++				"locked, {} with a My Music rate, {} with a multiplier: its weights' sum {}; the mod files' rates (every song available, the same "
++				"on both PCs) sum {}, used: {}{}", hCPU->gpr[29], StCString(hCPU->gpr[27], 32), s_session ? fmt::format("session {} frame {}",
++				s_sessionIndex, s_frame) : std::string("the battle's load"), s_bmSongs, s_bmLocked, s_bmRated, s_bmMults, s_bmSaveSum, sum,
++				draws ? "one draw of RNG instance 3 (0x03119290), the same on both PCs" : "no draw (on both PCs)", draws == saveDraws ?
++				std::string() : fmt::format(" -- the cause 0209 removes: this PC's save alone would have made {} here (its sum {}), the mod "
++				"files' rates {}: the other PC's save could {}, and the two RNGs would differ at battle frame 1 (kit 0205's Minecraft World room "
++				"match refused: g.rng)", saveDraws ? "a draw" : "NO draw", s_bmSaveSum, draws ? "one" : "none", saveDraws ? "give 0 (no draw)" :
++				"give more than 0 (one draw)"));
++		}
++	}
++	else if (s_bmOn)
++		s_bmPicksOut++;
++	s_bmEntry = 0;
++	s_bmSongs = s_bmLocked = s_bmRated = s_bmMults = s_bmSaveSum = 0;
++	RunDisplacedDet(hCPU, RB_BM_B4, RB_BM_W_B4);
++}
++
++// placed with netplay (host / join / a replay; the room's matches): after StInstall
++static void BmInstall()
++{
++	s_bmOn = false;
++	s_bmWhy.clear();
++	s_bmPicks = s_bmPicksOut = s_bmLines = s_bmDraws = s_bmSaveDiffers = s_bmSaveNoDraw = 0;
++	s_bmEntry = 0;
++	s_bmSongs = s_bmLocked = s_bmRated = s_bmMults = s_bmSaveSum = 0;
++	const char* v = Setting("CEMU_SMASH4_NET_MUSIC");
++	s_bmWanted = !(v && IEq(v, "save"));
++	if (v && *v && !IEq(v, "save") && !IEq(v, "defaults"))
++		Log("[bgm] 0209: CEMU_SMASH4_NET_MUSIC={}: not defaults or save: defaults", v);
++	if (!StNet())
++		return;
++	std::string bad;
++	if (!RbNgWordsOk(s_bmWords, std::size(s_bmWords), bad))
++		s_bmWhy = bad;
++	else
++	{
++		const std::tuple<uint32, uint32, const char*> hooks[] = { { RB_BM_B1[0], RB_BM_W_B1, "bmLock" }, { RB_BM_B1[1], RB_BM_W_B1, "bmLock" },
++			{ RB_BM_B2[0], RB_BM_W_B2, "bmRate" }, { RB_BM_B2[1], RB_BM_W_B2, "bmRate" }, { RB_BM_B3[0], RB_BM_W_B3, "bmMult" },
++			{ RB_BM_B3[1], RB_BM_W_B3, "bmMult" }, { RB_BM_B4, RB_BM_W_B4, "bmSum" } };
++		size_t i = 0;
++		for (; i < std::size(hooks); i++)
++			if (!HookExact(std::get<0>(hooks[i]), std::get<1>(hooks[i]), std::get<2>(hooks[i]), "0209's music pick"))
++				break;
++		if (i == std::size(hooks))
++			s_bmOn = true;
++		else
++		{
++			for (size_t k = 0; k < i; k++)
++				memory_writeU32(std::get<0>(hooks[k]), std::get<1>(hooks[k]));   // all or none
++			s_bmWhy = fmt::format("the hook at 0x{:08x} not placed", std::get<0>(hooks[i]));
++		}
++	}
++	Log("[bgm] 0209: the battle's music pick: {}", s_bmOn ? fmt::format("placed (B1 - B4, 7 hooks; {} code words as read, the same in both exes): "
++		"in a netplay battle (its load and its session) every song of the stage's My Music group is available and weighs the mod files' own "
++		"rate (bgm_mymusic.mmb), not this PC's save's (its locked songs, its My Music rates, SoundBGM +0x2EC's multipliers): both PCs draw "
++		"RNG instance 3 the same number of times and pick the same song{}", std::size(s_bmWords), s_bmWanted ? std::string() :
++		"; CEMU_SMASH4_NET_MUSIC=save: NOT applied (each PC's own save picks, as before 0209: a stage whose weights sum to 0 on one PC only is "
++		"refused at battle frame 1)") : "NOT placed (" + s_bmWhy + "): each PC's own save picks (a stage whose weights sum to 0 on one PC only "
++		"is refused at battle frame 1)");
++}
++
++static void BmSummary(std::ofstream& f)
++{
++	f << fmt::format("0209 (a netplay battle's music pick): {}; picks in netplay battles {} (a draw of RNG instance 3 {}; this PC's save would "
++		"have given another sum {}, another number of draws {}), picks outside them {} (this PC's save)\n", s_bmOn ? (s_bmWanted ? "placed" :
++		"placed, off (CEMU_SMASH4_NET_MUSIC=save)") : "NOT placed" + (s_bmWhy.empty() ? std::string() : " (" + s_bmWhy + ")"), s_bmPicks, s_bmDraws,
++		s_bmSaveDiffers, s_bmSaveNoDraw, s_bmPicksOut);
++}
++
++static void BmRegisterHLE()
++{
++	osLib_addFunction("smash4probe", "bmLock", HLE_BmLock);
++	osLib_addFunction("smash4probe", "bmRate", HLE_BmRate);
++	osLib_addFunction("smash4probe", "bmMult", HLE_BmMult);
++	osLib_addFunction("smash4probe", "bmSum", HLE_BmSum);
++}
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index c30b715b..eefa6151 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -19989,6 +19989,9 @@ namespace Smash4Probe
+ 	                                                     // 0208: the item resources' unloads held for a
+ 	                                                     // session (each PC's own: the same battle either
+ 	                                                     // way, a 0207 PC plays with a 0208 one): still 0101-0206
++	                                                     // 0209: a netplay battle's music picked from the mod
++	                                                     // files' rates (nothing sent; a 0208 PC still picks
++	                                                     // by its save: see README 0209): still 0101-0206
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -19998,7 +20001,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0208"
++#define SMASH4_PATCH_LAST "0209"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+@@ -31118,6 +31121,9 @@ namespace Smash4Probe
+ 	static void StSummary(std::ofstream& f);           // 0188 (Smash4Stages.inl, below): the room's stages, the biome, the seeds
+ 	static void StOnRoomMsg(const std::vector<uint8>& d);   // 0188: the room link's 'b' / 'd' (s_fp7Mu held)
+ 	static void StInstall();
++	static void BmSummary(std::ofstream& f);           // 0209 (Smash4Music.inl, below): a netplay battle's music pick
++	static void BmInstall();
++	static void BmRegisterHLE();
+ 	static void ScFrame();                             // 0195 (Smash4Stages.inl, below): the room's stage choice
+ 	static void ScOnPlanMsg(const std::vector<uint8>& d);   // 0195: the room link's 'P' (s_fp7Mu held)
+ 	static void ScOnPeerGoneLocked();
+@@ -31207,6 +31213,7 @@ namespace Smash4Probe
+ 			RmrSummary(f);                            // 0190
+ 		if (s_fpLevel >= 6)
+ 			StSummary(f);                             // 0188
++		BmSummary(f);                                 // 0209
+ 	}
+ 
+ 	// the ladder of how far the run got (the summary's "got as far as")
+@@ -34736,6 +34743,7 @@ namespace Smash4Probe
+ 		RbRoomInstall();                              // 0164: the iroh room at the Online press
+ 		RbFpInstall();                                // 0168: the With Friends probe (CEMU_SMASH4_NET_FRIENDS_PROBE)
+ 		StInstall();                                  // 0188: Miiverse in the room, Minecraft World's biome, the stage folder
++		BmInstall();                                  // 0209: a netplay battle's music pick from the mod files' rates on both PCs
+ 		RbSdInstall();                                // 0158: Sudden Death played with rollback
+ 		RbRfInstall();                                // 0177: the battle sequence's SETTINGS copy
+ 		Rb144Defaults();                              // 0144: run 72's draw path and the quarantine's keep for host / join
+@@ -35900,6 +35908,7 @@ namespace Smash4Probe
+ 
+ #include "Cafe/Smash4/Smash4RoomMatch.inl"         // patch 0187: the room's Quit back to the select, the waiting stage's probe
+ #include "Cafe/Smash4/Smash4Stages.inl"            // patch 0188: Miiverse in the room, Minecraft World's biome, the per-match seeds
++#include "Cafe/Smash4/Smash4Music.inl"             // patch 0209: a netplay battle's music pick the same on both PCs
+ 
+ 	// ---- 0184: the Profile screen's name editor (Online > Internet Options > Profile; docs/with-friends-piggyback.md 19) ----
+ 	// OptionViewProfileScene (its vtable 0x10029568 at +0x54, stored by the ctor at 0x021BEA4C) shows the own Mii's name in its purple oval:
+@@ -37732,6 +37741,7 @@ namespace Smash4Probe
+ 		RmmRegisterHLE();                                         // 0189: the room's match on the rollback session
+ 		RmrRegisterHLE();                                         // 0190: the waiting stage's hold (D1)
+ 		StRegisterHLE();                                          // 0188: the room's stages, the biome, the stage folder
++		BmRegisterHLE();                                          // 0209: a netplay battle's music pick
+ 		osLib_addFunction("smash4probe", "pnInit", HLE_PnInit);   // 0184: the Profile screen's name editor
+ 		osLib_addFunction("smash4probe", "pnCursor", HLE_PnCursor);
+ 		osLib_addFunction("smash4probe", "piIcon", HLE_PiIcon);   // 0196 C1
