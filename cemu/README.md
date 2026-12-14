@@ -10746,6 +10746,18 @@ Checked here (0209):
   none: the RNGs differ; the songs differ).
 - `check_gameplay_sites.py`: the 51 0209 sites (0 differ on cross_f v288, be400445 and the kit's edbe403f).
 
+### Build record: 0208 - 0209 (item kinds kept loaded in a session; the netplay battle's music pick the same on both PCs)
+
+- 0208: a Poke Ball's Pokemon / an Assist Trophy's character is no longer unloaded mid-match during a rollback session (the
+  file resource heap change behind the declined correction and the desync of kit 0205's report "with Link after he shot an
+  arrow"; the arrow changed nothing). 0209: a netplay battle's song is picked from the mod files' rates on both PCs (the
+  guest's save gave Minecraft World's songs no weight, so it made one RNG draw fewer and the match was refused at battle
+  frame 1). Nothing on the wire changes (the hello stays `0101-0206`), but both PCs need 0209 for the music fix.
+- Actions run 49218480878 (0749289): success. Kit artifact 16720593254 (sha256 7a684a57...); main artifact 16720347902
+  (sha256 4e18418b...). Cemu.exe sha1 7d54559c... in both.
+- built-from-commit 0749289; patches-applied ends with 0209 (109 patches); the kit's 277 files are 0207's list, the 12 F*
+  bats match the repo and 0207's, the guide is unchanged. Not yet played on two PCs.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
