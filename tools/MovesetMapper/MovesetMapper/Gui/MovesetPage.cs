@@ -36,8 +36,7 @@ namespace MovesetMapper.Gui
         public readonly NumericUpDown HeightBox = new NumericUpDown { Width = 70, Minimum = -1000, Maximum = 1000, DecimalPlaces = 2, Increment = 0.1m };
         public readonly Label Result = new Label { AutoSize = true, Font = new Font(SystemFonts.DefaultFont, FontStyle.Bold) };
         public readonly TextBox Notes = new TextBox { Multiline = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, AcceptsReturn = true };
-        public readonly PosePreview Preview = new PosePreview { Dock = DockStyle.Fill };
-        public readonly CheckBox SideView = new CheckBox { Text = "side view", AutoSize = true };
+        public readonly PreviewPanel Preview = new PreviewPanel(true, true) { Dock = DockStyle.Fill };
         readonly Panel editor = new Panel { Dock = DockStyle.Fill };
         readonly Panel sourcePanel = new Panel { Dock = DockStyle.Top, Height = 360 };
         public SlotInfo Current { get; private set; }
@@ -159,9 +158,9 @@ namespace MovesetMapper.Gui
             left.Controls.Add(head);
             var right = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 0, 0, 0) };
             var prevRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 26 };
-            prevRow.Controls.Add(new Label { Text = "Preview: the clip at the timeline's frame, the base at the same point", AutoSize = true, ForeColor = Color.DimGray, Padding = new Padding(0, 4, 0, 0) });
-            prevRow.Controls.Add(SideView);
-            SideView.CheckedChanged += (s, e) => { Preview.Side = SideView.Checked; Preview.Invalidate(); };
+            prevRow.Controls.Add(new Label { Text = "Preview: the clip at the timeline's frame, the base at the same point (drag: turn, right-drag: move, wheel: zoom)", AutoSize = true, ForeColor = Color.DimGray, Padding = new Padding(0, 4, 0, 0) });
+            Preview.Tick += (s, e) => Advance();
+            Preview.Changed += (s, e) => UpdatePreview();
             right.Controls.Add(Preview);
             right.Controls.Add(prevRow);
             editor.Controls.Add(right);
@@ -444,7 +443,8 @@ namespace MovesetMapper.Gui
             loading = true;
             var p = SelectedPiece;
             var clip = p == null ? null : main.Project.Clip(p.Source, p.Clip);
-            Timeline.Frames = clip != null ? clip.Frames : 1;
+            // no clip: the timeline runs over the base motion (its preview plays it)
+            Timeline.Frames = clip != null ? clip.Frames : Current != null && Current.Frames.HasValue ? Math.Max(1, Current.Frames.Value) : 1;
             Timeline.First = p != null ? p.First : 0;
             Timeline.Last = p != null ? p.Last : 0;
             Timeline.Current = p != null ? p.First : 0;
@@ -482,6 +482,18 @@ namespace MovesetMapper.Gui
         }
 
         // ------------------------------------------------------------ the preview
+        /// <summary>The base motion's frame shown with the timeline's: the same point of the trimmed piece (no piece:
+        /// the timeline is the base motion's).</summary>
+        public float BaseFrame()
+        {
+            var p = SelectedPiece;
+            var clip = p == null ? null : main.Project.Clip(p.Source, p.Clip);
+            if (Current == null || !Current.Frames.HasValue || Current.Frames <= 0) return 0;
+            if (clip == null) return Math.Min(Timeline.Current, Current.Frames.Value - 1);
+            double u = p.Count > 1 ? (Timeline.Current - p.First) / (double)(p.Count - 1) : 0;
+            return (float)Math.Round(Math.Max(0, Math.Min(1, u)) * (Current.Frames.Value - 1));
+        }
+
         public void UpdatePreview()
         {
             var proj = main.Project;
@@ -489,34 +501,75 @@ namespace MovesetMapper.Gui
             FbxScene sc = null;
             FbxClip clip = null;
             if (p != null && proj.Scenes.TryGetValue(p.Source, out sc)) clip = sc.Clip(p.Clip);
+            var dropped = new HashSet<string>(proj.BoneMap.Bones.Where(kv => kv.Value.Action == "drop").Select(kv => kv.Key));
+            float at = BaseFrame();
+            string baseTitle = proj.Base == null ? "base (not loaded)" :
+                "base: " + proj.Base.Name + (Current != null && Current.Frames.HasValue ? " " + Current.Script + ", frame " + at : " (rest)");
+            string srcTitle = sc != null && clip != null ? string.Format("{0}: {1}, frame {2}", p.Source, p.Clip, Timeline.Current) : Current == null ? "" : "no source clip";
+            Preview.SetFps(clip != null ? clip.Fps : 60);
+
+            // the 2D skeletons
+            var flat = Preview.Flat;
             if (sc != null && clip != null)
             {
-                var pos = sc.BonePositions(clip, Timeline.Current);
-                Preview.LeftSkel.Title = string.Format("{0}: {1}, frame {2}", p.Source, p.Clip, Timeline.Current);
-                Preview.LeftSkel.Pos = pos;
-                Preview.LeftSkel.Parent = sc.Bones.Select(b => b.BoneParent).ToArray();
-                Preview.LeftSkel.Dim = new HashSet<int>(sc.Bones.Where(b => { BoneEntry e; return proj.BoneMap.Bones.TryGetValue(b.Name, out e) && e.Action == "drop"; }).Select(b => b.BoneIndex));
+                flat.LeftSkel.Title = srcTitle;
+                flat.LeftSkel.Pos = sc.BonePositions(clip, Timeline.Current);
+                flat.LeftSkel.Parent = sc.Bones.Select(b => b.BoneParent).ToArray();
+                flat.LeftSkel.Dim = new HashSet<int>(sc.Bones.Where(b => dropped.Contains(b.Name)).Select(b => b.BoneIndex));
             }
             else
             {
-                Preview.LeftSkel.Title = Current == null ? "" : "no source clip";
-                Preview.LeftSkel.Pos = new Vec3[0];
+                flat.LeftSkel.Title = srcTitle;
+                flat.LeftSkel.Pos = new Vec3[0];
             }
             if (proj.Base != null)
             {
-                Vec3[] bp = null;
-                float at = 0;
-                if (Current != null && Current.Frames.HasValue && Current.Frames > 0)
-                {
-                    double u = clip != null && p != null && p.Count > 1 ? (Timeline.Current - p.First) / (double)(p.Count - 1) : 0;
-                    at = (float)Math.Round(Math.Max(0, Math.Min(1, u)) * (Current.Frames.Value - 1));
-                    bp = proj.Base.MotionPositions(Current, at);
-                }
-                Preview.RightSkel.Title = "base: " + proj.Base.Name + (Current != null && Current.Frames.HasValue ? " " + Current.Script + ", frame " + at : " (rest)");
-                Preview.RightSkel.Pos = bp ?? proj.Base.RestPositions();
-                Preview.RightSkel.Parent = proj.Base.Skeleton.Bones.Select((b, i) => b.Parent >= 0 && b.Parent < i ? b.Parent : -1).ToArray();
+                Vec3[] bp = Current != null && Current.Frames.HasValue && Current.Frames > 0 ? proj.Base.MotionPositions(Current, at) : null;
+                flat.RightSkel.Title = baseTitle;
+                flat.RightSkel.Pos = bp ?? proj.Base.RestPositions();
+                flat.RightSkel.Parent = proj.Base.Skeleton.Bones.Select((b, i) => b.Parent >= 0 && b.Parent < i ? b.Parent : -1).ToArray();
             }
-            Preview.Invalidate();
+            flat.Invalidate();
+
+            // the 3D views
+            if (!Preview.Use3D) return;
+            RScene src;
+            try
+            {
+                if (sc != null && clip != null) src = proj.SourceScene(p.Source, p.Clip, Timeline.Current, null, dropped);
+                else { src = proj.RigScene3D(null, dropped); src.Notes.Add("the source model at rest"); }
+            }
+            catch (Exception e) { src = new RScene(); src.Notes.Add("can't pose the source: " + e.Message); }
+            src.Title = srcTitle;
+            RScene bs = new RScene { Title = baseTitle };
+            if (proj.Base != null)
+            {
+                try { bs = proj.Base.Scene(Current != null && Current.Frames.HasValue ? Current : null, at); bs.Title = baseTitle; }
+                catch (Exception e) { bs.Notes.Add("can't pose the base: " + e.Message); }
+            }
+            RScene mp = new RScene { Title = "mapped" };
+            if (Preview.Mode == PreviewPanel.ShowAll && sc != null && clip != null)
+            {
+                try { mp = Retarget.Mapped(proj, p.Source, p.Clip, Timeline.Current); }
+                catch (Exception e) { mp.Notes.Add("can't map: " + e.Message); }
+                mp.Title = "mapped: " + p.Clip + " on " + (proj.Base == null ? "?" : proj.Base.Name) + " (skeleton)";
+            }
+            Preview.SetScenes(src, bs, mp);
+        }
+
+        /// <summary>Play: the next frame of the trimmed range (no clip: of the base motion); at its end, back to its
+        /// first frame with "loop", else stop.</summary>
+        public void Advance()
+        {
+            int first = Timeline.RangeEnabled ? Timeline.First : 0, last = Timeline.RangeEnabled ? Timeline.Last : Timeline.Frames - 1;
+            if (Timeline.Current < first) Timeline.Current = first;
+            else if (Timeline.Current >= last)
+            {
+                if (Preview.LoopBox.Checked) Timeline.Current = first;
+                else { Preview.Playing = false; return; }
+            }
+            else Timeline.Current = Timeline.Current + 1;
+            UpdatePreview();
         }
 
         // ------------------------------------------------------------ list actions

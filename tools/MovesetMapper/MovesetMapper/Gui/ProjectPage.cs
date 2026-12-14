@@ -19,6 +19,7 @@ namespace MovesetMapper.Gui
         public readonly Label BaseInfo = new Label { AutoSize = true, ForeColor = Color.DimGray, Padding = new Padding(0, 4, 0, 4) };
         public readonly ListView Sources = new ListView { View = View.Details, FullRowSelect = true, HideSelection = false, Dock = DockStyle.Fill, MultiSelect = true };
         public readonly TreeView Details = new TreeView { Dock = DockStyle.Fill };
+        public readonly ListBox ExtraModels = new ListBox { Dock = DockStyle.Fill, IntegralHeight = false, HorizontalScrollbar = true };
         bool loading;
 
         public ProjectPage(MainForm main)
@@ -55,20 +56,53 @@ namespace MovesetMapper.Gui
             var addFiles = new Button { Text = "Add FBX files...", AutoSize = true };
             var addFolder = new Button { Text = "Add a folder...", AutoSize = true };
             var remove = new Button { Text = "Remove", AutoSize = true };
+            var setModel = new Button { Text = "Model FBX...", AutoSize = true };
+            var autoModel = new Button { Text = "Own / auto model", AutoSize = true };
             addFiles.Click += (s, e) => AddFiles();
             addFolder.Click += (s, e) => AddFolder();
+            setModel.Click += (s, e) => SetModelDialog();
+            autoModel.Click += (s, e) =>
+            {
+                foreach (ListViewItem it in Sources.SelectedItems)
+                {
+                    var src = main.Project.Mapping.Source((string)it.Tag);
+                    FbxScene sc;
+                    if (src == null || !main.Project.Scenes.TryGetValue(src.Id, out sc)) continue;
+                    main.Project.SetSourceModel(src.Id, sc.MeshData.Count > 0 ? null : main.Project.AutoModel(src, sc));
+                }
+                main.MarkDirty();
+                main.RefreshAll();
+            };
             remove.Click += (s, e) =>
             {
                 foreach (ListViewItem it in Sources.SelectedItems) main.Project.RemoveSource((string)it.Tag);
                 main.RefreshAll();
             };
-            buttons.Controls.AddRange(new Control[] { addFiles, addFolder, remove });
-            foreach (var c in new[] { "Id", "File", "Format", "Bones", "Clips", "Meshes", "fps" })
-                Sources.Columns.Add(c, c == "File" ? 330 : c == "Id" ? 110 : 70);
+            buttons.Controls.AddRange(new Control[] { addFiles, addFolder, remove, new Label { Width = 12 }, setModel, autoModel });
+            foreach (var c in new[] { "Id", "File", "Model (preview)", "Format", "Bones", "Clips", "Meshes", "fps" })
+                Sources.Columns.Add(c, c == "File" ? 300 : c == "Id" ? 110 : c == "Model (preview)" ? 170 : 62);
             Sources.SelectedIndexChanged += (s, e) => ShowDetails();
             var split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal };
             split.Panel1.Controls.Add(Sources);
             split.Panel2.Controls.Add(Details);
+            // the extra models (beside the details)
+            var extraBox = new GroupBox { Text = "Extra models for the preview (moved by ANIM@SKELETON.fbx files next to the clip)", Dock = DockStyle.Right, Width = 380 };
+            var extraButtons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 32 };
+            var addModel = new Button { Text = "Add model FBX...", AutoSize = true };
+            var removeModel = new Button { Text = "Remove", AutoSize = true };
+            addModel.Click += (s, e) => AddModelsDialog();
+            removeModel.Click += (s, e) =>
+            {
+                var sel = ExtraModels.SelectedItem as ModelItem;
+                if (sel == null) return;
+                main.Project.RemoveModel(sel.Path);
+                main.MarkDirty();
+                main.RefreshAll();
+            };
+            extraButtons.Controls.AddRange(new Control[] { addModel, removeModel });
+            extraBox.Controls.Add(ExtraModels);
+            extraBox.Controls.Add(extraButtons);
+            split.Panel2.Controls.Add(extraBox);
             srcBox.Controls.Add(split);
             srcBox.Controls.Add(buttons);
             split.SplitterDistance = 120;
@@ -88,14 +122,14 @@ namespace MovesetMapper.Gui
             grid.Controls.Add(b, 2, row);
         }
 
-        void BrowseFolder(TextBox box, bool fighter)
+        public void BrowseFolder(TextBox box, bool fighter)
         {
-            using (var d = new FolderBrowserDialog { SelectedPath = Directory.Exists(box.Text) ? box.Text : "" })
-            {
-                if (d.ShowDialog(this) != DialogResult.OK) return;
-                box.Text = d.SelectedPath;
-                if (fighter) FillFromFighter(d.SelectedPath);
-            }
+            string title = fighter ? "The base fighter's folder (fighter/NAME)" : box == MotionBox ? "The base fighter's motion folder" : "The base fighter's game scripts folder (script/animcmd/body)";
+            string start = box.Text.Trim().Length > 0 ? box.Text : FighterBox.Text;
+            string f = FolderPicker.Pick(this, title, start);
+            if (f == null) return;
+            box.Text = f;
+            if (fighter) FillFromFighter(f);
         }
 
         void BrowseFile(TextBox box, string filter)
@@ -149,17 +183,62 @@ namespace MovesetMapper.Gui
             if (bad.Count > 0) main.Warn("Not added:\n" + string.Join("\n", bad));
         }
 
-        void AddFolder()
+        public void AddFolder()
         {
-            using (var d = new FolderBrowserDialog { Description = "A folder of FBX files (one clip a file, or several)" })
+            var last = main.Project.Mapping.Sources.LastOrDefault();
+            string folder = FolderPicker.Pick(this, "A folder of FBX files (one clip a file, or several)", last == null ? null : Path.GetDirectoryName(last.File));
+            if (folder == null) return;
+            main.Project.Problems.Clear();
+            var added = main.Project.AddFolder(folder);
+            main.RefreshAll();
+            if (main.Project.Problems.Count > 0) main.Warn("Not added:\n" + string.Join("\n", main.Project.Problems));
+            else if (added.Count == 0) main.Warn("No .fbx files in " + folder);
+        }
+
+        /// <summary>The model FBX the selected sources' clips drive in the preview (a file with meshes).</summary>
+        void SetModelDialog()
+        {
+            var ids = Sources.SelectedItems.Cast<ListViewItem>().Select(i => (string)i.Tag).ToList();
+            if (ids.Count == 0) { main.Warn("Select the source(s) first."); return; }
+            var s0 = main.Project.Mapping.Source(ids[0]);
+            using (var d = new OpenFileDialog { Filter = "FBX files (*.fbx)|*.fbx|All files|*.*", Title = "The model FBX (with meshes) these clips move",
+                                                InitialDirectory = s0 != null && s0.File != null ? Path.GetDirectoryName(s0.File) : "" })
             {
                 if (d.ShowDialog(this) != DialogResult.OK) return;
-                main.Project.Problems.Clear();
-                var added = main.Project.AddFolder(d.SelectedPath);
-                main.RefreshAll();
-                if (main.Project.Problems.Count > 0) main.Warn("Not added:\n" + string.Join("\n", main.Project.Problems));
-                else if (added.Count == 0) main.Warn("No .fbx files in " + d.SelectedPath);
+                SetModel(ids, d.FileName);
             }
+        }
+
+        public bool SetModel(System.Collections.Generic.IEnumerable<string> ids, string path)
+        {
+            var m = path == null ? null : main.Project.LoadModel(path);
+            if (path != null && (m == null || !m.HasMeshes)) { main.Warn(Path.GetFileName(path) + " has no meshes (or can't be read): not a model."); return false; }
+            foreach (var id in ids) main.Project.SetSourceModel(id, path);
+            main.MarkDirty();
+            main.RefreshAll();
+            return true;
+        }
+
+        void AddModelsDialog()
+        {
+            using (var d = new OpenFileDialog { Filter = "FBX files (*.fbx)|*.fbx|All files|*.*", Multiselect = true, Title = "Add extra model FBX files (a stand, a weapon, props ...)" })
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                AddModels(d.FileNames);
+            }
+        }
+
+        public void AddModels(string[] paths)
+        {
+            var bad = new System.Collections.Generic.List<string>();
+            foreach (var f in paths)
+            {
+                try { main.Project.AddModel(f); }
+                catch (Exception e) { bad.Add(e.Message); }
+            }
+            main.MarkDirty();
+            main.RefreshAll();
+            if (bad.Count > 0) main.Warn("Not added:\n" + string.Join("\n", bad));
         }
 
         public void LoadFromProject()
@@ -189,13 +268,17 @@ namespace MovesetMapper.Gui
             {
                 FbxScene sc;
                 p.Scenes.TryGetValue(s.Id, out sc);
-                var it = new ListViewItem(new[] { s.Id, s.File, sc == null ? "(can't read)" : sc.Kind + " " + sc.Version, sc == null ? "" : sc.Bones.Count.ToString(),
+                string mp = p.ModelPathFor(s);
+                string model = sc == null ? "" : mp == null ? "(none: the skeleton only)" : string.Equals(mp, s.File, StringComparison.OrdinalIgnoreCase) ? "(its own meshes)" : Path.GetFileName(mp);
+                var it = new ListViewItem(new[] { s.Id, s.File, model, sc == null ? "(can't read)" : sc.Kind + " " + sc.Version, sc == null ? "" : sc.Bones.Count.ToString(),
                                                   sc == null ? "" : sc.Clips.Count.ToString(), sc == null ? "" : sc.Meshes.Count.ToString(),
                                                   sc == null ? "" : sc.Fps.ToString("0.##", CultureInfo.InvariantCulture) }) { Tag = s.Id };
                 if (sc == null) it.ForeColor = Color.Firebrick;
                 Sources.Items.Add(it);
             }
             Sources.EndUpdate();
+            ExtraModels.Items.Clear();
+            foreach (var x in p.Mapping.Models) ExtraModels.Items.Add(new ModelItem { Path = x });
             if (Sources.Items.Count > 0 && Sources.SelectedItems.Count == 0) Sources.Items[0].Selected = true;
             ShowDetails();
             loading = false;
@@ -217,7 +300,13 @@ namespace MovesetMapper.Gui
                         clips.Nodes.Add(string.Format(CultureInfo.InvariantCulture, "{0}: {1} frames at {2:0.##} fps, from frame {3:0.##}, {4} curves{5}{6}", c.Name, c.Frames, c.Fps, c.StartFrame,
                             c.CurveCount, c.KeyKinds.Count > 0 ? " (" + string.Join(", ", c.KeyKinds) + " keys)" : "", c.Notes.Count > 0 ? "; " + string.Join("; ", c.Notes) : ""));
                     var meshes = root.Nodes.Add("Meshes (" + sc.Meshes.Count + ")");
-                    foreach (var m in sc.Meshes) meshes.Nodes.Add(m);
+                    foreach (var m in sc.Meshes)
+                    {
+                        var md = sc.MeshData.FirstOrDefault(x => x.Name == m);
+                        var mn = meshes.Nodes.Add(md == null ? m : string.Format("{0}: {1} points, {2} polygons ({3} triangles{4}), {5}", m, md.PointCount, md.Polygons, md.TriangleCount,
+                            md.Ngons > 0 ? ", " + md.Ngons + " n-gons" : "", md.Skinned ? md.Clusters.Count + " skin clusters" : "not skinned"));
+                        if (md != null) foreach (var mt in md.Materials) mn.Nodes.Add("material " + mt);
+                    }
                     var skel = root.Nodes.Add("Skeleton (" + sc.Bones.Count + " bones, rig signature " + sc.Signature + ")");
                     var nodes = new TreeNode[sc.Bones.Count];
                     foreach (var b in sc.Bones.OrderBy(b => b.Depth))
@@ -239,5 +328,11 @@ namespace MovesetMapper.Gui
             }
             Details.EndUpdate();
         }
+    }
+
+    class ModelItem
+    {
+        public string Path;
+        public override string ToString() { return System.IO.Path.GetFileName(Path) + "   (" + System.IO.Path.GetDirectoryName(Path) + ")"; }
     }
 }

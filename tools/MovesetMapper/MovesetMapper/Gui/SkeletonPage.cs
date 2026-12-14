@@ -21,7 +21,7 @@ namespace MovesetMapper.Gui
         public readonly ComboBox Target = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 230 };
         public readonly Label Selected = new Label { AutoSize = true, Font = new Font(SystemFonts.DefaultFont, FontStyle.Bold) };
         public readonly Label Summary = new Label { AutoSize = true, ForeColor = Color.DimGray, MaximumSize = new Size(330, 0) };
-        public readonly PosePreview Preview = new PosePreview { Dock = DockStyle.Fill };
+        public readonly PreviewPanel Preview = new PreviewPanel(false, false) { Dock = DockStyle.Fill };
         bool loading;
         List<BoneInfo> src = new List<BoneInfo>(), dst = new List<BoneInfo>();
 
@@ -35,7 +35,9 @@ namespace MovesetMapper.Gui
                 Bones.Columns.Add(c, c == "Source bone" ? 260 : c == "Base bone" ? 140 : 70);
             Bones.SelectedIndexChanged += (s, e) => ShowSelected();
 
-            var side = new Panel { Dock = DockStyle.Right, Width = 360, Padding = new Padding(8, 0, 0, 0) };
+            var side = new Panel { Dock = DockStyle.Right, Width = 480, Padding = new Padding(8, 0, 0, 0) };
+            Preview.Bones.Checked = true;
+            Preview.Changed += (s, e) => UpdatePreview();
             var flow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 330, FlowDirection = FlowDirection.TopDown, WrapContents = false };
             var suggest = new Button { Text = "Auto-suggest (keep my choices)", AutoSize = true };
             var suggestAll = new Button { Text = "Auto-suggest everything again", AutoSize = true };
@@ -165,17 +167,29 @@ namespace MovesetMapper.Gui
         {
             var p = main.Project;
             var sel = new HashSet<string>(Bones.SelectedItems.Cast<ListViewItem>().Select(i => (string)i.Tag));
-            Preview.LeftSkel.Title = "source rig (rest)";
-            Preview.LeftSkel.Pos = src.Select(b => b.Pos).ToArray();
-            Preview.LeftSkel.Parent = src.Select(b => b.Parent).ToArray();
-            Preview.LeftSkel.Highlight = new HashSet<int>(src.Select((b, i) => i).Where(i => sel.Contains(src[i].Name)));
-            Preview.LeftSkel.Dim = new HashSet<int>(src.Select((b, i) => i).Where(i => { BoneEntry e; return p.BoneMap.Bones.TryGetValue(src[i].Name, out e) && e.Action == "drop"; }));
+            var flat = Preview.Flat;
+            var dropped = new HashSet<string>(src.Where(b => { BoneEntry e; return p.BoneMap.Bones.TryGetValue(b.Name, out e) && e.Action == "drop"; }).Select(b => b.Name));
+            flat.LeftSkel.Title = "source rig (rest)";
+            flat.LeftSkel.Pos = src.Select(b => b.Pos).ToArray();
+            flat.LeftSkel.Parent = src.Select(b => b.Parent).ToArray();
+            flat.LeftSkel.Highlight = new HashSet<int>(src.Select((b, i) => i).Where(i => sel.Contains(src[i].Name)));
+            flat.LeftSkel.Dim = new HashSet<int>(src.Select((b, i) => i).Where(i => dropped.Contains(src[i].Name)));
             var targets = new HashSet<string>(sel.Select(n => { BoneEntry e; return p.BoneMap.Bones.TryGetValue(n, out e) && e.Action == "map" ? e.To : null; }).Where(x => x != null));
-            Preview.RightSkel.Title = p.Base == null ? "base (not loaded)" : "base: " + p.Base.Name;
-            Preview.RightSkel.Pos = dst.Select(b => b.Pos).ToArray();
-            Preview.RightSkel.Parent = dst.Select(b => b.Parent).ToArray();
-            Preview.RightSkel.Highlight = new HashSet<int>(dst.Select((b, i) => i).Where(i => targets.Contains(dst[i].Name)));
-            Preview.Invalidate();
+            flat.RightSkel.Title = p.Base == null ? "base (not loaded)" : "base: " + p.Base.Name;
+            flat.RightSkel.Pos = dst.Select(b => b.Pos).ToArray();
+            flat.RightSkel.Parent = dst.Select(b => b.Parent).ToArray();
+            flat.RightSkel.Highlight = new HashSet<int>(dst.Select((b, i) => i).Where(i => targets.Contains(dst[i].Name)));
+            flat.Invalidate();
+            if (!Preview.Use3D) return;
+            // the models at rest, the selected bones (and the parts of the mesh they move) highlighted
+            RScene a, b;
+            try { a = p.RigScene3D(sel, dropped); }
+            catch (Exception e) { a = new RScene(); a.Notes.Add("can't show the source model: " + e.Message); }
+            a.Title = "source (rest)" + (sel.Count == 1 ? ": " + sel.First() : "");
+            try { b = p.Base == null ? new RScene() : p.Base.Scene(null, 0, targets); }
+            catch (Exception e) { b = new RScene(); b.Notes.Add("can't show the base model: " + e.Message); }
+            b.Title = p.Base == null ? "base (not loaded)" : "base: " + p.Base.Name + (targets.Count == 1 ? ": " + targets.First() : "");
+            Preview.SetScenes(a, b, new RScene());
         }
 
         public void LoadBoneMapDialog()

@@ -92,6 +92,9 @@ namespace MovesetMapper.Core
     public class SourceRef
     {
         public string Id, File;              // File: a full path in memory
+        /// <summary>The model FBX whose skin the source's clips drive in the preview (a full path in memory; null: the
+        /// source file itself, when it has meshes).</summary>
+        public string Model;
         public readonly List<ClipRef> Clips = new List<ClipRef>();
     }
 
@@ -113,6 +116,9 @@ namespace MovesetMapper.Core
         public string BoneMapPath;                                       // full path in memory
         public double DefaultYaw;
         public readonly List<SourceRef> Sources = new List<SourceRef>();
+        /// <summary>Extra model FBX files for the preview (full paths in memory): drawn when an ANIM@SKELETON.fbx file
+        /// next to the clip, or the clip itself, moves their skeleton (a stand that fights beside the fighter).</summary>
+        public readonly List<string> Models = new List<string>();
         /// <summary>motion folder -> motion key -> entry</summary>
         public readonly SortedDictionary<string, SortedDictionary<string, SlotEntry>> Slots =
             new SortedDictionary<string, SortedDictionary<string, SlotEntry>>(StringComparer.Ordinal);
@@ -133,7 +139,7 @@ namespace MovesetMapper.Core
 
         public SourceRef Source(string id) { return Sources.FirstOrDefault(s => s.Id == id); }
 
-        static readonly string[] TopKeys = { "format", "version", "_comment", "name", "base", "bonemap", "defaults", "sources", "slots" };
+        static readonly string[] TopKeys = { "format", "version", "_comment", "name", "base", "bonemap", "defaults", "sources", "models", "slots" };
         static readonly string[] SlotKeys = { "name", "use", "new", "pieces", "length", "yaw", "height", "hold", "notes", "marks" };
 
         // ------------------------------------------------------------ writing
@@ -162,6 +168,7 @@ namespace MovesetMapper.Core
                 var so = new JObj();
                 so.Add("id", s.Id);
                 so.Add("file", s.File == null ? null : Paths.Relative(dir, s.File));
+                if (s.Model != null) so.Add("model", Paths.Relative(dir, s.Model));
                 so.Add("clips", s.Clips.Select(c =>
                 {
                     var co = new JObj();
@@ -171,6 +178,7 @@ namespace MovesetMapper.Core
                 src.Add(so);
             }
             o.Add("sources", src);
+            if (Models.Count > 0) o.Add("models", Models.Select(x => (object)Paths.Relative(dir, x)).ToList());
             var slots = new JObj();
             foreach (var f in Slots)
             {
@@ -246,11 +254,14 @@ namespace MovesetMapper.Core
             m.DefaultYaw = Json.GetNumber(Json.Obj(Json.Get(d, "defaults")), "yaw") ?? 0;
             foreach (var so in (Json.List(Json.Get(d, "sources")) ?? new List<object>()).Select(Json.Obj).Where(x => x != null))
             {
-                var s = new SourceRef { Id = Json.GetString(so, "id"), File = Paths.Resolve(dir, Json.GetString(so, "file")) };
+                var s = new SourceRef { Id = Json.GetString(so, "id"), File = Paths.Resolve(dir, Json.GetString(so, "file")),
+                                        Model = Paths.Resolve(dir, Json.GetString(so, "model")) };
                 foreach (var co in (Json.List(Json.Get(so, "clips")) ?? new List<object>()).Select(Json.Obj).Where(x => x != null))
                     s.Clips.Add(new ClipRef { Name = Json.GetString(co, "name"), Frames = (int)(Json.GetInt(co, "frames") ?? 0), Fps = Json.GetNumber(co, "fps") ?? 0 });
                 m.Sources.Add(s);
             }
+            foreach (var x in Json.List(Json.Get(d, "models")) ?? new List<object>())
+                if (x is string && ((string)x).Length > 0) m.Models.Add(Paths.Resolve(dir, (string)x));
             var slots = Json.Obj(Json.Get(d, "slots"));
             if (slots != null)
                 foreach (var f in slots)

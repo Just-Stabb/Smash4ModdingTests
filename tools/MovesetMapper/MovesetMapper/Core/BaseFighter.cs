@@ -114,28 +114,106 @@ namespace MovesetMapper.Core
             return w.Select(m => new Vec3(m[0, 3], m[1, 3], m[2, 3])).ToArray();
         }
 
-        /// <summary>The bones' positions in a motion at a frame (the slot's main.pac OMO; null if it can't be read).</summary>
         readonly Dictionary<string, Dictionary<string, byte[]>> pacs = new Dictionary<string, Dictionary<string, byte[]>>();
+        readonly Dictionary<string, FighterAssets> parts = new Dictionary<string, FighterAssets>();
+        readonly Dictionary<string, Omo> omos = new Dictionary<string, Omo>();
 
-        public Vec3[] MotionPositions(SlotInfo slot, float frame)
+        /// <summary>A slot's motion (its main.pac OMO, with the part animations next to it: the hands' lhand / rhand.pac
+        /// and the props', as Sm4shCommand's FighterAssets.PartsOf finds them), or null if it can't be read.</summary>
+        public Omo Motion(SlotInfo slot)
         {
+            if (slot == null) return null;
+            Omo omo;
+            if (omos.TryGetValue(slot.Id, out omo)) return omo;
+            omo = null;
             try
             {
                 Dictionary<string, byte[]> files;
+                string dir = Path.Combine(MotionPath, slot.Folder);
                 if (!pacs.TryGetValue(slot.Folder, out files))
-                    pacs[slot.Folder] = files = Pac.Load(Path.Combine(MotionPath, slot.Folder, "main.pac"));
-                byte[] data;
-                if (!files.TryGetValue(Prefix + slot.Key + ".omo", out data))
+                    pacs[slot.Folder] = files = Pac.Load(Path.Combine(dir, "main.pac"));
+                string name = Prefix + slot.Key + ".omo";
+                if (!files.ContainsKey(name))
+                    name = files.Keys.FirstOrDefault(n => n.EndsWith(slot.Key + ".omo", StringComparison.OrdinalIgnoreCase));
+                if (name != null)
                 {
-                    var k = files.Keys.FirstOrDefault(n => n.EndsWith(slot.Key + ".omo", StringComparison.OrdinalIgnoreCase));
-                    if (k == null) return null;
-                    data = files[k];
+                    omo = new Omo(files[name]);
+                    FighterAssets fa;
+                    if (!parts.TryGetValue(slot.Folder, out fa))
+                    {
+                        parts[slot.Folder] = fa = new FighterAssets();
+                        try { fa.LoadParts(dir); } catch (Exception) { }
+                    }
+                    try { omo.Parts = fa.PartsOf(name); } catch (Exception) { }
                 }
-                var omo = new Omo(data);
-                var w = Skeleton.World(omo, Math.Min(frame, Math.Max(0, omo.Frames - 1)));
-                return w.Select(m => new Vec3(m[0, 3], m[1, 3], m[2, 3])).ToArray();
             }
-            catch (Exception) { return null; }
+            catch (Exception) { omo = null; }
+            return omos[slot.Id] = omo;
+        }
+
+        /// <summary>The bones' world matrices in a slot's motion at a frame (slot null or unreadable: the bind pose).</summary>
+        public Mat4[] World(SlotInfo slot, float frame)
+        {
+            var omo = Motion(slot);
+            return Skeleton.World(omo, omo == null ? 0 : Math.Min(frame, Math.Max(0, omo.Frames - 1)));
+        }
+
+        /// <summary>The bones' positions in a motion at a frame (the slot's main.pac OMO; null if it can't be read).</summary>
+        public Vec3[] MotionPositions(SlotInfo slot, float frame)
+        {
+            if (Motion(slot) == null) return null;
+            return World(slot, frame).Select(m => new Vec3(m[0, 3], m[1, 3], m[2, 3])).ToArray();
+        }
+
+        bool modelTried;
+        BaseModel model;
+        public string ModelProblem;
+
+        /// <summary>The model (model.nud / model.nut next to the model.vbn), or null (ModelProblem says why).</summary>
+        public BaseModel Model
+        {
+            get
+            {
+                if (modelTried) return model;
+                modelTried = true;
+                try
+                {
+                    model = BaseModel.Load(Skeleton, ModelPath);
+                    if (model == null) ModelProblem = "no model.nud next to " + Path.GetFileName(ModelPath) + ": the skeleton only";
+                }
+                catch (Exception e) { ModelProblem = "model.nud: " + e.Message; model = null; }
+                return model;
+            }
+        }
+
+        /// <summary>The base view: the model (or, without one, the skeleton) in a slot's motion at a frame.</summary>
+        public RScene Scene(SlotInfo slot, float frame, ICollection<string> highlight = null) { return Scene(slot, frame, highlight, true); }
+
+        RScene Scene(SlotInfo slot, float frame, ICollection<string> highlight, bool focus)
+        {
+            var r = new RScene { FitKey = "base|" + (slot == null ? "" : slot.Id) };
+            var w = World(slot, frame);
+            var hi = highlight == null ? null : new HashSet<int>(Skeleton.Bones.Select((b, i) => i).Where(i => highlight.Contains(Skeleton.Bones[i].Name)));
+            if (Model != null) r.Meshes.AddRange(Model.Pose(w, hi));
+            else if (ModelProblem != null) r.Notes.Add(ModelProblem);
+            r.Skeletons.Add(BaseModel.SkeletonOf(Skeleton, w, hi));
+            if (focus) r.Focus = MotionFocus(slot);
+            return r;
+        }
+
+        readonly Dictionary<string, Vec3[]> focus = new Dictionary<string, Vec3[]>(StringComparer.Ordinal);
+
+        /// <summary>The box the whole motion stays in (7 frames sampled), so the camera, fitted once a slot, keeps the
+        /// move in view.</summary>
+        Vec3[] MotionFocus(SlotInfo slot)
+        {
+            string key = slot == null ? "" : slot.Id;
+            Vec3[] f;
+            if (focus.TryGetValue(key, out f)) return f;
+            var omo = Motion(slot);
+            int n = omo == null ? 1 : Math.Max(1, (int)omo.Frames);
+            var frames = Enumerable.Range(0, 7).Select(k => (float)Math.Round(k * (n - 1) / 6.0)).Distinct();
+            return focus[key] = RScene.Union(frames.Select(fr => Scene(slot, fr, null, false)));
         }
     }
 }

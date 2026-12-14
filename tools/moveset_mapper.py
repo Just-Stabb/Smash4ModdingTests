@@ -383,6 +383,9 @@ def check(path):
             r.errors.append('source %s: %s' % (sid, e))
             infos[sid] = None
             continue
+        model = s.get('model')
+        if model is not None and (not isinstance(model, str) or not os.path.isfile(_path(here, model))):
+            r.warnings.append('source %s: no model file %s (the preview shows its skeleton only)' % (sid, model))
         have = {c['name']: c for c in infos[sid]['clips']}
         for c in s.get('clips') or []:
             got = have.get(c.get('name'))
@@ -392,6 +395,13 @@ def check(path):
                 r.warnings.append('source %s: clip %r had %s frames when it was mapped, now %d' % (
                     sid, c['name'], c['frames'], got['frames']))
     r.sources = infos
+    models = m.get('models', [])
+    if not isinstance(models, list):
+        r.errors.append('models: a list of model FBX files is needed')
+        models = []
+    for x in models:
+        if not isinstance(x, str) or not os.path.isfile(_path(here, x)):
+            r.warnings.append('models: no file %s (the preview leaves that model out)' % (x,))
     src_bones = set()
     sigs = set()
     for i in infos.values():

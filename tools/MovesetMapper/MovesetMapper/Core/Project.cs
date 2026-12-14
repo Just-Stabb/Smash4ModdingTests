@@ -62,6 +62,7 @@ namespace MovesetMapper.Core
             Snapshot(r, sc);
             Mapping.Sources.Add(r);
             Scenes[sid] = sc;
+            if (sc.MeshData.Count == 0) r.Model = AutoModel(r, sc);
             Dirty = true;
             return r;
         }
@@ -73,11 +74,14 @@ namespace MovesetMapper.Core
         }
 
         /// <summary>Every .fbx file in a folder (not its subfolders), by name: one clip a file, or several.</summary>
+        /// <summary>Every .fbx file in a folder as a source, but for companion files (ANIM@SKELETON.fbx next to an
+        /// ANIM.fbx: another skeleton's part of that clip, which the preview draws with the clip).</summary>
         public List<SourceRef> AddFolder(string dir)
         {
             var added = new List<SourceRef>();
             foreach (var f in Directory.GetFiles(dir).Where(f => f.EndsWith(".fbx", StringComparison.OrdinalIgnoreCase)).OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
             {
+                if (IsCompanion(f)) continue;
                 try { added.Add(AddSource(f)); }
                 catch (FbxException e) { Problems.Add(e.Message); }
             }
@@ -111,6 +115,293 @@ namespace MovesetMapper.Core
         public FbxScene RigScene
         {
             get { return Mapping.Sources.Select(s => { FbxScene sc; return Scenes.TryGetValue(s.Id, out sc) ? sc : null; }).Where(x => x != null).OrderByDescending(x => x.Bones.Count).FirstOrDefault(); }
+        }
+
+
+        // ------------------------------------------------------------ preview models
+        readonly Dictionary<string, SourceModel> modelCache = new Dictionary<string, SourceModel>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, FbxScene> sceneCache = new Dictionary<string, FbxScene>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, List<string>> dirModels = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, Dictionary<string, List<int[]>>> sidecars = new Dictionary<string, Dictionary<string, List<int[]>>>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>An FBX scene by path (a source's own scene when it is one), cached; null when it can't be read.</summary>
+        public FbxScene LoadScene(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return null;
+            path = Path.GetFullPath(path);
+            var own = Mapping.Sources.FirstOrDefault(s => string.Equals(s.File, path, StringComparison.OrdinalIgnoreCase));
+            FbxScene sc;
+            if (own != null && Scenes.TryGetValue(own.Id, out sc)) return sc;
+            if (sceneCache.TryGetValue(path, out sc)) return sc;
+            try { sc = FbxScene.Load(path); } catch (Exception) { sc = null; }
+            return sceneCache[path] = sc;
+        }
+
+        /// <summary>A model FBX ready to pose (cached), or null when it can't be read.</summary>
+        public SourceModel LoadModel(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return null;
+            path = Path.GetFullPath(path);
+            SourceModel m;
+            if (modelCache.TryGetValue(path, out m) && (m == null || m.Scene == LoadScene(path))) return m;
+            var sc = LoadScene(path);
+            return modelCache[path] = sc == null ? null : new SourceModel(sc);
+        }
+
+        /// <summary>Quick look at a file's start: an FBX whose header (Definitions) names Geometry objects. Animation-only
+        /// files (one clip a file, hundreds in a folder) don't, so the folder is scanned without parsing them.</summary>
+        public static bool MightHaveMeshes(string path)
+        {
+            try
+            {
+                using (var f = File.OpenRead(path))
+                {
+                    var buf = new byte[(int)Math.Min(f.Length, 1 << 18)];
+                    int n = 0;
+                    while (n < buf.Length) { int r = f.Read(buf, n, buf.Length - n); if (r <= 0) break; n += r; }
+                    var key = System.Text.Encoding.ASCII.GetBytes("Geometry");
+                    for (int i = 0; i + key.Length <= n; i++)
+                    {
+                        int k = 0;
+                        while (k < key.Length && buf[i + k] == key[k]) k++;
+                        if (k == key.Length) return true;
+                    }
+                }
+            }
+            catch (Exception) { }
+            return false;
+        }
+
+        /// <summary>The FBX files in a folder that have meshes (by name).</summary>
+        public List<string> ModelFilesIn(string dir)
+        {
+            List<string> l;
+            if (dir == null || !Directory.Exists(dir)) return new List<string>();
+            dir = Path.GetFullPath(dir);
+            if (dirModels.TryGetValue(dir, out l)) return l;
+            l = Directory.GetFiles(dir).Where(f => f.EndsWith(".fbx", StringComparison.OrdinalIgnoreCase) && Path.GetFileName(f).IndexOf('@') < 0)
+                         .OrderBy(f => f, StringComparer.Ordinal).Where(MightHaveMeshes)
+                         .Where(f => { var sc = LoadScene(f); return sc != null && sc.MeshData.Count > 0; }).ToList();
+            return dirModels[dir] = l;
+        }
+
+        /// <summary>A model FBX for a source with no meshes of its own: of the files with meshes in its folder, then its
+        /// parent folder, the one with the most of the source's bones (by name; at least half of the smaller rig).
+        /// Null when none fits.</summary>
+        public string AutoModel(SourceRef s, FbxScene sc)
+        {
+            if (sc == null || sc.Bones.Count == 0 || s.File == null) return null;
+            string dir = Path.GetDirectoryName(Path.GetFullPath(s.File));
+            var cands = ModelFilesIn(dir).Concat(ModelFilesIn(Path.GetDirectoryName(dir))).Where(f => !string.Equals(f, s.File, StringComparison.OrdinalIgnoreCase));
+            string best = null;
+            int bestN = 0;
+            foreach (var f in cands)
+            {
+                var m = LoadScene(f);
+                if (m == null) continue;
+                int n = m.BonesIn(sc);
+                if (n > bestN && n >= Math.Max(1, (Math.Min(m.Bones.Count, sc.Bones.Count) + 1) / 2)) { best = f; bestN = n; }
+            }
+            return best;
+        }
+
+        /// <summary>The model file a source's clips drive: its own model setting, else the source itself when it has
+        /// meshes, else null.</summary>
+        public string ModelPathFor(SourceRef s)
+        {
+            if (s == null) return null;
+            if (s.Model != null) return s.Model;
+            FbxScene sc;
+            return Scenes.TryGetValue(s.Id, out sc) && sc.MeshData.Count > 0 ? s.File : null;
+        }
+
+        public SourceModel ModelFor(string sourceId) { return LoadModel(ModelPathFor(Mapping.Source(sourceId))); }
+
+        public void SetSourceModel(string sourceId, string path)
+        {
+            var s = Mapping.Source(sourceId);
+            if (s == null) return;
+            s.Model = string.IsNullOrEmpty(path) ? null : Path.GetFullPath(path);
+            if (s.Model != null && string.Equals(s.Model, s.File, StringComparison.OrdinalIgnoreCase)) s.Model = null;
+            Dirty = true;
+        }
+
+        public bool AddModel(string path)
+        {
+            path = Path.GetFullPath(path);
+            if (Mapping.Models.Any(x => string.Equals(x, path, StringComparison.OrdinalIgnoreCase))) return false;
+            var m = LoadModel(path);
+            if (m == null) throw new FbxException(Path.GetFileName(path) + ": can't be read");
+            if (!m.HasMeshes) throw new FbxException(Path.GetFileName(path) + ": no meshes");
+            Mapping.Models.Add(path);
+            Dirty = true;
+            return true;
+        }
+
+        public void RemoveModel(string path)
+        {
+            Mapping.Models.RemoveAll(x => string.Equals(x, path, StringComparison.OrdinalIgnoreCase));
+            Dirty = true;
+        }
+
+        /// <summary>The animation files that go with a clip file: STEM@SKELETON.fbx in its folder (the same animation
+        /// for another skeleton: tools/xfbin_to_fbx.py writes one for each other character / prop the animation moves).</summary>
+        /// <summary>ANIM@SKELETON.fbx with an ANIM.fbx next to it.</summary>
+        public static bool IsCompanion(string file)
+        {
+            string n = Path.GetFileNameWithoutExtension(file);
+            int at = n.IndexOf('@');
+            return at > 0 && File.Exists(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(file)), n.Substring(0, at) + Path.GetExtension(file)));
+        }
+
+        public static List<string> CompanionFiles(string file)
+        {
+            if (string.IsNullOrEmpty(file)) return new List<string>();
+            string dir = Path.GetDirectoryName(Path.GetFullPath(file)), stem = Path.GetFileNameWithoutExtension(file);
+            if (!Directory.Exists(dir) || stem.IndexOf('@') >= 0) return new List<string>();
+            return Directory.GetFiles(dir, stem + "@*").Where(f => f.EndsWith(".fbx", StringComparison.OrdinalIgnoreCase))
+                            .OrderBy(f => f, StringComparer.Ordinal).ToList();
+        }
+
+        /// <summary>The frame ranges each companion file shows in, from the converter's sidecar (STEM.json: clumps[].fbx
+        /// and visible_frames), by file name; empty when there's no sidecar.</summary>
+        public Dictionary<string, List<int[]>> Sidecar(string file)
+        {
+            string side = Path.ChangeExtension(Path.GetFullPath(file), ".json");
+            Dictionary<string, List<int[]>> o;
+            if (sidecars.TryGetValue(side, out o)) return o;
+            o = new Dictionary<string, List<int[]>>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                if (File.Exists(side))
+                    foreach (var c in (Json.List(Json.Get(Json.Obj(Json.Parse(File.ReadAllText(side))), "clumps")) ?? new List<object>()).Select(Json.Obj).Where(x => x != null))
+                    {
+                        string fbx = Json.GetString(c, "fbx");
+                        var vf = Json.List(Json.Get(c, "visible_frames"));
+                        if (string.IsNullOrEmpty(fbx) || vf == null) continue;
+                        var ranges = vf.Select(Json.List).Where(r => r != null && r.Count >= 2)
+                                       .Select(r => new[] { (int)Convert.ToDouble(r[0]), (int)Convert.ToDouble(r[1]) }).ToList();
+                        o[Path.GetFileName(fbx.Replace('\\', '/'))] = ranges;
+                    }
+            }
+            catch (Exception) { }
+            return sidecars[side] = o;
+        }
+
+        /// <summary>The models the source view draws for a clip: the source's model posed by the clip; for each
+        /// STEM@SKELETON.fbx next to the clip's file, the model (the source's or an extra one) with the most of its
+        /// bones, posed by it (shown in its sidecar's visible frames); every extra model whose skeleton the clip itself
+        /// moves (at least half its bones by name).</summary>
+        public List<PoseInstance> Instances(string sourceId, string clipName)
+        {
+            var o = new List<PoseInstance>();
+            var src = Mapping.Source(sourceId);
+            FbxScene sc;
+            if (src == null || !Scenes.TryGetValue(sourceId, out sc)) return o;
+            var clip = sc.Clip(clipName);
+            var main = ModelFor(sourceId);
+            if (main != null) o.Add(new PoseInstance { Model = main, Anim = sc, Clip = clip, Why = Path.GetFileName(main.Path) });
+            var extras = Mapping.Models.Select(LoadModel).Where(m => m != null && m.HasMeshes && m != main).ToList();
+            var cands = (main != null ? new[] { main } : new SourceModel[0]).Concat(extras).ToList();
+            var side = Sidecar(src.File);
+            foreach (var f in CompanionFiles(src.File))
+            {
+                var an = LoadScene(f);
+                if (an == null || an.Bones.Count == 0) continue;
+                SourceModel best = null;
+                int bestN = 0;
+                foreach (var m in cands)
+                {
+                    int n = m.Scene.BonesIn(an);
+                    if (n > bestN && n >= Math.Max(1, (m.Scene.Bones.Count + 1) / 2)) { best = m; bestN = n; }
+                }
+                if (best == null) continue;
+                List<int[]> vis;
+                side.TryGetValue(Path.GetFileName(f), out vis);
+                o.Add(new PoseInstance { Model = best, Anim = an, Clip = an.Clips.FirstOrDefault(), Visible = vis,
+                                         Why = Path.GetFileName(best.Path) + " by " + Path.GetFileName(f) });
+            }
+            foreach (var m in extras)
+                if (m.Scene.BonesIn(sc) >= Math.Max(1, (m.Scene.Bones.Count + 1) / 2) && !o.Any(i => i.Model == m && i.Anim == sc))
+                    o.Add(new PoseInstance { Model = m, Anim = sc, Clip = clip, Why = Path.GetFileName(m.Path) });
+            return o;
+        }
+
+        /// <summary>The source view at a clip frame: the instances' meshes (those visible at the frame) and skeletons.</summary>
+        public RScene SourceScene(string sourceId, string clipName, double frame, ICollection<string> highlight = null, ICollection<string> dim = null)
+        {
+            var r = SourceSceneAt(sourceId, clipName, frame, highlight, dim);
+            if (clipName != null) r.Focus = ClipFocus(sourceId, clipName) ?? r.Focus;
+            return r;
+        }
+
+        readonly Dictionary<string, Vec3[]> clipFocus = new Dictionary<string, Vec3[]>(StringComparer.Ordinal);
+
+        /// <summary>The box the source's own model stays in over the whole clip (7 frames sampled), so the camera,
+        /// fitted once a clip, keeps the move in view.</summary>
+        Vec3[] ClipFocus(string sourceId, string clipName)
+        {
+            FbxScene sc;
+            if (!Scenes.TryGetValue(sourceId, out sc)) return null;
+            var clip = sc.Clip(clipName);
+            if (clip == null) return null;
+            var src = Mapping.Source(sourceId);
+            string key = sourceId + "|" + clipName + "|" + ModelPathFor(src) + "|" + string.Join("|", Mapping.Models);
+            Vec3[] f;
+            if (clipFocus.TryGetValue(key, out f)) return f;
+            var frames = Enumerable.Range(0, 7).Select(k => Math.Round(k * (clip.Frames - 1) / 6.0)).Distinct();
+            return clipFocus[key] = RScene.Union(frames.Select(fr => SourceSceneAt(sourceId, clipName, fr, null, null)));
+        }
+
+        RScene SourceSceneAt(string sourceId, string clipName, double frame, ICollection<string> highlight, ICollection<string> dim)
+        {
+            var r = new RScene { FitKey = "src|" + sourceId + "|" + clipName };
+            FbxScene sc;
+            if (sourceId == null || !Scenes.TryGetValue(sourceId, out sc)) return r;
+            var clip = clipName == null ? null : sc.Clip(clipName);
+            var inst = Instances(sourceId, clipName);
+            int hidden = 0;
+            foreach (var i in inst)
+            {
+                if (!i.VisibleAt(frame)) { hidden++; continue; }
+                var worlds = i.Model.Scene.ModelWorldsFrom(i.Anim, i.Anim == sc ? clip : i.Clip, frame);
+                if (clip == null && i.Anim == sc) worlds = i.Model.Scene.ModelWorldsFrom(sc, null, 0);
+                r.Meshes.AddRange(i.Model.PoseWorlds(worlds, highlight));
+                var sk = i.Model.Skeleton(worlds, highlight, dim);
+                if (i != inst[0]) sk.Color = System.Drawing.Color.MediumPurple;
+                r.Skeletons.Add(sk);
+                Vec3 lo, hi;
+                if (i == inst[0] && inst.Count > 1 && r.Bounds(out lo, out hi)) r.Focus = new[] { lo, hi };
+            }
+            if (inst.Count == 0)
+            {
+                // no model: the clip's own skeleton
+                var m = new SourceModel(sc);
+                r.Skeletons.Add(m.Skeleton(sc.ModelWorlds(clip, frame), highlight, dim));
+                r.Notes.Add("no model FBX for " + sourceId + " (set one in 1. Project)");
+            }
+            if (hidden > 0) r.Notes.Add(hidden + " extra model" + (hidden == 1 ? "" : "s") + " hidden on this frame (the clip's .json visible_frames)");
+            return r;
+        }
+
+        /// <summary>The source model of the rig (the rig scene's source), at rest, for the skeleton map's preview.</summary>
+        public RScene RigScene3D(ICollection<string> highlight, ICollection<string> dim)
+        {
+            var rig = RigScene;
+            var r = new RScene { FitKey = "rig" };
+            if (rig == null) return r;
+            var src = Mapping.Sources.FirstOrDefault(s => { FbxScene sc; return Scenes.TryGetValue(s.Id, out sc) && sc == rig; });
+            var m = src == null ? null : ModelFor(src.Id);
+            if (m == null)
+            {
+                m = new SourceModel(rig);
+                r.Notes.Add("no model FBX: the skeleton only");
+            }
+            var w = m.Scene.ModelWorlds(null, 0);
+            r.Meshes.AddRange(m.PoseWorlds(w, highlight));
+            r.Skeletons.Add(m.Skeleton(w, highlight, dim));
+            r.FitKey = "rig|" + m.Path;
+            return r;
         }
 
         // ------------------------------------------------------------ bones
@@ -299,9 +590,15 @@ namespace MovesetMapper.Core
             }
             foreach (var s in m.Sources)
             {
-                try { p.Scenes[s.Id] = FbxScene.Load(s.File); }
+                try
+                {
+                    var sc = p.Scenes[s.Id] = FbxScene.Load(s.File);
+                    if (s.Model == null && sc.MeshData.Count == 0) s.Model = p.AutoModel(s, sc);
+                    else if (s.Model != null && !File.Exists(s.Model)) p.Problems.Add("source " + s.Id + ": no model file " + s.Model);
+                }
                 catch (Exception e) { p.Problems.Add("source " + s.Id + ": " + e.Message); }
             }
+            foreach (var x in m.Models.Where(x => !File.Exists(x))) p.Problems.Add("extra model: no file " + x);
             if (m.BoneMapPath != null)
             {
                 try { if (File.Exists(m.BoneMapPath)) p.BoneMap = BoneMap.Load(m.BoneMapPath); else p.Problems.Add("bone map: no file " + m.BoneMapPath); }

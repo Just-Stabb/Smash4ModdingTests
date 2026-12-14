@@ -165,6 +165,7 @@ namespace MovesetMapper.Fbx
         public string Order = "XYZ";
         public int OrderCode;
         public Mat Pre = Mat.Identity(), PostInv = Mat.Identity();
+        public Mat Geometric = Mat.Identity();     // GeometricTranslation / Rotation / Scaling (the object offset; meshes)
         public Vec3 ROffset, RPivot, SOffset, SPivot;
         public bool HasPivots;
         public Mat Rest;
@@ -216,6 +217,10 @@ namespace MovesetMapper.Fbx
         public readonly List<FbxModel> Models = new List<FbxModel>();
         public readonly List<FbxModel> Bones = new List<FbxModel>();
         public readonly List<string> Meshes = new List<string>();
+        /// <summary>The meshes' geometry, materials and skins (FbxGeometry).</summary>
+        public readonly List<FbxMeshData> MeshData = new List<FbxMeshData>();
+        /// <summary>The BindPose's world matrices, by model index.</summary>
+        public readonly Dictionary<int, Mat> BindPose = new Dictionary<int, Mat>();
         public readonly List<FbxClip> Clips = new List<FbxClip>();
         public readonly List<string> Notes = new List<string>();
         public string Signature;
@@ -242,6 +247,8 @@ namespace MovesetMapper.Fbx
             if (i >= 0) return s.Substring(i + 2);
             return s;
         }
+
+        public static Dictionary<string, List<object>> Props70Of(FbxNode node) { return Props70(node); }
 
         static Dictionary<string, List<object>> Props70(FbxNode node)
         {
@@ -354,6 +361,9 @@ namespace MovesetMapper.Fbx
                 m.ROffset = Vec(p, "RotationOffset", Vec3.Zero); m.RPivot = Vec(p, "RotationPivot", Vec3.Zero);
                 m.SOffset = Vec(p, "ScalingOffset", Vec3.Zero); m.SPivot = Vec(p, "ScalingPivot", Vec3.Zero);
                 m.HasPivots = m.ROffset.Length + m.RPivot.Length + m.SOffset.Length + m.SPivot.Length > 0;
+                if (Has(p, "GeometricTranslation") || Has(p, "GeometricRotation") || Has(p, "GeometricScaling"))
+                    m.Geometric = Mat.Translation(Vec(p, "GeometricTranslation", Vec3.Zero)) * Mat.Euler(Vec(p, "GeometricRotation", Vec3.Zero)) *
+                                  Mat.Scaling(Vec(p, "GeometricScaling", Vec3.One));
                 if ((int)Scalar(p, "InheritType", 1) != 1)
                     sc.Notes.Add(m.Name + ": InheritType " + (int)Scalar(p, "InheritType", 1) + " read as RSrs (1)");
                 m.Rest = m.Build(m.T, m.R, m.S);
@@ -415,6 +425,16 @@ namespace MovesetMapper.Fbx
                 }
             }
             sc.Signature = RigSignature(sc.Bones.Select(b => b.Name));
+
+            // meshes: geometry, materials, skins
+            var ops = new List<Tuple<long, long, string>>();
+            foreach (var c in conns)
+            {
+                if (FbxNode.Str(c[0]) != "OP" || c.Count < 4) continue;
+                try { ops.Add(Tuple.Create(FbxNode.Int(c[1]), FbxNode.Int(c[2]), FbxNode.Str(c[3]))); } catch (FbxException) { }
+            }
+            FbxGeometry.Read(new FbxGeometry.Ctx { Scene = sc, ById = byId, Children = children, Ops = ops, ModelIndex = modelIndex,
+                                                   Dir = path == null ? "" : System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path)) });
 
             // clips: every animation stack
             var curveCache = new Dictionary<long, FbxCurve>();
@@ -542,6 +562,48 @@ namespace MovesetMapper.Fbx
                 if (w[i] != null) return w[i];
                 var m = Models[i];
                 var loc = Local(m, clip, frame);
+                return w[i] = m.Parent < 0 ? loc : get(m.Parent) * loc;
+            };
+            for (int i = 0; i < Models.Count; i++) get(i);
+            return w;
+        }
+
+        readonly Dictionary<FbxScene, int[]> drivenBy = new Dictionary<FbxScene, int[]>();
+
+        /// <summary>For each of this scene's models, the model of the same name in `anim` (not a mesh), or -1.</summary>
+        public int[] NameMap(FbxScene anim)
+        {
+            int[] map;
+            if (drivenBy.TryGetValue(anim, out map)) return map;
+            var by = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var m in anim.Models)
+                if (m.Type != "Mesh" && !by.ContainsKey(m.Name)) by[m.Name] = m.Index;
+            map = Models.Select(m => { int i; return m.Type != "Mesh" && by.TryGetValue(m.Name, out i) ? i : -1; }).ToArray();
+            return drivenBy[anim] = map;
+        }
+
+        /// <summary>How many of this scene's bones `anim` has (by name).</summary>
+        public int BonesIn(FbxScene anim)
+        {
+            var names = new HashSet<string>(anim.Bones.Select(b => b.Name), StringComparer.Ordinal);
+            return Bones.Count(b => names.Contains(b.Name));
+        }
+
+        /// <summary>Every model's world matrix (this scene's hierarchy, the file's axes) posed by another scene's clip:
+        /// a model with a namesake in `anim` takes that model's local transform at the frame (animated or at its rest
+        /// in that file), the others keep their own rest. This is how an animation file that holds the skeleton only
+        /// drives a model file's skin (bones matched by name).</summary>
+        public Mat[] ModelWorldsFrom(FbxScene anim, FbxClip clip, double frame)
+        {
+            if (anim == null || anim == this) return ModelWorlds(clip, frame);
+            var map = NameMap(anim);
+            var w = new Mat[Models.Count];
+            Func<int, Mat> get = null;
+            get = i =>
+            {
+                if (w[i] != null) return w[i];
+                var m = Models[i];
+                var loc = map[i] >= 0 ? anim.Local(anim.Models[map[i]], clip, frame) : m.Rest;
                 return w[i] = m.Parent < 0 ? loc : get(m.Parent) * loc;
             };
             for (int i = 0; i < Models.Count; i++) get(i);
