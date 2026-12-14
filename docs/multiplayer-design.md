@@ -635,6 +635,26 @@ both on Battlefield, Time 2 minutes, items off, nobody touching the controller. 
 to compare, 4 fighters against 2: the `[rb] session N totals` line (saves, restores, re-run ms a frame), 0065's busy time of a live
 pass, 0202's draw side, 0060's parts of a rollback. Their ratio is §4.3's factor (guessed 1.3 - 1.8).
 
+**First result (the user's PC, one log, `M4_2F_logs.zip`):** the log holds both battles, session 2 (2 fighters, match clock 7200)
+and session 4 (4 fighters, match clock 7200; Cemu closed after it, so no totals line: the 600-frame lines are used, frames
+600 - 7800). Sessions 1 and 3 are a cut-short match and a results screen. No G mismatch, no byte-check difference, no crash report.
+Averages over the 600-frame lines:
+
+| | 2 fighters | 4 fighters | factor |
+|---|---|---|---|
+| Save (live) | 0.549 ms, 498 pages | 0.634 ms, 720 pages | 1.15 (pages 1.45) |
+| Restore | 1.08 ms | 1.49 ms | 1.38 |
+| Re-run, the logic thread, a frame | 0.81 ms | 1.26 ms | 1.55 |
+| Live step | 0.75 ms | 1.17 ms | 1.56 |
+| Re-run pass (step + draw side + save) | 1.84 ms | 2.69 ms | 1.46 |
+| A 2-frame rollback, restore to check | 5.3 ms | 7.7 ms | 1.45 |
+| A live pass's busy time (0065: return -> kick + step + step return -> saved) | 2.0 ms | 2.9 ms | 1.45 |
+
+The factor is **about 1.45 - 1.55**, inside the 1.3 - 1.8 guess. This PC is host-class (its 2-fighter save / restore / re-run are
+logs0209's host's or faster). On it, a 4-fighter rollback costs about 1.5 + 3.1 ms a frame: with the live pass (2.9 ms) a batch of
+up to 3 frames fits in one 16.67 ms frame (about 13.7 ms), 4 frames doesn't (about 16.8 ms); 2 fighters fit about 5. A guest-class
+PC (logs0209's guest, about twice as slow) would fit about 1 frame with 4 fighters: still to be measured there.
+
 ### 10.3 What A1 built (0220)
 
 The battle of 3 - 4 PCs on the F7 bats (`cemu/phase3/F7_host.bat`, `F7_join.bat`; docs/friend-beta-guide.md): the F4 path (the
