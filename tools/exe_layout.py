@@ -93,6 +93,11 @@ REGIONS = [
      'Kirby copies Incineroar (0x43) as Bowser\'s copy: one more row in gigamac_copy\'s copy list, his motion folder / '
      'hat names chained in front of kirby_cem_copy\'s stubs (kirby_copies_v1, on Incineroar v3\'s 4edb0479; '
      '0x04C22000 - 0x04C24000 left for the Incineroar ropes cave); the text grows to here'),
+    ('line_guard', 0x04C29000, 0x04C2A000, 'tools/line_guard_cave.py',
+     'line_guard v1 (exe_chain.py step line_guard, after trail_guard 0x04C28000 - 0x04C29000): line_test\'s ray call only on '
+     'a GroundModule with the game\'s full ray check (lt_core\'s bctrl -> bl lg_ray), and acmd_ext\'s accessor cache '
+     'cleared of a dead object\'s WorkModule at a new object\'s set-up (WM_RESET -> trampoline 0x037EE50C -> lg_wmr): '
+     'code only (no writable data); the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)

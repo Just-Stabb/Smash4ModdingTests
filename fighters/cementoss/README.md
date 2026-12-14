@@ -7,6 +7,17 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## Executable line_guard v1 (`scratchpad/line_guard_v1`): the netplay crash with Donkey Kong (exe step, no fighter file)
+
+The user: "There was a crash in this extended set with Cementoss and DK." The host crashed (session 29 frame 8566) in
+the game's ray check, called from the stage line test for a new cement block's base check (`cm_start` ->
+`cm_tilt_of(0, 1)`: a world-space LINE_TEST, every line). The block's LINE_TEST took a dead weapon's accessor from
+acmd_ext's accessor cache (a stale entry under the same WorkModule address) whose GroundModule was the 0x10-byte
+placeholder; the guest read other bytes there and went on, desynced from frame 8560 ('wp' / 'ground'). Fixed in the
+executable only (`tools/line_guard_cave.py`, docs/native-notes.md "Stage line test"): stale entries are cleared when an
+object is set up, and the line test only calls the ray check on a GroundModule that has one. No MSC change: a block's
+first-frame LINE_TEST reads 0 (as it did whenever no stale entry was there), and `cm_start` already handles that.
+
 ## Kirby's copy (`Kirby_Cementoss_copy_v1`; fighters/kirby/specials.md "Added: Cementoss copy")
 
 Kirby takes Cementoss's alpha (Pillar Split) as Mario's copy with the marker `0x48` (`tools/kirby_cem_copy_cave.py`).
