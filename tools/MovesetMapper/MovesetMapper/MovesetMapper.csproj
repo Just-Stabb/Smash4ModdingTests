@@ -58,6 +58,7 @@
     <Compile Include="Core\Mapping.cs" />
     <Compile Include="Core\Mat.cs" />
     <Compile Include="Core\Project.cs" />
+    <Compile Include="Core\Parts.cs" />
     <Compile Include="Core\SlotGroups.cs" />
     <Compile Include="Fbx\FbxDocument.cs" />
     <Compile Include="Fbx\FbxGeometry.cs" />

@@ -104,7 +104,7 @@ namespace MovesetMapper.Core
             return r;
         }
 
-        static Mat ToMat(Mat4 m)
+        public static Mat ToMat(Mat4 m)
         {
             var o = new Mat();
             for (int i = 0; i < 16; i++) o.M[i] = m.M[i];
@@ -112,7 +112,7 @@ namespace MovesetMapper.Core
         }
 
         /// <summary>The rotation part (columns normalised and made orthogonal), no translation.</summary>
-        static Mat Rot(Mat m)
+        public static Mat Rot(Mat m)
         {
             var x = new Vec3(m[0, 0], m[1, 0], m[2, 0]);
             var y = new Vec3(m[0, 1], m[1, 1], m[2, 1]);

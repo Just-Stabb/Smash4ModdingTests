@@ -18,7 +18,7 @@ namespace MovesetMapper.Core
 
     /// <summary>Everything the Mapper has open: the mapping file, the bone map, the base fighter and the source FBX
     /// scenes. The GUI edits it; the headless tests drive it directly.</summary>
-    public class Project
+    public partial class Project
     {
         public MappingFile Mapping = new MappingFile();
         public BoneMap BoneMap = new BoneMap();

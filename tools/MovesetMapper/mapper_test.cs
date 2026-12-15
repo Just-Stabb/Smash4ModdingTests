@@ -922,6 +922,7 @@ class MapperTest
         }
         var rules = opt("rules") != null ? MapRules.LoadResolved(opt("rules")) : AutoMap.RulesFor(p);
         if (rules == null) { Console.WriteLine("no rules fit"); return 1; }
+        p.AddPartFolders(rules, a[0]);
         List<SlotInfo> slots;
         if (opt("slots") != null)
             slots = opt("slots").Split(',').Where(x => x.Length > 0).Select(x =>

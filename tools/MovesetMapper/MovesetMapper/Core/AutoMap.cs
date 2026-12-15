@@ -39,6 +39,36 @@ namespace MovesetMapper.Core
             public string Slots = "", Clip = "", Why = "";
             public double Confidence = 1;
             public readonly List<string> Join = new List<string>();
+            /// <summary>(v0.5.1) The clip's PRM entry the slot uses (its rates and hitboxes, and the parts' clips found by
+            /// it): a clip several entries play (one jumping clip for three aerials) needs it. Null: the clip's first.</summary>
+            public string Entry;
+            /// <summary>(v0.5.1) A held pose: the clip's frame (-1: its middle) held for the slot's length.</summary>
+            public int? Hold;
+            /// <summary>(v0.5.1) Left to the user although a clip is given for now ("you choose"): the reason.</summary>
+            public string Choose;
+            /// <summary>(v0.5.1) A part borrowed from another Smash 4 fighter's motion.</summary>
+            public RuleBorrow Borrow;
+            /// <summary>(v0.5.1) Notes the slot gets when accepted.</summary>
+            public string Notes = "";
+        }
+
+        /// <summary>(v0.5.1) `borrow` in a pick: the part (an id of `parts`) plays another Smash 4 fighter's motion.</summary>
+        public class RuleBorrow { public string Part = "", Fighter = "", Motion = ""; }
+
+        /// <summary>(v0.5.1) A second character in the moves (`parts`): a Stand, played with the character's own clip.
+        /// Its clips (`clips`: on the lower-case file name) are no one's suggestion of their own; a set listing the part
+        /// gets, for each suggested clip, the part's clip that the same PRM entry plays. `folder`: where its clips are,
+        /// from the character's clips folder (loaded with them).</summary>
+        public class RulePart { public string Id = "", Label = "", Folder; public Regex Clips; }
+
+        /// <summary>(v0.5.1) The parts the rules know.</summary>
+        public readonly List<RulePart> Parts = new List<RulePart>();
+
+        /// <summary>The part a clip file belongs to (by its lower-case name), or null: the character's own.</summary>
+        public RulePart PartOf(string raw)
+        {
+            string n = (raw ?? "").ToLowerInvariant();
+            return Parts.FirstOrDefault(x => x.Clips != null && x.Clips.IsMatch(n));
         }
 
         public class RuleChoose { public Regex Slots; public string Why = ""; }
@@ -52,6 +82,8 @@ namespace MovesetMapper.Core
             public string Id = MoveSet.MainId, Label = "", ChooseWhy = "";
             public Regex Only, Except, OnlyPrm, ExceptPrm;
             public bool ChooseRest;
+            /// <summary>(v0.5.1) The parts played with this set's moves (ids of the rules' `parts`).</summary>
+            public readonly List<string> PartIds = new List<string>();
             public readonly List<RulePick> Picks = new List<RulePick>();
             public readonly List<RuleChoose> Chooses = new List<RuleChoose>();
             /// <summary>Whether the set draws a clip: `only` on its stripped name or `only_prm` on one of its PRM entry names
@@ -75,7 +107,7 @@ namespace MovesetMapper.Core
             var e = Sets.FirstOrDefault(x => x.Id == id);
             if (id != MoveSet.MainId) return e;
             var m = new RuleSet { Id = id };
-            if (e != null) { m.Label = e.Label; m.Only = e.Only; m.Except = e.Except; m.OnlyPrm = e.OnlyPrm; m.ExceptPrm = e.ExceptPrm; m.ChooseRest = e.ChooseRest; m.ChooseWhy = e.ChooseWhy; m.Picks.AddRange(e.Picks); m.Chooses.AddRange(e.Chooses); }
+            if (e != null) { m.Label = e.Label; m.Only = e.Only; m.Except = e.Except; m.OnlyPrm = e.OnlyPrm; m.ExceptPrm = e.ExceptPrm; m.ChooseRest = e.ChooseRest; m.ChooseWhy = e.ChooseWhy; m.PartIds.AddRange(e.PartIds); m.Picks.AddRange(e.Picks); m.Chooses.AddRange(e.Chooses); }
             m.Picks.AddRange(Picks);
             m.Chooses.AddRange(Chooses);
             return m;
@@ -92,6 +124,14 @@ namespace MovesetMapper.Core
                 var pk = new RulePick { Slots = Json.GetString(d, "slots") ?? "", Clip = Json.GetString(d, "clip") ?? "", Why = Json.GetString(d, "why") ?? "",
                                         Confidence = Math.Max(0, Math.Min(1, Json.GetNumber(d, "confidence") ?? 1)) };
                 foreach (var j in Json.List(Json.Get(d, "join")) ?? new List<object>()) if (j is string) pk.Join.Add((string)j);
+                pk.Entry = Json.GetString(d, "entry");
+                var hold = Json.Get(d, "hold");
+                if (hold is bool && (bool)hold) pk.Hold = -1;
+                else if (Json.GetInt(d, "hold").HasValue) pk.Hold = (int)Math.Max(0, Json.GetInt(d, "hold").Value);
+                pk.Choose = Json.GetString(d, "choose");
+                pk.Notes = Json.GetString(d, "notes") ?? "";
+                var b = Json.Obj(Json.Get(d, "borrow"));
+                if (b != null) pk.Borrow = new RuleBorrow { Part = Json.GetString(b, "part") ?? "", Fighter = Json.GetString(b, "fighter") ?? "", Motion = Json.GetString(b, "motion") ?? "" };
                 if (pk.Slots.Length > 0 && pk.Clip.Length > 0) o.Add(pk);
             }
             return o;
@@ -186,6 +226,12 @@ namespace MovesetMapper.Core
             }
             r.Picks.AddRange(ParsePicks(Json.Get(d, "pick")));
             r.Chooses.AddRange(ParseChooses(Json.Get(d, "choose")));
+            foreach (var o in (Json.List(Json.Get(d, "parts")) ?? new List<object>()).Select(Json.Obj).Where(x => x != null))
+            {
+                string id = Json.GetString(o, "id");
+                if (string.IsNullOrEmpty(id) || r.Parts.Any(x => x.Id == id)) continue;
+                r.Parts.Add(new RulePart { Id = id, Label = Json.GetString(o, "label") ?? id, Clips = Rx(Json.GetString(o, "clips")), Folder = Json.GetString(o, "folder") });
+            }
             foreach (var o in (Json.List(Json.Get(d, "sets")) ?? new List<object>()).Select(Json.Obj).Where(x => x != null))
             {
                 string id = Json.GetString(o, "id");
@@ -195,6 +241,7 @@ namespace MovesetMapper.Core
                                        ChooseRest = Json.Get(o, "choose_rest") is bool && (bool)Json.Get(o, "choose_rest"), ChooseWhy = Json.GetString(o, "choose_why") ?? "" };
                 rs.Picks.AddRange(ParsePicks(Json.Get(o, "pick")));
                 rs.Chooses.AddRange(ParseChooses(Json.Get(o, "choose")));
+                foreach (var x in Json.List(Json.Get(o, "parts")) ?? new List<object>()) if (x is string) rs.PartIds.Add((string)x);
                 r.Sets.Add(rs);
             }
             return r;
@@ -216,6 +263,7 @@ namespace MovesetMapper.Core
             r.Checks.AddRange(Checks); r.Checks.AddRange(over.Checks);
             r.Picks.AddRange(over.Picks); r.Picks.AddRange(Picks);
             r.Chooses.AddRange(over.Chooses); r.Chooses.AddRange(Chooses);
+            r.Parts.AddRange(over.Parts); r.Parts.AddRange(Parts.Where(x => !over.Parts.Any(y => y.Id == x.Id)));
             // sets: the override's replace this file's of the same id; the rest of this file's, then the override's new ones
             r.Sets.AddRange(Sets.Select(x => over.Sets.FirstOrDefault(y => y.Id == x.Id) ?? x));
             r.Sets.AddRange(over.Sets.Where(y => !Sets.Any(x => x.Id == y.Id)));
@@ -397,10 +445,19 @@ namespace MovesetMapper.Core
         public string Level;                        // "high", "medium", "low", "keep", "choose" (left to the user)
         public string Why = "";
         public bool Share;
+        /// <summary>(v0.5.1) The PRM entry the pick named (null: the clip's first).</summary>
+        public string Entry;
+        /// <summary>(v0.5.1) A held pose: the clip frame held for the slot's length (null: the clips play).</summary>
+        public int? Hold;
+        /// <summary>(v0.5.1) The parts played with it (a Stand's side of the move, or a borrowed move).</summary>
+        public readonly List<SlotPart> Parts = new List<SlotPart>();
+        public string Notes = "";
         public ClipFacts Clip { get { return Pieces.FirstOrDefault(); } }
         public override string ToString()
         {
             return Slot.Id + " <- " + (Use == "base" ? (Level == "choose" ? "(you choose)" : "(keep the base)") : string.Join(" + ", Pieces.Select(p => p.Raw))) +
+                   (Hold.HasValue ? " (frame " + Hold.Value.ToString(CultureInfo.InvariantCulture) + " held)" : "") + (Entry != null ? " as " + Entry : "") +
+                   string.Concat(Parts.Select(x => " with " + x.Label + ": " + (x.Borrow != null ? "borrowed " + x.Borrow.Script + " from " + x.Borrow.Hint : string.Join(" + ", x.Pieces.Select(c => c.Source))))) +
                    string.Format(CultureInfo.InvariantCulture, " [{0} {1:0.00}] {2}", Level, Confidence, Why);
         }
     }
@@ -421,6 +478,7 @@ namespace MovesetMapper.Core
             public double Score;
             public string Why;
             public bool Share;
+            public MapRules.RulePick Pick;
             public readonly List<string> Checks = new List<string>();
         }
 
@@ -452,7 +510,9 @@ namespace MovesetMapper.Core
         public static List<Suggestion> Suggest(MapRules rules, IList<ClipFacts> clips, IList<SlotInfo> slots, string set = null)
         {
             var rs = rules.SetRules(set) ?? new MapRules.RuleSet { Id = set };
-            clips = clips.Where(c => rs.Draws(c.Name, c.Entries)).ToList();
+            // (v0.5.1) a part's clips (a Stand's) are played with the character's, never suggested on their own
+            var partClips = clips.Where(c => rules.PartOf(c.Raw) != null).ToList();
+            clips = clips.Where(c => rules.PartOf(c.Raw) == null && rs.Draws(c.Name, c.Entries)).ToList();
             var byName = new Dictionary<string, ClipFacts>(StringComparer.Ordinal);
             foreach (var c in clips) if (!byName.ContainsKey(c.Name)) byName[c.Name] = c;
             var cands = new Dictionary<string, Cand>(StringComparer.Ordinal);
@@ -465,12 +525,14 @@ namespace MovesetMapper.Core
                 if (rules.Folders.Count > 0 && !rules.Folders.Contains(s.Folder)) continue;
                 // set picks first (the first that fits the slot and whose clip is there), then the slots left to the user
                 ClipFacts pc;
-                var pick = rs.Picks.FirstOrDefault(x => MapRules.SlotMatches(x.Slots, s.Script) && byName.ContainsKey(rules.NameOf(x.Clip)));
+                var pick = rs.Picks.FirstOrDefault(x => MapRules.SlotMatches(x.Slots, s.Script) && byName.ContainsKey(rules.NameOf(x.Clip)) &&
+                                                        (x.Entry == null || byName[rules.NameOf(x.Clip)].Entries.Contains(x.Entry)));
                 if (pick != null && byName.TryGetValue(rules.NameOf(pick.Clip), out pc))
                 {
                     var pieces = new List<ClipFacts> { pc };
-                    foreach (var j in pick.Join) { ClipFacts jc; if (byName.TryGetValue(rules.NameOf(j), out jc) && !pieces.Contains(jc)) pieces.Add(jc); }
-                    taken[si] = new Cand { Slot = s, SlotIndex = si, Clip = pc, Pieces = pieces, Score = Round(pick.Confidence), Why = pick.Why };
+                    if (!pick.Hold.HasValue)
+                        foreach (var j in pick.Join) { ClipFacts jc; if (byName.TryGetValue(rules.NameOf(j), out jc) && !pieces.Contains(jc)) pieces.Add(jc); }
+                    taken[si] = new Cand { Slot = s, SlotIndex = si, Clip = pc, Pieces = pieces, Score = Round(pick.Confidence), Why = pick.Why, Pick = pick };
                     int u;
                     used.TryGetValue(pc.Name, out u);
                     used[pc.Name] = u + 1;
@@ -544,12 +606,39 @@ namespace MovesetMapper.Core
                 string friendly = s.Friendly.Length > 0 ? s.Friendly : s.Script;
                 if (taken.TryGetValue(si, out cd))
                 {
-                    var sg = new Suggestion { Slot = s, Use = "source", Confidence = cd.Score, Level = rules.LevelOf(cd.Score), Share = cd.Share };
+                    var pk = cd.Pick;
+                    bool yours = pk != null && pk.Choose != null;
+                    var sg = new Suggestion { Slot = s, Use = "source", Confidence = cd.Score, Level = yours ? "choose" : rules.LevelOf(cd.Score), Share = cd.Share };
                     sg.Pieces.AddRange(cd.Pieces);
                     var why = new List<string> { cd.Why };
                     why.AddRange(cd.Checks);
                     if (cd.Pieces.Count > 1) why.Add("joined with " + string.Join(" and ", cd.Pieces.Skip(1).Select(p => p.Name)));
-                    sg.Why = cd.Clip.Label + ": " + string.Join(", ", why.Where(x => x.Length > 0)) + " → " + friendly;
+                    sg.Why = (yours ? "you choose " + friendly + (pk.Choose.Length > 0 ? ": " + pk.Choose : "") + "; for now " : "") +
+                             cd.Clip.Label + ": " + string.Join(", ", why.Where(x => x.Length > 0)) + " → " + friendly;
+                    if (pk != null)
+                    {
+                        sg.Entry = pk.Entry;
+                        if (pk.Hold.HasValue) sg.Hold = pk.Hold.Value >= 0 ? Math.Min(pk.Hold.Value, Math.Max(0, cd.Clip.Frames - 1)) : Math.Max(0, cd.Clip.Frames - 1) / 2;
+                        sg.Notes = pk.Notes;
+                    }
+                    // (v0.5.1) the parts: a borrowed move, else each part's clip that the same PRM entry plays
+                    string entry = sg.Entry ?? cd.Clip.Entries.FirstOrDefault();
+                    foreach (var pid in rs.PartIds.Concat(pk != null && pk.Borrow != null && !rs.PartIds.Contains(pk.Borrow.Part) ? new[] { pk.Borrow.Part } : new string[0]))
+                    {
+                        var def = rules.Parts.FirstOrDefault(x => x.Id == pid);
+                        if (def == null) continue;
+                        if (pk != null && pk.Borrow != null && pk.Borrow.Part == pid)
+                        {
+                            sg.Parts.Add(new SlotPart { Id = pid, Label = def.Label, Borrow = new BorrowRef { Hint = pk.Borrow.Fighter, Script = pk.Borrow.Motion } });
+                            continue;
+                        }
+                        if (entry == null) continue;
+                        var pc2 = partClips.Where(c => rules.PartOf(c.Raw) == def && c.Entries.Contains(entry)).OrderBy(c => c.Raw, StringComparer.Ordinal).FirstOrDefault();
+                        if (pc2 == null) continue;
+                        var part = new SlotPart { Id = pid, Label = def.Label, RatesFrom = entry };
+                        part.Pieces.Add(new Piece { Source = pc2.Source, Clip = pc2.Clip, First = 0, Last = Math.Max(0, pc2.Frames - 1) });
+                        sg.Parts.Add(part);
+                    }
                     o.Add(sg);
                 }
                 else if (chosen.ContainsKey(si))
@@ -643,7 +732,14 @@ namespace MovesetMapper.Core
                 {
                     Rules = rules.Name, Use = sg.Use, Confidence = sg.Confidence, Level = sg.Level, Why = sg.Why, Status = AutoPick.Suggested,
                     Clips = sg.Pieces.Select(c => new Piece { Source = c.Source, Clip = c.Clip, First = 0, Last = Math.Max(0, c.Frames - 1) }).ToList(),
+                    Entry = sg.Entry, Hold = sg.Hold, Notes = sg.Notes ?? "",
                 };
+                foreach (var pt in sg.Parts)
+                {
+                    var c = pt.Clone();
+                    if (c.Borrow != null && c.Borrow.Model == null) c.Borrow.Model = p.PartModel(rules, pt.Id);
+                    e.Auto.Parts.Add(c);
+                }
                 n++;
             }
             p.Dirty = true;
@@ -657,35 +753,83 @@ namespace MovesetMapper.Core
             var e = p.Entry(slot, true);
             var a = e.Auto;
             if (a == null) return;
-            if (a.Use == "base") { e.Use = "base"; e.Pieces.Clear(); e.Rates.Clear(); e.RatesFrom = null; }
+            if (a.Use == "base") { e.Use = "base"; e.Pieces.Clear(); e.Rates.Clear(); e.RatesFrom = null; e.Parts.Clear(); }
             else
             {
-                e.Use = "source";
-                e.Pieces.Clear();
-                foreach (var c in a.Clips) e.Pieces.Add(c.Clone());
-                e.Length = "source";
-                e.Rates.Clear();
-                e.RatesFrom = null;
-                p.FillRates(e, null);
+                Apply(p, e, a, slot);
+                if (!string.IsNullOrEmpty(a.Notes) && (e.Notes ?? "").IndexOf(a.Notes, StringComparison.Ordinal) < 0)
+                    e.Notes = string.IsNullOrEmpty(e.Notes) ? a.Notes : e.Notes + "\n" + a.Notes;
             }
             a.Status = AutoPick.Accepted;
             p.Dirty = true;
         }
 
+        /// <summary>A suggestion's clips put in an entry as accepting it does (v0.5.1: the PRM entry's rates, a held pose,
+        /// the parts); also the review's preview of a suggestion.</summary>
+        public static void Apply(Project p, SlotEntry e, AutoPick a, SlotInfo slot)
+        {
+            e.Use = "source";
+            e.Pieces.Clear();
+            foreach (var c in a.Clips) e.Pieces.Add(c.Clone());
+            e.Length = "source";
+            e.Rates.Clear();
+            e.RatesFrom = null;
+            e.Parts.Clear();
+            foreach (var pt in a.Parts) e.Parts.Add(pt.Clone());
+            if (a.Hold.HasValue && e.Pieces.Count > 0)
+            {
+                e.Pieces.RemoveRange(1, e.Pieces.Count - 1);
+                e.Pieces[0].First = e.Pieces[0].Last = a.Hold.Value;
+                e.Hold = 0;
+                p.SyncHold(e, slot);
+            }
+            else
+            {
+                e.Hold = 0;
+                p.FillRates(e, a.Entry);
+            }
+        }
+
         /// <summary>The user picked another clip for a slot (from the gallery): it replaces the pieces, and the
         /// suggestion is marked "changed".</summary>
-        public static void UseClip(Project p, SlotInfo slot, string source, string clip)
+        public static void UseClip(Project p, SlotInfo slot, string source, string clip) { UseClip(p, slot, source, clip, null, 0); }
+
+        /// <summary>(v0.5.1) `how`: null (the whole clip once), "hold" (clip frame `frame` held for the slot's length: as
+        /// long as its parts, else the Smash 4 move) or "loop" (the clip again and again for that length). A slot with
+        /// parts keeps them (or takes its suggestion's): the user picks the character's own side of the move.</summary>
+        public static void UseClip(Project p, SlotInfo slot, string source, string clip, string how, int frame)
         {
             var e = p.Entry(slot, true);
             var c = p.Clip(source, clip);
             if (c == null) return;
+            if (e.Parts.Count == 0 && e.Auto != null) foreach (var pt in e.Auto.Parts) e.Parts.Add(pt.Clone());
             e.Use = "source";
             e.Pieces.Clear();
-            e.Pieces.Add(new Piece { Source = source, Clip = clip, First = 0, Last = Math.Max(0, c.Frames - 1) });
+            int last = Math.Max(0, c.Frames - 1);
+            e.Hold = 0;
             e.Length = "source";
             e.Rates.Clear();
             e.RatesFrom = null;
-            p.FillRates(e, null);
+            if (how == "hold")
+            {
+                int f = Math.Max(0, Math.Min(last, frame));
+                e.Pieces.Add(new Piece { Source = source, Clip = clip, First = f, Last = f });
+                p.SyncHold(e, slot);
+            }
+            else
+            {
+                e.Pieces.Add(new Piece { Source = source, Clip = clip, First = 0, Last = last });
+                p.FillRates(e, null);
+                if (how == "loop")
+                {
+                    int want = p.HeldLength(e, slot), one = Math.Max(1, p.Timing(e, slot.Frames).Total);
+                    for (int k = 1; k < 30 && one * (k + 1) <= Math.Max(one, want + one - 1); k++)
+                        e.Pieces.Add(new Piece { Source = source, Clip = clip, First = 0, Last = last });
+                    e.Rates.Clear();
+                    e.RatesFrom = null;
+                    p.FillRates(e, null);
+                }
+            }
             if (e.Auto != null) e.Auto.Status = AutoPick.Changed;
             p.Dirty = true;
         }
@@ -697,6 +841,7 @@ namespace MovesetMapper.Core
             e.Pieces.Clear();
             e.Rates.Clear();
             e.RatesFrom = null;
+            e.Parts.Clear();
             if (e.Auto != null) e.Auto.Status = e.Auto.Use == "base" ? AutoPick.Accepted : AutoPick.Changed;
             p.Dirty = true;
         }
@@ -741,10 +886,15 @@ namespace MovesetMapper.Core
         public string Rules = "", Use = "source", Level = "", Why = "", Status = Suggested;
         public double Confidence;
         public List<Piece> Clips = new List<Piece>();
+        /// <summary>(v0.5.1) The PRM entry the pick named, a held pose's frame, the parts, notes for the slot.</summary>
+        public string Entry, Notes = "";
+        public int? Hold;
+        public List<SlotPart> Parts = new List<SlotPart>();
         public AutoPick Clone()
         {
             var a = (AutoPick)MemberwiseClone();
             a.Clips = Clips.Select(c => c.Clone()).ToList();
+            a.Parts = Parts.Select(c => c.Clone()).ToList();
             return a;
         }
     }
@@ -818,7 +968,8 @@ namespace MovesetMapper.Core
                     string pieces = string.Join(" + ", e.Pieces.Select(x => x.Source + (x.Clip != null && x.Clip != x.Source && x.Clip != "Take 001" ? ":" + x.Clip : "") +
                                                                       " " + x.First + "-" + x.Last));
                     string extra = (e.Length == "base" ? ", the base's length" : e.Length == "frames" ? ", length " + e.LengthFrames + " frames" : "") + (e.Rates.Count > 0 ? ", " + e.Rates.Count + " rate change(s)" : "") +
-                                   (e.Hold > 0 ? ", +" + e.Hold + " held" : "");
+                                   (e.Hold > 0 ? ", +" + e.Hold + " held" : "") + (e.RatesFrom != null ? ", as " + e.RatesFrom : "") +
+                                   string.Concat(e.Parts.Select(pt => "; with " + PartNote(pt)));
                     src.Add("  " + head + ": " + pieces + extra + how + (string.IsNullOrEmpty(e.Notes) ? "" : "  NOTE: " + e.Notes));
                 }
                 else if (e != null && e.Use == "base") keep.Add("  " + head + how + (string.IsNullOrEmpty(e.Notes) ? "" : "  NOTE: " + e.Notes));
@@ -833,6 +984,19 @@ namespace MovesetMapper.Core
             sb.AppendLine();
             sb.AppendLine(pre + "Left undecided (" + left.Count + "; they keep the base's animation unless decided):");
             foreach (var x in left) sb.AppendLine(x);
+        }
+
+        /// <summary>(v0.5.1) A part in the summary: its clips (frames, the entry its rates come from), or the borrowed
+        /// move (its fighter, motion and how many bones are mapped).</summary>
+        static string PartNote(SlotPart pt)
+        {
+            if (pt.Borrow != null)
+            {
+                var b = pt.Borrow;
+                return pt.Label + ": borrowed " + b.Script + " from " + (b.Fighter != null ? "fighter/" + System.IO.Path.GetFileName(b.Fighter.TrimEnd('/', '\\')) + (b.Motion != null ? " (" + b.Motion + ")" : "") : b.Hint + " (the fighter folder not chosen yet)") +
+                       ", on " + (b.Model != null ? System.IO.Path.GetFileName(b.Model) : "the part's model") + " through " + b.Bones.Count(kv => kv.Value.Action == "map") + " mapped bones, its hitboxes from its game script";
+            }
+            return pt.Label + ": " + string.Join(" + ", pt.Pieces.Select(x => x.Source + " " + x.First + "-" + x.Last)) + (pt.RatesFrom != null ? " (as " + pt.RatesFrom + ")" : "");
         }
 
         static string AutoNote(SlotEntry e)
