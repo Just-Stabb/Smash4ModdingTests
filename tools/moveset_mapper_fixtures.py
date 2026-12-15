@@ -32,6 +32,10 @@ Writes into OUTDIR:
                      2 then 1 (Set_Frame_Speed)), effect.bin (AttackS3S's effects: a following effect coloured by
                      LAST_EFFECT_SET_COLOR and turned off, a one-shot, a sword trail) and motion.mtable (the animation
                      IDs: Sm4shCommand's order; H00LightGet's script left out, so it is "unlisted")
+  asbr_like/         an ASBR-like clip folder for the auto-map (tools/MovesetMapper/rules/asbr.json): model.fbx (the skinned
+                     model again) and anims/9abc01_*.fbx (made-up names as tools/xfbin_to_fbx.py names ASBR's, each with
+                     a sidecar NAME.json holding a rate set: rates, a first hit, a hitbox's height); expected.json
+                     "automap": the suggestions the rules must give for testbase's slots
   expected.json      what a reader must find: per FBX file its version, kind, fps, bones (name, parent), meshes,
                      clips (name, first frame, frame count, fps), the bones' rest world positions; per clip the
                      channel values (translation, rotation in degrees, scaling) of every bone at sampled frames, from
@@ -1163,6 +1167,120 @@ def write_skinned(root):
                         'missing_material': 'missing_mat', 'missing_color': [int(round(c * 255)) for c in MISSING_DIFFUSE]}}
 
 
+# ---------------------------------------------------------------- an ASBR-like clip folder for the auto-map
+# made-up clips named as tools/xfbin_to_fbx.py names ASBR's (a character code, then atk_5l, bas_nut ...) with sidecars
+# holding rate sets, for tools/MovesetMapper/rules/asbr.json: (name, frames, rates, first hit, hitbox height or None)
+ASBR_LIKE = [
+    ('9abc01_atk_5l', 10, [(0, 2.0), (3, 1.0), (5, 1.5)], 4, -25.0),
+    ('9abc01_atk_5m', 20, [(0, 1.0)], 6, -70.0),
+    ('9abc01_atk_5h', 25, [(0, 1.5), (7, 1.0), (12, 4.0), (20, 0.8)], 8, -20.0),
+    ('9abc01_atk_2h', 25, [(0, 1.0)], 8, 80.0),
+    ('9abc01_atk_8l', 20, [(0, 1.0)], 5, 5.0),
+    ('9abc01_atk_6nage_hit', 30, [(0, 1.0)], None, None),
+    ('9abc01_spa_01', 30, [(0, 2.0), (7, 1.0)], None, None),
+    ('9abc01_bas_nut', 40, [(0, 1.0)], None, None),
+    ('9abc01_bas_jojo_01_st', 5, [], None, None),
+    ('9abc01_bas_jojo_01_lp', 20, [], None, None),
+    ('9abc01_bas_jojo_01_ed', 5, [], None, None),
+    ('9abc01_bas_walk_front', 38, [(0, 1.0)], None, None),
+    ('9abc01_bas_dash_front', 15, [(0, 1.0)], None, None),
+    ('9abc01_bas_nut_jump', 3, [(0, 1.0)], None, None),
+    ('9abc01_bas_jump_front', 20, [(0, 1.0)], None, None),
+    ('9abc01_bas_jump_lp', 10, [], None, None),
+    ('9abc01_grd_nut_lp', 5, [], None, None),
+    ('9abc01_bas_step_front_st', 7, [(0, 1.0)], None, None),
+    ('9abc01_bas_step_front_ed', 6, [(0, 1.0)], None, None),
+    ('9abc01_dmg_nut_jl', 15, [(0, 1.0)], None, None),
+    ('9abc01_dem_win_01_st', 30, [], None, None),
+    ('9abc01_dem_win_01_lp', 20, [], None, None),
+    ('9abc01_dem_start_01_st', 40, [], None, None),
+    ('9abc01_dem_start_01_lp', 20, [], None, None),
+    ('9abc01_fce_atk_h_01', 2, [], None, None),
+    ('9abc01_zzz_mystery', 12, [], None, None),
+]
+# what the auto-map must suggest for the base fighter testbase's slots with rules/asbr.json, worked out by hand from the
+# rules: (slot, clips joined, level, confidence); the rest of the testbase's slots keep the base (bodyroutemap isn't
+# among the rules' folders, so its two slots keep the base too)
+ASBR_LIKE_EXPECTED = [
+    ('body/A00Wait1', ['9abc01_bas_nut'], 'high', 0.9),
+    ('body/A00Wait2', ['9abc01_bas_jojo_01_st', '9abc01_bas_jojo_01_lp', '9abc01_bas_jojo_01_ed'], 'medium', 0.55),
+    ('body/A01WalkSlow', ['9abc01_bas_walk_front'], 'high', 0.75),
+    ('body/A02Dash', ['9abc01_bas_dash_front'], 'high', 0.8),
+    ('body/A02Run', ['9abc01_bas_dash_front'], 'medium', 0.65),
+    ('body/A03JumpSquat', ['9abc01_bas_nut_jump'], 'high', 0.85),
+    ('body/A03JumpF', ['9abc01_bas_jump_front'], 'high', 0.8),
+    ('body/A04Fall', ['9abc01_bas_jump_lp'], 'high', 0.85),
+    ('body/B00Guard', ['9abc01_grd_nut_lp'], 'high', 0.85),
+    ('body/B02EscapeF', ['9abc01_bas_step_front_st', '9abc01_bas_step_front_ed'], 'medium', 0.6),
+    ('body/C00Attack11', ['9abc01_atk_5l'], 'high', 0.95),
+    ('body/C01AttackS3S', ['9abc01_atk_5m'], 'high', 0.8),
+    ('body/C03AttackS4S', ['9abc01_atk_5h'], 'high', 0.9),
+    ('body/C05AttackAirN', ['9abc01_atk_8l'], 'high', 0.8),
+    ('body/D00SpecialN', ['9abc01_spa_01'], 'medium', 0.6),
+    ('body/E01ThrowF', ['9abc01_atk_6nage_hit'], 'high', 0.85),
+    ('body/F00DamageHi1', ['9abc01_dmg_nut_jl'], 'high', 0.85),
+    ('body/G01CliffCatch', [], 'keep', 0.0),
+    ('body/H00LightGet', [], 'keep', 0.0),
+    ('bodyentry/J00Entry', ['9abc01_dem_start_01_st', '9abc01_dem_start_01_lp'], 'high', 0.8),
+    ('bodyresult/J02Lose', [], 'keep', 0.0),
+    ('bodyresult/J02Win1', ['9abc01_dem_win_01_st'], 'high', 0.85),
+    ('bodyresult/J02Win1Wait', ['9abc01_dem_win_01_lp'], 'high', 0.85),
+    ('bodyroutemap/A00Wait1', [], 'keep', 0.0),
+    ('bodyroutemap/J01AppealHi', [], 'keep', 0.0),
+]
+# the reasons for a few (the plain-words text the review screen shows)
+ASBR_LIKE_WHY = {
+    'body/C00Attack11': '5L: light standing attack, a fast first hit (real frame 6) suits a jab → jab 1',
+    'body/C03AttackS4S': '5H: strong standing attack, a long startup (first hit on real frame 12) suits a smash → forward smash',
+    'body/C01AttackS3S': '5M: medium standing attack → forward tilt',
+    'body/G01CliffCatch': "no clip looks like ledge grab: keep the base's own animation",
+}
+# with the usual Smash slots (tools/moveset_automap.py SMASH_SLOTS): the up smash takes 2H, already the down smash's,
+# for its high hitbox, less the reuse penalty
+ASBR_LIKE_SMASH = {'body/AttackLw4': ('9abc01_atk_2h', 'high', 0.9), 'body/AttackHi4': ('9abc01_atk_2h', 'low', 0.45)}
+
+
+def asbr_like_take(name, frames, k):
+    """a made-up take on the skinned model's skeleton: every clip moves a little differently (k)"""
+    t = Take(name, frames, 30.0)
+    n = max(2, frames)
+    t.set('hip', 'Lcl Translation', 2, [10 + (1 + k % 3) * math.sin(f / (n - 1) * math.pi) for f in range(frames)])
+    t.set('chest', 'Lcl Rotation', 0, [(10 + 5 * (k % 4)) * math.sin(f / (n - 1) * math.pi) for f in range(frames)])
+    t.set('arm', 'Lcl Rotation', 1, [-(20 + 7 * (k % 5)) * f / (n - 1) for f in range(frames)])
+    t.set('hand', 'Lcl Rotation', 2, [45.0 * math.sin(f / (n - 1) * 2 * math.pi * (1 + k % 2)) for f in range(frames)])
+    return t
+
+
+def write_asbr_like(root):
+    """asbr_like/model.fbx (the skinned model again) and tex/, asbr_like/anims/NAME.fbx + NAME.json (rate_sets: the rates,
+    a hit and a box hitbox on the chest at the given height); returns expected.json's "automap" entry"""
+    import shutil
+    d = os.path.join(root, 'asbr_like')
+    os.makedirs(os.path.join(d, 'anims'), exist_ok=True)
+    os.makedirs(os.path.join(d, 'tex'), exist_ok=True)
+    shutil.copyfile(os.path.join(root, 'skinned', 'model.fbx'), os.path.join(d, 'model.fbx'))
+    shutil.copyfile(os.path.join(root, 'skinned', 'tex', 'skin.png'), os.path.join(d, 'tex', 'skin.png'))
+    sc = skin_scene()
+    for k, (name, frames, rates, hit, y) in enumerate(ASBR_LIKE):
+        write_binary(os.path.join(d, 'anims', name + '.fbx'), scene_tree(sc, [asbr_like_take(name, frames, k)], 6))
+        side = {'name': name, 'frames': frames - 1, 'fps': 30.0}
+        if rates or hit is not None:
+            rs = {'entry': 'PL_ANM_' + name.split('_', 1)[1].upper(), 'source': '9abc01prm.bin.xfbin@9abc01prm_mot 0x%06X' % (0x100 * (k + 1)),
+                  'rates': [{'from': f, 'rate': r} for f, r in rates], 'hits': [], 'hitboxes': [], 'cancels': [{'frame': 'Start', 'op': 'set'}]}
+            if hit is not None:
+                rs['hits'] = [{'hitbox': 1, 'from': hit, 'to': hit + 2, 'damage': 'DAMAGE_ID_SMALL_UC'}]
+                rs['hitboxes'] = [{'id': 0, 'group': 1, 'on': hit, 'off': hit + 2, 'bone': 'chest', 'offset': [0.0, y, 4.0],
+                                   'shape': 'box', 'half_size': [3.0, 3.0, 3.0], 'radius': None, 'end': None, 'fields': {}, 'unsure': []}]
+            side['rate_sets'] = [rs]
+        with open(os.path.join(d, 'anims', name + '.json'), 'w') as f:
+            json.dump(side, f, indent=1)
+    return {'folder': 'asbr_like/anims', 'model': 'asbr_like/model.fbx', 'rules': 'asbr',
+            'clips': [c[0] for c in ASBR_LIKE], 'skipped': ['9abc01_fce_atk_h_01'],
+            'expected': [{'slot': s, 'clips': c, 'level': lv, 'confidence': conf} for s, c, lv, conf in ASBR_LIKE_EXPECTED],
+            'why': ASBR_LIKE_WHY,
+            'smash': {k: {'clip': v[0], 'level': v[1], 'confidence': v[2]} for k, v in ASBR_LIKE_SMASH.items()}}
+
+
 def _add_conns(top, conns):
     for c in conns:
         props = [('S', c[0]), ('L', c[1]), ('L', c[2])]
@@ -1221,6 +1339,7 @@ def main():
         exp['files']['clips/' + fname] = expected_for(a, [take], 7400, 'binary', 30.0, meshes, cluster_on='weapon_r')
 
     exp['skinned'] = write_skinned(out)
+    exp['automap'] = write_asbr_like(out)
     write_base(os.path.join(out, 'base'))
     exp['base'] = {'fighter': 'base/testbase', 'bones': [b[0] for b in BASE_BONES],
                    'motions': {k: [[m, n] for m, n in v] for k, v in BASE_MOTIONS.items()},

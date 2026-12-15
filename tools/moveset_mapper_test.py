@@ -14,6 +14,7 @@ your own, e.g. converted ones: they stay local), and check() on the mapping file
 """
 import copy
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -24,6 +25,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, 'sm4shclonetool'))
 import moveset_mapper as mm  # noqa: E402
+import moveset_automap as ma  # noqa: E402
 
 failed = 0
 
@@ -338,6 +340,187 @@ def test_mappings(fx):
     check('command line: exit 1 on errors', rc.returncode, 1)
 
 
+# ---------------------------------------------------------------- the auto-map (tools/moveset_automap.py)
+def override_rules(fx):
+    """a rules folder with asbr.json and a made-up override for the fixtures' character code (pick: jab = 5M; choose:
+    up tilt, up smash, back air, neutral air; sets: main "Off" without 2L, "alt" from the atk_5* / atk_2* clips only, the
+    rest left to the user); the C# tests write the same one (mapper_test.cs OverrideRules)"""
+    d = os.path.join(fx, 'rules_override')
+    os.makedirs(d, exist_ok=True)
+    shutil.copy(os.path.join(ma.RULES_DIR, 'asbr.json'), d)
+    with open(os.path.join(d, 'asbr_test.json'), 'w', encoding='utf-8') as f:
+        json.dump({'format': ma.RULES_FORMAT, 'version': 1, 'name': 'asbr_test', 'extends': 'asbr', 'title': 'a test character',
+                   'detect': '^9abc01', 'pick': [{'slots': 'Attack11', 'clip': 'atk_5m', 'why': 'the test character\'s jab is 5M'}],
+                   'choose': [{'slots': '^(AttackHi3|AttackHi4.*|AttackAirB|AttackAirN)$', 'why': 'the test leaves these to the user'}],
+                   'sets': [{'id': 'main', 'label': 'Off', 'except': '^atk_2l$'},
+                            {'id': 'alt', 'label': 'Alt', 'only': '^atk_(5|2)', 'choose_rest': True, 'choose_why': 'alt has its own moves'}]},
+                  f, indent=1)
+    return d
+
+
+def test_automap(fx, exp):
+    a = exp['automap']
+    rules = ma.load_rules(os.path.join(ma.RULES_DIR, 'asbr.json'))
+    with open(os.path.join(ma.RULES_DIR, 'asbr.json'), encoding='utf-8') as f:
+        raw = json.load(f)
+    check('automap rules: the shipped asbr.json has no problems', ma.check_rules(raw), [])
+    check('automap rules: every game rules file in the folder reads', sorted(r['name'] for r in ma.all_rules() if r['extends'] is None), ['asbr'])
+    overs = [r for r in ma.all_rules() if r['extends'] is not None]
+    check('automap rules: the shipped override files extend asbr', sorted(set(r['extends'] for r in overs)), ['asbr'] if overs else [])
+    for o in overs:
+        with open(o['path'], encoding='utf-8') as f:
+            check('automap rules: the override %s has no problems' % os.path.basename(o['path']), ma.check_rules(json.load(f)), [])
+    bad = copy.deepcopy(raw)
+    bad['rules'][0]['slots'] = {'Attack11': 1.5}
+    bad['checks'][0]['height'] = 'sideways'
+    bad['rules'].append({'label': 'no match'})
+    probs = ma.check_rules(bad)
+    has('automap rules: a score over 1 is a problem', probs, 'slot Attack11: a score from 0 to 1')
+    has('automap rules: a wrong height is a problem', probs, "height 'sideways'")
+    has('automap rules: a rule with no match is a problem', probs, 'no "match"')
+    check('automap rules: not a rules file', ma.check_rules({'format': 'x'})[0].startswith('not a Moveset Mapper rules file'), True)
+    check('automap rules: a broken regex', len(ma.check_rules(dict(raw, detect='(['))), 1)
+    check('automap: the clip name loses the character code; a face is skipped',
+          (ma.name_of(rules, '9abc01_atk_5l'), ma.name_of(rules, 'Armature|Walk')), ('atk_5l', 'armature|walk'))
+    folder = os.path.join(fx, a['folder'])
+    names = [f[:-4] for f in os.listdir(folder) if f.endswith('.fbx')]
+    check('automap: the rules are picked by their detect pattern', (ma.best_rules(ma.all_rules(), names) or {}).get('name'), 'asbr')
+    check('automap: none fit other names', ma.best_rules(ma.all_rules(), ['walk', 'jump', 'taunt']), None)
+    check('automap: no shipped override fits the fixtures (their own character code)', ma.rules_for(ma.all_rules(), names)['applied'], [])
+    for o in overs:
+        pre = o['detect'].pattern.lstrip('^')
+        got = ma.rules_for(ma.all_rules(), [pre + '_atk_5l', pre + '_bas_nut', pre + '_atk_5m'])
+        check('automap: the override %s is applied on top of %s for its own clips' % (o['name'], o['extends']),
+              (got['name'], got['applied'], len(got['rules']) >= len(rules['rules'])), (o['name'], [o['name']], True))
+    facts = ma.folder_facts(folder, rules)
+    check('automap: every clip read', sorted(f['raw'] for f in facts), sorted(a['clips']))
+    check('automap: the face is skipped', sorted(f['raw'] for f in facts if f['skip']), a['skipped'])
+    f5l = [f for f in facts if f['raw'] == '9abc01_atk_5l'][0]
+    check('automap facts: 5L first hit (clip frame 4) on real frame 6 with its rates, mid, 1 hit',
+          (f5l['first_hit'], f5l['first_hit_real'], f5l['height'], f5l['hits']), (4, 6, 'mid', 1))
+    sugs = ma.suggest(rules, facts, ma.base_slots(os.path.join(fx, 'base', 'testbase')))
+    got = [{'slot': s['slot'], 'clips': s['clips'], 'confidence': s['confidence'], 'level': s['level']} for s in sugs]
+    want = [{k: e[k] for k in ('slot', 'clips', 'confidence', 'level')} for e in a['expected']]
+    check('automap: every testbase slot gets the expected suggestion (%d)' % len(want),
+          sorted(got, key=lambda x: x['slot']), sorted(want, key=lambda x: x['slot']))
+    for slot, why in sorted(a['why'].items()):
+        check('automap: the reason for %s' % slot, [s['why'] for s in sugs if s['slot'] == slot], [why])
+    smash = ma.suggest(rules, facts, [{'folder': 'body', 'key': k, 'script': k, 'new': False} for k in ma.SMASH_SLOTS])
+    for slot, w in sorted(a['smash'].items()):
+        sg = [s for s in smash if s['slot'] == slot][0]
+        check('automap with every Smash slot: %s' % slot, (sg['clips'], sg['confidence'], sg['level']),
+              ([w['clip']], w['confidence'], w['level']))
+    rc = subprocess.run([sys.executable, os.path.join(HERE, 'moveset_automap.py'), folder, '--json'], capture_output=True, text=True)
+    check('automap command line: exit 0 and JSON', (rc.returncode, json.loads(rc.stdout)['rules']), (0, 'asbr'))
+    # a per-character override (v0.5.0): a set pick (the jab is 5M) and slots left to the user (no up / back attacks)
+    odir = override_rules(fx)
+    allr = ma.all_rules(odir)
+    over = ma.rules_for(allr, names)
+    check('override: picked for the fixtures\' character code, on top of asbr', (over['name'], over['applied']), ('asbr_test', ['asbr_test']))
+    check('override: never picked on its own', ma.best_rules(allr, names)['name'], 'asbr')
+    osm = ma.suggest(over, ma.folder_facts(folder, over), [{'folder': 'body', 'key': k, 'script': k, 'new': False} for k in ma.SMASH_SLOTS])
+    by = {x['script']: x for x in osm}
+    check('override: the set pick wins (jab 1 = 5M, sure)', (by['Attack11']['clips'], by['Attack11']['level'], by['Attack11']['confidence']),
+          (['9abc01_atk_5m'], 'high', 1.0))
+    check('override: its reason', by['Attack11']['why'], '5M: the test character\'s jab is 5M → jab 1')
+    check('override: the slots left to the user get no clip, level "choose"',
+          [(by[k]['use'], by[k]['level'], by[k]['clips']) for k in ('AttackHi3', 'AttackHi4', 'AttackAirB', 'AttackAirN')], [('base', 'choose', [])] * 4)
+    check('override: a chosen slot says why', by['AttackHi3']['why'], 'you choose up tilt: the test leaves these to the user')
+    check('override: the line says "(you choose)"', ma.line(by['AttackAirB']).split(' [')[0], 'body/AttackAirB <- (you choose)')
+    plain = {x['script']: x for x in smash}
+    check('override: without it the jab is 5L and up smash gets a clip', (plain['Attack11']['clips'], plain['AttackHi4']['use']),
+          (['9abc01_atk_5l'], 'source'))
+    check('override: a pick whose clip isn\'t there falls back to the rules',
+          ma.suggest(ma.with_override(rules, dict(ma.parse_rules({'format': ma.RULES_FORMAT, 'version': 1, 'name': 'x', 'extends': 'asbr',
+                                                                   'pick': [{'slots': 'Attack11', 'clip': 'atk_nothing'}]}))),
+                     facts, [{'folder': 'body', 'key': 'Attack11', 'script': 'Attack11', 'new': False}])[0]['clips'], ['9abc01_atk_5l'])
+    check('override: load_resolved puts it on top of the file it extends', ma.load_resolved(os.path.join(odir, 'asbr_test.json'))['applied'], ['asbr_test'])
+    lone = os.path.join(fx, 'rules_lone')
+    os.makedirs(lone, exist_ok=True)
+    shutil.copy(os.path.join(odir, 'asbr_test.json'), lone)
+    try:
+        ma.load_resolved(os.path.join(lone, 'asbr_test.json'))
+        check('override: one whose base is missing is refused', 'loaded', 'refused')
+    except ValueError as e:
+        check('override: one whose base is missing is refused', 'extends "asbr", which isn\'t in its folder' in str(e), True)
+    # (v0.5.0) move sets: the main one and "alt" (a stance's own moves)
+    check('sets: the sets to suggest for', ma.set_ids(over), ['main', 'alt'])
+    check('sets: the main set leaves out its excepted clip', [x['clips'] for x in osm if '9abc01_atk_2l' in x['clips']], [])
+    alt = {x['script']: x for x in ma.suggest(over, ma.folder_facts(folder, over),
+                                              [{'folder': 'body', 'key': k, 'script': k, 'new': False} for k in ma.SMASH_SLOTS], 'alt')}
+    check('sets: alt draws only from its clips', sorted(set(c for x in alt.values() for c in x['clips'])),
+          sorted(set(c for x in alt.values() for c in x['clips'] if re.match(r'^9abc01_atk_(5|2)', c))))
+    check('sets: alt gives some moves a clip', sum(1 for x in alt.values() if x['use'] == 'source') > 2, True)
+    check('sets: alt leaves the rest to the user', sorted(set(x['level'] for x in alt.values() if x['use'] == 'base')), ['choose'])
+    check('sets: a slot alt leaves to the user says why', alt['Wait1']['why'], 'you choose idle: alt has its own moves')
+    check('sets: the main set\'s picks are not alt\'s', alt['Attack11']['why'] != by['Attack11']['why'], True)
+    # a set drawn by the clips' PRM entry names (the sidecar's rate sets), as Yuya's Stand-on set is
+    prm = {'id': 'prm', 'label': '', 'only': None, 'except': None, 'only_prm': re.compile('^PL_ANM_ATK_5[LM]$'), 'except_prm': None,
+           'choose_rest': True, 'choose_why': '', 'picks': [], 'chooses': []}
+    check('sets: a set\'s clips by PRM entry (only_prm / except_prm): any entry of the clip counts',
+          [ma.draws(prm, {'name': 'spa_05', 'entries': ['PL_ANM_SPA_S_10', 'PL_ANM_ATK_5L']}), ma.draws(prm, {'name': 'atk_5l', 'entries': ['PL_ANM_ATK_5H']}),
+           ma.draws(prm, {'name': 'atk_5l'}), ma.draws({'except_prm': re.compile('_S_')}, {'name': 'spa_05', 'entries': ['PL_ANM_SPA_S_10']}),
+           ma.draws({'only': re.compile('^spa_09$'), 'only_prm': re.compile('_S_')}, {'name': 'spa_09', 'entries': []})],
+          [True, False, False, False, True])
+    ofacts = ma.folder_facts(folder, over)
+    check('sets: a clip\'s facts hold its PRM entry names', next(c['entries'] for c in ofacts if c['name'] == 'atk_5h'), ['PL_ANM_ATK_5H'])
+    over2 = dict(over, sets=over['sets'] + [prm])
+    prm_s = ma.suggest(over2, ofacts, [{'folder': 'body', 'key': k, 'script': k, 'new': False} for k in ma.SMASH_SLOTS], 'prm')
+    check('sets: a set by PRM entry suggests only its clips', sorted(set(c['name'] for x in prm_s if x['use'] == 'source' for c in x['pieces'])),
+          ['atk_5l', 'atk_5m'])
+    check('sets: a set the rules don\'t make: no clips are dropped, none left to the user', 
+          [x['level'] for x in ma.suggest(over, facts, [{'folder': 'body', 'key': 'Wait1', 'script': 'Wait1', 'new': False}], 'nope')], ['high'])
+    probs = ma.check_rules({'format': ma.RULES_FORMAT, 'version': 1, 'name': 'x', 'sets': [{'id': 'a'}, {'id': 'a'}, {'label': 'b'}]})
+    check('sets: a repeated id and a set without an id are problems', [x for x in probs if x.startswith('sets')],
+          ["sets[1]: the id 'a' is used twice", 'sets[2]: needs an "id"'])
+    probs = ma.check_rules({'format': ma.RULES_FORMAT, 'version': 1, 'name': 'x', 'extends': 'asbr', 'pick': [{'slots': 'Attack11'}], 'choose': [{}]})
+    check('override: a pick without a clip and a choose without slots are problems', probs, ['pick[0]: needs "slots" and "clip"', 'choose[0]: needs "slots"'])
+    # the mapping file's optional "auto" key
+    out = os.path.join(fx, 'py')
+    os.makedirs(out, exist_ok=True)
+    m, bm = good_mapping(fx, out)
+    m['slots']['body']['C00Attack11']['auto'] = {'rules': 'asbr', 'use': 'source', 'clips': [{'source': 'a', 'clip': 'x', 'first': 0, 'last': 3}],
+                                                  'confidence': 0.95, 'level': 'high', 'why': 'w', 'status': 'accepted'}
+    r = run_check(out, m, bm, 'auto')
+    check('auto key: a good one is no error or warning', (r.errors, r.warnings), ([], []))
+    has('auto key: counted in the summary', r.summary, 'auto-map suggestions: 1 accepted')
+    m['slots']['body']['C00Attack11']['auto'].update(confidence=2, status='maybe', use='clip')
+    r = run_check(out, m, bm, 'auto')
+    check('auto key: wrong values are warnings, not errors', (r.errors, len(r.warnings)), ([], 3))
+    m['slots']['body']['C00Attack11']['auto'].update(confidence=1, status='accepted', use='source', level='choose')
+    r = run_check(out, m, bm, 'auto')
+    check('auto key: level "choose" is fine', (r.errors, r.warnings), ([], []))
+    # (v0.5.0) the optional "sets": the main set's label, and another set's own slots, checked as the file's own
+    m, bm = good_mapping(fx, out)
+    alt = copy.deepcopy(m['slots'])
+    del alt['body']['A00Wait1']
+    alt['body']['A02Run'] = {'name': 'Run', 'use': 'source', 'length': 'source', 'hold': 0,
+                             'pieces': [{'source': 'walk', 'clip': 'Armature|Walk', 'first': 0, 'last': 23}]}
+    m['sets'] = [{'id': 'main', 'label': 'Stand off'}, {'id': 'on', 'label': 'Stand on', 'slots': alt}]
+    r = run_check(out, m, bm, 'sets')
+    check('sets: a good file with two sets: no errors, no warnings', (r.errors, r.warnings), ([], []))
+    has('sets: the other set is counted in the summary', r.summary, 'move set on (Stand on): 5 from the source, 0 keep the base, 20 undecided')
+    has('sets: its undecided slots are a question', r.questions, 'move set Stand on:')
+    m2 = copy.deepcopy(m)
+    m2['sets'][1]['slots']['body']['A02Run']['pieces'][0]['last'] = 999
+    r = run_check(out, m2, bm, 'sets')
+    has('sets: a set\'s slot is checked as the file\'s own (its name in front)', r.errors, 'Stand on: body/A02Run')
+    for what, change, want in (
+            ('a repeated id', lambda d: d['sets'].append({'id': 'on', 'slots': {}}), "sets: the id 'on' is used twice"),
+            ('no id', lambda d: d['sets'].append({'label': 'x', 'slots': {}}), 'sets[2]: a move set needs an "id"'),
+            ('the main set with slots', lambda d: d['sets'][0].update(slots={}), 'sets main: the main set\'s slots are the file\'s own'),
+            ('a set without slots', lambda d: d['sets'][1].pop('slots'), 'sets on: "slots"'),
+            ('not a list', lambda d: d.update(sets={'on': {}}), 'sets: a list of move sets')):
+        m2 = copy.deepcopy(m)
+        change(m2)
+        r = run_check(out, m2, bm, 'sets')
+        has('sets: %s is an error' % what, r.errors, want)
+    m2 = copy.deepcopy(m)
+    del m2['sets']
+    r = run_check(out, m2, bm, 'sets')
+    check('sets: a file without sets is as before', (r.errors, r.warnings, any('move set' in x for x in r.summary)), ([], [], False))
+
+
 # ---------------------------------------------------------------- the C# reader and the Mapper's own files
 def test_csharp(fx, exp, anim_import):
     bin_dir = os.environ.get('MOVESET_MAPPER_BIN')
@@ -442,6 +625,34 @@ def test_csharp(fx, exp, anim_import):
         sm = json.load(f)
     check('the C# mapping: the source\'s model and the extra models', (sm['sources'][0].get('model'), sm.get('models')),
           ('../skinned/model.fbx', ['../skinned/prop_model.fbx']))
+    r = mm.check(os.path.join(fx, 'out', 'auto.mapping.json'))
+    check('the C# auto-mapped mapping: no errors, no warnings', (r.errors, r.warnings), ([], []))
+    has('the C# auto-mapped mapping: its "auto" records counted', r.summary, 'auto-map suggestions:')
+    r = mm.check(os.path.join(fx, 'out', 'sets.mapping.json'))
+    check('the C# mapping with move sets: no errors', r.errors, [])
+    has('the C# mapping with move sets: the other set counted', r.summary, 'move set stand_on (Stand on): 1 from the source, 1 keep the base')
+    # the auto-map: the C# engine prints what the Python one does, on the fixtures (testbase) and with every Smash slot
+    folder = os.path.join(fx, exp['automap']['folder'])
+    rules = ma.load_rules(os.path.join(ma.RULES_DIR, 'asbr.json'))
+    facts = ma.folder_facts(folder, rules)
+    runs = [([folder, 'base=' + os.path.join(fx, 'base', 'testbase')], ma.base_slots(os.path.join(fx, 'base', 'testbase')))]
+    every = ([{'folder': 'body', 'key': k, 'script': k, 'new': False} for k in ma.SMASH_SLOTS] +
+             [{'folder': 'bodyresult', 'key': k, 'script': k, 'new': False} for k in ma.RESULT_SLOTS])
+    runs.append(([folder, 'slots=' + ','.join(x['folder'] + ':' + x['key'] for x in every)], every))
+    over = os.path.join(override_rules(fx), 'asbr_test.json')
+    runs.append(([folder, 'rules=' + over, 'slots=' + ','.join(x['folder'] + ':' + x['key'] for x in every)], every))
+    runs.append(([folder, 'rules=' + over, 'slots=' + ','.join(x['folder'] + ':' + x['key'] for x in every), 'set=alt'], every))
+    for args, slots in runs:
+        rc = subprocess.run(['mono', exe, 'automap'] + args, capture_output=True, text=True, encoding='utf-8')
+        rs = ma.load_resolved(args[1][6:]) if args[1].startswith('rules=') else rules
+        st = [a[4:] for a in args if a.startswith('set=')]
+        mine = [ma.line(s) for s in ma.suggest(rs, ma.folder_facts(folder, rs), slots, st[0] if st else None)]
+        check('automap: C# = Python (%d slots, %s%s)' % (len(slots), args[1].split('=')[0], ', set ' + st[0] if st else ''),
+              rc.stdout.splitlines(), mine)
+    names = ma.SMASH_SLOTS + ma.RESULT_SLOTS + ['AppealSR', 'SpecialAirHiFall', 'FinalStart', 'FinalAirEnd', 'Finalx', 'Wait9']
+    rc = subprocess.run(['mono', exe, 'friendly', ','.join(names)], capture_output=True, text=True, encoding='utf-8')
+    check('friendly names: C# SlotGroups.Friendly = moveset_automap.friendly (%d)' % len(names),
+          rc.stdout.splitlines(), ['%s\t%s' % (n, ma.friendly(n)) for n in names])
     check('the C# mapping: the Python checker\'s mapping keys are what the Mapper writes',
           sorted(cm['slots']['body']['C03AttackS4S']), sorted(['name', 'use', 'pieces', 'length', 'yaw', 'height', 'hold', 'notes']))
 
@@ -456,6 +667,7 @@ def main():
         test_groups()
         test_base(fx, exp)
         test_mappings(fx)
+        test_automap(fx, exp)
         test_csharp(fx, exp, ai)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

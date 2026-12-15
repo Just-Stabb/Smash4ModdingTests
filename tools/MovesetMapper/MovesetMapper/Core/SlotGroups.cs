@@ -90,6 +90,28 @@ namespace MovesetMapper.Core
             {"DamageFlyRoll", "launched (tumbling)"}, {"DownAttackU", "getup attack (face up)"}, {"DownAttackD", "getup attack (face down)"},
             {"DownStandU", "getup (face up)"}, {"DownStandD", "getup (face down)"}, {"Passive", "tech"},
             {"FuraFura", "dizzy"}, {"FuraSleepLoop", "asleep"}, {"Swim", "swimming"},
+            {"DamageHi2", "hurt (high, 2)"},
+            {"DamageHi3", "hurt (high, 3)"},
+            {"DamageN2", "hurt 2"},
+            {"DamageN3", "hurt 3"},
+            {"DamageLw2", "hurt (low, 2)"},
+            {"DamageLw3", "hurt (low, 3)"},
+            {"DamageAir2", "hurt (air, 2)"},
+            {"DamageAir3", "hurt (air, 3)"},
+            {"DamageFall", "tumbling"},
+            {"DownBoundU", "bounce (face up)"},
+            {"DownBoundD", "bounce (face down)"},
+            {"DownWaitU", "lying (face up)"},
+            {"DownWaitD", "lying (face down)"},
+            {"PassiveStandF", "tech roll forward"},
+            {"PassiveStandB", "tech roll back"},
+            {"FuraFuraEnd", "dizzy end"},
+            {"ShieldBreakFly", "shield break"},
+            {"FallF", "fall (forward)"},
+            {"FallB", "fall (backward)"},
+            {"FallAerial", "fall after a double jump"},
+            {"FallAerialF", "fall after a double jump (forward)"},
+            {"FallAerialB", "fall after a double jump (backward)"},
         };
 
         static readonly Dictionary<string, string> Specials = new Dictionary<string, string>
@@ -103,9 +125,14 @@ namespace MovesetMapper.Core
             if (string.IsNullOrEmpty(script)) return "";
             string s;
             if (Names.TryGetValue(script, out s)) return s;
+            var a = Regex.Match(script, @"^Appeal(Hi|S|Lw)([RL])$");
+            if (a.Success)
+                return (a.Groups[1].Value == "Hi" ? "up" : a.Groups[1].Value == "S" ? "side" : "down") + " taunt (" + (a.Groups[2].Value == "R" ? "right" : "left") + ")";
             var m = Regex.Match(script, @"^Special(Air)?(N|S|Hi|Lw)(.*)$");
             if (m.Success)
                 return Specials[m.Groups[2].Value] + (m.Groups[1].Success ? " (air)" : "") + (m.Groups[3].Value.Length > 0 ? " - " + m.Groups[3].Value : "");
+            var f = Regex.Match(script, @"^Final(Air)?([A-Z].*)$");
+            if (f.Success) return "Final Smash" + (f.Groups[1].Success ? " (air)" : "") + " - " + f.Groups[2].Value;
             return "";
         }
     }

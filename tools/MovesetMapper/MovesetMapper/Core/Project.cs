@@ -675,11 +675,62 @@ namespace MovesetMapper.Core
         public void SuggestBones(bool keepUser = true)
         {
             var keep = keepUser ? BoneMap.Bones.Where(kv => kv.Value.By == "user").ToDictionary(kv => kv.Key, kv => kv.Value) : null;
-            var s = BoneMatcher.Suggest(SourceBones(), BaseBones(), keep);
+            var all = SourceBones();
+            var dst = BaseBones();
+            // (v0.5.0) bones of another skeleton (a clip that moves only a prop or a Stand, its own file) are matched after
+            // the character's own (the rig's skeleton): a base bone the character already has stays the character's; the
+            // other skeleton's bones are extra bones unless one names a base bone left free (a guess by place would put
+            // a Stand's leg on the fighter's hair).
+            var own = OwnBoneNames();
+            var s = BoneMatcher.Suggest(Subset(all, b => own == null || own.Contains(b.Name)), dst, keep);
+            if (own != null && all.Any(b => !own.Contains(b.Name)))
+            {
+                var taken = new HashSet<string>(s.Values.Where(e => e.Action == "map" && e.To != null).Select(e => e.To), StringComparer.Ordinal);
+                foreach (var kv in BoneMatcher.Suggest(Subset(all, b => !own.Contains(b.Name)), dst, keep))
+                {
+                    var e = kv.Value;
+                    if (e.Action == "map" && e.By != "user" && (e.By != "name" || taken.Contains(e.To))) e = new BoneEntry { Action = "extra", By = e.By, Score = e.Score };
+                    if (e.Action == "map" && e.To != null) taken.Add(e.To);
+                    s[kv.Key] = e;
+                }
+            }
             BoneMap.Bones.Clear();
             foreach (var kv in s) BoneMap.Bones[kv.Key] = kv.Value;
             UpdateRig();
             Dirty = true;
+        }
+
+        /// <summary>The bones of the scenes with the rig's skeleton (the same top bone), or null when every scene has it.</summary>
+        HashSet<string> OwnBoneNames()
+        {
+            var rig = RigScene;
+            var top = rig == null ? null : TopBone(rig);
+            if (top == null) return null;
+            var own = new HashSet<string>(StringComparer.Ordinal);
+            bool other = false;
+            foreach (var sc in Scenes.Values)
+            {
+                var t = TopBone(sc);
+                if (t != null && t.Name != top.Name) { other = true; continue; }
+                foreach (var b in sc.Bones) own.Add(b.Name);
+            }
+            return other ? own : null;
+        }
+
+        /// <summary>Some of a bone list, the parents renumbered (a parent left out: none).</summary>
+        static List<BoneInfo> Subset(List<BoneInfo> all, Func<BoneInfo, bool> keep)
+        {
+            var map = new Dictionary<int, int>();
+            var o = new List<BoneInfo>();
+            for (int i = 0; i < all.Count; i++)
+            {
+                if (!keep(all[i])) continue;
+                map[i] = o.Count;
+                var b = all[i];
+                int p;
+                o.Add(new BoneInfo { Name = b.Name, Pos = b.Pos, Depth = b.Depth, Parent = b.Parent >= 0 && map.TryGetValue(b.Parent, out p) ? p : -1 });
+            }
+            return o;
         }
 
         public void UpdateRig()
@@ -764,22 +815,66 @@ namespace MovesetMapper.Core
         public List<string> Check()
         {
             var p = new List<string>();
-            foreach (var f in Mapping.Slots)
-                foreach (var kv in f.Value)
-                {
-                    var e = kv.Value;
-                    if (e.Use != "source") continue;
-                    if (e.Pieces.Count == 0) p.Add(f.Key + "/" + kv.Key + ": from the source with no clip");
-                    foreach (var pc in e.Pieces)
+            foreach (var ms in Mapping.Sets)
+            {
+                // (every set; a set other than the main one is named in front: "Stand on: body/...")
+                string pre = Mapping.Sets.Count > 1 && ms != Mapping.Sets[0] ? ms.Shown + ": " : "";
+                foreach (var f in ms.Slots)
+                    foreach (var kv in f.Value)
                     {
-                        var c = Clip(pc.Source, pc.Clip);
-                        if (c == null) p.Add(f.Key + "/" + kv.Key + ": no clip " + pc.Source + ": " + pc.Clip);
-                        else if (pc.First < 0 || pc.Last < pc.First || pc.Last >= c.Frames)
-                            p.Add(string.Format("{0}/{1}: frames {2} - {3} outside {4} (0 - {5})", f.Key, kv.Key, pc.First, pc.Last, pc.Clip, c.Frames - 1));
+                        var e = kv.Value;
+                        if (e.Use != "source") continue;
+                        string at = pre + f.Key + "/" + kv.Key;
+                        if (e.Pieces.Count == 0) p.Add(at + ": from the source with no clip");
+                        foreach (var pc in e.Pieces)
+                        {
+                            var c = Clip(pc.Source, pc.Clip);
+                            if (c == null) p.Add(at + ": no clip " + pc.Source + ": " + pc.Clip);
+                            else if (pc.First < 0 || pc.Last < pc.First || pc.Last >= c.Frames)
+                                p.Add(string.Format("{0}: frames {1} - {2} outside {3} (0 - {4})", at, pc.First, pc.Last, pc.Clip, c.Frames - 1));
+                        }
+                        foreach (var x in RateProblems(e)) p.Add(at + ": " + x);
                     }
-                    foreach (var x in RateProblems(e)) p.Add(f.Key + "/" + kv.Key + ": " + x);
-                }
+            }
             return p;
+        }
+
+        // ------------------------------------------------------------ undo (Core/History.cs)
+        /// <summary>The folder the snapshots' paths are relative to: the file system's root (a path on another drive
+        /// stays absolute), so a snapshot reads back the same wherever the mapping is saved later.</summary>
+        static string SnapshotAnchor { get { return Path.GetPathRoot(Path.GetFullPath(".")) ?? "/"; } }
+
+        /// <summary>The whole state an undo step restores: the mapping file and the bone map, as text.</summary>
+        public string Snapshot()
+        {
+            return Mapping.ToJson(Path.Combine(SnapshotAnchor, "snapshot.mapping.json")) + "\n\u0001\n" + BoneMap.ToJson() + "\n\u0002\n" + Mapping.Active.Id;
+        }
+
+        /// <summary>Puts a snapshot back: the mapping and the bone map; the base fighter is loaded again when its folder
+        /// changed, a source's FBX when it isn't loaded (an undone removal). The file stays the one open.</summary>
+        public void Restore(string snap)
+        {
+            int k = snap.IndexOf("\n\u0001\n", StringComparison.Ordinal);
+            int k2 = snap.IndexOf("\n\u0002\n", k, StringComparison.Ordinal);
+            var m = MappingFile.Parse(snap.Substring(0, k), SnapshotAnchor);
+            var bm = BoneMap.Parse(k2 < 0 ? snap.Substring(k + 3) : snap.Substring(k + 3, k2 - k - 3));
+            // (the set being edited stays so when the restored mapping has it; else the one edited then)
+            if (!m.Select(Mapping.Active.Id) && k2 >= 0) m.Select(snap.Substring(k2 + 3));
+            bool baseChanged = !string.Equals(m.BaseFighter, Mapping.BaseFighter, StringComparison.Ordinal) ||
+                               !string.Equals(m.BaseModel, Mapping.BaseModel, StringComparison.Ordinal) ||
+                               !string.Equals(m.BaseMotion, Mapping.BaseMotion, StringComparison.Ordinal) ||
+                               !string.Equals(m.BaseScript, Mapping.BaseScript, StringComparison.Ordinal);
+            Mapping = m;
+            BoneMap = bm;
+            if (baseChanged)
+            {
+                try { Base = m.BaseFighter == null ? null : BaseFighter.Load(m.BaseFighter, m.BaseModel, m.BaseMotion, m.BaseScript, ModAnimNamesPath); }
+                catch (Exception e) { Problems.Add("base fighter: " + e.Message); Base = null; }
+            }
+            foreach (var s in m.Sources)
+                if (!Scenes.ContainsKey(s.Id))
+                    try { Scenes[s.Id] = FbxScene.Load(s.File); } catch (Exception e) { Problems.Add("source " + s.Id + ": " + e.Message); }
+            Dirty = true;
         }
 
         // ------------------------------------------------------------ files

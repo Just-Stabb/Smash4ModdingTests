@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace MovesetMapper.Core
 {
@@ -68,10 +69,12 @@ namespace MovesetMapper.Core
         public string RatesFrom;
         public string Notes = "";
         public object Marks;                 // stage 2 (hits, projectiles, cancel, effects, sounds, invincible): kept as read
+        /// <summary>(v0.5.0) The auto-map's suggestion for the slot and what the user did with it (Core/AutoMap.cs); null: none.</summary>
+        public AutoPick Auto;
         public readonly Dictionary<string, object> Extra = new Dictionary<string, object>(StringComparer.Ordinal);
 
         /// <summary>Nothing to save (an undecided, untouched slot).</summary>
-        public bool IsEmpty { get { return Use == null && !New && string.IsNullOrEmpty(Notes) && MarksEmpty && Extra.Count == 0; } }
+        public bool IsEmpty { get { return Use == null && !New && string.IsNullOrEmpty(Notes) && MarksEmpty && Extra.Count == 0 && Auto == null; } }
 
         public bool MarksEmpty
         {
@@ -114,6 +117,21 @@ namespace MovesetMapper.Core
     }
 
     /// <summary>The mapping file (docs/moveset-mapper.md "The mapping file"): format "moveset-mapper", version 1.</summary>
+    /// <summary>(v0.5.0) One full set of slot decisions: a fighter with stances (a Stand user's Stand off / Stand on) has
+    /// one set a stance, each mapping every Smash slot its own way. The first set (id "main") is the file's own "slots";
+    /// the others are in its optional "sets" list. A fighter without sets has only the main one, as before.</summary>
+    public class MoveSet
+    {
+        public const string MainId = "main";
+        public string Id = MainId, Label = "";
+        /// <summary>motion folder -> motion key -> entry</summary>
+        public readonly SortedDictionary<string, SortedDictionary<string, SlotEntry>> Slots =
+            new SortedDictionary<string, SortedDictionary<string, SlotEntry>>(StringComparer.Ordinal);
+        public readonly Dictionary<string, object> Extra = new Dictionary<string, object>(StringComparer.Ordinal);
+        /// <summary>The label shown for it ("Main" for an unlabelled main set).</summary>
+        public string Shown { get { return Label.Length > 0 ? Label : Id == MainId ? "Main" : Id; } }
+    }
+
     public class MappingFile
     {
         public const string Format = "moveset-mapper";
@@ -127,10 +145,55 @@ namespace MovesetMapper.Core
         /// <summary>Extra model FBX files for the preview (full paths in memory): drawn when an ANIM@SKELETON.fbx file
         /// next to the clip, or the clip itself, moves their skeleton (a stand that fights beside the fighter).</summary>
         public readonly List<string> Models = new List<string>();
-        /// <summary>motion folder -> motion key -> entry</summary>
-        public readonly SortedDictionary<string, SortedDictionary<string, SlotEntry>> Slots =
-            new SortedDictionary<string, SortedDictionary<string, SlotEntry>>(StringComparer.Ordinal);
+        /// <summary>The slot sets (v0.5.0): [0] is the main one (the file's "slots"); the rest are its "sets".</summary>
+        public readonly List<MoveSet> Sets = new List<MoveSet> { new MoveSet() };
+        int active;
+        /// <summary>The set being edited: every page reads and changes this one's slots.</summary>
+        public MoveSet Active { get { return Sets[Math.Max(0, Math.Min(active, Sets.Count - 1))]; } }
+        public int ActiveIndex { get { return Sets.IndexOf(Active); } set { active = Math.Max(0, Math.Min(value, Sets.Count - 1)); } }
+        /// <summary>motion folder -> motion key -> entry, of the set being edited</summary>
+        public SortedDictionary<string, SortedDictionary<string, SlotEntry>> Slots { get { return Active.Slots; } }
         public readonly Dictionary<string, object> Extra = new Dictionary<string, object>(StringComparer.Ordinal);
+
+        public MoveSet Set(string id) { return Sets.FirstOrDefault(x => x.Id == id); }
+
+        /// <summary>Makes the set with this id the one edited (false: there is none).</summary>
+        public bool Select(string id)
+        {
+            int i = Sets.FindIndex(x => x.Id == id);
+            if (i < 0) return false;
+            active = i;
+            return true;
+        }
+
+        /// <summary>An id for a new set from its label ("Stand on" -> "stand_on"), unique in the file.</summary>
+        public string NewSetId(string label)
+        {
+            string b = Regex.Replace((label ?? "").Trim().ToLowerInvariant(), "[^a-z0-9]+", "_").Trim('_');
+            if (b.Length == 0) b = "set";
+            string id = b;
+            for (int n = 2; Set(id) != null || id == MoveSet.MainId; n++) id = b + "_" + n;
+            return id;
+        }
+
+        /// <summary>Adds a set (id from the label when none is given) and returns it.</summary>
+        public MoveSet AddSet(string label, string id = null)
+        {
+            if (id != null && (Set(id) != null || id == MoveSet.MainId)) throw new ArgumentException("there is already a set " + id);
+            var ms = new MoveSet { Id = id ?? NewSetId(label), Label = label ?? "" };
+            Sets.Add(ms);
+            return ms;
+        }
+
+        /// <summary>Removes a set (never the main one); the set edited stays the same unless it was the one removed (then the main one).</summary>
+        public void RemoveSet(string id)
+        {
+            int i = Sets.FindIndex(x => x.Id == id);
+            if (i <= 0) return;
+            var cur = Active;
+            Sets.RemoveAt(i);
+            active = Math.Max(0, Sets.IndexOf(cur));
+        }
 
         public SlotEntry Slot(string folder, string key, bool create = false)
         {
@@ -147,8 +210,9 @@ namespace MovesetMapper.Core
 
         public SourceRef Source(string id) { return Sources.FirstOrDefault(s => s.Id == id); }
 
-        static readonly string[] TopKeys = { "format", "version", "_comment", "name", "base", "bonemap", "defaults", "sources", "models", "slots" };
-        static readonly string[] SlotKeys = { "name", "use", "new", "pieces", "length", "yaw", "height", "hold", "rates", "rates_from", "notes", "marks" };
+        static readonly string[] TopKeys = { "format", "version", "_comment", "name", "base", "bonemap", "defaults", "sources", "models", "slots", "sets" };
+        static readonly string[] SetKeys = { "id", "label", "slots" };
+        static readonly string[] SlotKeys = { "name", "use", "new", "pieces", "length", "yaw", "height", "hold", "rates", "rates_from", "notes", "marks", "auto" };
 
         // ------------------------------------------------------------ writing
         public string ToJson(string path)
@@ -187,18 +251,38 @@ namespace MovesetMapper.Core
             }
             o.Add("sources", src);
             if (Models.Count > 0) o.Add("models", Models.Select(x => (object)Paths.Relative(dir, x)).ToList());
+            o.Add("slots", SlotsJson(Sets[0].Slots));
+            if (Sets.Count > 1 || Sets[0].Label.Length > 0 || Sets[0].Extra.Count > 0)
+            {
+                // (v0.5.0) the sets: the main one's id and label (its slots are "slots" above), then each other set
+                var sets = new List<object>();
+                foreach (var ms in Sets)
+                {
+                    var so = new JObj();
+                    so.Add("id", ms.Id);
+                    so.Add("label", ms.Label);
+                    if (ms != Sets[0]) so.Add("slots", SlotsJson(ms.Slots));
+                    foreach (var k in ms.Extra.Keys.Where(k => !SetKeys.Contains(k)).OrderBy(k => k, StringComparer.Ordinal)) so.Add(k, ms.Extra[k]);
+                    sets.Add(so);
+                }
+                o.Add("sets", sets);
+            }
+            foreach (var k in Extra.Keys.Where(k => !TopKeys.Contains(k)).OrderBy(k => k, StringComparer.Ordinal))
+                o.Add(k, Extra[k]);
+            return Json.Write(o);
+        }
+
+        static JObj SlotsJson(SortedDictionary<string, SortedDictionary<string, SlotEntry>> all)
+        {
             var slots = new JObj();
-            foreach (var f in Slots)
+            foreach (var f in all)
             {
                 var fo = new JObj();
                 foreach (var kv in f.Value)
                     if (!kv.Value.IsEmpty) fo.Add(kv.Key, SlotJson(kv.Value));
                 if (fo.Count > 0) slots.Add(f.Key, fo);
             }
-            o.Add("slots", slots);
-            foreach (var k in Extra.Keys.Where(k => !TopKeys.Contains(k)).OrderBy(k => k, StringComparer.Ordinal))
-                o.Add(k, Extra[k]);
-            return Json.Write(o);
+            return slots;
         }
 
         static JObj SlotJson(SlotEntry e)
@@ -231,9 +315,45 @@ namespace MovesetMapper.Core
             }
             if (!string.IsNullOrEmpty(e.Notes)) o.Add("notes", e.Notes);
             if (!e.MarksEmpty) o.Add("marks", e.Marks);
+            if (e.Auto != null) o.Add("auto", AutoJson(e.Auto));
             foreach (var k in e.Extra.Keys.Where(k => !SlotKeys.Contains(k)).OrderBy(k => k, StringComparer.Ordinal))
                 o.Add(k, e.Extra[k]);
             return o;
+        }
+
+        static JObj AutoJson(AutoPick a)
+        {
+            var o = new JObj();
+            o.Add("rules", a.Rules);
+            o.Add("use", a.Use);
+            if (a.Use == "source")
+                o.Add("clips", a.Clips.Select(p =>
+                {
+                    var po = new JObj();
+                    po.Add("source", p.Source); po.Add("clip", p.Clip); po.Add("first", p.First); po.Add("last", p.Last);
+                    return (object)po;
+                }).ToList());
+            o.Add("confidence", a.Confidence);
+            o.Add("level", a.Level);
+            o.Add("why", a.Why);
+            o.Add("status", a.Status);
+            return o;
+        }
+
+        static AutoPick ReadAuto(object x)
+        {
+            var o = Json.Obj(x);
+            if (o == null) return null;
+            var a = new AutoPick
+            {
+                Rules = Json.GetString(o, "rules") ?? "", Use = Json.GetString(o, "use") == "base" ? "base" : "source",
+                Confidence = Json.GetNumber(o, "confidence") ?? 0, Level = Json.GetString(o, "level") ?? "", Why = Json.GetString(o, "why") ?? "",
+                Status = Json.GetString(o, "status") ?? AutoPick.Suggested,
+            };
+            foreach (var po in (Json.List(Json.Get(o, "clips")) ?? new List<object>()).Select(Json.Obj).Where(c => c != null))
+                a.Clips.Add(new Piece { Source = Json.GetString(po, "source"), Clip = Json.GetString(po, "clip"),
+                                        First = (int)(Json.GetInt(po, "first") ?? 0), Last = (int)(Json.GetInt(po, "last") ?? 0) });
+            return a;
         }
 
         public void Save(string path)
@@ -279,7 +399,24 @@ namespace MovesetMapper.Core
             }
             foreach (var x in Json.List(Json.Get(d, "models")) ?? new List<object>())
                 if (x is string && ((string)x).Length > 0) m.Models.Add(Paths.Resolve(dir, (string)x));
-            var slots = Json.Obj(Json.Get(d, "slots"));
+            ReadSlots(Json.Obj(Json.Get(d, "slots")), m.Sets[0].Slots);
+            foreach (var so in (Json.List(Json.Get(d, "sets")) ?? new List<object>()).Select(Json.Obj).Where(x => x != null))
+            {
+                string id = Json.GetString(so, "id");
+                MoveSet ms;
+                if (id == MoveSet.MainId) ms = m.Sets[0];
+                else if (string.IsNullOrEmpty(id) || m.Set(id) != null) continue;      // (the checker says why)
+                else m.Sets.Add(ms = new MoveSet { Id = id });
+                ms.Label = Json.GetString(so, "label") ?? "";
+                if (ms != m.Sets[0]) ReadSlots(Json.Obj(Json.Get(so, "slots")), ms.Slots);
+                foreach (var x in so.Where(x => !SetKeys.Contains(x.Key))) ms.Extra[x.Key] = x.Value;
+            }
+            foreach (var x in d.Where(x => !TopKeys.Contains(x.Key))) m.Extra[x.Key] = x.Value;
+            return m;
+        }
+
+        static void ReadSlots(Dictionary<string, object> slots, SortedDictionary<string, SortedDictionary<string, SlotEntry>> into)
+        {
             if (slots != null)
                 foreach (var f in slots)
                 {
@@ -289,7 +426,9 @@ namespace MovesetMapper.Core
                     {
                         var so = Json.Obj(kv.Value);
                         if (so == null) continue;
-                        var e = m.Slot(f.Key, kv.Key, true);
+                        SortedDictionary<string, SlotEntry> fd;
+                        if (!into.TryGetValue(f.Key, out fd)) into[f.Key] = fd = new SortedDictionary<string, SlotEntry>(StringComparer.Ordinal);
+                        var e = fd[kv.Key] = new SlotEntry();
                         e.Name = Json.GetString(so, "name") ?? "";
                         e.Use = Json.GetString(so, "use");
                         e.New = Json.Get(so, "new") is bool && (bool)Json.Get(so, "new");
@@ -314,11 +453,10 @@ namespace MovesetMapper.Core
                         e.RatesFrom = Json.GetString(so, "rates_from");
                         e.Notes = Json.GetString(so, "notes") ?? "";
                         e.Marks = Json.Get(so, "marks");
+                        e.Auto = ReadAuto(Json.Get(so, "auto"));
                         foreach (var x in so.Where(x => !SlotKeys.Contains(x.Key))) e.Extra[x.Key] = x.Value;
                     }
                 }
-            foreach (var x in d.Where(x => !TopKeys.Contains(x.Key))) m.Extra[x.Key] = x.Value;
-            return m;
         }
     }
 
@@ -368,9 +506,11 @@ namespace MovesetMapper.Core
 
         public void Save(string path) { File.WriteAllText(path, ToJson(), new UTF8Encoding(false)); }
 
-        public static BoneMap Load(string path)
+        public static BoneMap Load(string path) { return Parse(File.ReadAllText(path, Encoding.UTF8)); }
+
+        public static BoneMap Parse(string text)
         {
-            var d = Json.Obj(Json.Parse(File.ReadAllText(path, Encoding.UTF8)));
+            var d = Json.Obj(Json.Parse(text));
             if (d == null || Json.GetString(d, "format") != Format || Json.GetInt(d, "version") != Version)
                 throw new JsonException("not a version-" + Version + " bone map (\"format\": \"" + Format + "\")");
             var m = new BoneMap();
