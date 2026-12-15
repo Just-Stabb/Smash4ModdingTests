@@ -34,7 +34,12 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
    - **Start pause (the user, as in ASBR):** starting Stand Rush briefly pauses the rest of the game (everyone but
      Yuya and Highway Star), as ASBR does. Length and what keeps moving to be read from ASBR's code
      (`ccPlAct_StandRush_Start`, the `ecmn_stand_rush00` effect); the Smash 4 side needs a "stop everyone else for N
-     frames" command (Stage_Freeze stops only the stage, Time_Scale slows everyone).
+     frames" command (Stage_Freeze stops only the stage, Time_Scale slows everyone). Read and designed in
+     docs/stand-rush-pause.md:
+     - ASBR's pause is its global hit-stop: 15 ticks, which is 30 frames at 60 fps.
+     - In ASBR, Yuya and Highway Star freeze too; only his start effect, tint and sound play.
+     - The proposed Smash 4 command is `World_Stop(Frames, Keep)`: Keep 4 matches ASBR as read, Keep 7 matches this
+       bullet's wording. The user to choose.
    - **Hit during Stand Rush (the user, as in ASBR):** the Stand is turned off and Highway Star vanishes at once,
      ending his attack. A hit on Highway Star counts (it is a hit on Yuya). He does not come back when Yuya
      recovers: Yuya is in Stand off. (ASBR's Switch code does the same: its hit handler ends Stand Rush and clears
