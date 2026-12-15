@@ -50,7 +50,9 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
 
 - Not yet chosen: forward tilt, up smash, up air, back air (ASBR gives Yuya no up or back attacks; the user decides
   later), the specials, grab and throws. Unused so far: 2L.
-- Open: whether each line covers both Stand off and Stand on (ASBR's `ATK_*` and `ATK_S_*` versions of the same input).
+- The table above is **Stand off**. **Stand on has its own, different set of normals** (only a small overlap with
+  Stand off): a second full mapping of the Smash slots, which the user will give. The Stand state picks which set a
+  move uses.
 - **Cancel chain (like ASBR's L > M > H > special):** jab > tilt > smash attack (no charge) > specials.
   - Only on hit or on shield (not on whiff), from the moment the hit connects; any direction; steps can be skipped
     (jab > smash, tilt > special...); the chain only goes forward (assumed: no step twice).
