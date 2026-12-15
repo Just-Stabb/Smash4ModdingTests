@@ -38,8 +38,7 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
   - Only on hit or on shield (not on whiff), from the moment the hit connects; any direction; steps can be skipped
     (jab > smash, tilt > special...); the chain only goes forward (assumed: no step twice).
   - A smash attack chained into doesn't charge; one started outside the chain charges as usual.
-  - The same in the air. Open: how the aerials fit the steps (ASBR's air chain is JL > JM > JH > special: which aerials
-    are the light / medium / heavy steps, or aerial > special only).
+  - In the air: any aerial that hits (or is shielded) can cancel into a special; aerials don't chain into each other.
 
 ## How it is built (outline, to be detailed once every move is described)
 
