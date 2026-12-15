@@ -47,6 +47,10 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
 - **When Yuya is hit:** Highway Star stays out on an ordinary hit and **vanishes when Yuya is put into tumble**, as in
   ASBR (Yuya's animations that start with `STAND_DISAPPEARANCE` are only the launches, knockdowns, bounces, grabs,
   dizzy and KO ones, never his light flinches). He comes back when Yuya can act again, Stand still on.
+  **Differs from ASBR (to confirm with the user):** the Switch code (docs/asbr-stand-code.md, question 1) shows that
+  in ASBR any hit on Yuya while Highway Star is out plays one of Highway Star's `DMG_S_*` entries, and every one of
+  those, the light flinches (`DMG_S_NUT_*`) included, starts with `STAND_DISAPPEARANCE`: in ASBR he vanishes on every
+  hit. The rule above (vanish on tumble only) is the user's and is what gets built unless they choose ASBR's.
 - **Facial animation:** wanted for Yuya and Highway Star (so the bone budget needs solving, not dropping the face).
 - **Costumes:** ASBR's four colours now; more later.
 - **Sounds:** ASBR's voice files.
@@ -65,15 +69,23 @@ byte-identical), so what the code does with each command is read from the names 
   at the start, then `STAND_FOLLOW_ON` + `STAND_GOBACK` (S5M, S5H, "Highway Star!", "Sniff sniff sniff!", "It still
   remembers your scent!", "Attack by following their scent!", the Stand-off up special, the command throw). His
   position relative to Yuya is a preset offset per mode (`STAND_OFFSET_SET STAND_MODE` / `NO_STAND_MODE`, reset with
-  `STAND_OFFSET_RESET`; the values are in a data file still scrambled here) and `STAND_RESET_POS` snaps him back.
+  `STAND_OFFSET_RESET`; Highway Star's `STAND_MODE` preset is (40, 50, 10), set in his constructor in the Switch code)
+  and `STAND_RESET_POS` snaps him back.
 - **No hurtbox while he is just standing by.** In every idle, walk, dash, jump, fall, landing, crouch, guard and
   dodge animation, Highway Star's three hurt spheres (`trall`, `neck`, `spine`) are switched off on frame 0. They
   come on only in his attacks, sized and moved onto the attacking limb for the active frames (`DMGHIT_SET_OFFSET` /
   `SET_SIZE` on the bone, then reset): the attack extends what can be hit. (That a hit there damages Yuya is the
-  usual fighting-game rule and fits "an extension of his hurtbox", but the code isn't readable to confirm it.)
+  usual fighting-game rule and fits "an extension of his hurtbox"; the Switch code registers Highway Star's hurt
+  spheres with Yuya as their owner, which confirms it up to the last step: docs/asbr-stand-code.md.)
 - **When Yuya is hit, Highway Star vanishes.** Every one of Yuya's hit, launch, knockdown, bound, dizzy, grabbed and
   KO animations starts with `STAND_DISAPPEARANCE`, and so do Highway Star's own hit animations. (How he comes back
-  afterwards is not in the move data: no `STAND_APPEARANCE` is used; likely the code redraws him when Yuya recovers.)
+  afterwards is not in the move data. The Switch code shows it: Stand characters' damage actions save "Stand out" on
+  entry and, on leaving, bring him back with Stand mode on if it was saved on: docs/asbr-stand-code.md, question 2.)
+- **Read from the Switch code** (docs/asbr-stand-code.md, with addresses): while following, Highway Star snaps to
+  Yuya's position plus the offset every frame (no easing); `STAND_GOBACK` N eases back with (remaining / total)^3.32;
+  the toggle's lag is just the `STY_S_IN` / `STY_S_OUT` animations, no cooldown; a hit during Stand Rush ends it with
+  the Stand put away; `DMGHIT_SET_SIZE` / `SET_OFFSET` read three ints at +0x38 / +0x3C / +0x40, and an empty name
+  changes all three hurt spheres.
 - **Summon and dismiss:** `PL_ANM_STY_S_IN` draws him (`STAND_DRAW_ON`) and turns his hurtbox state on;
   `PL_ANM_STY_S_OUT` stops drawing him at its end (`STAND_DRAW_OFF`).
 - **Pushing:** `STAND_BODYHIT_SEPARATE_ON` in his idle, the command throw and the HHA: his body collision kept
