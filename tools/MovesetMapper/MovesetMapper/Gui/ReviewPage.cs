@@ -530,7 +530,7 @@ namespace MovesetMapper.Gui
                     ClipView.Show(t.ClipFrame);
                 }
                 ClipView.Strip.Caption = string.Format("game frame {0} of {1}   (the Smash 4 move: {2})", Math.Min(g, clipTotal - 1) + 1, clipTotal, baseTotal) +
-                                         (ClipView.Strip.Hits.Count > 0 ? "   red: it hits" : "");
+                                         (ClipView.Strip.Hits.Count > 0 ? "   red: it hits" : "") + (ClipView.Strip.Rush.Count > 0 ? "   blue: Stand Rush" : "");
             }
         }
 

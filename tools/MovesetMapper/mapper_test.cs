@@ -1174,6 +1174,49 @@ class MapperTest
             rv.ShowGame(Math.Max(0, int.Parse(opt("frame", "12"), IC)));
             form.Thumbs.PumpAll();
             Save(form, Path.Combine(outDir, pre + "set_" + ms.Id + "_review.png"));
+            // (v0.5.1) set_slots=SCRIPT@FRAME,...: those moves' reviews too (a Stand-on move shows both characters), at that frame
+            form.ShowPage(form.ReviewPage);
+            form.Frozen = true;
+            foreach (var item in opt("set_slots", "").Split(',').Where(x => x.Length > 0))
+            {
+                string scr = item.Split('@')[0];
+                int fr = item.Contains("@") ? int.Parse(item.Split('@')[1], IC) : 12;
+                var ss = form.Project.AllSlots().FirstOrDefault(x => x.Folder == "body" && x.Script == scr);
+                if (ss == null) { Console.WriteLine("no move " + scr); continue; }
+                rv.SelectSlot(ss);
+                rv.ShowGame(fr);
+                form.Thumbs.PumpAll();
+                Save(form, Path.Combine(outDir, pre + "set_" + ms.Id + "_review_" + scr + ".png"));
+                Console.WriteLine("  " + scr + ": " + rv.ClipView.Caption.Text + " | " + string.Join(" | ", rv.ClipView.View.Scene.Notes) + " | hitboxes " + rv.ClipView.View.Scene.Hitboxes.Count);
+            }
+            // (v0.5.1) borrow=FIGHTER[@FRAME]: the move with a borrowed part borrows from that fighter; its review, its bone map
+            if (opt("borrow", "") != "")
+            {
+                string bfolder = opt("borrow", "").Split('@')[0];
+                int bfr = opt("borrow", "").Contains("@") ? int.Parse(opt("borrow", "").Split('@')[1], IC) : 12;
+                var bs = form.Project.AllSlots().FirstOrDefault(x => { var be = form.Project.Mapping.Slot(x.Folder, x.Key); return be != null && be.Auto != null && be.Auto.Parts.Any(pp => pp.Borrow != null); });
+                if (bs != null)
+                {
+                    rv.SelectSlot(bs);
+                    rv.ShowGame(bfr);
+                    Save(form, Path.Combine(outDir, pre + "set_" + ms.Id + "_borrow_1_before.png"));
+                    rv.DoBorrow(bfolder);
+                    rv.ShowGame(bfr);
+                    form.Thumbs.PumpAll();
+                    Save(form, Path.Combine(outDir, pre + "set_" + ms.Id + "_borrow_2_review.png"));
+                    var bp = rv.BorrowPart();
+                    Console.WriteLine("borrow: " + bs.Id + " <- " + bp.Borrow.Fighter + " " + bp.Borrow.Motion + ": " + bp.Borrow.Bones.Count(kv => kv.Value.Action == "map") + " bones mapped | " +
+                                      string.Join(" | ", rv.ClipView.View.Scene.Notes) + " | hitboxes " + rv.ClipView.View.Scene.Hitboxes.Count);
+                    foreach (var kv in bp.Borrow.Bones.Where(kv => kv.Value.Action == "map").OrderBy(kv => kv.Value.To, StringComparer.Ordinal))
+                        if (opt("bones", "") != "") Console.WriteLine("  part bone " + kv.Key + " -> " + kv.Value.To + " (" + kv.Value.By + ")");
+                    form.ShowBoneMapFor(bp);
+                    Pump();
+                    Save(form, Path.Combine(outDir, pre + "set_" + ms.Id + "_borrow_3_skeleton.png"));
+                    form.Advanced = false;
+                }
+                else Console.WriteLine("borrow: no move borrows one");
+            }
+            form.Frozen = false;
             form.ShowPage(form.ProgressPage);
             Save(form, Path.Combine(outDir, pre + "set_" + ms.Id + "_progress.png"));
             Console.WriteLine("move set " + ms.Id + " (" + ms.Label + "): " + string.Join(" / ", form.Project.Counts()));
@@ -2158,6 +2201,7 @@ class MapperTest
             Func<string, SlotInfo> slot = k => form.Project.AllSlots().First(x => x.Key == k);
             rv.SelectSlot(slot("C00Attack11"));
             Check("parts gui: the review's caption names both", rv.ClipView.Caption.Text, "Suggested clip: 9abc01_atk_s_5l  +  The Stand: 9xyz01_atk_s_5l");
+            form.Frozen = true;
             rv.ShowGame(10);
             var sc = rv.ClipView.View.Scene;
             True("parts gui: the clip view draws the character and the Stand (purple skeleton, its hitbox at its hit frame)",
@@ -2240,6 +2284,7 @@ class MapperTest
             rv.ShowGame(4);
             True("parts gui 1280x720: the borrow button on screen", InClient(form, rv.Borrow) && InClient(form, rv.MapBones));
             Save(form, Path.Combine(pics, "parts_720_borrow_review.png"));
+            form.Frozen = false;
             form.Project.Dirty = false;
             form.Close();
         }

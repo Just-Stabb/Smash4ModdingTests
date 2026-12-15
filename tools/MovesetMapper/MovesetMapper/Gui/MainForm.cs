@@ -438,11 +438,15 @@ namespace MovesetMapper.Gui
             return true;
         }
 
+        /// <summary>(tests, pictures) Stops the views playing by themselves (the frame shown stays).</summary>
+        public bool Frozen;
+
         void Animate()
         {
             double t = since.Elapsed.TotalSeconds;
             var c = CurrentPage;
-            if (c == ClipsPage) ClipsPage.Tick(t);
+            if (Frozen) { }
+            else if (c == ClipsPage) ClipsPage.Tick(t);
             else if (c == ReviewPage) ReviewPage.Tick(t);
             Thumbs.Pump(22);
         }
