@@ -6266,7 +6266,10 @@ int func_244()
 
 int func_245()
 {
-    StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0, 0, 0, 0);
+    // phase 4 fix: kinetic 0x6 (GROUND_STOP), not Rosalina's 0xf (MOTION): the dash attack motions carry her AttackDash's
+    // root travel (Stand off her own; Stand on yuya_motions.py's base travel), which only a MOTION type takes. ASBR's
+    // dash attack doesn't move Yuya (SPA_S_15: no ME_FWDVELOCITY_SET for him, his trall still): he stops (the user)
+    StatusModule(0x5, 0, 0x6, 0x2, 0, 0x1, 0, 0, 0, 0);
     StatusModule(0x2713, 0, 0x1, 0, 0, 0, 0x52, 0, 0x4, 0x80);
     return 0;
 }
@@ -6702,6 +6705,10 @@ void func_270()
 
 void func_271()
 {
+    if (MotionModuleF(0x1) < yy_dash_stop_frames())
+    {
+        yy_dash_stop();                     // phase 4 fix: (the speed can come in after the main, as a roll's)
+    }
     if (WorkModule(0x6, 0x11000002) >= 0)
     {
         WorkModule(0xa, 0x11000002);
@@ -6726,6 +6733,7 @@ void func_271()
 void func_272()
 {
     func_22(0x56, 0, 1.0f);
+    yy_dash_stop();                         // phase 4 fix: no slide from the dash / run
     WorkModule(0x16, 0x1e00006f);
     WorkModule(0x16, 0x1e00006e);
     WorkModule(0x16, 0x1e00005c);
@@ -20731,6 +20739,10 @@ void func_1033()
 
 void func_1034()
 {
+    if (yy_n_grab_main())
+    {
+        return;                             // phase 4 fix: the Stand-on command grab's Catch (yy_n_catch)
+    }
     ItemModule(0xf, 0);
     func_1033();
     func_78(func_1035);
@@ -37651,6 +37663,7 @@ int yy_standon_motion(int m)
 // (his attack power - 1, at most 0.999: Highway Star's hits take it; readers truncate to the motion); VAR_28 his
 // motion frame while VAR_31 < 3 (from mode 3 on, VAR_28 / VAR_30 carry the up special's vector / ledge)
 float yy_charge;
+int yy_s_c;                 // phase 4 fix: the Stand-on side special's charge (frames held, yy_s_charge)
 
 //   VAR_29 (0x0F00031D) Yuya's size: fighter_param 44 scale (his row: 1.15) x his posture scale (mushrooms, the
 //   stage's), for Highway Star's own scale and his offsets from Yuya (SLOTn_SHARED_5 seen from him: tico.c yy_scale)
@@ -37676,6 +37689,14 @@ void yy_publish()
     {
         yy_charge = 1.0f;
     }
+    if (m == 0x25f || m == 0x260)
+    {
+        c = (float)yy_s_c / (float)yy_s_charge_max();   // phase 4 fix: the side special's charge (tico.c yy_trav)
+        if (c > 0.999f)
+        {
+            c = 0.999f;
+        }
+    }
     yy_set(3, (float)m + c);
     if (yy_var(7) < 2.5f)
     {
@@ -37697,6 +37718,35 @@ void yy_smash_hold(float f)
         MotionModule(0x2713, f);
         MotionModule(0x4, 0);
     }
+    yy_charge_shake(m);
+}
+
+// phase 4 fix: the dash attack stops him where it starts, both Stands (the user): the stop energy (3) and a dash's
+// energy (2) X to 0, in its main and on its first yy_dash_stop_frames() frames (rolloff_update's clear). ASBR's own
+// dash attack (Stand on: SPA_S_15) has no movement for Yuya; Stand off ASBR has none (phase 2's stand-in, kept)
+float yy_dash_stop_frames()
+{
+    return 3.0f;
+}
+
+void yy_dash_stop()
+{
+    KineticModule(0x11, 0x3, 0, 0);
+    KineticModule(0x11, 0x2, 0, KineticModuleF(0xb, 0x2));
+}
+
+// phase 4 fix: the smash charge's shake (ACMD START_CHARGE in the hold's expression script = MSC PhysicsModule 7, the
+// handler 0x02BD8454 passes its 6 floats + target: 8 words; PhysicsModule 8 in the holds' exits stops it), from MSC so
+// it runs in both Stands: Stand on the hold plays StandOnAttackS4S / Lw4 (0x257 / 0x258), whose expression scripts
+// have none. The values are Yuya's own hold scripts' (AttackS4Hold: -1 x 6, AttackLw4Hold: 0.9 0.7 -1 0.8 0.8 -1).
+void yy_charge_shake(int m)
+{
+    if (m == 0x258 || m == 0x67)
+    {
+        PhysicsModule(0x7, 0.9f, 0.7f, -1.0f, 0.8f, 0.8f, -1.0f, 0xffffffff);
+        return;
+    }
+    PhysicsModule(0x7, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 0xffffffff);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -37717,6 +37767,9 @@ void yy_smash_hold(float f)
 int yy_rush_on;             // 1: a Stand Rush asked / running (VAR_31 1 or 2)
 int yy_rush_t;              // frames since the ask (the pause's answer is waited for)
 int yy_n_cmd;               // 1: the Stand-on command grab caught (CatchPull -> CatchWait -> its throw)
+int yy_n_grab;              // 1: the command grab's Catch (0x35) is the special's (yy_n_grab_main)
+float yy_n_grab_frame;      // ... its StandOnSpecialN frame
+int yy_s_ph;                // ... 0 wind-up, 1 charging, 2 on
 int yy_hi_ph;               // up special: 0 wind-up, 1 charge, 2 Highway Star away, 3 pulled to his ledge
 int yy_hi_c;                // ... the charge (frames held)
 int yy_hi_t;                // ... frames since the launch
@@ -37772,6 +37825,12 @@ int yy_rush_wait()
     return 3;
 }
 
+// phase 4 fix: the command grab goes to Catch (0x35) on this frame, the one before its box (yy_n_catch)
+float yy_n_grab_f()
+{
+    return 27.0f;
+}
+
 // the command grab: Highway Star's THROW_COMMAND box is live on anm frame 16 (game 27.83: frames 28 - 29); the catch
 // is looked for on those frames and the two after (the capture's own frame)
 float yy_n_catch_first()
@@ -37782,6 +37841,18 @@ float yy_n_catch_first()
 float yy_n_catch_last()
 {
     return 31.0f;
+}
+
+// side special: Yuya's pose is held on this frame while charging (game 6: Highway Star's travel starts on 6.4), up to
+// this many frames (the up special's: 60)
+float yy_s_hold_f()
+{
+    return 6.0f;
+}
+
+int yy_s_charge_max()
+{
+    return 60;
 }
 
 // up special: Yuya's pose is held on this frame while charging (Highway Star's hit starts on 27)
@@ -37936,6 +38007,8 @@ int yy_s_main()
         return 0;
     }
     func_2250(0x1, 0x231, 0x235, 0x6, 0xa, 0x9);
+    yy_s_c = 0;
+    yy_s_ph = 0;
     func_78(yy_s_loop);
     return 0x1;
 }
@@ -37947,9 +38020,40 @@ void yy_s_loop()
         return 0x1;
     }
     func_2250(StatusModule(0x6), 0x231, 0x235, 0x6, 0xa, 0x9);
+    yy_s_charge();
     if (func_2251())
     {
         return 0x1;
+    }
+}
+
+// phase 4 fix: the side special's charge (ASBR's SPA_S_10 L / M / H strengths: Highway Star's ME_FWDVELOCITY_SET 5 /
+// 20 / 35 from anm 4 = game 6.4): Yuya's pose holds on yy_s_hold_f() while special is held, up to yy_s_charge_max()
+// frames; let go (or full) and it goes on. The charge (0 - 1) goes to Highway Star in VAR_27's fraction (yy_publish).
+void yy_s_charge()
+{
+    if (yy_s_ph == 0)
+    {
+        if (MotionModuleF(0x1) >= yy_s_hold_f())
+        {
+            yy_s_ph = 0x1;
+        }
+        else
+        {
+            return;
+        }
+    }
+    if (yy_s_ph == 0x1)
+    {
+        if (ControlModule(0x2712, 0x1) && yy_s_c < yy_s_charge_max())
+        {
+            yy_s_c += 0x1;
+            MotionModule(0x2713, yy_s_hold_f());
+            MotionModule(0x4, 0);
+            return;
+        }
+        yy_s_ph = 0x2;
+        MotionModule(0x4, 1.0f);
     }
 }
 
@@ -38053,6 +38157,17 @@ int yy_n_catch()
         return 0;                           // the air one has no grab box (Smash's catch is a ground one)
     }
     f = MotionModuleF(0x1);
+    if (f >= yy_n_grab_f() && f < yy_n_catch_first())
+    {
+        // phase 4 fix: the game takes a grab box's catch only from Catch / CatchDash / CatchTurn (0x35 / 0x37 / 0x39:
+        // the event handler 0x02E31A90, event 8 at 0x02E31F68; any other status's catch is dropped, so the special's
+        // own box never caught anyone): the frame before it Yuya goes to Catch, which plays StandOnSpecialN on (its
+        // box, Highway Star's move) and lets the game's catch -> CatchPull -> CatchWait -> the throw run
+        yy_n_grab = 0x1;
+        yy_n_grab_frame = f;
+        func_16(0x35, 0);
+        return 0x1;
+    }
     if (f < yy_n_catch_first() || f > yy_n_catch_last())
     {
         return 0;
@@ -38064,6 +38179,40 @@ int yy_n_catch()
     yy_n_cmd = 0x1;
     func_16(0x36, 0);
     return 0x1;
+}
+
+// the command grab in Catch (0x35): StandOnSpecialN on from its frame; caught -> the game's CatchPull (yy_specials_shift
+// marks it the command grab's); its end -> Wait, the air -> Fall
+int yy_n_grab_main()
+{
+    if (yy_n_grab == 0)
+    {
+        return 0;
+    }
+    ItemModule(0xf, 0);
+    MotionModule(0x1, 0x25e, yy_n_grab_frame, 1.0f);
+    func_78(yy_n_grab_loop);
+    return 0x1;
+}
+
+void yy_n_grab_loop()
+{
+    if (global18 == 0x2)
+    {
+        func_16(0xe, 0);
+        return 0x1;
+    }
+    if (CatchModule(0x2712) || yy_n_victim() >= 0)
+    {
+        yy_n_cmd = 0x1;
+        func_16(0x36, 0);                   // (the game's own catch goes to CatchPull itself)
+        return 0x1;
+    }
+    if (MotionModule(0x2712))
+    {
+        func_16(0, 0);
+        return 0x1;
+    }
 }
 
 // CatchWait's exit (func_1065): the command grab's throw is the forward throw (the stand-in for spa_08_hit: README)
@@ -38249,7 +38398,7 @@ void yy_hi_loop()
             yy_hi_ph = 0x1;
             MotionModule(0x2713, yy_hi_hold_f());
             MotionModule(0x4, 0);
-            if (ControlModule(0x2710, 0x1) == 0)
+            if (ControlModule(0x2712, 0x1) == 0)
             {
                 yy_hi_launch();             // let go before the hold: uncharged
             }
@@ -38260,7 +38409,7 @@ void yy_hi_loop()
     {
         MotionModule(0x2713, yy_hi_hold_f());
         MotionModule(0x4, 0);
-        if (ControlModule(0x2710, 0x1) && yy_hi_c < yy_hi_charge_max())
+        if (ControlModule(0x2712, 0x1) && yy_hi_c < yy_hi_charge_max())
         {
             yy_hi_c += 0x1;
             return 0;
@@ -38372,7 +38521,15 @@ void yy_specials_shift(int s)
     {
         yy_mode_reset();                    // the up special left (a ledge, a hit, ...): Highway Star comes back
     }
-    if (s != 0x152 && s != 0x36 && s != 0x3a && s != 0x3e)
+    if (s == 0x36 && yy_n_grab)
+    {
+        yy_n_cmd = 0x1;                     // the game's catch from the command grab's Catch
+    }
+    if (s != 0x35)
+    {
+        yy_n_grab = 0;
+    }
+    if (s != 0x152 && s != 0x35 && s != 0x36 && s != 0x3a && s != 0x3e)
     {
         yy_n_cmd = 0;
     }

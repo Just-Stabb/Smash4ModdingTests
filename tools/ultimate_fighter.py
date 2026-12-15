@@ -528,7 +528,12 @@ class Textures:
         return self.add(key, np.clip(np.round(w), 0, 255).astype(np.uint8))
 
     def nut(self):
-        return nut.write_ntwu([(i, 0x33 if (img[..., 3] < 250).any() else 0x31, img) for i, img in self.images])
+        # with their mip chains, as the game's own fighter textures: without them a model drawn smaller than its
+        # textures aliases (Yuya phase 4: "slightly pixelated by comparison to Marth"; port_check M19)
+        # (ramps, looked up by lighting, keep one level as the game's: Rosalina's skin ramp 0x40220015)
+        ramps = {i for k, i in self.ids.items() if isinstance(k, tuple) and k and isinstance(k[0], str) and 'ramp' in k[0]}
+        return nut.write_ntwu([(i, 0x33 if (img[..., 3] < 250).any() else 0x31, img, i not in ramps)
+                               for i, img in self.images], mips=True)
 
 
 # ---------------------------------------------------------------- meshes

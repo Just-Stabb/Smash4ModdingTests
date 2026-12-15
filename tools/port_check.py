@@ -302,6 +302,16 @@ def nut_ids(data):
     return {t.tex_id for t in texs}
 
 
+def nut_textures(data):
+    """[(texture id, width, height, mip levels)] of an NTWU .nut's bytes"""
+    import nut
+    try:
+        _d, texs = nut.load_bytes(data)
+    except AssertionError:          # NTP3
+        return []
+    return [(t.tex_id or 0, t.w, t.h, t.levels) for t in texs]
+
+
 def check_model(inst, name, rep):
     costumes = inst.glob(r'fighter/%s/model/body/[cl]\d\d/model\.(nud|jtb|vbn|nut)' % name)
     dirs = sorted({os.path.dirname(c) for c in costumes})
@@ -374,6 +384,19 @@ def check_model(inst, name, rep):
                     if empty:
                         rep.add('WARN', 'M5 nut-ids-empty', '%s: empty mesh slots keep the base\'s textures, not in '
                                 'model.nut: %s' % (tag, ', '.join(sorted({'%08X' % x[0] for x in empty}))))
+                # M19 textures without mips (Yuya phase 4: "looks slightly pixelated by comparison to Marth"): a model
+                # texture of one level shimmers / turns blocky wherever it is drawn smaller than its size (every
+                # fighter, most of the time); every vanilla fighter body texture of 512 px or more has its full mip
+                # chain (Mario, Bowser, Rosalina: 0 of 192 without), some of 64 - 256 px have none
+                # (ultimate_fighter.Textures.nut / nut.write_ntwu(mips=True)); a lighting ramp (32 px or less across:
+                # Rosalina's skin ramp 256 x 32) keeps one level, as the game's
+                flat = [t for t in nut_textures(nt) if t[3] == 1 and max(t[1], t[2]) >= 128 and min(t[1], t[2]) > 32]
+                big = [t for t in flat if max(t[1], t[2]) >= 512]
+                if big or flat:
+                    rep.add('ERROR' if big else 'WARN', 'M19 nut-mips', '%s: %d textures with no mip levels (%s): drawn '
+                            'smaller than their size they alias and look pixelated next to vanilla fighters; rebuild '
+                            'model.nut with mips (nut.write_ntwu(mips=True), ultimate_fighter.Textures.nut)' % (
+                                tag, len(flat), ', '.join('%08X %dx%d' % t[:3] for t in (big or flat)[:4])))
                 if inst.where(d + '/model.nud') != inst.where(d + '/model.nut'):
                     rep.add('WARN', 'M5 nut-stale', '%s: model.nud from %s, model.nut from %s: ship them together'
                             % (tag, inst.where(d + '/model.nud'), inst.where(d + '/model.nut')))
@@ -2986,6 +3009,30 @@ def check_grab_vs_hit(inst, name, rep):
     if bad:
         rep.add('ERROR', 'S14 grab-vs-hit', 'a grab box out with a fighter-hitting hitbox: the hit takes the fighter, the '
                 'grab never catches: %s' % '; '.join(bad))
+
+
+def check_special_grab(inst, name, rep):
+    """C9 special-grab: a grab box in a game script other than Catch / CatchDash / CatchTurn's, in a fighter whose MSC
+    source never changes to Catch (0x35): the game's catch event (0x02E31A90, event 8 at 0x02E31F68) moves only a
+    fighter in Catch / CatchDash / CatchTurn (0x35 / 0x37 / 0x39) to CatchPull; a box out in a special's own status
+    catches nobody. Yuya phase 4 (user: "Stand on neutral special doesn't hit opponents"): the command grab's status
+    now changes to Catch on the box's frame, playing its own motion there (yuya.c yy_n_catch / yy_n_grab_main) [WARN:
+    a base whose own special statuses catch handles it in its own code]"""
+    src = os.path.join(ROOT, 'fighters', name, '%s.c' % name)
+    if not os.path.exists(src) or re.search(r'func_16\(0x35\b', open(src, errors='replace').read()):
+        return
+    game = scripts(inst, 'fighter/%s/script/animcmd/body/game.bin' % name)
+    if not game:
+        return
+    import acmd
+    ok = {acmd.crc(n) for n in ('catch', 'catchdash', 'catchturn')}
+    bad = sorted('0x%08X' % h for h, sc in game.items() if h not in ok and any(
+        c.name in ('Grab_Collision', 'Grab_Collision2', 'Extended_Grab_Collision', 'Extended_Grab_Collision2')
+        for c in sc))
+    if bad:
+        rep.add('WARN', 'C9 special-grab', '%d game scripts besides Catch / CatchDash / CatchTurn have grab boxes and '
+                'fighters/%s/%s.c never changes to Catch (0x35): the game accepts a catch only in 0x35 / 0x37 / 0x39 '
+                '(0x02E31F68); check the base\'s own code catches there: %s' % (len(bad), name, name, ', '.join(bad[:8])))
 
 
 def check_line_tests(inst, name, rec, rep):
@@ -5787,6 +5834,7 @@ def main():
     check_weapon_facing(a.name, rep)
     check_weapon_joint_facing(a.name, rep)
     check_grab_status(a.name, rep)
+    check_special_grab(inst, a.name, rep)
     check_weapon_owner(inst, a.name, rec, rep)
     check_weapon_instances(a.name, rec, rep)
     check_weapon_models(inst, a.name, rec, rep)

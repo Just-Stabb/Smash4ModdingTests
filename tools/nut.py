@@ -157,16 +157,32 @@ def _bc4_values(blocks):
     return np.take_along_axis(pal, idx.astype(np.int64), 1)
 
 
-def decode(d, t, level=0):
-    """RGBA uint8 [h, w, 4] of the texture's first mip"""
+def level_offsets(t, level):
+    """(byte offsets [eh, ew] in the file, w, h) of a texture's mip level, from its GX2 surface: level 0 the image;
+    level n >= 1 in the mip data at mipOffset[n - 1] (level 1 at 0); 2D-tiled (mode 4) up to the level in the
+    swizzle's top bits, 1D-tiled (mode 2) from it (mip_layout)"""
     f = t.fmt & 0x3F
     bpp = _bpp(f)
     bc = _is_bc(f)
-    w, h = t.w, t.h
+    w, h = max(1, t.w >> level), max(1, t.h >> level)
     ew, eh = ((w + 3) // 4, (h + 3) // 4) if bc else (w, h)
+    if level == 0:
+        return t.data_off + element_offsets(ew, eh, bpp, t.tile_mode, t.swizzle, t.pitch), w, h
+    base = t.mip_off + (t.mip_offsets[level - 1] if level > 1 else 0)
+    if level >= (t.swizzle >> 16):
+        return base + element_offsets(ew, eh, bpp, 2, 0, -(-ew // 8) * 8), w, h
+    return base + element_offsets(ew, eh, bpp, 4, t.swizzle, -(-ew // 32) * 32), w, h
+
+
+def decode(d, t, level=0):
+    """RGBA uint8 [h, w, 4] of the texture's mip LEVEL (0: the image)"""
+    f = t.fmt & 0x3F
+    bpp = _bpp(f)
+    bc = _is_bc(f)
     eb = bpp // 8
-    src = np.frombuffer(d[t.data_off:t.data_off + t.image_size], dtype=np.uint8)
-    offs = element_offsets(ew, eh, bpp, t.tile_mode, t.swizzle, t.pitch)
+    offs, w, h = level_offsets(t, level)
+    ew, eh = ((w + 3) // 4, (h + 3) // 4) if bc else (w, h)
+    src = np.frombuffer(d, dtype=np.uint8)
     lin = src[(offs[..., None] + np.arange(eb)).reshape(-1, eb)].reshape(eh * ew, eb)
     if not bc:
         img = lin.reshape(h, w, 4) if f == 0x1A else None
@@ -432,46 +448,148 @@ NTWU_CODE = {0x31: 0, 0x33: 2, 0x1A: 14}          # GX2 format -> the .nut heade
 NTWU_ALIGN = {0x31: 0x1000, 0x33: 0x2000, 0x1A: 0x800}
 
 
+def mip_count(w, h):
+    """levels of a full mip chain down to 1 x 1 (as most of the game's fighter textures)"""
+    n = 1
+    while max(w, h) >> n:
+        n += 1
+    return n
+
+
+def mip_layout(fmt, w, h, levels, swizzle_bits=0):
+    """the GX2 layout of a mipmapped 2D texture as the game's own (derived from, and checked against, every
+    texture of Rosalina's vanilla model.nut files: tools/nut_mip_test.py): [(level, w, h, tile mode, pitch,
+    offset)] (offset: level 0 in the image, level n >= 1 in the mip data, level 1 at 0), image size, mip size,
+    the first 1D-tiled level (the swizzle's top bits) and mipOffset[13] (mipOffset[0] = the image size, then
+    the offset of level n + 1 for n >= 1). A level is 2D macro-tiled (mode 4, its pitch and rows aligned to
+    32 x 16 elements) while it is at least 32 x 16 elements; from the first smaller level on, every level is
+    1D-tiled (mode 2, 8 x 8 elements). The game's swizzles have bank / pipe bits (8-10) that also shift the
+    1D levels by (swizzle & 0x700) when macro-tiled mips come before them: SWIZZLE_BITS is that value (0 here)"""
+    bc = _is_bc(fmt)
+    eb = _bpp(fmt) // 8
+    out, first1d, pos = [], levels, 0
+    image_size = 0
+    for lv in range(levels):
+        lw, lh = max(1, w >> lv), max(1, h >> lv)
+        ew, eh = ((lw + 3) // 4, (lh + 3) // 4) if bc else (lw, lh)
+        macro = lv == 0 or (first1d == levels and ew >= 32 and eh >= 16)
+        if not macro and first1d == levels:
+            first1d = lv
+            if lv > 1:
+                pos += swizzle_bits & 0x700
+        if macro:
+            pitch, size = -(-ew // 32) * 32, -(-ew // 32) * 32 * (-(-eh // 16) * 16) * eb
+        else:
+            pitch, size = -(-ew // 8) * 8, -(-ew // 8) * 8 * (-(-eh // 8) * 8) * eb
+        if lv == 0:
+            image_size = size
+            out.append((0, lw, lh, 4, pitch, 0))
+            continue
+        out.append((lv, lw, lh, 4 if macro else 2, pitch, pos))
+        pos += size
+    mip_size = pos if levels > 1 else 0
+    if levels == 1:
+        first1d = 0xD
+    offs = [0] * 13
+    if levels > 1:
+        offs[0] = image_size
+        for lv in range(2, levels):
+            offs[lv - 1] = out[lv][5]
+    return out, image_size, mip_size, first1d, offs
+
+
 class Surface:
-    """a single-mip 2D texture as the game's own: tile mode 4, pitch (elements) a multiple of 32,
-    rows to a multiple of 16 (checked against all 626 of Battlefield's textures)"""
-    def __init__(self, fmt, w, h, swizzle=0xD0000):
-        self.fmt, self.w, self.h, self.swizzle = fmt, w, h, swizzle
-        bc = _is_bc(fmt)
-        ew, eh = ((w + 3) // 4, (h + 3) // 4) if bc else (w, h)
+    """a 2D texture as the game's own: tile mode 4, pitch (elements) a multiple of 32, rows to a multiple of 16
+    (checked against all 626 of Battlefield's textures); with LEVELS > 1 the mip chain after it as mip_layout"""
+    def __init__(self, fmt, w, h, swizzle=0xD0000, levels=1):
+        self.fmt, self.w, self.h, self.levels = fmt, w, h, levels
         self.tile_mode, self.alignment = 4, NTWU_ALIGN[fmt]
-        self.pitch = -(-ew // 32) * 32
-        self.image_size = self.pitch * (-(-eh // 16) * 16) * (_bpp(fmt) // 8)
+        self.layout, self.image_size, self.mip_size, first1d, self.mip_offsets = mip_layout(fmt, w, h, levels)
+        self.pitch = self.layout[0][4]
+        self.swizzle = swizzle if levels == 1 else (first1d << 16)
 
     def gx2(self):
-        return struct.pack('>16i13i12x', 1, self.w, self.h, 1, 1, self.fmt, 0, 1, self.image_size, 0, 0, 0,
-                           self.tile_mode, self.swizzle, self.alignment, self.pitch, *[0] * 13)
+        return struct.pack('>16i13i12x', 1, self.w, self.h, 1, self.levels, self.fmt, 0, 1, self.image_size, 0,
+                           self.mip_size, 0, self.tile_mode, self.swizzle, self.alignment, self.pitch,
+                           *self.mip_offsets)
+
+    def header_size(self):
+        return 0x50 if self.levels == 1 else 0x50 + -(-4 * self.levels // 16) * 16
+
+    def encode(self, img):
+        """RGBA [h, w, 4] -> (image bytes, mip bytes): the mips box-filtered from it (mip_chain)"""
+        from types import SimpleNamespace
+        imgs = [img]
+        for lv in range(1, self.levels):
+            imgs.append(_half(imgs[-1]))
+        image, mips = None, bytearray(self.mip_size)
+        for (lv, lw, lh, mode, pitch, off), im in zip(self.layout, imgs):
+            bc = _is_bc(self.fmt)
+            ew, eh = ((lw + 3) // 4, (lh + 3) // 4) if bc else (lw, lh)
+            size = pitch * (-(-eh // (16 if mode == 4 else 8)) * (16 if mode == 4 else 8)) * (_bpp(self.fmt) // 8)
+            t = SimpleNamespace(fmt=self.fmt, tile_mode=mode, swizzle=0, pitch=pitch, image_size=size)
+            data = encode(im[:lh, :lw], t)
+            if lv == 0:
+                image = data
+            else:
+                mips[off:off + size] = data
+        return image, bytes(mips)
+
+    def ntwu_header(self, tex_id, hp, data_off, gtx):
+        hs = self.header_size()
+        mip = self.mip_size
+        out = struct.pack('>IIIHHBBBBHHII', self.image_size + mip + hs, 0, self.image_size + mip, hs, 0, 0,
+                          self.levels, 0, NTWU_CODE[self.fmt], self.w, self.h, 1, 0)
+        out += struct.pack('>IIII', data_off - hp, (data_off + self.image_size - hp) if self.levels > 1 else 0,
+                           gtx - hp, 0)
+        if self.levels > 1:
+            out += struct.pack('>II', self.image_size, mip) + b'\0' * (hs - 0x50 - 8)
+        out += b'eXt\0' + struct.pack('>III', 0x20, 0x10, 0)
+        out += b'GIDX' + struct.pack('>III', 0x10, tex_id, 0)
+        assert len(out) == hs
+        return out
 
 
-def write_ntwu(textures):
-    """textures: [(tex_id, GX2 format 0x31 BC1 / 0x33 BC3 / 0x1A RGBA8, RGBA [h, w, 4])] -> .nut bytes:
-    one mip each, laid out as Battlefield's single-mip .nut (the headers, the data from 0x1000 each
-    at its alignment, the GX2 surfaces at the end)"""
-    hs = 0x50
-    surfs = [Surface(fmt, img.shape[1], img.shape[0]) for _, fmt, img in textures]
+def _half(img):
+    """RGBA [h, w, 4] -> the next mip level, max(1, h // 2) x max(1, w // 2) as GX2's: the mean of each 2 x 2
+    (each channel on its own, alpha not premultiplied: some fighter textures keep masks in alpha); an odd last
+    row / column is left out"""
+    h, w = img.shape[:2]
+    a = img.astype(np.float32)
+    if h > 1:
+        a = (a[0:h // 2 * 2:2] + a[1:h // 2 * 2:2]) / 2
+    if w > 1:
+        a = (a[:, 0:w // 2 * 2:2] + a[:, 1:w // 2 * 2:2]) / 2
+    return np.clip(np.rint(a), 0, 255).astype(np.uint8)
+
+
+def write_ntwu(textures, mips=False):
+    """textures: [(tex_id, GX2 format 0x31 BC1 / 0x33 BC3 / 0x1A RGBA8, RGBA [h, w, 4])] -> .nut bytes, laid out
+    as the game's own (the headers, the data from 0x1000 each at its alignment, the GX2 surfaces at the end).
+    MIPS: each with a full mip chain to 1 x 1 (box filter, mip_layout), as the game's fighter models; else one
+    level each, as Battlefield's single-mip .nut (fine for UI / HUD sheets drawn at their size, but a model's
+    textures without mips shimmer and look pixelated when drawn smaller, as fighters are). An entry may carry a
+    fourth item, its own MIPS (a lookup ramp keeps one level, as the game's)"""
+    textures = [tuple(t[:3]) + ((t[3] if len(t) > 3 else mips),) for t in textures]
+    surfs = [Surface(fmt, img.shape[1], img.shape[0], levels=mip_count(img.shape[1], img.shape[0]) if m else 1)
+             for _, fmt, img, m in textures]
     out = bytearray(b'NTWU' + struct.pack('>HH8x', 0x020E, len(textures)))
-    pos = 0x10 + hs * len(textures)
+    hps, pos = [], 0x10
+    for s in surfs:
+        hps.append(pos)
+        pos += s.header_size()
     offs = []
     for s in surfs:
         pos = -(-max(pos, 0x1000) // s.alignment) * s.alignment
         offs.append(pos)
-        pos += s.image_size
+        pos += s.image_size + s.mip_size
     gtx = pos
-    for i, ((tex_id, fmt, img), s) in enumerate(zip(textures, surfs)):
-        hp = 0x10 + hs * i
-        out += struct.pack('>IIIHHBBBBHHII', s.image_size + hs, 0, s.image_size, hs, 0, 0, 1, 0, NTWU_CODE[fmt],
-                           s.w, s.h, 1, 0)
-        out += struct.pack('>IIII', offs[i] - hp, 0, gtx + 0x80 * i - hp, 0)
-        out += b'eXt\0' + struct.pack('>III', 0x20, 0x10, 0)
-        out += b'GIDX' + struct.pack('>III', 0x10, tex_id, 0)
-    for (tex_id, fmt, img), s, o in zip(textures, surfs, offs):
+    for i, ((tex_id, fmt, img, _m), s) in enumerate(zip(textures, surfs)):
+        out += s.ntwu_header(tex_id, hps[i], offs[i], gtx + 0x80 * i)
+    for (tex_id, fmt, img, _m), s, o in zip(textures, surfs, offs):
         out += b'\0' * (o - len(out))
-        out += encode(img, s)
+        image, mip = s.encode(img)
+        out += image + mip
     for s in surfs:
         out += s.gx2()
     return bytes(out)
