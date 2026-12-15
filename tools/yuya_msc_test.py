@@ -1242,10 +1242,10 @@ class Stage:
              (70.0, -20.0, -70.0, -20.0, 3, False), (-24.0, 30.0, 24.0, 30.0, 1, True)]
 
     @staticmethod
-    def test(x0, y0, x1, y1, solid):
+    def test(x0, y0, x1, y1, solid, lines=None):
         best = None
         dx, dy = x1 - x0, y1 - y0
-        for ax, ay, bx, by, kind, passable in Stage.LINES:
+        for ax, ay, bx, by, kind, passable in (lines or Stage.LINES):
             if passable and solid:
                 continue
             ex, ey = bx - ax, by - ay
@@ -1262,11 +1262,36 @@ class Stage:
         return best
 
 
+def polygon(pts):
+    """a closed collision outline (an .lvd's vertices in order, its normals on each line's left) as Stage lines: the kind
+    from the normal as the line test gives it (floor ny >= 0.6, ceiling <= -0.6, else wall)"""
+    out = []
+    for (ax, ay), (bx, by) in zip(pts, pts[1:] + pts[:1]):
+        ex, ey = bx - ax, by - ay
+        ln = math.hypot(ex, ey)
+        ny = ex / ln
+        out.append((ax, ay, bx, by, 1 if ny >= 0.6 else 3 if ny <= -0.6 else 2, False))
+    return out
+
+
+# the melee stages' main collision outlines (XVillage00.lvd / BattleField_f00.lvd COL_00_Floor01, read with tools/lvd.py):
+# Smashville's ledges at (-69.05, 0.10) / (70.25, 0.10) on 2.5-unit walls over sloped undersides; Battlefield's at
+# (-77.98, 0.11) / (77.96, 0.11) on 1.25-unit walls over its overhang
+SMASHVILLE = polygon([(62.49, -14.03), (45.25, -20.48), (-44.05, -20.48), (-55.45, -16.21), (-61.73, -9.96),
+                      (-69.05, -2.40), (-69.05, 0.10), (-64.05, 0.10), (-36.23, 0.10), (0.0, 0.10), (36.16, 0.10),
+                      (65.25, 0.10), (70.25, 0.10), (70.25, -2.40), (66.01, -9.97)])
+BATTLEFIELD = polygon([(2.19, -49.49), (-22.18, -47.09), (-22.18, -33.16), (-31.02, -24.32), (-46.93, -24.32),
+                       (-58.80, -19.15), (-77.98, -1.14), (-77.98, 0.11), (-72.98, 0.11), (72.96, 0.11), (77.96, 0.11),
+                       (77.96, -1.14), (53.39, -24.32), (44.63, -33.16), (44.63, -47.09), (19.15, -49.49)]) + \
+    [(-59.21, 24.23, -24.58, 24.23, 1, True), (-17.21, 47.30, 17.42, 47.30, 1, True), (24.79, 24.23, 59.42, 24.23, 1, True)]
+
+
 class LumaSp(Luma):
     """Highway Star with the stage line test, his status / damage, hurtbox and attacks"""
     def __init__(self, path, cpath):
         Luma.__init__(self, path, cpath)
         self.status, self.damage, self.hurt, self.lines = 0, 0.0, None, 0
+        self.stage = None                                       # Stage.LINES unless set
 
     def sys(self, sid, a):
         op = a[0] if a else None
@@ -1274,7 +1299,7 @@ class LumaSp(Luma):
             self.calls.append((sid, tuple(a)))
             self.lines += 1
             f = self.floats
-            r = Stage.test(f[0x0F0003D0], f[0x0F0003D1], f[0x0F0003D2], f[0x0F0003D3], i2f(a[1]) > 2.5)
+            r = Stage.test(f[0x0F0003D0], f[0x0F0003D1], f[0x0F0003D2], f[0x0F0003D3], i2f(a[1]) > 2.5, self.stage)
             f[0x0F0003D4] = 1.0 if r else 0.0
             if r:
                 f[0x0F0003D6], f[0x0F0003D7], f[0x0F0003D8] = r[1], r[2], float(r[3])
@@ -1375,6 +1400,55 @@ def hs_special_checks(path, cpath):
     held = tr[-1][0]
     L.frame()
     check('R at his end he waits there for Yuya (mode 6 kept, no hurtbox)', L.pos == held and L.hurt == 3)
+    # R the ledge box (yy_tv_box_*: Yuya's own vanilla ledge box (0, 9, 15, 14) with 0.6 w behind, its bottom at -4)
+    got = [L.run(n) for n in ('yy_tv_box_front', 'yy_tv_box_back', 'yy_tv_box_low', 'yy_tv_box_high', 'yy_tv_box_step')]
+    check('R ledge box: front 15, behind 9, -4 to 23 over his feet, a probe every 2.5 (x his size)',
+          [round(i2f(v), 4) for v in got] == [15.0, 9.0, -4.0, 23.0, 2.5], str(got))
+
+    def stage_travel(stage, x, y, vx, vy, lr=1.0, scale=1.0, frames=80):
+        L = hs(x, y, 0x261, 0.0)
+        L.stage = stage
+        L.slot(1, x=x, y=y, lr=lr, on=1.0, claim=2.0, motion=0x261, frame=vx, scale=scale, mode=3.0)
+        L.floats[SHARED + 8 + 6] = vy
+        trace = []
+        for _ in range(frames):
+            L.frame()
+            trace.append((L.pos, L.shared(1, 7)))
+            if L.shared(1, 7) > 4.5:
+                break
+        return L, trace
+
+    def ledge_of(L, tr):
+        return tr[-1][1], round(L.shared(1, 4), 2), round(L.shared(1, 6), 2)
+    k = math.sqrt(0.5)
+    cases = [
+        ('Smashville, aimed up-left at the right ledge from off-stage below', SMASHVILLE, (95.0, -30.0, -60 * k, 60 * k),
+         (7.0, 70.25, 0.1)),
+        ('Smashville, aimed left at the sloped underside under the right ledge (a ceiling line: phase 4 stopped)',
+         SMASHVILLE, (80.0, -12.0, -60.0, 0.0), (7.0, 70.25, 0.1)),
+        ('Smashville, aimed right at the left ledge\'s 2.5-unit wall', SMASHVILLE, (-90.0, -2.0, 60.0, 0.0),
+         (5.0, -69.05, 0.1)),
+        ('Smashville, aimed straight up beside the left ledge, 10 out', SMASHVILLE, (-83.0, -40.0, 0.0, 60.0),
+         (5.0, -69.05, 0.1)),
+        ('Battlefield, aimed up-right at the left ledge from off-stage below', BATTLEFIELD,
+         (-100.0, -30.0, 60 * k, 60 * k), (5.0, -77.98, 0.11)),
+        ('Battlefield, aimed at its overhang under the right ledge (phase 4 stopped there)', BATTLEFIELD,
+         (85.0, -20.0, -60.0, 0.0), (7.0, 77.96, 0.11)),
+        ('Battlefield, aimed left flying 3 over the right ledge', BATTLEFIELD, (95.0, 2.0, -60.0, 0.0),
+         (7.0, 77.96, 0.11))]
+    for what, stg, (x, y, vx, vy), want in cases:
+        L, tr = stage_travel(stg, x, y, vx, vy, lr=-1.0 if vx < 0 else 1.0)
+        check('R ledge box: %s: its ledge %s' % (what, str(want)), ledge_of(L, tr) == want, str((ledge_of(L, tr),
+              tr[-1])))
+    for what, stg, (x, y, vx, vy) in (
+            ('Smashville, straight up under the stage\'s middle (through the stage)', SMASHVILLE, (0.0, -40.0, 0.0, 60.0)),
+            ('Battlefield, up into the overhang under its middle', BATTLEFIELD, (-40.0, -45.0, 0.0, 60.0)),
+            ('Smashville, from far below: straight up 30 out of reach under the ledge', SMASHVILLE,
+             (74.0, -90.0, 0.0, 40.0)),
+            ('Battlefield, over the stage flying right just over its floor (no ledge from above the stage)',
+             BATTLEFIELD, (0.0, 1.0, 60.0, 0.0))):
+        L, tr = stage_travel(stg, x, y, vx, vy)
+        check('R ledge box: %s: no ledge (mode 6)' % what, tr[-1][1] == 6.0, str((ledge_of(L, tr), tr[-1])))
     L = hs(0.0, 0.0, 0x261, 25.0)
     L.slot(1, x=0.0, y=0.0, on=1.0, claim=2.0, motion=0x261, frame=0.0, scale=1.0, mode=3.0)
     L.floats[SHARED + 8 + 6] = 100.0

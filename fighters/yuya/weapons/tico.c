@@ -5215,10 +5215,37 @@ float yy_tv_speed()
     return 4.0f;
 }
 
-// a wall's top within this much over the point he met it at counts as a ledge (x his size)
-float yy_tv_reach()
+// up special: Highway Star's ledge box (x his size, yy_scale()), from his position (feet): forward along his way (his
+// facing when he goes straight up / down) to yy_tv_box_front(), behind to yy_tv_box_back(), from yy_tv_box_low() to
+// yy_tv_box_high() over his feet. Base: Yuya's own ledge-grab box (Rosalina's fighter_param_vl group 7 entry 0:
+// x 0, y 9, w 15, h 14, the Sm4sh_params "Ledge_grabbox" sheet), as Fall / the specials check it (cliff check kind 4:
+// mode 2, 0.6 w behind; docs/native-notes.md "Ledge boxes"): front 15, behind 9, top 23. Its bottom is taken down
+// from 9 to 4 under his feet (a fighter's box sits at his hands; Highway Star is the one flying to the ledge, a ledge
+// at his own height or just under him is in reach). Phase 4 had a point (his feet) and 25 over a wall he touched.
+float yy_tv_box_front()
 {
-    return 25.0f;
+    return 15.0f;
+}
+
+float yy_tv_box_back()
+{
+    return 9.0f;
+}
+
+float yy_tv_box_low()
+{
+    return -4.0f;
+}
+
+float yy_tv_box_high()
+{
+    return 23.0f;
+}
+
+// the box's probes: one every this much (x his size)
+float yy_tv_box_step()
+{
+    return 2.5f;
 }
 
 // safety: the travel's frames at most
@@ -5422,28 +5449,155 @@ float yy_edge(float x0, float x1, float y)
     return x1;
 }
 
-// a wall met at (x, y) going way sd: a solid floor over it within reach -> its ledge (1)
-int yy_wall_ledge(float x, float y, float sd)
+// one probe of the ledge box: a solid line test down at x from top to bot: 1 a floor (its height in yy_pb_y), 2 another
+// line (a wall / the stage's underside: not open), 0 nothing (open air)
+float yy_pb_y;
+
+int yy_probe(float x, float top, float bot)
 {
-    float r;
-    float fy;
-    r = yy_tv_reach() * yy_scale();
-    if (yy_lt(x + sd * 2.0f, y + r, x + sd * 2.0f, y - 0.5f, 0) == 0 || yy_lt_kind != 0x1)
+    if (yy_lt(x, top, x, bot, 0))
+    {
+        if (yy_lt_kind == 0x1)
+        {
+            yy_pb_y = yy_lt_y;
+            return 0x1;
+        }
+        return 0x2;
+    }
+    return 0;
+}
+
+// a ledge between xe (open) and xf (a floor at fy): the floor's end, the stage on side s; 1 when Highway Star at (x, y)
+// reaches it from outside the stage (an L path: level from his feet to 1 off the ledge, then up / down to just over it,
+// both clear: no ledge through the stage)
+float yy_bx_x;
+float yy_bx_y;
+float yy_bx_s;
+float yy_bx_d;
+
+void yy_box_cand(float x, float y, float xe, float xf, float fy, float s, float top, float bot)
+{
+    float m;
+    float ox;
+    float d;
+    int i;
+    i = 0;
+    while (i < 0x4)
+    {
+        m = (xe + xf) * 0.5f;
+        if (yy_probe(m, top, bot) == 0x1 && yy_pb_y > fy - 2.0f && yy_pb_y < fy + 2.0f)
+        {
+            xf = m;
+        }
+        else
+        {
+            xe = m;
+        }
+        i += 0x1;
+    }
+    if (yy_lt(xe, fy - 0.5f, xf, fy - 0.5f, 0))
+    {
+        xf = yy_lt_x;                       // the wall under its top: the exact edge
+    }
+    ox = xf - s;
+    if (yy_lt(x, y, ox, y, 0) || yy_lt(ox, y, ox, fy + 1.0f, 0))
+    {
+        return;                             // the stage between them: not from here
+    }
+    d = (xf - x) * (xf - x) + (fy - y) * (fy - y);
+    if (d < yy_bx_d)
+    {
+        yy_bx_d = d;
+        yy_bx_x = xf;
+        yy_bx_y = fy;
+        yy_bx_s = s;
+    }
+}
+
+// the ledge box at (x, y), way sd (1 right, -1 left): the nearest ledge in it -> mode 5 / 7 (1). A ledge is the end of a
+// solid floor inside the box with open air beside it, reached from outside the stage; none while he is over a floor
+// (the floor under his own feet in the box: he is above the stage, not at its side)
+int yy_box_ledge(float x, float y, float sd)
+{
+    float sc;
+    float xl;
+    float xr;
+    float top;
+    float bot;
+    float st;
+    float cx;
+    float px;
+    float pfy;
+    int n;
+    int i;
+    int k;
+    int pk;
+    sc = yy_scale();
+    if (sd > 0)
+    {
+        xl = x - yy_tv_box_back() * sc;
+        xr = x + yy_tv_box_front() * sc;
+    }
+    else
+    {
+        xl = x - yy_tv_box_front() * sc;
+        xr = x + yy_tv_box_back() * sc;
+    }
+    top = y + yy_tv_box_high() * sc;
+    bot = y + yy_tv_box_low() * sc;
+    if (yy_probe(x, top, bot) == 0x1 && yy_pb_y < y + 1.0f)
     {
         return 0;
     }
-    fy = yy_lt_y;
-    yy_ledge(yy_edge(x - sd * 5.0f, x + sd * 2.0f, fy), fy, sd);
+    n = (int)((xr - xl) / (yy_tv_box_step() * sc)) + 0x1;
+    st = (xr - xl) / (float)n;
+    yy_bx_d = 1000000.0f;
+    i = 0;
+    pk = 0x2;
+    px = xl;
+    pfy = 0;
+    while (i <= n)
+    {
+        cx = xl + st * (float)i;
+        k = yy_probe(cx, top, bot);
+        if (k == 0x1 && pk == 0)
+        {
+            yy_box_cand(x, y, px, cx, yy_pb_y, 1.0f, top, bot);
+        }
+        else if (k == 0 && pk == 0x1)
+        {
+            yy_box_cand(x, y, cx, px, pfy, -1.0f, top, bot);
+        }
+        if (k == 0x1)
+        {
+            pfy = yy_pb_y;
+        }
+        pk = k;
+        px = cx;
+        i += 0x1;
+    }
+    if (yy_bx_d > 999999.0f)
+    {
+        return 0;
+    }
+    yy_ledge(yy_bx_x, yy_bx_y, yy_bx_s);
     return 0x1;
+}
+
+// his way's side: along x, or his facing when he goes (nearly) straight up / down
+float yy_tv_side()
+{
+    if (yy_tv_dx > 0.05f || yy_tv_dx < -0.05f)
+    {
+        return yy_sgn(yy_tv_dx);
+    }
+    return PostureModuleF(0);
 }
 
 void yy_fly(float sp)
 {
     float nx;
     float ny;
-    float px;
-    float sd;
-    float lo;
     int all;
     nx = yy_tv_x + yy_tv_dx * sp;
     ny = yy_tv_y + yy_tv_dy * sp;
@@ -5459,48 +5613,22 @@ void yy_fly(float sp)
         yy_tv_y = yy_lt_y;
         if (yy_lt_kind == 0x1)
         {
-            if (yy_tv_dx > 0.05f || yy_tv_dx < -0.05f)
-            {
-                yy_tv_sdir = yy_sgn(yy_tv_dx);
-            }
-            else
-            {
-                yy_tv_sdir = PostureModuleF(0);
-            }
+            yy_tv_sdir = yy_tv_side();
             yy_tv_slide = 0x1;              // aimed at the ground: he slides on with what is left
             return;
         }
-        if (yy_lt_kind == 0x2 && yy_wall_ledge(yy_lt_x, yy_lt_y, yy_sgn(yy_tv_dx)))
+        // a wall / the stage's underside: the ledge box from just off it, else his end
+        if (yy_box_ledge(yy_tv_x - yy_tv_dx * 0.5f, yy_tv_y - yy_tv_dy * 0.5f, yy_tv_side()))
         {
             return;
         }
         yy_tv_end();
         return;
     }
-    // over a solid floor's edge (none under his last place, one under this one): its ledge
-    if (yy_tv_dx > 0.05f || yy_tv_dx < -0.05f)
-    {
-        sd = yy_sgn(yy_tv_dx);
-        if (yy_lt(nx, ny, nx, ny - 4.0f, 0) && yy_lt_kind == 0x1)
-        {
-            px = yy_lt_y;
-            lo = yy_tv_y - 4.0f;
-            if (ny < yy_tv_y)
-            {
-                lo = ny - 4.0f;
-            }
-            if (yy_lt(yy_tv_x, yy_tv_y, yy_tv_x, lo, 0) == 0)
-            {
-                yy_tv_x = nx;
-                yy_tv_y = ny;
-                yy_ledge(yy_edge(nx - sd * (sp + 2.0f), nx, px), px, sd);
-                return;
-            }
-        }
-    }
     yy_tv_x = nx;
     yy_tv_y = ny;
     yy_tv_left = yy_tv_left - sp;
+    yy_box_ledge(yy_tv_x, yy_tv_y, yy_tv_side());
 }
 
 void yy_slide(float sp)
