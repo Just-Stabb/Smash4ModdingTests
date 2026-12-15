@@ -29,7 +29,9 @@ are in the repository.
 | **Stand aura** (while the Stand is out) | `ecmn_stand_loop_aura00` (common): a 200-frame loop on the `ecmn_stand_aura00` rig, a flame shell around the body | Stand slot 0x1888 (0x6B22C), effect group "AURA", effect id 0x35, at the Stand's `t0` | a flame-shell mesh with a UV-scroll material animation, either as a part of Highway Star's model or as an effect model that follows his root bone |
 | Stand Rush flash (bonus) | `ecmn_stand_rush00` (common) | player slot 0x1878 (0x2AA7BC), effect id 0x36, on the **user** at `trall` / `spine1` | a one-shot ptcl, if Stand Rush is ported |
 
-The ids map to names by inference; `effectprm.bin.xfbin` would confirm them (see "Still open").
+The ids are confirmed by the launch data's `effectprm.bin.xfbin` (data_cpk/spc): its records are {u32 id, u32 kind,
+path[0x20], name[0x20]}, and 0x33 / 0x34 / 0x35 / 0x36 are `ecmn_stand_start00` / `end00` / `loop_aura00` / `rush00`,
+kind 1, all in `data/effect/ecmn.xfbin`.
 
 Two more answers:
 - Highway Star's own `4hws01_eff_aura01` in Yuya's file **adds** to the common aura and does not replace it. It is a
@@ -391,17 +393,17 @@ in GoBack / SPM (0x6ECE0, 0x6F084, 0x6F1B4). (open)
 | on-flash | In state enter 0x6E138 (with no position, so at `trall` / `spine1`); Appear 0x6A7B0 (0x6A808); slot 0x1818 (0x6A734) |
 | off-flash | Out state exit 0x6E2C8; Disappear 0x6A9EC (0x6AB58) |
 
-**Which effects these are** (inferred):
+**Which effects these are** (read: the launch data's `effectprm.bin.xfbin`):
 - 0x33 = `ecmn_stand_start00`, 0x34 = `ecmn_stand_end00`, 0x35 = `ecmn_stand_loop_aura00`.
 - Yuya's intro pairs start00 with loop_aura00 on `4hws01t0`, which is the code's "t0".
 - His exits play end00.
 - 0x33 to 0x36 sit in a run, and 0x36 is the Stand Rush effect (next).
-- `effectprm` would confirm all of this.
+- `effectprm` confirms all four (id 0x33-0x36, kind 1, `data/effect/ecmn.xfbin`).
 
 **Is the on / off flash a common effect?** Yes. It is in `ecmn.xfbin`, the file used here, from the launch data
 (`data_cpk/effect`). (read)
 
-### Stand Rush (effect id 0x36, inferred `ecmn_stand_rush00`)
+### Stand Rush (effect id 0x36, `ecmn_stand_rush00`)
 
 Player slot 0x1878 = 0x2AA7BC spawns effect 0x36 in group "DEF" at `trall` / `spine1` (0x2AA880). (read)
 - It does this on the **player's** manager (player +0x918), so the flash is on Yuya, not on the Stand.
@@ -545,10 +547,9 @@ It is read-only and reports:
 
 ## Still open
 
-- **Id → effect name.** 0x33 / 0x34 / 0x35 / 0x36 → start / end / loop_aura / rush is inferred. It needs
-  `data_cpk/spc/effectprm.bin.xfbin` from the launch data (the patch's copy is encrypted).
-- **`standAuraScale` value.** It needs `data_cpk/spc_param/0cmn01_constParam.xfbin` from the launch data, plus a
-  `4hws01` constParam if the launch data has one.
+- **`standAuraScale` value.** No `constParam` file is in the launch data's data_cpk (only `effect` and `spc`;
+  `duelPlayerParam.xfbin` there has no aura name). Where the Stand's parameter store (`+0x7588`) is loaded from is
+  still to trace.
 - **Particle and Billboard bodies.** Only the colour keys, the piece mapping and a few scale keys are decoded. Sizes,
   counts, speeds, lifetimes and emission shapes are not.
 - **Dynamics parameters.** Only the groups (h2 to h3nub, l2 to l2nub) are read. What the four floats mean is open.
