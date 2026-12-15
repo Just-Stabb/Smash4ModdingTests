@@ -35,6 +35,30 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
      meanwhile (move only, or anything, Stand-off moves included); whether hits on Highway Star during the rush hurt
      Yuya (as in ASBR).
 
+## Stand on and Stand off are two forms
+
+From the user: **Stand on and Stand off have different stats** (fighter_param: speeds, jumps, weight, etc., which
+the user sets) **and different idles, rolls, spot dodge, falling and jump animations.**
+
+- **Rolls:** Yuya's rotate animations, ASBR's axis step: forward roll `bas_axis_front` (`PL_ANM_BAS_AXIS_FRONT`),
+  back roll `bas_axis_back` (`PL_ANM_BAS_AXIS_BACK`), 13 anm frames each. Front / back is read from the names; swap
+  them if they look the wrong way round. In Stand on, Highway Star plays his own `4hws01_bas_s_axis_front / back`
+  with them (the same entries).
+- **Spot dodge:** Yuya's Flash Cancel, ASBR's `PL_ANM_BAS_CANCEL` (`bas_jojo_01_lp`, 50 anm frames) then
+  `PL_ANM_BAS_CANCEL_ED` (`bas_jojo_01_ed`, 5). Far longer than a spot dodge: trimmed or sped up when mapped.
+- **What ASBR has for the rest:** Yuya's own body has one set of basic animations (idle, walk, dash, jump, fall,
+  crouch, land) for both modes; only Highway Star has Stand-mode ones (`4hws01_bas_s_nut`, `_jump`, `_jump_lp`,
+  `_jump_front`, `_jump_back`, `_land`, `_walk_front`, `_dash_front`, `_air_recovery`, ...). So in ASBR the Stand-on
+  idle / jump / fall differ by Highway Star being out. For Smash the user picks Yuya's clip per form (any of his clips,
+  e.g. a JoJo pose for the Stand-on idle), and Highway Star's `bas_s_*` play with the Stand-on ones. Only his idle and
+  axis steps carry a PRM entry; the rest are paired by name (`bas_X` with `bas_s_X`).
+- **Built as:** the Stand state picks the motion (the fighter's MSC replaces the motion the common statuses play:
+  Wait / Escape / Jump / Fall with the Stand-on slot when Stand is on) and the stats (to research: Shulk's Monado
+  Arts are Smash 4's own precedent for changing a fighter's speeds, jumps and weight mid-match; else an exe hook that
+  reads a second fighter_param row while a flag is set, rollback-safe, i.e. the flag in the snapshotted state).
+- Open: which clip Yuya uses for each Stand-on idle / jump / fall (the user's choice), and the Stand-on stats (the
+  user's).
+
 ## Moves
 
 | Smash 4 move | ASBR move |
