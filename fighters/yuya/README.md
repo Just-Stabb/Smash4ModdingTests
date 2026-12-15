@@ -108,8 +108,13 @@ func_82), plus the Stand code at the end (`yy_*`):
     Landing on frame 16 or later is the game's own landing (Fall's loop runs then).
   - A **hit** (any status change but Fall / the landing's GuardOff) cuts it short as on the ground: before frame 6 the
     old state, after it the new (`yy_status_shift`).
+  - A **ledge grab interrupts it** (the user: "A ledge grab should interrupt the switch"; in phase 2's release): Fall's
+    own cliff check (func_56, CliffCatchMove 0x72) now runs before the hold in func_503 (the two calls swapped, nothing
+    else), so the ledge is caught on any held frame and `yy_status_shift` ends the switch as a hit does: caught on
+    frames 2 - 6 the old Stand (the frame's step, and so the flip on 6, doesn't run), from 7 on the new. Everything
+    else stays held: no attack, jump, air dodge or special until frame 16.
   - No limit per airtime, as Smash 4's air dodge has none; no cooldown. Not on the dodge's landing frame (`global18`
-    must be air: the game's landing). No ledge grab during the held frames (Fall's cliff check is in its loop).
+    must be air: the game's landing).
   - Shield + special on the same frame from a fall: the game's own order (specials before the air dodge, func_58 then
     func_62 in func_41), so most likely a special move, not checked in game.
 - **Hide / show** (`yy_status_shift`, run by func_80 at every status change): `VAR_25` = 1 in every status of
@@ -190,7 +195,7 @@ support on a plain copy). Still to see in game.
 
 ## Tests
 
-    python3 tools/yuya_msc_test.py YUYA.mscsb TICO.mscsb     # the Stand's MSC in the interpreter (83 checks)
+    python3 tools/yuya_msc_test.py YUYA.mscsb TICO.mscsb     # the Stand's MSC in the interpreter (88 checks)
     python3 tools/yuya_cave.py test OUT.rpx IN.rpx           # the executable step (and the five tests it runs)
 
 - `tools/yuya_msc_test.py` (Yuya's and the Luma's compiled MSC run in `rolloff_hold_test.py`'s interpreter, modules
@@ -204,7 +209,9 @@ support on a plain copy). Still to see in game.
   only, the count = the frame, the intangibility cleared, nothing without the press / with another button / on the
   ground; Fall held 2 - 15, the flip on 6, Fall's own loop on 16, both ways; a hit after frames 4, 5, 6, 10; landing on
   frames 3, 5, 6, 10, 15 -> GuardOff, flip on 6, Wait on 16; landing on 16: the game's; a plain Fall and a Fall after
-  a ground toggle not held; two switches in one airtime).
+  a ground toggle not held; two switches in one airtime; a ledge grab on held frames 3, 6, 8: CliffCatchMove with the
+  Stand old / old / new, the switch over; nothing let through on held frames 2 - 15 with every transition on, every
+  input in and the probe set, while the same inputs in a plain Fall take an action).
 - `msc_stack_check`: 0 of 2326 (Yuya) / 0 of 303 (Luma) scripts with stack problems. `msc_fingerprint` against
   vanilla: Yuya's 23 changed functions are exactly the universal mechanics' and the Stand hooks (func_80, 400, 406,
   410, 2161); the Luma's only func_43. Decompile -> recompile round trip: 0 functions differ (both).
@@ -214,6 +221,10 @@ support on a plain copy). Still to see in game.
   happens to be func_780's new address (instruction by instruction, with jumps taken relative and pushed function
   addresses by function number, only those 3 differ). Round trip 0 differ (2329). `rolloff_hold_test.py`: Yuya as
   Hero's. The Luma's MSC is unchanged (ff9a5d1b).
+- The ledge grab through the air switch (for phase 2's package, `yuya.mscsb` sha1 089257f3): against c5de75b7
+  `msc_fingerprint` 0 functions differ (the same instructions: func_503's two checks only swapped) and instruction by
+  instruction only func_503; against phase 1's (1b2fa2ad, `--added 3`) the same 3 as above. `msc_stack_check` 0 of
+  2329, round trip 0 differ, `rolloff_hold_test.py` Yuya as Hero's, `yuya_msc_test.py` 88 checks, 0 failed.
   `rolloff_hold_test.py`: Yuya as Hero's.
 - `yuya_cave.py test`: the one-call patch = the stepwise build; kind_expand words below the spill boundary or in
   kind_spill; costume_group / sound_alias / kirby_copy_pool unchanged but the 0x4A row; kind_expand_test (584 ok),
@@ -284,4 +295,5 @@ Tell me which of these differ, and for 2. which of the three you see.
 - Test 1 in the air (the user): "Shield + Special turns off too, but only on the ground, the airdodge cancel doesn't
   seem like it's in" (phase 1 had no air toggle) and "Airdodge should be able to cancel into Stand On/Off up to frame
   5": built (the air switch above; package `yuya_air_toggle.zip`, the MSC only).
+- The user on the air switch's open point: "A ledge grab should interrupt the switch": built, shipped with phase 2.
 - Still to report: hiding on hits / grabs, the toggle cut by a hit, KO, two Yuyas; the air switch.

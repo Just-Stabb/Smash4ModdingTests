@@ -23,7 +23,9 @@ func_406, GuardOff's loop func_410; func_16, the status request, recorded instea
      press nothing; in Fall the switch is held on the ground toggle's clock (the press the switch's frame 1, the Stand
      flips on frame yy_toggle_startup(), Fall's own loop runs again on frame yy_toggle_total()); a hit before / after
      the flip; a landing hands the rest to GuardOff with the count kept (flip / Wait on the same frames); a plain Fall,
-     and a Fall after a ground toggle, not held
+     and a Fall after a ground toggle, not held; a ledge grab (Fall's cliff check func_56, run before the hold) cuts
+     the switch short as a hit does (CliffCatchMove 0x72; before the flip the old Stand, after it the new); nothing
+     else let through while held (every transition on, every input in, the probe flag set)
 Luma (his status table as func_43 leaves it, the per-frame hook global14):
   F  every status 0 - 0x31: pre / main / end Yuya's (yy_pre / yy_main / yy_end), init / exec / the 6th none; yy_pre's
      StatusModule(5, ...) the vanilla status 4's (situation 5, kinetic 2, GC 0)
@@ -123,6 +125,7 @@ class Yuya(Base):
         self.vm.hold = self.fn['func_16']
         self.luma, self.made, self.pressed, self.status = False, 0, set(), 0
         self.ints, self.flags = {}, set()
+        self.ledge, self.trans = False, set()
 
     def sys(self, sid, a):
         self.calls.append((sid, tuple(a)))
@@ -142,6 +145,10 @@ class Yuya(Base):
             return 0
         if sid == 0x16 and op == 0x10:                        # WorkModule(0x10, flag)
             return int(a[1] in self.flags)
+        if sid == 0x16 and op == 0x15:                        # WorkModule(0x15, transition): on?
+            return int(self.trans is True or a[1] in self.trans)
+        if sid == 0x1A and op in (0x2724, 0x2725):            # GroundModule: a ledge to catch (func_56)
+            return int(self.ledge)
         if sid == 0x20:                                       # ArticleModule
             if op == 0x2717 and a[1] == 0:
                 return int(self.luma)
@@ -549,6 +556,60 @@ def air_checks(path, cpath):
         y.run('func_503')
     check('K landing on frame %d (the lag over): the game\'s own landing, no GuardOff' % TOTAL,
           (0x1D, 1) not in y.requests and y.G('yy_tog_t') == 0 and y.var(0) == 1.0, str(y.requests))
+
+    # a ledge grab interrupts the switch, as a hit: before the flip the old Stand, after it the new
+    for ledge_fr, want in ((3, 0.0), (STARTUP, 0.0), (8, 1.0)):
+        y = yuya()
+        switch(y)
+        y.gset('global32', f2i(0.5))                        # the stick not held down (func_56)
+        y.trans = {0x1E00001F}                              # CliffCatch allowed
+        for fr in range(2, ledge_fr):
+            y.requests = []
+            y.run('func_503')
+        y.ledge = True
+        y.requests = []
+        y.run('func_503')
+        asked = list(y.requests)
+        y.shift(0x72)
+        a = (y.var(0), y.var(1), y.G('yy_tog_t'), y.G('yy_tog_air'))
+        y.ledge = False
+        y.shift(0xE)
+        y.flags = {PROBE}
+        y.requests = []
+        y.run('func_503')
+        check('K ledge grab on held frame %d: CliffCatchMove, Stand %s (not hidden), the switch over, Fall not held' % (
+              ledge_fr, 'on' if want else 'off'),
+              asked == [(0x72, 1)] and a == (want, 0.0, 0, 0) and y.requests == [(0xD8, 0)],
+              'asked %s, (stand, hidden, t, air) %s, then %s' % (asked, a, y.requests))
+    # nothing else let through while held: every transition on, every input, the probe flag; no ledge
+    y = yuya()
+    switch(y)
+    y.trans, y.flags = True, {PROBE}
+    y.gset('global32', f2i(0.5))
+    let = []
+    for fr in range(2, TOTAL + 1):
+        y.requests = []
+        y.pressed = {0, 1, 2, 3, 4, 9}
+        for g in ('global24', 'global31', 'global29', 'global38', 'global45'):
+            y.gset(g, 0xFFFFFFFF)
+        y.run('func_503')
+        if y.requests:
+            let.append((fr, list(y.requests)))
+    check('K held frames 2 - %d: nothing let through (every transition, input and the probe on), his loop on %d' % (
+          TOTAL - 1, TOTAL), len(let) == 1 and let[0][0] == TOTAL, str(let[:4]))
+    y.pressed = set()
+    y = yuya()                                              # the control: the same inputs, no probe, a plain Fall
+    y.gset('global18', 2)
+    y.trans = True
+    y.gset('global32', f2i(0.5))
+    y.pressed = {0, 1, 2, 3, 4, 9}
+    for g in ('global24', 'global31', 'global29', 'global38', 'global45'):
+        y.gset(g, 0xFFFFFFFF)
+    y.requests = []
+    y.run('func_503')
+    y.pressed = set()
+    check('K (control) those inputs in a plain Fall: an action taken', bool(y.requests) and (0xD8, 0) not in y.requests,
+          str(y.requests))
 
     # the ground toggle's GuardOff then a fall (a platform gone): Fall not held, the toggle over
     y = yuya()

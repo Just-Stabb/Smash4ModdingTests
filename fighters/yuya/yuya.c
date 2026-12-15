@@ -10444,13 +10444,13 @@ void func_502()
 
 void func_503()
 {
+    if (func_56())
+    {
+        return 0x1; // (Yuya: the ledge grab first, so it interrupts the air Stand switch, as a hit does)
+    }
     if (yy_air_step())
     {
         return; // Yuya: the air Stand switch's lag
-    }
-    if (func_56())
-    {
-        return 0x1;
     }
     if (func_549())
     {
@@ -37481,7 +37481,9 @@ int yy_air_check()
     return 0;
 }
 
-// Fall's loop (func_503) while switching in the air: nothing else until the lag is over, the landing excepted
+// Fall's loop (func_503) while switching in the air: nothing else until the lag is over, the landing excepted. The
+// ledge grab (func_56, Fall's cliff check) runs before it, so it interrupts the switch as a hit does (the user): Yuya
+// goes to CliffCatchMove (0x72) and yy_status_shift ends the switch (before the flip the old Stand, after it the new)
 int yy_air_step()
 {
     if (yy_tog_t <= 0 || yy_tog_air == 0)
