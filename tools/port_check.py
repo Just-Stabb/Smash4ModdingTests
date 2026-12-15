@@ -388,8 +388,9 @@ def check_model(inst, name, rep):
                 # texture of one level shimmers / turns blocky wherever it is drawn smaller than its size (every
                 # fighter, most of the time); every vanilla fighter body texture of 512 px or more has its full mip
                 # chain (Mario, Bowser, Rosalina: 0 of 192 without), some of 64 - 256 px have none
-                # (ultimate_fighter.Textures.nut / nut.write_ntwu(mips=True))
-                flat = [t for t in nut_textures(nt) if t[3] == 1 and max(t[1], t[2]) >= 128]
+                # (ultimate_fighter.Textures.nut / nut.write_ntwu(mips=True)); a lighting ramp (32 px or less across:
+                # Rosalina's skin ramp 256 x 32) keeps one level, as the game's
+                flat = [t for t in nut_textures(nt) if t[3] == 1 and max(t[1], t[2]) >= 128 and min(t[1], t[2]) > 32]
                 big = [t for t in flat if max(t[1], t[2]) >= 512]
                 if big or flat:
                     rep.add('ERROR' if big else 'WARN', 'M19 nut-mips', '%s: %d textures with no mip levels (%s): drawn '
