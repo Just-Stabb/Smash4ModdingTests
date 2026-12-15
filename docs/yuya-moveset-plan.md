@@ -73,7 +73,9 @@ the air Yuya has one clip, `atk_s_8l`, for all three, and Highway Star has his o
 - Up air: Yuya holds one of his existing Stand-on aerial poses meanwhile; the hitboxes start as Zero Suit Samus's own
   up air hitboxes placed on Highway Star's bones, tuned later.
 - The dash attack has no Stand Rush (ASBR's move doesn't allow it).
-- Open (Stand on): what the dash attack's hit follow-up does in Smash (a grab-like hold then a hit, as ASBR's), the rest of Stand
+- The dash attack's follow-up (`PL_ANM_SPA_S_16`) plays only when the lunge connects (a hit; MSC switches to it on the
+  hit), as in ASBR.
+- Open (Stand on): the rest of Stand
   on (up tilt, up smash, back air, specials, grab).
 - **Cancel chain (like ASBR's L > M > H > special):** jab > tilt > smash attack (no charge) > specials.
   - Only on hit or on shield (not on whiff), from the moment the hit connects; any direction; steps can be skipped
