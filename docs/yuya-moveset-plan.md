@@ -25,8 +25,13 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
 2. **Stand Rush.** Pressing shield during a move that allows Stand Rush in ASBR splits them: Highway Star finishes
    that attack on his own while Yuya moves separately, as in ASBR. When Highway Star's attack finishes, Yuya is in
    Stand off.
-   - Only on the moves that allow Stand Rush in ASBR (the user), read from ASBR's own data where it says so.
-   - Open: where ASBR marks those moves (the .prm files or elsewhere); what Yuya can do
+   - Only on the moves that allow Stand Rush in ASBR (the user). ASBR's data marks them: cancel-mask bit 0x4000 open
+     during a Stand-mode attack (tools/asbr_prm.py `stand_rush`, docs/xfbin-conversion.md). Yuya has two, matching the
+     community movelist:
+     - "Highway Star!" (forward punch barrage; `PL_ANM_SPA_S_10`, anm `spa_05`): rush window anm frames 11 - 26.
+     - "Sniff sniff sniff!" (rising / downward chop; `PL_ANM_SPA_S_12`, anm `spa_07`): anm frames 11 - 22.
+     No normals, jump attacks or other specials allow it. Unsure: whether the window's last frame is included.
+   - Open: what Yuya can do
      meanwhile (move only, or anything, Stand-off moves included); whether hits on Highway Star during the rush hurt
      Yuya (as in ASBR).
 
