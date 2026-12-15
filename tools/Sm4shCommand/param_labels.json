@@ -14435,6 +14435,72 @@
    1
   ]
  },
+ "88FD788C": {
+  "_command": "World_Stop",
+  "_new": true,
+  "_name": "World_Stop",
+  "_size": 3,
+  "_desc": "Stops the whole game for a few frames (every fighter, article, item and enemy, their effects and the stage) while what Keep names goes on: ASBR's Stand Rush start pause. New command: needs the patched cross_f.rpx (tools/world_stop_cave.py, world_stop v1).",
+  "_format": [
+   0,
+   0
+  ],
+  "0": {
+   "name": "Frames",
+   "desc": "Screen frames the rest of the game stops for. 0 ends a running stop.",
+   "confidence": "high"
+  },
+  "1": {
+   "name": "Keep",
+   "desc": "What keeps moving: 0 nothing, 1 this fighter, 2 his articles, 4 his effects. Add them.",
+   "confidence": "high"
+  },
+  "_example": [
+   "// Example 1: Yuya's Stand Rush start, as ASBR: everyone, him included, frozen for half a second while his start",
+   "// flash plays",
+   "FRAME(Frames=1)",
+   "World_Stop(Frames=30, Keep=4)",
+   "",
+   "// Example 2: everyone but this fighter and his articles frozen for half a second (he and Highway Star go on)",
+   "FRAME(Frames=1)",
+   "World_Stop(Frames=30, Keep=7)",
+   "",
+   "// Example 3: a time stop that he walks through, ended early by the move itself",
+   "FRAME(Frames=10)",
+   "World_Stop(Frames=180, Keep=1)",
+   "FRAME(Frames=70)",
+   "World_Stop(Frames=0, Keep=0)"
+  ],
+  "_group": "Time & stage",
+  "_help": [
+   "## How it works",
+   "World_Stop(Frames, Keep) stops the whole game for Frames screen frames: no fighter, projectile, item or enemy steps, their motions hold still, their effects pause, and the stage stands still (no white screen). Sounds, the camera and the stage's own effects go on. It is the game's way of stopping everything but one object (the same frame state a hitstop between two steps uses), from Supamario's world stop (Secret Sensation), made a command: JoJo ASBR's Stand Rush start pause (Yuya Fungami's side special).",
+   "- Keep chooses what goes on moving: 0 nothing (this fighter freezes too), 1 this fighter, 2 his articles (Luma, Highway Star, projectiles), 4 his effects even while he is stopped (his start flash plays over a frozen scene). Add them: 7 = he, his articles and his effects. 1 and 2 keep his effects playing too.",
+   "- A second World_Stop while one runs keeps the longer one (frames = the longer of what is left and the new Frames); the first caller stays the one who moves, with his Keep.",
+   "",
+   "## Parameters",
+   "- Frames: screen frames, 1 - 3600 (30 = half a second). 0 ends a running stop now (Keep is ignored). Negative: as 0.",
+   "- Keep: bits 1 / 2 / 4 as above; 0, 4 (everyone frozen, only his effects play: the JoJo stand-rush pause), 1, 3, 5, 7. Other bits are ignored.",
+   "",
+   "## When it ends",
+   "- By itself on the last of its Frames (exactly Frames stopped frames).",
+   "- At World_Stop(Frames=0, Keep=0).",
+   "- At the match's end, a restart, quitting and a training reset (the game's clear-all).",
+   "- A KO doesn't end it: the frames run out.",
+   "",
+   "## Gotchas",
+   "- No hit lands while it runs, not even the caller's: the game's hit checks don't run on a stopped frame. Start hitboxes after it ends.",
+   "- Stopped fighters' hitlag, hitstun, invincibility and timers don't count down while it runs.",
+   "- Keep 2 (articles) uses two hooks whose addresses are inferred (the weapon update and its second update); Keep 0 / 1 / 4 don't need them. His articles' effects pause even with Keep 2 (only his own EffectModule is kept).",
+   "- Called from an article's script (not a fighter): nobody is kept, whatever Keep says.",
+   "- With Supamario's world stop at the same time: the frame stays stopped while either runs, each lets only its own owner through, and the stage stays held until both have ended.",
+   "- Online (rollback netplay) it is part of the match: its frames are counted by the game's steps and its state is in the snapshot, so both consoles run it the same way.",
+   "",
+   "Changed: new in world_stop v1.",
+   "The Hitbox Viewer doesn't simulate this command (it only acts in game).",
+   "Needs the patched cross_f.rpx with world_stop (tools/world_stop_cave.py: exe_chain.py's step world_stop, Yuya phase 4 and later). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+  ]
+ },
  "8965B9D6": {
   "_command": "SET_SEARCH_OPPONENT",
   "0": {

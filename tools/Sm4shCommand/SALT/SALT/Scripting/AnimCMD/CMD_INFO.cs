@@ -192,7 +192,8 @@ namespace SALT.Moveset.AnimCMD
             {0x8BC7ED7D,2},
             {0xE7D4FE23,5},
             {0x721AFDAB,3},
-            {0xFCB475BD,28}
+            {0xFCB475BD,28},
+            {0x88FD788C,3}
         };
         #endregion
         #region Names
@@ -845,6 +846,7 @@ namespace SALT.Moveset.AnimCMD
             {0xE7D4FE23,"Got_Hit_Check"},
             {0x721AFDAB,"Trail_Stop"},
             {0xFCB475BD,"Trail_Start"},
+            {0x88FD788C,"World_Stop"},
         };
         #endregion
         #region Params
@@ -1499,6 +1501,7 @@ namespace SALT.Moveset.AnimCMD
             {0xE7D4FE23,"0,0,0,0"},
             {0x721AFDAB,"0,0"},
             {0xFCB475BD,"0,0,0,0,0,1,1,1,0,1,1,1,0,0,0,1,1,1,1,1,1,1,0,0,0,0,0"},
+            {0x88FD788C,"0,0"},
         };
         #endregion
         #region syntax
@@ -2151,6 +2154,7 @@ namespace SALT.Moveset.AnimCMD
             {0xE7D4FE23,"Target,When,Kinds,From"},
             {0x721AFDAB,"ID,FadeTime"},
             {0xFCB475BD,"ID,Texture1,Texture2,BlurLength,Bone1,X1,Y1,Z1,Bone2,X2,Y2,Z2,Terminate,Graphic,Bone3,X,Y,Z,RotX,RotY,RotZ,Size,TrailMode,Axis,Unused,BlendMode,Shader"},
+            {0x88FD788C,"Frames,Keep"},
         };
         #endregion
 
@@ -2805,6 +2809,7 @@ namespace SALT.Moveset.AnimCMD
             {0xE7D4FE23,"Checks whether this fighter / article (or another: Target) was hit, how (body, armour, shield, counter, while invincible / intangible, grabbed), by what (a fighter, a projectile, a reflected one) and by whom; True / Else after it run on the result. The victim side of Hit_Check. New command: needs the patched cross_f.rpx (tools/got_hit_cave.py)."},
             {0x721AFDAB,"Turns off a persistent trail Trail_Start turned on (this fighter's / article's, by its ID), fading it out. New command: needs the patched cross_f.rpx (tools/motion_trail_cave.py)."},
             {0xFCB475BD,"Turns on a sword trail that stays up across moves and status changes until Trail_Stop with the same ID (Sword_Glow's parameters; fighter or article). New command: needs the patched cross_f.rpx (tools/motion_trail_cave.py)."},
+            {0x88FD788C,"Stops the whole game for a few frames (every fighter, article, item and enemy, their effects and the stage) while what Keep names goes on: ASBR's Stand Rush start pause. New command: needs the patched cross_f.rpx (tools/world_stop_cave.py, world_stop v1)."},
         };
         #endregion
         /// <summary>

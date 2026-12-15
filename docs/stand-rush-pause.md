@@ -4,7 +4,8 @@ The user, for Yuya (docs/yuya-moveset-plan.md, "Start pause"): starting a Stand 
 rest of the game, as in ASBR. This page has two parts:
 
 - **Part A** is what ASBR's Switch code does (`main`, read as data only).
-- **Part B** is a design for the same thing in Smash 4. It is research and design only: nothing is built yet.
+- **Part B** is the design for the same thing in Smash 4 (written before it was built).
+- **Part C** is what was built (Yuya phase 4): the command, the exe step, and how his side / down specials use it.
 
 Each claim has a label:
 
@@ -450,3 +451,42 @@ Run them with `python3 -I`; they only read the image.
 The five hook words are the same on the current exe chain's output (39fa2062, Yuya phase 1) as on c5f30431:
 0x02BFB97C `b` (0x49FECEA4), 0x02E40B90 `b` (0x49DA7D28), 0x02E22454 `b` (0x49DC65BC), 0x02B73A68 and 0x02B6B790
 `mflr r0`. The region moved to 0x04C2D000 - 0x04C2E000: 0x04C25000 - 0x04C2D000 is taken on the chain.
+
+## Part C: what was built (Yuya phase 4)
+
+### C.1 The command and the exe step
+
+- `World_Stop(Frames, Keep)` is in Sm4shCommand v1.7.47 (New Commands > Time & stage), with its help and three
+  examples (each compiles and round-trips; `tools/acmd_ext_help.py`, Events.cfg regenerated).
+- The cave is `tools/world_stop_cave.py`, exe chain step `world_stop` after `yuya_motions` (3b7c9f9c -> d88cfdda),
+  region 0x04C2D000 - 0x04C2E000, trampolines 0x037EE4E0 - 0x037EE4F4; `tools/world_stop_test.py OUT IN`. The step
+  after it, `yuya_stats`, gives d376fd4c (the executable phase 4 ships).
+- Rollback, on d376fd4c: `check_gameplay_sites` 0 of 3597 sites differ, `check_loaded_words` 0 ERROR,
+  `rpx_reloc_at` exits 0 at every hook and changed word (the five hooks above, 0x02F1DBE4, the trampolines,
+  the four command-table fallbacks 0x04B90034 / 64 / 90 / B4, 0x04C1A074) in v288, be400445 and d376fd4c. The
+  chain built twice gives the same bytes.
+
+### C.2 How Yuya's specials use it
+
+Yuya's side (SPA_S_10) and down (SPA_S_12) specials, Stand on, split Yuya and Highway Star when shield is pressed in
+the Stand Rush window (anm 11 - 26 / 11 - 22: game 18 - 44.29 / 26.5 - 53.19, the last frame in):
+
+1. Yuya's MSC (`fighters/yuya/yuya.c` `yy_rush_check`) sets VAR_30 = -1 (the cue) and VAR_31 = 1 (Highway Star goes
+   on alone).
+2. His game script (`tools/yuya_specials_acmd.py`: a `Float_Var_Compare(VAR_30, ==, -1)` block on every frame of the
+   window, ground and air) answers: `World_Stop(Frames=30, Keep=4)` (everyone frozen, him included, his effects
+   playing: ASBR's pause, part A) and VAR_30 = 1.
+3. His effect script, on VAR_30 1, plays the start flash (the common smash flash 0x1000010 on his spine, joint 12: a
+   placeholder for ASBR's `ecmn_stand_rush00`, effect 0x36) and sets VAR_30 = 2.
+4. Yuya's MSC sees 2 (or waits 3 frames for it) and asks Wait / Fall: from then on he moves only (walk, run, jump,
+   dodge, shield; the attack / special / grab / throw transition groups off) while Highway Star, held where he was
+   (`weapons/tico.c` `yy_split`), finishes his attack with its own hitboxes and a hurtbox.
+5. His attack's end (VAR_31 2) puts Yuya in Stand off. A hit on Yuya during it, or on Highway Star (his damage goes to
+   Yuya, `DamageModule(9)`), does the same at once.
+
+### C.3 Open
+
+- The flash is a stand-in (ASBR's effect 0x36 and the white tint are not ported), and sound 0x1043 is not played.
+- The game and effect scripts run in the order the game runs them: if the effect script ran before the game
+  script on the answering frame, the flash would show after the pause rather than during it (not seen in game yet).
+- `Keep=4` freezes Yuya too, as ASBR does; `Keep=7` would let him and Highway Star move through it.

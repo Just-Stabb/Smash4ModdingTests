@@ -53,6 +53,7 @@ Size (phase 2 fixes):
 Each check prints ok / FAIL; exit 1 on a failure.
 """
 import csv
+import math
 import os
 import re
 import sys
@@ -71,7 +72,8 @@ STARTUP, TOTAL = 6, 16    # yy_toggle_startup() / yy_toggle_total() (placeholder
 AIR_WINDOW = 5            # yy_air_window(): the air dodge's frames 1 - 5 (the user)
 ESC_FRAME = 0x11000002    # EscapeAir's own frame count (status int)
 PROBE = 0x2000000B        # a flag Fall's vanilla loop answers (func_549: status 0xD8): shows the loop ran
-FWD, UP = -7.0, 6.0       # yy_offset_fwd() / yy_offset_up()
+FWD, UP = 4.0, 1.0        # phase 4: ASBR's STAND_MODE preset (40, 50, 10) x 0.1 x his scale 1: forward, up (the
+                          # sideways 50 dropped: tico.c yy_live)
 IDLE = 0x3D
 
 
@@ -153,7 +155,7 @@ class Yuya(Base):
         self.luma, self.made, self.pressed, self.status = False, 0, set(), 0
         self.ints, self.flags = {}, set()
         self.ledge, self.trans = False, set()
-        self.motion, self.mframe = 0, 0.0
+        self.motion, self.mframe, self.mrate = 0, 0.0, None
 
     def sys(self, sid, a):
         self.calls.append((sid, tuple(a)))
@@ -187,8 +189,18 @@ class Yuya(Base):
             return int(a[1] in self.pressed)
         if sid == 0x15:                                       # PostureModuleF: facing
             return f2i(1.0)
-        if sid == 0x12 and op == 0x1:                         # MotionModule(1, kind, frame, rate): change
+        if sid == 0x12 and op in (0x1, 0x26):                 # MotionModule(1 / 0x26, kind, frame, rate): change
             self.motion = a[1]
+            if len(a) > 2:
+                self.mframe = i2f(a[2])
+            if len(a) > 3:
+                self.mrate = i2f(a[3])
+            return 0
+        if sid == 0x12 and op == 0x2713:                      # MotionModule(0x2713, frame): set the frame
+            self.mframe = i2f(a[1])
+            return 0
+        if sid == 0x12 and op == 0x4:                         # MotionModule(4, rate)
+            self.mrate = i2f(a[1])
             return 0
         if sid == 0x12 and op == 0x7:                         # MotionModule(7): the kind playing
             return self.motion
@@ -216,13 +228,16 @@ class Luma(Base):
         self.scale = 1.0
 
     def slot(self, s, kind=0x4A, x=0.0, y=0.0, z=0.0, lr=1.0, status=0, on=0.0, hide=0.0, claim=0.0, motion=0x0,
-             frame=0.0):
+             frame=0.0, scale=None, mode=0.0):
         self.floats[POS + 4 * s], self.floats[POS + 4 * s + 1] = x, y
         self.floats[POS + 4 * s + 2], self.floats[POS + 4 * s + 3] = z, lr
         self.floats[KIND + 8 * (s + 3) + 5] = float(kind)
         self.floats[KIND + 8 * (s + 3) + 2] = float(status)
         for k, v in enumerate((on, hide, claim, float(motion), frame)):
             self.floats[SHARED + 8 * s + k] = v
+        if scale is not None:
+            self.floats[SHARED + 8 * s + 5] = scale
+        self.floats[SHARED + 8 * s + 7] = mode
 
     def shared(self, s, k):
         return self.floats.get(SHARED + 8 * s + k, 0.0)
@@ -260,6 +275,8 @@ class Luma(Base):
             elif op == 0x2713:                                # set the frame
                 self.mframe = i2f(a[1])
                 self.sets.append(self.mframe)
+            elif op == 0x4:                                   # set the rate
+                self.rate = i2f(a[1])
             elif op == 0x7:
                 return self.motion if self.motion is not None else 0xFFFFFFFF
             elif op == 0x2712:
@@ -720,7 +737,7 @@ def luma_checks(path, cpath):
     L.slot(2, x=40.0, y=10.0, lr=-1.0, on=1.0, hide=1.0, claim=2.0)
     L.frame()
     check('H hidden (a hit): not shown, still pinned, hurtbox off',
-          L.vis == 0 and L.pos == (40.0 - FWD, 16.0, 0.0) and L.count(0x2D, (0x2710, 3)) == 1)
+          L.vis == 0 and L.pos == (40.0 - FWD, 10.0 + UP, 0.0) and L.count(0x2D, (0x2710, 3)) == 1)
     check('G hidden: attacks cleared', L.count(0x2E, (0x2719,)) == 1)
     L.slot(2, x=40.0, y=10.0, lr=-1.0, on=0.0, claim=2.0, motion=0x50)
     L.frame()
@@ -807,6 +824,52 @@ def motion_checks(path, cpath):
     y5.run('func_82')
     check('N func_82 publishes VAR_27 = his motion, VAR_28 = its frame', (y5.var(3), y5.var(4)) == (float(0x255), 7.0),
           str((y5.var(3), y5.var(4))))
+    # phase 4: VAR_27's fraction = his smash charge (power - 1) on a Stand-on smash
+    y5.floats[0x0300002C] = 1.15
+    y5.motion, y5.mframe = 0x257, 12.0
+    y5.gset('yy_charge', f2i(1.3))
+    y5.run('func_82')
+    check('N Stand-on smash: VAR_27 = 0x257 + 0.3 (his charge), VAR_29 = his size 1.15',
+          abs(y5.var(3) - (0x257 + 0.3)) < 1e-3 and abs(y5.var(5) - 1.15) < 1e-6, str((y5.var(3), y5.var(5))))
+    y5.motion = 0x253
+    y5.run('func_82')
+    check('N another motion: no fraction, the charge back to 1', y5.var(3) == float(0x253) and i2f(y5.G('yy_charge')) == 1.0)
+    y5.floats[VAR + 7] = 3.0
+    y5.floats[VAR + 4] = 77.0
+    y5.floats[0x0300002C] = 1.3
+    y5.mframe = 5.0
+    y5.run('func_82')
+    check('N an up-special mode (VAR_31 3): VAR_28 (the travel vector) left alone, VAR_29 still his size',
+          y5.var(4) == 77.0 and abs(y5.var(5) - 1.3) < 1e-6, str((y5.var(4), y5.var(5))))
+    y5.floats[VAR + 7] = 0.0
+    # phase 4: the Stand-on smash flow: start -> hold (Yuya held in his StandOn pose at the hold frame) -> release
+    for start, hold, holdfn, atk, atkfn, so, what in ((0x5F, 0x62, 'func_288', None, 'func_292', 0x257, 'forward'),
+                                                       (0x65, 0x67, 'func_305', None, 'func_308', 0x258, 'down')):
+        y6 = yuya(1.0)
+        check('S %s smash start -> StandOn 0x%X' % (what, so), y6.run('func_107', start) == so)
+        check('S %s smash hold motion 0x%X -> StandOn 0x%X' % (what, hold, so), y6.run('func_107', hold) == so)
+        y6.motion, y6.mframe, y6.mrate = so, 9.0, 1.0
+        y6.ints[0x1300005b] = y6.ints[0x1300005d] = 60
+        y6.floats[0x30000e1] = 1.0
+        y6.run(holdfn)
+        check('S %s smash hold: Yuya stays in 0x%X at the hold frame 9, rate 0' % (what, so),
+              (y6.motion, y6.mframe, y6.mrate) == (so, 9.0, 0.0), str((hex(y6.motion), y6.mframe, y6.mrate)))
+        y6.ints[0x11000002] = start
+        y6.floats[0x1000006] = 9.0
+        y6.mrate = None
+        y6.run(atkfn)
+        check('S %s smash release: 0x%X goes on from the hold frame (MotionModule 0x26)' % (what, so),
+              y6.motion == so and y6.mframe == 9.0, str((hex(y6.motion), y6.mframe)))
+        y7 = yuya(0.0)
+        y7.motion, y7.mframe = start, 9.0
+        y7.ints[0x1300005b] = y7.ints[0x1300005d] = 60
+        y7.floats[0x30000e1] = 1.0
+        y7.run(holdfn)
+        check('S Stand off: the %s smash hold plays its own hold motion 0x%X (unchanged)' % (what, hold),
+              y7.motion == hold, hex(y7.motion))
+    y8 = yuya(1.0)
+    check('S Stand on: the angled forward smashes (0x5E / 0x61) are the straight StandOn one',
+          [y8.run('func_107', m) for m in (0x5E, 0x61)] == [0x257, 0x257])
     y5.floats[0x300002C] = 1.15                       # his fighter_param 44 (the posture scale mocked 1)
     y5.run('func_82')
     check('S func_82 publishes VAR_29 = fighter_param 44 x the posture scale', abs(y5.var(5) - 1.15) < 1e-6, str(y5.var(5)))
@@ -844,16 +907,49 @@ def pair_checks(path, cpath):
     L.slot(1, on=1.0, claim=2.0, motion=0x253, frame=8.0)
     L.frame()
     check('P drifted: put back on Yuya\'s frame', L.sets == [8.0] and L.motion == 0x8, str(L.sets))
-    L.slot(1, x=10.0, y=20.0, lr=-1.0, on=1.0, claim=2.0, motion=0x257, frame=1.0)
+    # phase 4: ASBR's live STAND_MODE offset (tico.c yy_live), x 0.1 x Yuya's scale, forward along his facing, up
+    def at(ym, f, lr=1.0, scale=None):
+        L.slot(1, x=10.0, y=20.0, lr=lr, on=1.0, claim=2.0, motion=ym, frame=f, scale=scale)
+        L.frame()
+        return tuple(round(v, 3) for v in L.pos)
+    rows = [(0x253, 1.0, 1.0, (14.0, 21.0, 0.0), 'jab: the preset (40, 10)'),
+            (0x257, 1.0, -1.0, (6.0, 21.0, 0.0), 'forward smash facing left: the preset, mirrored'),
+            (0x0, 1.0, 1.0, (14.0, 21.0, 0.0), 'Wait: the preset'),
+            (0x258, 5.0, 1.0, (14.0, 21.0, 0.0), 'down smash before game 9.33: the preset'),
+            (0x258, 12.0, 1.0, (18.0, 21.0, 0.0), 'down smash 9.33 - 19.33: 2H\'s SET (80, 10) at once'),
+            (0x258, 21.33, 1.0, (16.0, 21.0, 0.0), 'down smash RESET half-way (19.33 - 23.33): (60, 10)'),
+            (0x258, 30.0, 1.0, (14.0, 21.0, 0.0), 'down smash after the RESET: the preset'),
+            (0x254, 2.0, 1.0, (14.0, 21.0, 0.0), 'dash attack before 4.44: the preset'),
+            (0x254, 20.0, 1.0, (15.0, 19.0, 0.0), 'dash attack after 13.33: SPA_S_15\'s (50, -10)'),
+            (0x259, 5.0, 1.0, (14.5, 18.5, 0.0), 'forward air frame 5: half-way to 8M\'s (50, -40)'),
+            (0x262, 30.0, 1.0, (15.0, 22.0, 0.0), 'up special 16.81 - 52.73: SPA_S_11\'s (50, 20)'),
+            (0x262, 70.0, 1.0, (14.0, 21.0, 0.0), 'up special after its RESET: the preset')]
+    for ym, f, lr, want, what in rows:
+        got = at(ym, f, lr)
+        check('P offset: 0x%X frame %g: %s' % (ym, f, what), got == want, str(got))
+    got = at(0x253, 1.0, 1.0, scale=1.2)
+    check('P offset scales with Yuya (VAR_29 = his scale 1.2): (40, 10) x 0.12', got == (14.8, 21.2, 0.0), str(got))
+    L.slot(1, x=10.0, y=20.0, lr=1.0, on=0.0, claim=2.0, motion=0x257, frame=1.0, scale=1.0)
     L.frame()
-    check('P a Stand-on attack: pinned at offset 0', L.pos == (10.0, 20.0, 0.0), str(L.pos))
-    L.slot(1, x=10.0, y=20.0, lr=-1.0, on=1.0, claim=2.0, motion=0x0, frame=1.0)
-    L.frame()
-    check('P otherwise: the placeholder offset', L.pos == (10.0 - FWD, 20.0 + UP, 0.0), str(L.pos))
-    L.slot(1, x=10.0, y=20.0, lr=1.0, on=0.0, claim=2.0, motion=0x257, frame=1.0)
-    L.frame()
-    check('P Stand off with a StandOn motion published: hidden, the placeholder, the idle',
+    check('P Stand off with a StandOn motion published: hidden, the preset, the idle',
           L.vis == 0 and L.pos == (10.0 + FWD, 20.0 + UP, 0.0) and L.motion == IDLE, str((L.vis, L.pos, L.motion)))
+    # phase 4: the smash charge hold: Yuya's frame stands still -> Highway Star holds the same frame (rate 0)
+    L.motion = None
+    L.slot(1, on=1.0, claim=2.0, motion=0x257, frame=9.0)
+    L.frame()
+    L.slot(1, on=1.0, claim=2.0, motion=0x257, frame=9.0)
+    L.mframe = 10.0
+    L.frame()
+    check('P smash hold (Yuya\'s frame still): his AttackS4S held on Yuya\'s frame, rate 0',
+          L.motion == 0x17 and L.rate == 0.0 and L.mframe == 9.0, str((hex(L.motion), L.rate, L.mframe)))
+    L.slot(1, on=1.0, claim=2.0, motion=0x257, frame=10.0)
+    L.frame()
+    check('P released: rate 1 again', L.rate == 1.0, str(L.rate))
+    L.slot(1, on=1.0, claim=2.0, motion=0x257 + 0.3, frame=11.0)
+    L.frame()
+    check('P Yuya\'s charge in VAR_27\'s fraction: his power x1.3, the motion still 0x257\'s pair',
+          any(c[0] == 0x2E and c[1][0] == 0x2728 and abs(i2f(c[1][1]) - 1.3) < 1e-4 for c in L.calls) and L.motion == 0x17,
+          str([c for c in L.calls if c[0] == 0x2E]))
 
 
 def scale_checks(path, cpath):
@@ -876,6 +972,425 @@ def scale_checks(path, cpath):
     check('S hidden too: follows a change (a mushroom: 2.3)', abs(L.scale - 2.3) < 1e-6, str(L.scale))
 
 
+# ---------------------------------------------------------------------------------------------------------------- phase 4
+GROUPS = (0x1F000000, 0x1F000001, 0x1F000002, 0x1F000003, 0x1F00000A, 0x1F00000B, 0x1F00000C, 0x1F00000E)
+HI_MIN, HI_MAX, HI_CHARGE = 33.0, 139.297, 60      # yuya.c yy_hi_dist_min / _max / yy_hi_charge_max
+
+
+class YuyaSp(Yuya):
+    """Yuya with the modules the Stand-on specials use"""
+    def __init__(self, path, cpath):
+        Yuya.__init__(self, path, cpath)
+        self.lr, self.px, self.py = 1.0, 0.0, 0.0
+        self.caught, self.sit, self.damage_added = 0, 0, []
+
+    def sys(self, sid, a):
+        op = a[0] if a else None
+        if sid == 0xA:                                        # MathF
+            self.calls.append((sid, tuple(a)))
+            v = [i2f(x) for x in a[1:]]
+            return f2i({0: lambda: math.sqrt(max(v[0], 0.0)), 1: lambda: math.atan2(v[0], v[1]),
+                        4: lambda: math.cos(v[0]), 5: lambda: math.sin(v[0])}[op]())
+        if sid == 0x15:                                       # PostureModuleF: 0 facing, 1 / 2 x / y, 7 scale
+            self.calls.append((sid, tuple(a)))
+            return f2i({0: self.lr, 1: self.px, 2: self.py}.get(op, 1.0))
+        if sid == 0x14 and op == 0x271C:                      # func_33: turn
+            self.calls.append((sid, tuple(a)))
+            self.lr = -self.lr
+            return 0
+        if sid == 0x3B and op == 0x2712:                      # CatchModule(0x2712): caught
+            self.calls.append((sid, tuple(a)))
+            return self.caught
+        if sid == 0x18 and op == 0x1:                         # StatusModule(1): situation
+            self.calls.append((sid, tuple(a)))
+            return self.sit
+        if sid == 0x24 and op == 0x9:                         # DamageModule(9, %): adds
+            self.calls.append((sid, tuple(a)))
+            self.damage_added.append(i2f(a[1]))
+            return 0
+        return Yuya.sys(self, sid, a)
+
+
+def spec_yuya(path, cpath, on=1.0, air=False):
+    y = YuyaSp(path, cpath)
+    y.gset('global1', 0x4A)
+    y.shift(0x14F)
+    y.shift(0)
+    y.floats[VAR], y.floats[VAR + 1] = on, 0.0
+    y.floats[VAR + 5] = 1.0
+    y.gset('global21', y.fn['func_107'].bounds[0])
+    y.gset('global51', 0xFFFFFFFF)
+    y.gset('global18', 2 if air else 0)
+    y.sit = 2 if air else 0
+    y.floats[0x200006C] = -0.7                               # func_56: the stick's least y for a ledge catch
+    return y
+
+
+def special_checks(path, cpath):
+    """Q: the Stand-on specials, Yuya's side"""
+    # Q side special: the StandOn motion; the Stand Rush window (anm 11 - 26: game 18 - 44.29, the last frame in)
+    for main, so, lo, hi, what in (('func_2277', 0x260, 18.0, 44.285, 'side'), ('func_2298', 0x264, 26.5, 53.189, 'down')):
+        y = spec_yuya(path, cpath)
+        y.calls = []
+        y.run(main)
+        check('Q %s special, Stand on: its StandOn motion 0x%X' % (what, so), y.motion == so, '0x%X' % y.motion)
+        if what == 'down':
+            check('Q down special, Stand on: no gravity field (no article made)', y.count(0x20, (0x2710,)) == 0)
+        loop = 'yy_s_loop' if what == 'side' else 'yy_lw_loop'
+        got = []
+        for f in (lo - 0.5, lo, hi - 0.01, hi + 0.01):
+            y.gset('yy_rush_on', 0)
+            y.floats[VAR + 7] = 0.0
+            y.motion, y.mframe, y.pressed = so, f, {3}
+            y.run(loop)
+            got.append(y.G('yy_rush_on'))
+        check('Q %s special: shield splits them in game %g - %g only' % (what, lo, hi), got == [0, 1, 1, 0], str(got))
+        y.gset('yy_rush_on', 0)
+        y.floats[VAR + 7] = 0.0
+        y.motion, y.mframe, y.pressed = so, lo + 2, set()
+        y.run(loop)
+        check('Q %s special: no shield, no split' % what, y.G('yy_rush_on') == 0)
+        y.pressed = {3}
+        y.run(loop)
+        check('Q %s special split: VAR_30 -1 (the scripts\' World_Stop cue), VAR_31 1' % what,
+              (y.var(6), y.var(7)) == (-1.0, 1.0), str((y.var(6), y.var(7))))
+        y.requests = []
+        y.run(loop)
+        check('Q %s special: no answer yet, nothing asked' % what, y.requests == [], str(y.requests))
+        y.floats[VAR + 6] = 2.0
+        y.run(loop)
+        check('Q %s special: the pause answered (VAR_30 2) -> Wait, VAR_30 back to 0' % what,
+              y.requests == [(0, 0)] and y.var(6) == 0.0, str((y.requests, y.var(6))))
+    # Q: no answer: Yuya goes on after yy_rush_wait() frames (3)
+    y = spec_yuya(path, cpath, air=True)
+    y.run('func_2277')
+    y.motion, y.mframe, y.pressed = 0x25F, 20.0, {3}
+    y.run('yy_s_loop')
+    n = 0
+    while not y.requests and n < 10:
+        y.run('yy_s_loop')
+        n += 1
+    check('Q no answer from the pause: Fall after 4 frames (in the air)', y.requests == [(0xE, 0)] and n == 4,
+          str((y.requests, n)))
+    # Q: move only while Highway Star finishes alone; his end -> Stand off
+    y.calls = []
+    y.shift(0xE)
+    y.motion = 0x24
+    y.run('func_82')
+    got = [g for g in GROUPS if y.count(0x16, (0x1A, g))]
+    check('Q during the split: the 8 attack / special / grab / throw groups off (move only)', got == list(GROUPS),
+          ' '.join('%X' % g for g in got))
+    check('Q during the split: Yuya\'s own (Stand-off) motions', y.run('yy_standon_motion', 0x50) == 0x50)
+    check('Q during the split: the Stand-on specials are not his (yy_on 0)', y.run('yy_on') == 0)
+    y.floats[VAR + 7] = 2.0
+    y.run('func_82')
+    check('Q Highway Star\'s attack ended (VAR_31 2): Stand off, back to mode 0',
+          (y.var(0), y.var(7), y.G('yy_rush_on')) == (0.0, 0.0, 0), str((y.var(0), y.var(7))))
+    y.calls = []
+    y.run('func_82')
+    check('Q after it: no group switched off', y.count(0x16, (0x1A,)) == 0)
+    # Q: a hit during the split: Stand off; a hit on Highway Star: his damage is Yuya's, Stand off
+    for how in ('Yuya hit', 'Highway Star hit'):
+        y = spec_yuya(path, cpath)
+        y.run('func_2277')
+        y.motion, y.mframe, y.pressed = 0x260, 20.0, {3}
+        y.run('yy_s_loop')
+        y.floats[VAR + 6] = 2.0
+        y.run('yy_s_loop')
+        y.shift(0)
+        if how == 'Yuya hit':
+            y.shift(0x45)
+            y.shift(0)
+            ok = y.var(0) == 0.0 and y.var(7) == 0.0 and y.G('yy_rush_on') == 0
+        else:
+            y.floats[VAR + 7], y.floats[VAR + 6] = 9.0, 7.5
+            y.run('func_82')
+            ok = y.damage_added == [7.5] and y.var(0) == 0.0 and y.var(7) == 0.0
+        check('Q %s during the split: Stand off%s' % (how, ', the 7.5% his' if how != 'Yuya hit' else ''), ok,
+              str((y.var(0), y.var(7), y.damage_added)))
+    # Q: Stand off: the specials stay Rosalina's (the guards return 0)
+    y = spec_yuya(path, cpath, on=0.0)
+    check('Q Stand off: none of the Stand-on mains runs', [y.run(f) for f in ('yy_s_main', 'yy_lw_main', 'yy_n_main',
+          'yy_hi_main')] == [0, 0, 0, 0])
+
+    # Q neutral special: the command grab
+    y = spec_yuya(path, cpath)
+    y.run('func_2259')
+    check('Q neutral special pre, Stand on: Rosalina\'s situation / kinetic, not her Luma redirect',
+          y.count(0x18, (0x5,)) == 1 and not y.requests, str(y.requests))
+    y.run('func_2260')
+    check('Q neutral special: StandOnSpecialN 0x25E', y.motion == 0x25E, '0x%X' % y.motion)
+    res = []
+    for f, caught in ((27.0, 1), (28.0, 0), (28.0, 1)):
+        y.requests, y.caught, y.mframe, y.motion = [], caught, f, 0x25E
+        y.run('yy_n_loop')
+        res.append(list(y.requests))
+    check('Q command grab: nothing on frame 27 or uncaught; a catch on 28 -> CatchPull', res == [[], [], [(0x36, 0)]],
+          str(res))
+    y.gset('global4', 0x3A)
+    y.requests = []
+    y.run('yy_specials_frame')
+    check('Q command grab: CatchWait asks its throw at once', y.requests == [(0x3E, 1)] and
+          y.ints.get(0x11000003) == 0x1E00006A, str(y.requests))
+    y.gset('global6', 0x3E)
+    y.run('func_1065')
+    check('Q command grab: the throw is ThrowF 0x78 (spa_08_hit\'s stand-in)', y.ints.get(0x11000002) == 0x78,
+          str(y.ints.get(0x11000002)))
+    y.shift(0)
+    check('Q command grab: over after the throw (Wait)', y.G('yy_n_cmd') == 0)
+    y = spec_yuya(path, cpath)
+    y.run('func_2260')
+    y.floats[POS + 4 * 2 + 3] = 1.0
+    y.floats[POS + 4 * 2], y.floats[POS + 4 * 2 + 1] = 15.0, 3.0
+    y.floats[KIND + 8 * 5 + 2] = 63.0
+    y.mframe, y.motion = 29.0, 0x25E
+    y.run('yy_n_loop')
+    check('Q command grab: a fighter in the capture (0x3F) within reach counts as caught', y.requests == [(0x36, 0)],
+          str(y.requests))
+    y = spec_yuya(path, cpath, air=True)
+    y.run('func_2260')
+    y.caught, y.mframe, y.motion, y.requests = 1, 28.0, 0x25D, []
+    y.run('yy_n_loop')
+    check('Q command grab in the air: no catch (Smash\'s catch is a ground one)', y.requests == [], str(y.requests))
+
+    # Q up special
+    y = spec_yuya(path, cpath, air=True)
+    y.calls = []
+    y.run('func_2283')
+    slow = (y.count(0x10, (0xF, 1)), y.count(0x10, (0x15, 1)))
+    check('Q up special in the air: StandOnSpecialAirHi, the slow fall set', y.motion == 0x261 and min(slow) >= 1,
+          str((hex(y.motion), slow)))
+    y.calls = []
+    y.run('func_2283')
+    check('Q up special again in the same airtime: no slow fall', y.count(0x10, (0xF, 1)) == 0)
+    y.sit = 0
+    y.run('yy_specials_frame')
+    check('Q landing gives the slow fall back', y.G('yy_hi_slow_used') == 0)
+
+    def charge(held, stick=(0.0, 0.0), air=True, lr=1.0):
+        y = spec_yuya(path, cpath, air=air)
+        y.lr = lr
+        y.run('func_2283')
+        y.gset('global48', f2i(stick[0]))
+        y.gset('global32', f2i(stick[1]))
+        y.mframe, y.pressed = 25.0, {1}
+        y.run('yy_hi_loop')
+        for _ in range(held):
+            y.run('yy_hi_loop')
+        y.pressed = set()
+        y.run('yy_hi_loop')
+        return y
+    y = charge(0)
+    d = HI_MIN
+    check('Q up special, no charge, stick neutral: Highway Star sent straight up %g (VAR_28 / VAR_30), mode 3' % d,
+          abs(y.var(4)) < 1e-4 and abs(y.var(6) - d) < 1e-3 and y.var(7) == 3.0, str((y.var(4), y.var(6), y.var(7))))
+    y = charge(30, (0.6, 0.8))
+    d = HI_MIN + (HI_MAX - HI_MIN) * 30 / HI_CHARGE
+    check('Q half charge, stick up-forward: %g along (0.6, 0.8)' % d,
+          abs(y.var(4) - 0.6 * d) < 1e-3 and abs(y.var(6) - 0.8 * d) < 1e-3, str((y.var(4), y.var(6))))
+    y = charge(90, (-1.0, 0.0))
+    check('Q full charge (held past it), stick back: %g back, Yuya turned' % HI_MAX,
+          abs(y.var(4) + HI_MAX) < 1e-3 and abs(y.var(6)) < 1e-3 and y.lr == -1.0, str((y.var(4), y.var(6), y.lr)))
+    check('Q the travel vector is not overwritten by his motion frame (VAR_28) while it runs',
+          (y.run('func_82'), abs(y.var(4) + HI_MAX) < 1e-3)[1], str(y.var(4)))
+    # ends: no ledge -> Fall (no special fall), mode back to 0
+    y = charge(0)
+    y.floats[VAR + 7] = 6.0
+    y.requests = []
+    y.run('yy_hi_loop')
+    check('Q his travel ended with no ledge: Fall (not FallSpecial), Highway Star back (mode 0)',
+          y.requests == [(0xE, 0)] and y.var(7) == 0.0, str((y.requests, y.var(7))))
+    y = charge(0, air=False)
+    y.floats[VAR + 4], y.floats[VAR + 6], y.floats[VAR + 7] = 70.0, 0.0, 7.0
+    y.requests = []
+    y.run('yy_hi_loop')
+    check('Q started on the ground: a ledge does not pull him (ends, Wait)', y.requests == [(0, 0)], str(y.requests))
+    # a ledge (the stage on its left: mode 7) -> pulled under it, then the ledge grab
+    y = charge(0)
+    y.px, y.py = 100.0, -30.0
+    y.floats[VAR + 4], y.floats[VAR + 6], y.floats[VAR + 7] = 70.0, 0.0, 7.0
+    y.requests = []
+    y.run('yy_hi_loop')
+    tgt = (70.0 + 3.0, -12.0)
+    n = y.G('yy_hi_pn')
+    path_ = []
+    for _ in range(n):
+        y.run('yy_hi_loop')
+        path_.append((round(y.floats.get(0x0F000000, 0.0), 3), round(y.floats.get(0x0F000001, 0.0), 3)))
+    check('Q a ledge at (70, 0), the stage on its left: Yuya pulled in %d frames to (73, -12) under it, facing it' % n,
+          path_[-1] == tgt and y.lr == -1.0 and not y.requests, str((path_[-1], y.lr, y.requests)))
+    for _ in range(7):
+        y.run('yy_hi_loop')
+    check('Q no ledge to grab there: Fall after the grace frames', y.requests[:1] == [(0xE, 0)], str(y.requests))
+    y = charge(0)
+    y.floats[VAR + 4], y.floats[VAR + 6], y.floats[VAR + 7] = 70.0, 0.0, 7.0
+    y.run('yy_hi_loop')
+    y.run('yy_hi_loop')
+    y.ledge, y.trans, y.requests = True, True, []
+    y.run('yy_hi_loop')
+    check('Q the pull reaches the ledge: his cliff check catches it (CliffCatch 0x72)', y.requests == [(0x72, 1)],
+          str(y.requests))
+    y.shift(0x72)
+    check('Q on the ledge: Highway Star back (mode 0), the slow fall back', y.var(7) == 0.0 and
+          (y.run('yy_specials_frame'), y.G('yy_hi_slow_used'))[1] == 0)
+
+
+class Stage:
+    """a Smashville-like stage of one-sided lines (each hit only from its normal's side): the main floor y 0 from -70 to
+    70, its walls down to -20, its underside, a passable platform y 30 from -24 to 24"""
+    LINES = [(-70.0, 0.0, 70.0, 0.0, 1, False), (70.0, 0.0, 70.0, -20.0, 2, False), (-70.0, -20.0, -70.0, 0.0, 2, False),
+             (70.0, -20.0, -70.0, -20.0, 3, False), (-24.0, 30.0, 24.0, 30.0, 1, True)]
+
+    @staticmethod
+    def test(x0, y0, x1, y1, solid):
+        best = None
+        dx, dy = x1 - x0, y1 - y0
+        for ax, ay, bx, by, kind, passable in Stage.LINES:
+            if passable and solid:
+                continue
+            ex, ey = bx - ax, by - ay
+            nx, ny = -ey, ex                                     # the normal: the line's left side (outward)
+            if dx * nx + dy * ny >= 0:
+                continue
+            den = dx * ey - dy * ex
+            if abs(den) < 1e-9:
+                continue
+            t = ((ax - x0) * ey - (ay - y0) * ex) / den
+            u = ((ax - x0) * dy - (ay - y0) * dx) / den
+            if 0 <= t <= 1 and 0 <= u <= 1 and (best is None or t < best[0]):
+                best = (t, x0 + dx * t, y0 + dy * t, kind)
+        return best
+
+
+class LumaSp(Luma):
+    """Highway Star with the stage line test, his status / damage, hurtbox and attacks"""
+    def __init__(self, path, cpath):
+        Luma.__init__(self, path, cpath)
+        self.status, self.damage, self.hurt, self.lines = 0, 0.0, None, 0
+
+    def sys(self, sid, a):
+        op = a[0] if a else None
+        if sid == 0x16 and op == 0 and a[2] == 0x0F0003D4:     # LINE_TEST = Space + 2 x Floors
+            self.calls.append((sid, tuple(a)))
+            self.lines += 1
+            f = self.floats
+            r = Stage.test(f[0x0F0003D0], f[0x0F0003D1], f[0x0F0003D2], f[0x0F0003D3], i2f(a[1]) > 2.5)
+            f[0x0F0003D4] = 1.0 if r else 0.0
+            if r:
+                f[0x0F0003D6], f[0x0F0003D7], f[0x0F0003D8] = r[1], r[2], float(r[3])
+            return 0
+        if sid == 0xA:
+            self.calls.append((sid, tuple(a)))
+            return f2i(math.sqrt(max(i2f(a[1]), 0.0)))
+        if sid == 0x18 and op == 0:
+            self.calls.append((sid, tuple(a)))
+            return self.status
+        if sid == 0x25 and op == 0:
+            self.calls.append((sid, tuple(a)))
+            return f2i(self.damage)
+        if sid == 0x2D and op == 0x2710:
+            self.hurt = a[1]
+        return Luma.sys(self, sid, a)
+
+
+def hs_special_checks(path, cpath):
+    """R: the Stand-on specials, Highway Star's side"""
+    def hs(x=0.0, y=0.0, motion=0x0, frame=0.0):
+        L = LumaSp(path, cpath)
+        L.run('func_43')
+        L.slot(1, x=x, y=y, on=1.0, claim=2.0, motion=motion, frame=frame, scale=1.0)
+        L.frame()
+        return L
+    # R the split
+    L = hs(10.0, 20.0, 0x260, 20.0)
+    L.slot(1, x=10.0, y=20.0, on=1.0, claim=2.0, motion=0x260, frame=21.0, scale=1.0, mode=1.0)
+    L.frame()
+    p0 = L.pos
+    L.slot(1, x=60.0, y=0.0, on=1.0, claim=2.0, motion=0x24, frame=3.0, scale=1.0, mode=1.0)
+    L.frame()
+    check('R split: he stays where he was (Yuya moved away), shown, a hurtbox, his attack at rate 1',
+          L.pos == p0 and L.vis == 1 and L.hurt == 0 and L.motion == 0x62 and L.rate == 1.0,
+          str((p0, L.pos, L.vis, L.hurt, L.motion, L.rate)))
+    check('R split: his attacks not cleared while it runs', L.count(0x2E, (0x2719,)) == 0)
+    L.ended = True
+    L.frame()
+    check('R split: his attack over -> VAR_31 2 (Yuya: Stand off)', L.shared(1, 7) == 2.0, str(L.shared(1, 7)))
+    L.frame()
+    check('R mode 2: no hurtbox, attacks cleared, still where he was', L.hurt == 3 and L.count(0x2E, (0x2719,)) == 1
+          and L.pos == p0)
+    L.slot(1, x=60.0, y=0.0, on=1.0, claim=2.0, motion=0x0, frame=3.0, scale=1.0, mode=0.0)
+    L.frame()
+    check('R mode 0 again: with Yuya', L.pos == (60.0 + FWD, UP, 0.0), str(L.pos))
+    for what, hit in (('his status changes', 'status'), ('his damage goes up', 'damage')):
+        L = hs(10.0, 20.0, 0x260, 20.0)
+        L.slot(1, x=10.0, y=20.0, on=1.0, claim=2.0, motion=0x260, frame=21.0, scale=1.0, mode=1.0)
+        L.frame()
+        if hit == 'status':
+            L.status = 0x12
+        else:
+            L.damage = 6.0
+        L.frame()
+        check('R split, hit (%s): VAR_31 9, VAR_30 the damage (%g)' % (what, L.damage),
+              (L.shared(1, 7), L.shared(1, 6)) == (9.0, L.damage) and L.hurt == 3, str((L.shared(1, 7), L.shared(1, 6))))
+
+    # R the up special's travel (Yuya at (x, y): Highway Star starts at his place + (4, 1))
+    def travel(x, y, vx, vy, frames=60):
+        L = hs(x, y, 0x261, 0.0)                              # before SPA_S_11's offset: (4, 1)
+        L.slot(1, x=x, y=y, on=1.0, claim=2.0, motion=0x261, frame=vx, scale=1.0, mode=3.0)
+        L.floats[SHARED + 8 + 6] = vy
+        trace = []
+        for _ in range(frames):
+            L.frame()
+            trace.append((L.pos, L.shared(1, 7)))
+            if L.shared(1, 7) > 4.5:
+                break
+        return L, trace
+    L, tr = travel(0.0, 0.0, 0.0, 40.0)
+    check('R straight up 40 (through the passable platform): 10 frames of 4, ends at (4, 41), mode 6',
+          len(tr) == 10 and tr[-1] == ((4.0, 41.0, 0.0), 6.0), str(tr[-2:]))
+    check('R his flight motion: the up special\'s pair 0x92 from frame 27, its 17 frames over 10 (rate 1.7)',
+          L.motion == 0x92 and L.mframe == 27.0 and abs(L.rate - 1.7) < 1e-5, str((L.motion, L.mframe, L.rate)))
+    check('R in flight: a hurtbox, shown', L.hurt == 0 and L.vis == 1)
+    k = math.sqrt(0.5)
+    L, tr = travel(0.0, 20.0, 60.0 * k, -60.0 * k)
+    end = tr[-1][0]
+    check('R aimed down-forward at the ground (60): lands at x 25, slides on what is left: ends at x 55.3 on y 0',
+          abs(end[0] - (25.0 + 60.0 - 21.0 * math.sqrt(2))) < 1e-3 and abs(end[1]) < 1e-6 and tr[-1][1] == 6.0,
+          str(tr[-1]))
+    L, tr = travel(0.0, 20.0, 120.0 * k, -120.0 * k)
+    check('R the slide off the stage\'s end: a ledge at (70, 0), the stage on its left (mode 7)',
+          tr[-1][1] == 7.0 and (L.shared(1, 4), L.shared(1, 6)) == (70.0, 0.0), str((tr[-1], L.shared(1, 4))))
+    L, tr = travel(86.0, -11.0, -60.0, 0.0)
+    check('R aimed at the stage\'s wall under its top: the wall\'s ledge (70, 0), mode 7',
+          tr[-1][1] == 7.0 and (L.shared(1, 4), L.shared(1, 6)) == (70.0, 0.0), str((tr[-1], L.shared(1, 4))))
+    L, tr = travel(-86.0, -11.0, 60.0, 0.0)
+    check('R the same on the left: ledge (-70, 0), the stage on its right (mode 5)',
+          tr[-1][1] == 5.0 and (L.shared(1, 4), L.shared(1, 6)) == (-70.0, 0.0), str((tr[-1], L.shared(1, 4))))
+    L, tr = travel(81.0, 1.0, -60.0, 3.0)
+    check('R flying over the stage\'s edge just above it: its ledge (70, 0), mode 7',
+          tr[-1][1] == 7.0 and (L.shared(1, 4), L.shared(1, 6)) == (70.0, 0.0), str((tr[-1], L.shared(1, 4))))
+    L, tr = travel(-86.0, -60.0, 60.0, 0.0)
+    check('R a flight that meets nothing: its distance, mode 6', tr[-1][1] == 6.0 and abs(tr[-1][0][0] + 22.0) < 1e-3,
+          str(tr[-1]))
+    held = tr[-1][0]
+    L.frame()
+    check('R at his end he waits there for Yuya (mode 6 kept, no hurtbox)', L.pos == held and L.hurt == 3)
+    L = hs(0.0, 0.0, 0x261, 25.0)
+    L.slot(1, x=0.0, y=0.0, on=1.0, claim=2.0, motion=0x261, frame=0.0, scale=1.0, mode=3.0)
+    L.floats[SHARED + 8 + 6] = 100.0
+    L.frame()
+    L.frame()
+    L.damage = 4.0
+    L.frame()
+    check('R hit in flight: VAR_31 9, VAR_30 4', (L.shared(1, 7), L.shared(1, 6)) == (9.0, 4.0))
+    # R the command grab's travel: SPA_S_13's 90 forward over game 17.39 - 27.83, back over 53.83 - 60.08
+    got = []
+    for f in (10.0, 27.83, 40.0, 60.08):
+        L = hs(10.0, 20.0, 0x25E, f)
+        got.append(round(L.pos[0] - 10.0, 3))
+    check('R command grab: Highway Star goes 9 forward (90 x 0.1) and back', got == [4.0, 13.0, 13.0, 4.0], str(got))
+
+
 def main():
     a = sys.argv[1:]
     if len(a) < 2:
@@ -888,6 +1403,8 @@ def main():
     motion_checks(a[0], yc)
     pair_checks(a[1], tc)
     scale_checks(a[1], tc)
+    special_checks(a[0], yc)
+    hs_special_checks(a[1], tc)
     print('%d failed' % len(FAILS))
     sys.exit(1 if FAILS else 0)
 

@@ -7050,7 +7050,9 @@ void func_288()
     var0 = var1 / (float)var2;
     WorkModule(0x7, var2, 0x11000005);
     WorkModule(0x7, var2, 0x11000009);
+    var3 = MotionModuleF(0x1);              // phase 4: the start's frame (its hold frame)
     func_22(0x62, 0, var0);
+    yy_smash_hold(var3);
     func_78(func_289);
 }
 
@@ -7114,7 +7116,7 @@ void func_292()
     var0 = ComboModule(0);
     if (var0 == 0x1)
     {
-        var1 = WorkModule(0x6, 0x11000002);
+        var1 = yy_standon_motion(WorkModule(0x6, 0x11000002));   // phase 4: Stand on: his StandOn pose goes on
         var2 = WorkModuleF(0, 0x1000006);
         MotionModule(0x26, var1, var2, 1.0f);
     }
@@ -7317,7 +7319,9 @@ void func_305()
     var0 = var1 / (float)var2;
     WorkModule(0x7, var2, 0x11000005);
     WorkModule(0x7, var2, 0x11000009);
+    var3 = MotionModuleF(0x1);              // phase 4: the start's frame (its hold frame)
     func_22(0x67, 0, var0);
+    yy_smash_hold(var3);
     func_78(func_306);
 }
 
@@ -7356,7 +7360,7 @@ void func_308()
     var0 = ComboModule(0);
     if (var0 == 0x1)
     {
-        var1 = 0x65;
+        var1 = yy_standon_motion(0x65);     // phase 4: Stand on: his StandOn pose goes on
         var2 = WorkModuleF(0, 0x1000006);
         MotionModule(0x26, var1, var2, 1.0f);
     }
@@ -7807,6 +7811,7 @@ void func_345()
         var0 *= var3;
     }
     AttackModule(0x2728, var0);
+    yy_charge = var0;                       // phase 4: Highway Star's hits take it (yy_publish)
     if (BattleObject(0x6e, 0x31) == 0x1 && WorkModuleF(0, 0x25) <= 0)
     {
         var4 = 0x1;
@@ -21048,6 +21053,10 @@ void func_1064()
 
 void func_1065()
 {
+    if (yy_cmd_throw_pick())
+    {
+        return;                             // phase 4: the Stand-on command grab's throw (yy_n_*)
+    }
     if (global6 == 0x3e)
     {
         if (WorkModule(0x10, 0x2100000d) == 0x1)
@@ -36334,6 +36343,7 @@ void func_2241()
     global14 = func_82;
     global13 = func_81;
     global21 = func_107;
+    yy_charge = 1.0f;
     sys_0(0x7, func_36);
     BattleObject(0x32, 0x2f, 0x10000083, 0x20000078);
 }
@@ -36569,6 +36579,10 @@ int func_2259()
     float var0;
     float var1;
     float var2;
+    if (yy_on())
+    {
+        return yy_n_pre();                  // phase 4: Stand on: the command grab (yy_n_*)
+    }
     func_69();
     var0 = WorkModuleF(0, 0x5000004);
     var1 = (float)MotionModule(0, 0x215) + 1.0f;
@@ -36586,6 +36600,10 @@ int func_2259()
 
 void func_2260()
 {
+    if (yy_n_main())
+    {
+        return;                             // phase 4: Stand on: the command grab
+    }
     WorkModule(0x2711, 0x2100000d);
     func_78(func_2261);
 }
@@ -36762,6 +36780,10 @@ int func_2276()
 
 void func_2277()
 {
+    if (yy_s_main())
+    {
+        return;                             // phase 4: Stand on: "Highway Star!" with its Stand Rush
+    }
     BattleObject(0x3e8, 0x4d0, PostureModuleF(0), global48);
     func_78(func_2278);
 }
@@ -36805,6 +36827,10 @@ int func_2282()
 
 void func_2283()
 {
+    if (yy_hi_main())
+    {
+        return;                             // phase 4: Stand on: the recovery (yy_hi_*)
+    }
     PostureModule(0x271c, WorkModuleF(0, 0x7000002));
     PostureModule(0x2);
     WorkModule(0, WorkModuleF(0, 0x3000018) * WorkModuleF(0, 0x700000d) + 0, 0x1000008);
@@ -37028,6 +37054,10 @@ void func_2298()
 {
     float var0;
     float var1;
+    if (yy_lw_main())
+    {
+        return;                             // phase 4: Stand on: "Sniff sniff sniff!" with its Stand Rush
+    }
     func_2250(0x1, 0x249, 0x24d, 0x6, 0x6a, 0x9);
     AreaModule(0x2712, 0xb, 0x1);
     var0 = WorkModuleF(0, 0x8000004);
@@ -37388,6 +37418,7 @@ void yy_status_shift()
     {
         yy_set(0, 0.0f);                    // KO: he respawns in Stand off
     }
+    yy_specials_shift(s);                   // phase 4: Stand Rush's hit, the modes' ends
     if (yy_hide_status(s))
     {
         yy_set(1, 1.0f);
@@ -37537,7 +37568,7 @@ int yy_air_step()
 
 int yy_standon_motion(int m)
 {
-    if (yy_var(0) < 0.5f || yy_var(1) > 0.5f)
+    if (yy_var(0) < 0.5f || yy_var(1) > 0.5f || yy_rush_on)
     {
         return m;
     }
@@ -37557,11 +37588,11 @@ int yy_standon_motion(int m)
     {
         return 0x256;               // AttackLw3 -> StandOnAttackLw3 (Stand 2M)
     }
-    if (m == 0x5f)
+    if (m == 0x5f || m == 0x5e || m == 0x61 || m == 0x62)
     {
         return 0x257;               // AttackS4 -> StandOnAttackS4S (Stand 5H)
     }
-    if (m == 0x65)
+    if (m == 0x65 || m == 0x67)
     {
         return 0x258;               // AttackLw4 -> StandOnAttackLw4 (Stand 2H)
     }
@@ -37616,12 +37647,733 @@ int yy_standon_motion(int m)
     return m;
 }
 
-// every frame (func_82): what Highway Star pairs with
+// every frame (func_82): what Highway Star pairs with. Phase 4: VAR_27 carries Yuya's smash charge in its fraction
+// (his attack power - 1, at most 0.999: Highway Star's hits take it; readers truncate to the motion); VAR_28 his
+// motion frame while VAR_31 < 3 (from mode 3 on, VAR_28 / VAR_30 carry the up special's vector / ledge)
+float yy_charge;
+
 //   VAR_29 (0x0F00031D) Yuya's size: fighter_param 44 scale (his row: 1.15) x his posture scale (mushrooms, the
 //   stage's), for Highway Star's own scale and his offsets from Yuya (SLOTn_SHARED_5 seen from him: tico.c yy_scale)
 void yy_publish()
 {
-    yy_set(3, (float)MotionModule(0x7));
-    yy_set(4, MotionModuleF(0x1));
+    int m;
+    float c;
+    m = MotionModule(0x7);
+    c = 0;
+    if (m == 0x257 || m == 0x258)
+    {
+        c = yy_charge - 1.0f;
+        if (c < 0)
+        {
+            c = 0;
+        }
+        if (c > 0.999f)
+        {
+            c = 0.999f;
+        }
+    }
+    else
+    {
+        yy_charge = 1.0f;
+    }
+    yy_set(3, (float)m + c);
+    if (yy_var(7) < 2.5f)
+    {
+        yy_set(4, MotionModuleF(0x1));       // from mode 3 on VAR_28 is the up special's (yy_hi_launch)
+    }
     yy_set(5, WorkModuleF(0, 0x300002c) * PostureModuleF(0x7));
+    yy_specials_frame();                    // phase 4: the Stand-on specials' per-frame part
+}
+
+// phase 4: a smash attack's charge hold (Stand on): Yuya holds his StandOn pose at the start's hold frame (the hold
+// motion AttackS4Hold 0x62 / AttackLw4Hold 0x67 maps to the StandOn attack; its frame and rate are put back here),
+// Highway Star holds his paired attack at the same frame (tico.c yy_follow: Yuya's frame stands still)
+void yy_smash_hold(float f)
+{
+    int m;
+    m = MotionModule(0x7);
+    if (m == 0x257 || m == 0x258)
+    {
+        MotionModule(0x2713, f);
+        MotionModule(0x4, 0);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Phase 4: the Stand-on specials (fighters/yuya/README.md "Phase 4: Stand-on specials"). Each special's status is
+// Rosalina's own number (0x152 neutral, 0x153 side, 0x154 up, 0x155 down); while the Stand is on (yy_on) its main runs
+// the code below instead of hers (one guard line at the top of her pre / main), so the Stand-off specials (another
+// pass) stay hers to change. Highway Star's side is weapons/tico.c (yy_split, yy_travel). VAR_31 (SLOTn_SHARED_7 seen
+// from him) is the mode the two share; VAR_30 (SHARED_6), and from mode 3 on VAR_28 (SHARED_4, otherwise Yuya's
+// motion frame), carry its data; VAR_29 (SHARED_5) is always Yuya's size (yy_publish):
+//   0  he follows Yuya (VAR_30 free)
+//   1  Stand Rush: he finishes his attack alone where he is (VAR_30: -1 the cue for the game script's World_Stop,
+//      1 its answer, 2 the effect script's flash done); 2 his attack has ended (he says so) -> Stand off
+//   3  up special launch (Yuya: VAR_28 / VAR_30 = the travel vector, world units); 4 he is on his way;
+//   5 / 7  he found a ledge at (VAR_28, VAR_30), the stage on its right (5) / left (7); 6 his travel ended, no ledge
+//   9  he was hit while away (a split or the travel), VAR_30 the damage he took; 10 Yuya has taken it
+// ---------------------------------------------------------------------------------------------------------------
+
+int yy_rush_on;             // 1: a Stand Rush asked / running (VAR_31 1 or 2)
+int yy_rush_t;              // frames since the ask (the pause's answer is waited for)
+int yy_n_cmd;               // 1: the Stand-on command grab caught (CatchPull -> CatchWait -> its throw)
+int yy_hi_ph;               // up special: 0 wind-up, 1 charge, 2 Highway Star away, 3 pulled to his ledge
+int yy_hi_c;                // ... the charge (frames held)
+int yy_hi_t;                // ... frames since the launch
+int yy_hi_air;              // ... 1: started in the air
+int yy_hi_slow;             // ... 1: this one falls slowly
+int yy_hi_slow_used;        // 1: the slow fall is used up for this airtime (back on landing / a ledge)
+int yy_hi_pn;               // ... the pull's frames
+int yy_hi_pk;               // ... the pull's frame
+int yy_hi_wait;             // ... frames at the pull's end with no ledge caught
+float yy_hi_px;             // ... the pull's start
+float yy_hi_py;
+float yy_hi_lx;             // ... and end (his place hanging under Highway Star's ledge)
+float yy_hi_ly;
+
+// ---- the open decisions (ASBR's behaviour where it is known; README "Open decisions")
+// what Yuya can do while Highway Star finishes a Stand Rush alone: 0 move only (walk, dash, run, jump, dodge, shield:
+// no attack, special, grab or item throw), 1 anything (his Stand-off moves)
+int yy_rush_free()
+{
+    return 0;
+}
+
+// 1: the Stand Rush window's last anm frame is included (ASBR's closing frame: unknown)
+int yy_rush_last_in()
+{
+    return 0x1;
+}
+
+// the windows (yuya_motions.json's baked rates: game frame = sum of 2 / rate over the anm frames before it)
+// SPA_S_10 "Highway Star!" anm 11 - 26: game 18.0 - 44.29 (anm 27's start; 42.86 = anm 26's start without it)
+float yy_rush_s_end()
+{
+    if (yy_rush_last_in())
+    {
+        return 44.285f;
+    }
+    return 42.857f;
+}
+
+// SPA_S_12 "Sniff sniff sniff!" anm 11 - 22: game 26.5 - 53.19 (anm 23's start; 50.89 = anm 22's start)
+float yy_rush_lw_end()
+{
+    if (yy_rush_last_in())
+    {
+        return 53.189f;
+    }
+    return 50.89f;
+}
+
+// frames the Stand Rush waits for its pause's answer (the scripts' VAR_30) before going on without it
+int yy_rush_wait()
+{
+    return 3;
+}
+
+// the command grab: Highway Star's THROW_COMMAND box is live on anm frame 16 (game 27.83: frames 28 - 29); the catch
+// is looked for on those frames and the two after (the capture's own frame)
+float yy_n_catch_first()
+{
+    return 28.0f;
+}
+
+float yy_n_catch_last()
+{
+    return 31.0f;
+}
+
+// up special: Yuya's pose is held on this frame while charging (Highway Star's hit starts on 27)
+float yy_hi_hold_f()
+{
+    return 25.0f;
+}
+
+// up special: the longest charge (frames; the special button held), and the distance it gives: uncharged ASBR's own
+// travel (SPA_S_11's ME_FWDVELOCITY_SET 30 cm a frame over anm 13 - 24: 33 units), full charge about Smashville's
+// width (its collision's main floor, README)
+int yy_hi_charge_max()
+{
+    return 60;
+}
+
+float yy_hi_dist_min()
+{
+    return 33.0f;
+}
+
+float yy_hi_dist_max()
+{
+    return 139.297f;
+}
+
+// up special: the slow fall (once per airtime): its gravity and fall speed (his own: 0.062 / 1.2)
+float yy_hi_slow_grav()
+{
+    return 0.015f;
+}
+
+float yy_hi_slow_fall()
+{
+    return 0.45f;
+}
+
+// up special: the pull to Highway Star's ledge: speed (units a frame), his place under the ledge (x his scale: out from
+// the ledge, below it), frames he waits there for the ledge grab, the longest wait for Highway Star
+float yy_hi_pull_speed()
+{
+    return 6.0f;
+}
+
+float yy_hi_hang_x()
+{
+    return 3.0f;
+}
+
+float yy_hi_hang_y()
+{
+    return 12.0f;
+}
+
+int yy_hi_pull_grace()
+{
+    return 6;
+}
+
+int yy_hi_travel_max()
+{
+    return 120;
+}
+
+// up special: 1 Highway Star's ledge pulls him also when it started on the ground (0: only in the air: a recovery)
+int yy_hi_ledge_ground()
+{
+    return 0;
+}
+
+// ---- shared
+// Stand on, Highway Star shown and with him (no mode running): the Stand-on specials
+int yy_on()
+{
+    if (yy_var(0) > 0.5f && yy_var(1) < 0.5f && yy_var(7) < 0.5f && yy_rush_on == 0)
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+// back to "he follows Yuya" (VAR_28 his motion frame again from the next yy_publish)
+void yy_mode_reset()
+{
+    yy_set(7, 0.0f);
+    yy_set(6, 0.0f);
+    yy_rush_on = 0;
+}
+
+// ---- Stand Rush (side and down specials): shield in the window splits them
+int yy_rush_check()
+{
+    int m;
+    float a;
+    float b;
+    float f;
+    if (yy_rush_on)
+    {
+        // asked: the game script's World_Stop(30, 4) answers (VAR_30 1, the effect script's flash 2); the rest of the
+        // game, Yuya and Highway Star then stand still for 30 frames, and Yuya is free on the next frame he runs
+        yy_rush_t += 0x1;
+        if (yy_var(6) > 1.5f || yy_rush_t > yy_rush_wait())
+        {
+            yy_set(6, 0.0f);
+            if (global18 == 0)
+            {
+                func_16(0, 0);
+            }
+            else
+            {
+                func_16(0xe, 0);
+            }
+        }
+        return 0x1;
+    }
+    m = MotionModule(0x7);
+    if (m == 0x25f || m == 0x260)
+    {
+        a = 18.0f;
+        b = yy_rush_s_end();
+    }
+    else if (m == 0x263 || m == 0x264)
+    {
+        a = 26.5f;
+        b = yy_rush_lw_end();
+    }
+    else
+    {
+        return 0;
+    }
+    f = MotionModuleF(0x1);
+    if (f < a || f >= b)
+    {
+        return 0;
+    }
+    if (ControlModule(0x2710, 0x3) == 0)
+    {
+        return 0;
+    }
+    yy_rush_on = 0x1;
+    yy_rush_t = 0;
+    yy_set(6, -1.0f);                       // the scripts' cue (tools/yuya_specials_acmd.py)
+    yy_set(7, 1.0f);                        // Highway Star goes on alone from here
+    return 0x1;
+}
+
+// side special (0x153), Stand on: "Highway Star!" (SPA_S_10); the hits are Highway Star's (his paired motion)
+int yy_s_main()
+{
+    if (yy_on() == 0)
+    {
+        return 0;
+    }
+    func_2250(0x1, 0x231, 0x235, 0x6, 0xa, 0x9);
+    func_78(yy_s_loop);
+    return 0x1;
+}
+
+void yy_s_loop()
+{
+    if (yy_rush_check())
+    {
+        return 0x1;
+    }
+    func_2250(StatusModule(0x6), 0x231, 0x235, 0x6, 0xa, 0x9);
+    if (func_2251())
+    {
+        return 0x1;
+    }
+}
+
+// down special (0x155), Stand on: "Sniff sniff sniff!" (SPA_S_12): no gravity field (her article), Highway Star's hits
+int yy_lw_main()
+{
+    if (yy_on() == 0)
+    {
+        return 0;
+    }
+    func_2250(0x1, 0x249, 0x24d, 0x6, 0x6a, 0x9);
+    func_78(yy_lw_loop);
+    return 0x1;
+}
+
+void yy_lw_loop()
+{
+    if (yy_rush_check())
+    {
+        return 0x1;
+    }
+    if (func_2251())
+    {
+        return 0x1;
+    }
+    if (!StatusModule(0x6))
+    {
+        func_2250(0, 0x249, 0x24d, 0x6, 0x6a, 0x9);
+    }
+}
+
+// ---- neutral special (0x152), Stand on: "Shut up already, you idiot!" (SPA_S_13), the command grab: Highway Star's
+// grab box (Yuya's game script, frames 28 - 29, TargetStatus 0x3F: the normal grab's capture) catches; the game moves
+// only Catch / CatchDash / CatchTurn to CatchPull by itself (0x02E31F68), so the loop asks: a catch -> CatchPull
+// (0x36), CatchWait (0x3A) asks the throw at once and its exit picks the forward throw (yy_cmd_throw_pick)
+int yy_n_pre()
+{
+    StatusModule(0x5, 0xffffffff, 0x32, 0x7, 0, 0x1, 0, 0, 0, 0);
+    StatusModule(0x2713, 0, 0x1, 0, 0, 0, 0x11192, 0x1000, 0x80, 0x1000);
+    return 0;
+}
+
+int yy_n_main()
+{
+    if (yy_on() == 0)
+    {
+        return 0;
+    }
+    yy_n_cmd = 0;
+    func_2250(0x1, 0x211, 0x221, 0x6, 0xa, 0x9);
+    func_78(yy_n_loop);
+    return 0x1;
+}
+
+void yy_n_loop()
+{
+    if (yy_n_catch())
+    {
+        return 0x1;
+    }
+    func_2250(StatusModule(0x6), 0x211, 0x221, 0x6, 0xa, 0x9);
+    if (func_2251())
+    {
+        return 0x1;
+    }
+}
+
+// a fighter his grab box put in the capture (status 0x3F) within reach (x his scale), as Byleth's catch asks
+int yy_n_victim()
+{
+    int s;
+    float sc;
+    float d;
+    sc = yy_var(5);                         // his size: fighter_param 44 x posture scale (yy_publish)
+    if (sc < 0.3f)
+    {
+        sc = 1.0f;
+    }
+    s = 0;
+    while (s < 0x8)
+    {
+        if (WorkModuleF(0, 0x0f000023 + 0x4 * s) != 0.0f && WorkModuleF(0, 0x0f0000a2 + 0x8 * (s + 0x3)) == 63.0f)
+        {
+            d = func_13(WorkModuleF(0, 0x0f000020 + 0x4 * s) - PostureModuleF(0x1)) +
+                func_13(WorkModuleF(0, 0x0f000021 + 0x4 * s) - PostureModuleF(0x2));
+            if (d < 40.0f * sc)
+            {
+                return s;
+            }
+        }
+        s += 0x1;
+    }
+    return -1;
+}
+
+int yy_n_catch()
+{
+    float f;
+    if (global18 != 0)
+    {
+        return 0;                           // the air one has no grab box (Smash's catch is a ground one)
+    }
+    f = MotionModuleF(0x1);
+    if (f < yy_n_catch_first() || f > yy_n_catch_last())
+    {
+        return 0;
+    }
+    if (CatchModule(0x2712) == 0 && yy_n_victim() < 0)
+    {
+        return 0;
+    }
+    yy_n_cmd = 0x1;
+    func_16(0x36, 0);
+    return 0x1;
+}
+
+// CatchWait's exit (func_1065): the command grab's throw is the forward throw (the stand-in for spa_08_hit: README)
+int yy_cmd_throw_pick()
+{
+    if (yy_n_cmd && global6 == 0x3e)
+    {
+        WorkModule(0x7, 0x78, 0x11000002);
+        return 0x1;
+    }
+    return 0;
+}
+
+// ---- up special (0x154), Stand on: "It still remembers your scent!" (SPA_S_11) as a recovery. Held: charge; let go
+// (or full): Highway Star goes the stick's way (any; neutral: up) as far as the charge says, sliding along the ground
+// when he meets it; a ledge he finds pulls Yuya under it into a ledge grab (his own cliff check, func_56). No special
+// fall after it. Slow fall once per airtime.
+int yy_hi_main()
+{
+    if (yy_on() == 0)
+    {
+        return 0;
+    }
+    yy_hi_ph = 0;
+    yy_hi_c = 0;
+    yy_hi_t = 0;
+    yy_hi_slow = 0;
+    yy_hi_air = 0;
+    if (global18 == 0x2)
+    {
+        yy_hi_air = 0x1;
+    }
+    func_2250(0x1, 0x23d, 0x23d, 0x6, 0xa, 0x1);
+    if (yy_hi_air && yy_hi_slow_used == 0)
+    {
+        yy_hi_slow = 0x1;
+        yy_hi_slow_used = 0x1;
+        KineticModule(0x11, 0x1, 0);        // the fall stops, then the slow one
+    }
+    yy_hi_fall();
+    func_78(yy_hi_loop);
+    return 0x1;
+}
+
+// the slow fall's gravity and fall speed, every frame (a kinetic type change puts his own back)
+void yy_hi_fall()
+{
+    if (yy_hi_slow && global18 == 0x2 && yy_hi_ph < 3)
+    {
+        KineticModule(0xf, 0x1, -yy_hi_slow_grav());
+        KineticModule(0x15, 0x1, yy_hi_slow_fall());
+    }
+}
+
+void yy_hi_launch()
+{
+    float x;
+    float y;
+    float l;
+    float d;
+    x = global48;
+    y = global32;
+    l = MathF(0, x * x + y * y);
+    if (l < 0.25f)
+    {
+        x = 0;
+        y = 1.0f;
+    }
+    else
+    {
+        x = x / l;
+        y = y / l;
+    }
+    if (x * PostureModuleF(0) < -0.25f)
+    {
+        func_33();                          // he turns to his aim
+    }
+    d = yy_hi_dist_min() + (yy_hi_dist_max() - yy_hi_dist_min()) * (float)yy_hi_c / (float)yy_hi_charge_max();
+    yy_set(4, x * d);                       // VAR_28 / VAR_30: the travel vector (VAR_29 stays his size)
+    yy_set(6, y * d);
+    yy_set(7, 3.0f);
+    MotionModule(0x4, 1.0f);
+    yy_hi_ph = 0x2;
+    yy_hi_t = 0;
+}
+
+void yy_hi_pull_begin(float md)
+{
+    float s;
+    float sc;
+    float dx;
+    float dy;
+    float d;
+    s = 1.0f;
+    if (md > 6.5f)
+    {
+        s = -1.0f;
+    }
+    sc = yy_var(5);                         // his size: fighter_param 44 x posture scale (yy_publish)
+    if (sc < 0.3f)
+    {
+        sc = 1.0f;
+    }
+    yy_hi_lx = yy_var(4) - s * yy_hi_hang_x() * sc;
+    yy_hi_ly = yy_var(6) - yy_hi_hang_y() * sc;
+    yy_hi_px = PostureModuleF(0x1);
+    yy_hi_py = PostureModuleF(0x2);
+    dx = yy_hi_lx - yy_hi_px;
+    dy = yy_hi_ly - yy_hi_py;
+    d = MathF(0, dx * dx + dy * dy);
+    yy_hi_pn = 0x1;
+    while ((float)yy_hi_pn * yy_hi_pull_speed() < d && yy_hi_pn < 0x3c)
+    {
+        yy_hi_pn += 0x1;
+    }
+    yy_hi_pk = 0;
+    yy_hi_wait = 0;
+    yy_hi_ph = 0x3;
+    if (PostureModuleF(0) * s < 0)
+    {
+        func_33();                          // he faces the stage
+    }
+    func_20(0x2);
+    GroundModule(0x2710, 0x5);
+    KineticModule(0, 0xa);
+    MotionModule(0x4, 0);
+}
+
+// one step of the pull (position variables SELF_X / _Y, as Byleth's reel); 1: at its end
+int yy_hi_pull_step()
+{
+    float t;
+    KineticModule(0xf, 0x1, 0);
+    KineticModule(0x11, 0x1, 0);
+    KineticModule(0x11, 0x2, 0);
+    yy_hi_pk += 0x1;
+    t = (float)yy_hi_pk / (float)yy_hi_pn;
+    if (t > 1.0f)
+    {
+        t = 1.0f;
+    }
+    WorkModule(0, yy_hi_px + (yy_hi_lx - yy_hi_px) * t, 0x0f000000);
+    WorkModule(0, yy_hi_py + (yy_hi_ly - yy_hi_py) * t, 0x0f000001);
+    if (yy_hi_pk >= yy_hi_pn)
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+// the end, whatever happened: Highway Star back, Wait / Fall (no special fall)
+void yy_hi_end()
+{
+    yy_mode_reset();
+    if (global18 == 0)
+    {
+        func_16(0, 0);
+    }
+    else
+    {
+        func_16(0xe, 0);
+    }
+}
+
+void yy_hi_loop()
+{
+    float md;
+    if (yy_hi_ph < 0x3)
+    {
+        if (global18 == 0x2 && func_56())
+        {
+            return 0x1;                     // a ledge on his way: caught as from Fall
+        }
+        func_2250(StatusModule(0x6), 0x23d, 0x23d, 0x6, 0xa, 0x1);
+    }
+    yy_hi_fall();
+    md = yy_var(7);
+    yy_hi_t += 0x1;
+    if (yy_hi_ph == 0)
+    {
+        if (MotionModuleF(0x1) >= yy_hi_hold_f())
+        {
+            yy_hi_ph = 0x1;
+            MotionModule(0x2713, yy_hi_hold_f());
+            MotionModule(0x4, 0);
+            if (ControlModule(0x2710, 0x1) == 0)
+            {
+                yy_hi_launch();             // let go before the hold: uncharged
+            }
+        }
+        return 0;
+    }
+    if (yy_hi_ph == 0x1)
+    {
+        MotionModule(0x2713, yy_hi_hold_f());
+        MotionModule(0x4, 0);
+        if (ControlModule(0x2710, 0x1) && yy_hi_c < yy_hi_charge_max())
+        {
+            yy_hi_c += 0x1;
+            return 0;
+        }
+        yy_hi_launch();
+        return 0;
+    }
+    if (yy_hi_ph == 0x2)
+    {
+        if (MotionModule(0x2712))
+        {
+            MotionModule(0x4, 0);           // his pose held at its end while Highway Star is away
+        }
+        if (md > 8.5f || md > 5.5f && md < 6.5f || yy_hi_t > yy_hi_travel_max())
+        {
+            yy_hi_end();
+            return 0x1;
+        }
+        if (md > 4.5f && md < 5.5f || md > 6.5f && md < 7.5f)
+        {
+            if (yy_hi_air == 0 && yy_hi_ledge_ground() == 0)
+            {
+                yy_hi_end();
+                return 0x1;
+            }
+            yy_hi_pull_begin(md);
+        }
+        return 0;
+    }
+    if (func_56())
+    {
+        return 0x1;                         // the ledge grab (CliffCatchMove): yy_status_shift brings him back
+    }
+    if (yy_hi_pull_step())
+    {
+        yy_hi_wait += 0x1;
+        if (yy_hi_wait > yy_hi_pull_grace())
+        {
+            yy_hi_end();                    // no ledge there to grab: Fall
+            return 0x1;
+        }
+    }
+    return 0;
+}
+
+// every frame (yy_publish): the modes' ends Yuya acts on, "move only" during a Stand Rush, the slow fall's reset, the
+// command grab's throw
+void yy_specials_frame()
+{
+    float md;
+    int st;
+    md = yy_var(7);
+    if (md > 8.5f && md < 9.5f)
+    {
+        // Highway Star was hit while away: the damage he took (VAR_30) is Yuya's (DamageModule 9 adds it; ASBR: a
+        // hit on the Stand is a hit on its user). Its knockback / hitstun are not passed on (open). 10: taken
+        DamageModule(0x9, yy_var(6));
+        yy_set(6, 0.0f);
+        yy_set(7, 10.0f);
+    }
+    if (yy_rush_on)
+    {
+        if (md > 1.5f && md < 2.5f || md > 8.5f)
+        {
+            yy_set(0, 0.0f);                // his attack is over (or he was hit): Yuya is in Stand off (ASBR)
+            yy_mode_reset();
+        }
+        else if (md < 0.5f)
+        {
+            yy_rush_on = 0;
+        }
+        else if (yy_rush_free() == 0)
+        {
+            WorkModule(0x1a, 0x1f000000);   // move only: no specials,
+            WorkModule(0x1a, 0x1f000001);   // item throws,
+            WorkModule(0x1a, 0x1f000002);   // grabs,
+            WorkModule(0x1a, 0x1f000003);   // ground attacks,
+            WorkModule(0x1a, 0x1f00000a);   // air specials,
+            WorkModule(0x1a, 0x1f00000b);   // air item throws,
+            WorkModule(0x1a, 0x1f00000c);   // air grabs,
+            WorkModule(0x1a, 0x1f00000e);   // aerials
+        }
+    }
+    st = global4;
+    if (StatusModule(0x1) == 0 || st >= 0x72 && st <= 0x7a)
+    {
+        yy_hi_slow_used = 0;                // landed / on a ledge: the slow fall is back
+    }
+    if (yy_n_cmd && st == 0x3a)
+    {
+        WorkModule(0x7, 0x1e00006a, 0x11000003);
+        func_16(0x3e, 0x1);                 // the command grab: its throw at once
+    }
+}
+
+// every status change (yy_status_shift)
+void yy_specials_shift(int s)
+{
+    if (s == 0xb1)
+    {
+        yy_mode_reset();                    // KO: nothing runs on
+    }
+    else if (yy_rush_on && yy_hide_status(s))
+    {
+        yy_set(0, 0.0f);                    // hit during Stand Rush: Stand off, Highway Star gone (ASBR)
+        yy_mode_reset();
+    }
+    else if (yy_rush_on == 0 && yy_var(7) > 0.5f && s != 0x154)
+    {
+        yy_mode_reset();                    // the up special left (a ledge, a hit, ...): Highway Star comes back
+    }
+    if (s != 0x152 && s != 0x36 && s != 0x3a && s != 0x3e)
+    {
+        yy_n_cmd = 0;
+    }
 }

@@ -855,3 +855,245 @@ byte before these changes):
 - Highway Star's size (the weapon posture scale from MSC).
 - The idle rate.
 - Grabbed opponents held in front of him rather than at his feet.
+
+## Phase 4: Stand-on specials
+
+### Highway Star's place and the Stand-on smashes (fix of the phase 2 in-game reports)
+
+**Placement (ASBR's, `weapons/tico.c` yy_live / yy_offset_*).** Every frame Highway Star snaps to Yuya's position plus
+the live STAND_MODE offset, as ASBR's placement (docs/asbr-stand-code.md "Placement", "STAND_OFFSET_SET"):
+- the preset is Highway Star's constructor's (40, 50, 10) (ASBR 0xDD828), in every motion, the idle and Stand off
+  included (phase 1's (-7, +6) placeholder and phase 2's "offset 0 during attacks" are gone: they put him on Yuya);
+- the first value goes along Yuya's facing, the third up, in ASBR units x 0.1 (the model's scale) x Yuya's size
+  (`yy_scale()`: his VAR_29 = fighter_param 44 x his posture scale, from "Phase 2 fixes" above), so the offsets grow
+  with him;
+- the second value (50, sideways = ASBR's depth) is **dropped**: Smash 4's hit tests are 3D (sphere / capsule
+  distances with z) and every fighter stands at z 0, so a depth offset would make Highway Star's hits miss; MSC has
+  no separate drawn offset, so the drawn place is the hit place;
+- the fourth value (1.1) is not used (its meaning is open in ASBR);
+- each move's ME_STAND_OFFSET_SET / RESET (PRM opcodes 0x9C / 0x9D, read with `tools/asbr_prm.py`) at its anm
+  frames, converted to the slot's game frames through its baked rates (yuya_motions.json; game frame = the sum of
+  2 / rate over the anm frames before it), blended linearly over the blend frames (ASBR's curve is open):
+
+| Yuya motion | PRM (file, entry, anm frame) | Offset (ASBR units) | Game frames |
+|---|---|---|---|
+| 0x254 StandOnAttackDash | 4hws01prm SPA_S_15 anm 2 SET, blend 4 | (50, 30, -10) | 4.44 - 13.33 |
+| 0x258 StandOnAttackLw4 | 4fgm01prm ATK_S_2H anm 7 SET, blend 0; anm 13 RESET, blend 3 | (80, 50, 10) | 9.33; back 19.33 - 23.33 |
+| 0x259 StandOnAttackAirF | 4hws01prm ATK_S_8M anm 0 SET, blend 5 | (50, 50, -40) | 0 - 10 |
+| 0x261 / 0x262 StandOnSpecial(Air)Hi | 4hws01prm SPA_S_11 anm 6 SET, blend 4; anm 35 RESET, blend 9 | (50, 0, 20) | 10.08 - 16.81; back 52.73 - 63.51 |
+| every other motion | (the entries' End RESETs, blend -1) | the preset (40, 50, 10) | |
+
+**The Stand-on smashes (`yuya.c`).** Phase 2 mapped only the smash's start motion. The charge hold plays its own
+motion (AttackS4Hold 0x62, AttackLw4Hold 0x67) and the release changes motion directly (MotionModule 0x26, not
+through the Stand-on map), so Yuya fell back to his Stand-off smash and Highway Star (no pair for the hold) went
+back to his idle. Now, Stand on:
+- the hold motions and the angled forward smashes (0x5E / 0x61) map to the StandOn attack (0x257 / 0x258);
+- the hold status puts Yuya's StandOn pose back on the start's frame (its hold frame) at rate 0 (yy_smash_hold);
+- the release goes through the Stand-on map, so the StandOn pose goes on from the hold frame;
+- Highway Star holds his paired attack on Yuya's frame while Yuya's frame stands still (rate 0: the hold frame of
+  the body script, which is ACMD's charge flag frame, just before Highway Star's first hit), then plays it in sync;
+- the charge: Yuya's smash power multiplier (the value his attack status gives `AttackModule(0x2728)`) is published
+  in VAR_27's fraction (motion + power - 1) and Highway Star sets it on his own AttackModule (0x2728) every frame he
+  follows. Vanilla Luma's smashes take Rosalina's charge without any MSC call (her tico.c sets no power), so the
+  game does it natively for her Luma's own statuses; Highway Star's statuses are all MSC, so the MSC sets it.
+  Not checked in game: whether the native path also applies Yuya's charge to Highway Star (it would then be applied
+  twice: 1.4 x 1.4 at full charge).
+- Stand off: unchanged (the map returns the motion itself).
+- Checked the other multi-status Stand-on moves: the dash attack is one motion (no gap). Aerials' landing lag plays
+  the Stand-off landing motion (no StandOn landing slot; Highway Star idles through it); the jab has only jab 1 in
+  Stand on.
+
+### Stand-on stats (`tools/yuya_stats_cave.py`, `tools/yuya_stats.py`, exe chain step `yuya_stats`)
+
+Yuya's Stand-on movement stats are in his vl file's special_n group (`fighter_param_vl_yuya.bin` m12, group 13); the
+executable answers them in place of his fighter_param stats while his Stand is on. No recompiling: edit the vl file,
+copy it to `data/param/fighter/`.
+
+```
+python3 tools/yuya_stats.py list                                  the stat names, vl slots and fighter_param indices
+python3 tools/yuya_stats.py get VL [NAME ...]                     the Stand-on values (every name without NAME)
+python3 tools/yuya_stats.py set VL OUT NAME=VALUE ...             set them (all four custom-slot entries alike)
+python3 tools/yuya_stats.py same VL OUT FIGHTER_PARAM [NAME ...]  Stand on = his Stand-off value (fighter_param kind 0x4A)
+python3 tools/yuya_stats.py table VL FIGHTER_PARAM                the table below
+```
+
+NAME is the fighter_param name (`tools/fighter_param.py`'s: `walk_speed_max`, `run_speed_max`, `jump_height`,
+`air_accel_y` (gravity), `dive_speed_y` (fast fall), `weight`, ...) or the vl ID (`0x05000008`). VALUE -1 (any
+negative) means "the same as Stand off" (the executable then answers the fighter_param value). For example
+`python3 tools/yuya_stats.py set fighter_param_vl_yuya.bin out.bin run_speed_max=2.0 weight=-1`. A Sm4sh param editor
+shows the same values as group 13 (special_n) entries 0 - 3, fields 0 - 18 (field 4, `0x05000004`, and field 15, a
+u32, are not stats: field 4 is the Stand-off neutral special's max charge, which his MSC reads).
+
+How it works: the fighters' WorkModule get_float head (0x02F1DBE4, on the chain `b 0x037EDC78`) is extended by the
+`yuya_stats` cave (0x04C34000 - 0x04C35000, no writable data): a fighter_param read (category 3) at one of the 17
+indices below, by the WorkModule of a live Yuya (fighter kind 0x4A) whose VAR_24 (Stand on) is set, answers his vl
+value instead when it is 0 or more. Stand off (or a negative vl value) answers the fighter_param value, so switching
+back is immediate and nothing is saved or restored. Other fighters (Rosalina included), Highway Star and Kirby are
+untouched (the cave checks the WorkModule against Yuya's fighter entry). The game reads these stats as it uses them,
+so a change shows from the frame the Stand comes on (a jump already started keeps the speed it started with).
+Tests: `tools/yuya_stats_test.py NEW.rpx PREV.rpx` (runs the cave's code on a faked fighter table).
+
+| Stat | vl group 13 (m12) field / ID | Stand off | Stand on | ASBR source |
+|---|---|---|---|---|
+| walk speed (`walk_speed_max`, fighter_param 0x03) | 0 / 0x05000000 | 1.0835 | 1.0835 | not available: Stand on = Stand off |
+| initial dash speed (`dash_speed`, fighter_param 0x08) | 1 / 0x05000001 | 1.5 | 1.5 | not available: Stand on = Stand off |
+| run acceleration (multiplier) (`run_accel_mul`, fighter_param 0x09) | 2 / 0x05000002 | 0.1181 | 0.1181 | not available: Stand on = Stand off |
+| run acceleration (added) (`run_accel_add`, fighter_param 0x0A) | 3 / 0x05000003 | 0.04 | 0.04 | not available: Stand on = Stand off |
+| run speed (`run_speed_max`, fighter_param 0x0B) | 5 / 0x05000005 | 1.632 | 1.632 | not available: Stand on = Stand off |
+| jump horizontal speed (`jump_speed_x`, fighter_param 0x0D) | 6 / 0x05000006 | 0.72 | 0.72 | not available: Stand on = Stand off |
+| jump horizontal speed max (`jump_speed_x_max`, fighter_param 0x0F) | 7 / 0x05000007 | 1.1 | 1.1 | not available: Stand on = Stand off |
+| jump height (`jump_height`, fighter_param 0x11) | 8 / 0x05000008 | 40 | 40 | not available: Stand on = Stand off |
+| short hop height (`mini_jump_height`, fighter_param 0x12) | 9 / 0x05000009 | 19.3706 | 19.3706 | not available: Stand on = Stand off |
+| double jump height (`jump_aerial_height`, fighter_param 0x13) | 10 / 0x0500000A | 40 | 40 | not available: Stand on = Stand off |
+| air acceleration (multiplier) (`air_accel_x_mul`, fighter_param 0x14) | 11 / 0x0500000B | 0.1 | 0.1 | not available: Stand on = Stand off |
+| air acceleration (added) (`air_accel_x_add`, fighter_param 0x15) | 12 / 0x0500000C | 0.01 | 0.01 | not available: Stand on = Stand off |
+| air speed (`air_speed_x_stable`, fighter_param 0x16) | 13 / 0x0500000D | 1 | 1 | not available: Stand on = Stand off |
+| gravity (`air_accel_y`, fighter_param 0x18) | 14 / 0x0500000E | 0.062 | 0.062 | not available: Stand on = Stand off |
+| fall speed (`air_speed_y_stable`, fighter_param 0x19) | 16 / 0x05000010 | 1.2 | 1.2 | not available: Stand on = Stand off |
+| fast fall speed (`dive_speed_y`, fighter_param 0x1B) | 17 / 0x05000011 | 1.92 | 1.92 | not available: Stand on = Stand off |
+| weight (`weight`, fighter_param 0x21) | 18 / 0x05000012 | 77 | 77 | not available: Stand on = Stand off |
+
+The ASBR source column: ASBR keeps a character's movement stats in duelPlayerParam (no record for Yuya) and
+constParam (encrypted in the files we have), so there are no ASBR numbers to take; the Stand-on values start equal to
+his Stand-off values (`yuya_stats.py same`) and are the user's to tune. The values are absolute (stage units per
+frame, weight), not sized against his model, so the size change (44 = 1.15, "Phase 2 fixes" above) does not need them changed.
+This phase makes no fighter_param changes of its own (kind 0x4A's row is the phase 2 fixes' one).
+
+### The Stand-on specials (`yuya.c` "Phase 4", `weapons/tico.c` "Phase 4", `tools/yuya_specials_acmd.py`)
+
+Stand on, each special's status is Rosalina's own number (0x152 neutral, 0x153 side, 0x154 up, 0x155 down); one
+guard line at the top of her pre / main runs Yuya's code instead (`yy_n_pre` / `yy_n_main`, `yy_s_main`,
+`yy_hi_main`, `yy_lw_main`), so her functions stay hers for the Stand-off specials (another pass). Stand off, or while
+a Stand mode runs, the guards return and her code runs. Frames are game frames: anm frame F of a slot is the sum of
+2 / rate over the anm frames before it, with the slot's baked rates (`yuya_motions.json`).
+
+**Yuya and Highway Star share a mode** (Yuya's VAR_31 = Highway Star's SLOTn_SHARED_7) with its data in VAR_30
+(SHARED_6) and, from mode 3 on, VAR_28 (SHARED_4, otherwise Yuya's motion frame). VAR_29 (SHARED_5) is always Yuya's
+size (the scale fix), never mode data.
+
+| VAR_31 | Meaning | Written by |
+|---|---|---|
+| 0 | Highway Star follows Yuya | Yuya (`yy_mode_reset`) |
+| 1 | Stand Rush split; VAR_30 -1 the scripts' cue, 1 World_Stop ran, 2 the flash ran | Yuya; his scripts |
+| 2 | Highway Star's attack has ended: Yuya goes to Stand off | Highway Star (`yy_split`) |
+| 3 | up special launch; VAR_28 / VAR_30 the travel vector | Yuya (`yy_hi_launch`) |
+| 4 | Highway Star on his way | Highway Star (`yy_launch`) |
+| 5 / 7 | a ledge at (VAR_28, VAR_30), the stage on its right / left | Highway Star |
+| 6 | his travel ended, no ledge | Highway Star |
+| 9 / 10 | Highway Star was hit while away, VAR_30 the damage he took / Yuya has taken it | Highway Star / Yuya |
+
+**Side special, SPA_S_10 "Highway Star!" (StandOnSpecialS 0x260 / Air 0x25F).**
+- The hits are Highway Star's paired motion's (D01SpecialS / HsSpecialAirS, from 4hws01prm SPA_S_10 by phase 2:
+  1.5% rapid hits game 17 - 38, the 15% finisher on 39).
+- The Stand Rush window is anm 11 - 26: game 18.0 - 44.29, the last anm frame included (`yy_rush_last_in()`; 42.86
+  without it). Shield held in it splits them (`yy_rush_check`): the cue, World_Stop(30, 4) from the game script, the
+  flash from the effect script (docs/stand-rush-pause.md part C), then Yuya goes to Wait / Fall.
+- Highway Star stays where he is and finishes his attack alone (his motion at rate 1, its own hitboxes, power 1, a
+  hurtbox: `yy_split`). Its end puts Yuya in Stand off (ASBR).
+- Meanwhile Yuya can move only: walk, dash, run, jump, dodge, shield (the transition groups for specials, item
+  throws, grabs, ground attacks, air specials / throws / grabs and aerials are off each frame: `yy_rush_free()` 0).
+  His moves are his Stand-off ones.
+- A hit on Yuya during it (any status Highway Star hides in): Stand off at once, Highway Star gone. A hit on Highway
+  Star: his damage is added to Yuya's (`DamageModule(9)`), then the same.
+
+**Down special, SPA_S_12 "Sniff sniff sniff!" (StandOnSpecialLw 0x264 / Air 0x263).** Highway Star's hit is his paired
+motion's (D03SpecialLw: game 28 - 31, the COLLAPSE hit, anm 11 - 13). Rosalina's gravity field is not made. The Stand
+Rush window is anm 11 - 22: game 26.5 - 53.19 (50.89 without its last frame), as the side special's.
+
+**Neutral special, SPA_S_13 -> S_14 "Shut up already, you idiot!" (StandOnSpecialN 0x25E / Air 0x25D), a command
+grab.**
+- Highway Star goes forward 90 ASBR units (spa_08_str's ME_FWDVELOCITY M (15, 5) over anm 10 - 16; the 5 is
+  sideways, dropped) over game 17.39 - 27.83, and back over 53.83 - 60.08 (GOBACK at anm 35, 5 anm frames).
+- His grab box (spa_08_str THROW_COMMAND / ATKHIT at anm 16 = game 27.83): Yuya's game script, FRAME(28) - FRAME(30),
+  `Grab_Collision2` on bone 0 at (0, 10.19, 18.62), radius 5.34 (the half sizes 40 / 50 / 50 cm: geometric mean
+  4.64, x 1.15 as every body radius), capture 0x3F. Its place is Highway Star's there: 13 forward, 1 up + his WaistN
+  at that frame (-0.88 forward, 10.69 up) + the ATKHIT offset (65 forward, -15 up).
+- A catch on game 28 - 31 (`CatchModule(0x2712)`, or a fighter in the capture status 0x3F within 40 x his size)
+  asks CatchPull. The game moves only Catch / CatchDash / CatchTurn there by itself. CatchWait then asks the throw
+  at once, and its exit picks ThrowF (0x78: ASBR's atk_6nage_hit) as the stand-in for spa_08_hit's own throw, which
+  has no animation slot. No catch: the move ends.
+- In the air there is no grab box (Smash's catch is a ground one; the air script is its own copy without it).
+
+**Up special, SPA_S_11 "It still remembers your scent!" (StandOnSpecialHi 0x262 / Air 0x261), a recovery.**
+- Ground or air. Yuya's pose holds on frame 25 while special is held (up to 60 frames of charge). Letting go (or a
+  full charge) sends Highway Star the stick's way (any direction; neutral: up). Yuya turns to face it.
+- Distance: 33 uncharged (spa_06's ME_FWDVELOCITY M, 30 cm an anm frame over anm 13 - 24) up to 139.297 at full
+  charge, linear.
+  - **Smashville's width:** the main floor of `XVillage00.lvd` (the melee stage's collision, COL_00_Floor01) runs
+    between its two ledges (CLIFF_00_Floor01L at x -69.051, CLIFF_00_Floor01R at x 70.246), measured with
+    `sm4shclonetool`'s LVD reader.
+  - The Omega form (`Z_XVillage_00.lvd`) is wider, -86.9 to 86.9.
+- Highway Star flies at 4 units a frame with his up-special pair (D02SpecialHi / HsSpecialAirHi from its hit frame
+  27, its 17 frames stretched over the flight: its 26% hit, game 27 - 44), with a hurtbox (`yy_travel`). He finds
+  the stage with the stage line test (`LINE_*`, `tools/line_test_cave.py`):
+  - aimed at the ground: he lands and slides along it with the distance left;
+  - a wall: a solid floor over it within 25 x Yuya's size is a ledge;
+  - a solid floor's edge crossed flying over it, or slid off: a ledge;
+  - the distance used up, a ceiling, a wall with no ledge in reach, a wall met sliding: the end.
+- A ledge (air start only: `yy_hi_ledge_ground()` 0) pulls Yuya, facing the stage, to 3 out and 12 under it (x his
+  size) at 6 units a frame. His own cliff check runs every frame, so he catches the ledge as from Fall. No ledge
+  caught 6 frames after the pull: Fall.
+- After it: Wait / Fall, never the special fall. Slow fall (gravity 0.015, fall speed 0.45) once per airtime, given
+  back on landing or a ledge.
+- A hit on Highway Star in flight: his damage is Yuya's, the move ends.
+
+**Stand Rush pause.** World_Stop(30, 4): docs/stand-rush-pause.md part C. The flash is the common smash flash
+0x1000010 on his spine (joint 12): a placeholder for ASBR's 0x36 (`ecmn_stand_rush00`).
+
+**Open decisions (ASBR's where known; each one constant in `yuya.c` / `tico.c`).**
+
+| Decision | Default | Where |
+|---|---|---|
+| Yuya during a Stand Rush | move only (walk / run / jump / dodge / shield); 1 = anything | `yy_rush_free()` |
+| the window's last anm frame | included | `yy_rush_last_in()` |
+| frames Yuya waits for the pause's answer | 3 | `yy_rush_wait()` |
+| the pause | 30 frames, Keep 4 (everyone, Yuya and Highway Star too, frozen) | `tools/yuya_specials_acmd.py` PAUSE / KEEP |
+| start flash | common smash flash 0x1000010, joint 12 (stand-in for ASBR's 0x36) | `tools/yuya_specials_acmd.py` FLASH |
+| a hit on Highway Star | his damage added to Yuya's; knockback / hitstun not passed on | `yy_specials_frame`, `yy_hit` |
+| command grab's catch frames | game 28 - 31 (box 28 - 29) | `yy_n_catch_first / _last()` |
+| command grab in the air | no grab box | `yuya_specials_acmd.py` |
+| command grab grabs invincible fighters | no (CanGrabInvincible 0) | `yuya_specials_acmd.py` |
+| command grab's throw | ThrowF 0x78 (stand-in for spa_08_hit) | `yy_cmd_throw_pick` |
+| up special charge / distance | 60 frames; 33 - 139.297 | `yy_hi_charge_max`, `yy_hi_dist_min / _max` |
+| up special travel speed | 4 a frame (max 120 frames) | tico `yy_tv_speed`, `yy_tv_max` |
+| up special neutral stick | up; straight down slides along his facing | `yy_hi_launch`, tico `yy_fly` |
+| ledge pull from a ground start | no | `yy_hi_ledge_ground()` |
+| ledge reach over a wall | 25 x his size | tico `yy_tv_reach` |
+| ledge pull speed / hang place / grace | 6 a frame; 3 out, 12 under; 6 frames | `yy_hi_pull_speed`, `yy_hi_hang_x / _y`, `yy_hi_pull_grace` |
+| slow fall | gravity 0.015, fall 0.45, once an airtime | `yy_hi_slow_grav / _fall` |
+
+**Not done / approximated.**
+- spa_08_hit (the command grab's hits: ME_DAMAGE_SET_DIRECT at anm 8, 24, 36, 48, 69) has no Highway Star motion
+  slot. The stand-in is Yuya's forward throw, which needs a new motion step and its conversion.
+- Highway Star's hurtbox is Luma's.
+- His flight pose is not turned to the aim.
+- The Stand Rush's white tint and sound 0x1043 are not ported.
+- Whether the game also applies Yuya's smash charge to Highway Star natively (twice) is not checked in game.
+- The universal out-of-run tilts / down smash may not go through the move-only transition groups (not checked in
+  game).
+- vl group 13 (m12) fields 0 - 3, 5 - 14 and 16 - 18 hold the Stand-on stats. Rosalina's Luma Shot flight in
+  `tico.c` (the Stand-off neutral special's, dead while every Highway Star status is the pinned idle) reads 0x05000005
+  - 0x05000012 from there: if the Stand-off pass brings Luma Shot back, it must read its values from elsewhere.
+
+**Checks.**
+- `tools/yuya_msc_test.py`: 202 checks, 0 failed (new groups Q, Yuya's specials, and R, Highway Star's: 62).
+- `tools/yuya_specials_acmd_test.py`: 30 checks, 0 failed.
+- `tools/yuya_stats_test.py`: 13.
+- Sm4shCommand (`NvTest`): every body game script (193) and every effect script decompiles and compiles back to the
+  same bytes.
+- `port_check yuya` over phase 1, the phase 2 models / UI / fanfare, phase 3 motions, phase 2 hitboxes and this
+  package, `--vanilla` Rosalina, `--rpx` d376fd4c: 0 errors, 63 warnings, 19 notes.
+  - E3 counts 4 more scripts: the flash.
+  - S40 (new) is an INFO for two expression-only JUMPs.
+- The exe chain from c5f30431, twice: d376fd4c both times, every earlier step's hash kept. Rollback:
+  `check_gameplay_sites` 0 of 3597 differ, `check_loaded_words` 0 ERROR, `rpx_reloc_at` 0 on every hook / changed
+  word in v288, be400445 and d376fd4c.
+
+**Build.**
+
+    python3 -I tools/yuya_acmd.py ... --scale 1.15 --out BASE/fighter/yuya     (as "Phase 2 fixes")
+    python3 tools/yuya_specials_acmd.py --base BASE/fighter/yuya/script/animcmd --out OUT/fighter/yuya/script/animcmd --scale 1.15
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o yuya.mscsb
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb
+    python3 tools/exe_chain.py BASE.rpx OUT.rpx --work DIR
+    python3 tools/fighter_param.py set fighter_param.bin OUT.bin 74 44=1.15 45=9.652 49=1.035 185=11.04   (the phase 2 fixes' row; this phase adds none)

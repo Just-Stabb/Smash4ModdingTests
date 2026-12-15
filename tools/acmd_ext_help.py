@@ -29,7 +29,7 @@ for _g, _names in (
         ('Animation', ['Motion_Get', 'Motion_Set', 'Animation_Rate_Set']),
         ('Targets & tracking', ['Track_Target', 'Last_Hit_Get', 'Target_Slot_Get']),
         ('Threads', ['Thread_Start', 'Thread_Stop', 'Effect_Loop']),
-        ('Time & stage', ['Time_Scale', 'Target_Time_Scale', 'Stage_Freeze']),
+        ('Time & stage', ['Time_Scale', 'Target_Time_Scale', 'Stage_Freeze', 'World_Stop']),
         ('Variables', ['New_Var'])):
     for _n in _names:
         GROUP[_n] = _g
@@ -2562,6 +2562,8 @@ GROUP_HELP[NEW_GROUP + ' / Time & stage'] = [
     'the stage. They use the game\'s own mechanisms: the global slow-motion (what Final Smashes and training\'s speed '
     'use), the Timer item\'s per-fighter slow, and the stage manager\'s stop (what some Final Smashes freeze the '
     'stage with). A speed-up runs extra game steps a frame (the game has no faster mode of its own).',
+    'World_Stop stops the rest of the game for a few frames: every fighter, article, item and enemy, and the stage, '
+    'while the one who called it (and, if asked, his articles) goes on.',
     '',
     '## When they end',
     '- After their Frames (screen frames), at the same command with Rate 1 / On 0, or when the match ends: nothing '
@@ -5808,5 +5810,66 @@ def _acmd_vars():
         'acmd_vars cross_f.rpx.' % len(cmds),
     ]
 
+
+# --- world_stop v1: World_Stop (tools/world_stop_cave.py, exe_chain.py step world_stop; Yuya phase 4) -----------------
+GROUP['World_Stop'] = 'Time & stage'
+HELP['World_Stop'] = [
+    '## How it works',
+    'World_Stop(Frames, Keep) stops the whole game for Frames screen frames: no fighter, projectile, item or enemy '
+    'steps, their motions hold still, their effects pause, and the stage stands still (no white screen). Sounds, the '
+    'camera and the stage\'s own effects go on. It is the game\'s way of stopping everything but one object (the same '
+    'frame state a hitstop between two steps uses), from Supamario\'s world stop (Secret Sensation), made a command: '
+    'JoJo ASBR\'s Stand Rush start pause (Yuya Fungami\'s side special).',
+    '- Keep chooses what goes on moving: 0 nothing (this fighter freezes too), 1 this fighter, 2 his articles (Luma, '
+    'Highway Star, projectiles), 4 his effects even while he is stopped (his start flash plays over a frozen scene). '
+    'Add them: 7 = he, his articles and his effects. 1 and 2 keep his effects playing too.',
+    '- A second World_Stop while one runs keeps the longer one (frames = the longer of what is left and the new '
+    'Frames); the first caller stays the one who moves, with his Keep.',
+    '',
+    '## Parameters',
+    '- Frames: screen frames, 1 - 3600 (30 = half a second). 0 ends a running stop now (Keep is ignored). Negative: as 0.',
+    '- Keep: bits 1 / 2 / 4 as above; 0, 4 (everyone frozen, only his effects play: the JoJo stand-rush pause), 1, 3, 5, '
+    '7. Other bits are ignored.',
+    '',
+    '## When it ends',
+    '- By itself on the last of its Frames (exactly Frames stopped frames).',
+    '- At World_Stop(Frames=0, Keep=0).',
+    '- At the match\'s end, a restart, quitting and a training reset (the game\'s clear-all).',
+    '- A KO doesn\'t end it: the frames run out.',
+    '',
+    '## Gotchas',
+    '- No hit lands while it runs, not even the caller\'s: the game\'s hit checks don\'t run on a stopped frame. Start '
+    'hitboxes after it ends.',
+    '- Stopped fighters\' hitlag, hitstun, invincibility and timers don\'t count down while it runs.',
+    '- Keep 2 (articles) uses two hooks whose addresses are inferred (the weapon update and its second update); Keep 0 '
+    '/ 1 / 4 don\'t need them. His articles\' effects pause even with Keep 2 (only his own EffectModule is kept).',
+    '- Called from an article\'s script (not a fighter): nobody is kept, whatever Keep says.',
+    '- With Supamario\'s world stop at the same time: the frame stays stopped while either runs, each lets only its '
+    'own owner through, and the stage stays held until both have ended.',
+    '- Online (rollback netplay) it is part of the match: its frames are counted by the game\'s steps and its state is '
+    'in the snapshot, so both consoles run it the same way.',
+    '',
+    'Changed: new in world_stop v1.',
+    NOT_VIEWER,
+    'Needs the patched cross_f.rpx with world_stop (tools/world_stop_cave.py: exe_chain.py\'s step world_stop, Yuya '
+    'phase 4 and later). Without it a script that uses this command won\'t load properly: ship the executable with any '
+    'script that uses it.',
+]
+EXAMPLES['World_Stop'] = [
+    '// Example 1: Yuya\'s Stand Rush start, as ASBR: everyone, him included, frozen for half a second while his start',
+    '// flash plays',
+    'FRAME(Frames=1)',
+    'World_Stop(Frames=30, Keep=4)',
+    '',
+    '// Example 2: everyone but this fighter and his articles frozen for half a second (he and Highway Star go on)',
+    'FRAME(Frames=1)',
+    'World_Stop(Frames=30, Keep=7)',
+    '',
+    '// Example 3: a time stop that he walks through, ended early by the move itself',
+    'FRAME(Frames=10)',
+    'World_Stop(Frames=180, Keep=1)',
+    'FRAME(Frames=70)',
+    'World_Stop(Frames=0, Keep=0)',
+]
 
 _acmd_vars()
