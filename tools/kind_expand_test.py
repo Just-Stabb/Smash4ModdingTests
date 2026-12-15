@@ -272,8 +272,12 @@ def main():
             theirs.add(int(t.split('=')[0], 16))
         check('no overlap with %s (%d words)' % (os.path.basename(path), len(theirs)),
               sorted(hex(a) for a in mine & (theirs | their_rel)), [])
-    check('cave inside the grown space', (min(a for a in mine if a >= K.CAVE) >= K.CAVE, info['cave_end'] <= K.LIMIT),
-          (True, True))
+    spilled = K.SPILL is not None and info['cave_end'] > K.SPILL[1]
+    check('cave inside the grown space', (min(a for a in mine if a >= K.CAVE) >= K.CAVE,
+                                          info['cave_end'] <= (K.SPILL[2] if spilled else K.LIMIT)), (True, True))
+    if K.SPILL is not None:
+        check('nothing between the spill boundary and the spill region',
+              [hex(a) for a in mine if K.SPILL[0] <= a < K.SPILL[1]], [])
 
     # ------------------------------------------------------------ switches
     print('# switches')

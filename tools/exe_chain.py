@@ -29,6 +29,10 @@ The chain (docs/kind-expansion.md "The series symbol"):
   acmd_ext's accessor cache loses a dead object's entry when a new object with its WorkModule address is set up
   (WM_RESET 0x02BF5864 -> trampoline 0x037EE50C); the session 29 crash at 0x02C39FEC; region line_guard 0x04C29000 -
   0x04C2A000; test tools/line_guard_test.py OUT IN; reads and asserts its hooked words on its input)
+- yuya: tools/yuya_cave.py (Yuya phase 1: kind 0x4A on Rosalina through kind_expand_incremental with kind_expand's
+  cave spilled past 0x04BAD800 into region kind_spill 0x04C2A000 - 0x04C2C000, the words other caves wrote in it
+  moved, his sound alias row, his own tico weapon kind 0x1AB in region yuya_weapons 0x04C2C000 - 0x04C2D000; the text
+  grown to it; test tools/yuya_cave.py test OUT IN)
 - (next steps go here, each in its own region: tools/exe_layout.py)
 """
 import argparse
@@ -49,6 +53,7 @@ STEPS = [
     ('acmd_vars', ['acmd_vars_cave.py', '--rpx', '{rpx}'], ['acmd_vars_test.py', '{out}', '{rpx}']),
     ('trail_guard', ['trail_guard_cave.py', '--rpx', '{rpx}'], ['motion_trail_test.py', '{out}', '{rpx}', '--guard']),
     ('line_guard', ['line_guard_cave.py', '--rpx', '{rpx}'], ['line_guard_test.py', '{out}', '{rpx}']),
+    ('yuya', ['yuya_cave.py', '--rpx', '{rpx}'], ['yuya_cave.py', 'test', '{out}', '{rpx}']),
 ]
 
 

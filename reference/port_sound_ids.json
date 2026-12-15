@@ -167,6 +167,21 @@
     "snd_vc_Gigamac": 46257,
     "snd_vc_Gigamac_ouen": 46258
    }
+  },
+  "yuya": {
+   "kind": "0x4A",
+   "cap": "Yuya",
+   "base": "rosetta",
+   "alias": {
+    "se": 2043,
+    "vc": 6038,
+    "ouen": 6112
+   },
+   "banks": {
+    "snd_se_Yuya": 46288,
+    "snd_vc_Yuya": 46289,
+    "snd_vc_Yuya_ouen": 46290
+   }
   }
  }
 }

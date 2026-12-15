@@ -86,6 +86,12 @@ SPEC = os.path.join(HERE, 'extra_kinds.json')
 RAM_CACHE = os.path.join(HERE, 'kind_expand_ram.json')
 CAVE = 0x04BA0000
 LIMIT = 0x04BB0000                # weapon_expand.py from here
+# (BOUNDARY, LO, HI) or None: an allocation that would pass BOUNDARY goes to LO - HI instead, and the rest of the
+# cave after it. On the modpack's chain other caves sit in kind_expand's old tail (costume_group_cave.py 0x04BAD800,
+# sound_alias_cave.py 0x04BAE000, kirby_copy_pool_cave.py 0x04BAFA00): ten kinds pass 0x04BAD800, so
+# kind_expand_incremental.py --spill sets it (Yuya, kind 0x4A: tools/yuya_cave.py, exe_layout.py region kind_spill).
+# A spec that stays below BOUNDARY lays exactly as without it.
+SPILL = None
 RELOC_DUMMY = 0x037EE73C       # dead word for moved relocations (starcopy_cave.py / stage_slot_cave.py)
 OLD_N = 0x41
 DEFAULT_CAPACITY = 0x60
@@ -403,10 +409,14 @@ class Build:
 
     # --- cave
     def alloc(self, n, align=4):
-        self.pc = (self.pc + align - 1) & ~(align - 1)
-        a = self.pc
-        self.pc += n
-        assert self.pc <= LIMIT, 'cave full'
+        a = (self.pc + align - 1) & ~(align - 1)
+        if SPILL is not None and a < SPILL[1] and a + n > SPILL[0]:
+            a = (SPILL[1] + align - 1) & ~(align - 1)          # past BOUNDARY: the spill region from here on
+        self.pc = a + n
+        if SPILL is not None and a >= SPILL[1]:
+            assert self.pc <= SPILL[2], 'spill region full'
+        else:
+            assert self.pc <= LIMIT, 'cave full'
         return a
 
     def data(self, addr, blob, what='data'):

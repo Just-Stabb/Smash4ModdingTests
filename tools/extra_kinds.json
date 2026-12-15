@@ -402,6 +402,17 @@
                                  "0x3F800000", "0x3F800000", "0x3F19999A", "0x0000001E", "0x3FACCCCD", "0x3F2B851F",
                                  "0x3F333333", "0x3FA00000"]}
       }
+    },
+    {
+      "kind": "0x4A",
+      "name": "yuya",
+      "cap": "Yuya",
+      "base": "rosetta",
+      "ai": "base",
+      "ui": {"id": 68, "name": "Yuya", "title": "Yuya Fungami", "subtitle": "Speed King"},
+      "weapons": {
+        "tico": "0x1AB"
+      }
     }
   ],
   "reserved_weapon_kinds": ["0x1A1", "0x1A2", "0x1A3", "0x1A4"],

@@ -35,9 +35,35 @@ LO, HI = L.span('gaogaen_rope')
 RB_CAVE = 0x04B77E20               # cemu/patches/0105: the rollback snapshot's cave range starts here (to the text end)
 
 
+ROPE_KIND = 0x1AA
+LAST_KIND = 0x49                   # the last fighter kind in the executables this step builds on (Giga Mac)
+
+
+def as_of_rope(d):
+    """the spec as this step knows it: fighter kinds past LAST_KIND and weapon kinds appended after the rope (Yuya's
+    0x4A and 0x1AB, tools/yuya_cave.py: a later exe_chain.py step) left out, so the step makes the same words whatever
+    the spec gains later (kind_expand.py lays the descriptors by the kinds it is given)"""
+    d['kinds'] = [r for r in d['kinds'] if int(r['kind'], 0) <= LAST_KIND]
+    for r in d['kinds']:
+        w = r.get('weapons')
+        if w:
+            keep = {n: v for n, v in w.items() if int(v['kind'] if isinstance(v, dict) else v, 0) <= ROPE_KIND}
+            if keep:
+                r['weapons'] = keep
+            else:
+                r.pop('weapons')
+    return d
+
+
+def new_spec(path):
+    """the spec with the rope (as of this step), written to PATH"""
+    json.dump(as_of_rope(json.load(open(SPEC))), open(path, 'w'), indent=1)
+    return path
+
+
 def old_spec(path):
     """the spec without the gaogaen record's weapons, written to PATH"""
-    d = json.load(open(SPEC))
+    d = as_of_rope(json.load(open(SPEC)))
     for r in d['kinds']:
         if r['name'] == FIGHTER:
             r.pop('weapons', None)
@@ -52,7 +78,7 @@ def build_args(rpx):
     assert end >= HI, 'the text ends at 0x%08X, before the region\'s end' % end
     with tempfile.TemporaryDirectory() as tmp:
         old = old_spec(os.path.join(tmp, 'kinds_old.json'))
-        B, info, new = A.build(rpx, old, SPEC, (LO, HI))
+        B, info, new = A.build(rpx, old, new_spec(os.path.join(tmp, 'kinds_new.json')), (LO, HI))
         assert info['end'] <= HI, 'the rope cave ends at 0x%08X, past 0x%08X' % (info['end'], HI)
         # the rest: kind 0x1AA's entries in weapon_expand.py's per-kind tables (0x04BB0000 - 0x04BB8000), its module
         # row, kind_expand.py's gaogaen descriptor +8 (his own list): all in the caves, inside the rollback snapshot
@@ -89,7 +115,7 @@ def test(out, rpx):
     with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(buf):
         old = old_spec(os.path.join(tmp, 'kinds_old.json'))
         try:
-            A.cmd_test(out, rpx, old, SPEC, '0x%08X' % LO, '0x%08X' % HI)
+            A.cmd_test(out, rpx, old, new_spec(os.path.join(tmp, 'kinds_new.json')), '0x%08X' % LO, '0x%08X' % HI)
         except SystemExit:
             pass
     lines = buf.getvalue().splitlines()
@@ -99,7 +125,8 @@ def test(out, rpx):
     spec = next(r for r in json.load(open(SPEC))['kinds'] if r['name'] == FIGHTER)['weapons']['rope']
     nk = K.num(spec['kind'])
     img = K.Image(out)
-    _b, info, _n = A.build(rpx, old_spec(os.path.join(tempfile.gettempdir(), 'gaogaen_rope_old.json')), SPEC, (LO, HI))
+    _b, info, _n = A.build(rpx, old_spec(os.path.join(tempfile.gettempdir(), 'gaogaen_rope_old.json')),
+                           new_spec(os.path.join(tempfile.gettempdir(), 'gaogaen_rope_new.json')), (LO, HI))
     at, rows, d = info['lists'][0x43]
     got = [r[0] & 0x3FFFFFFF for r in rows]
     mine = []

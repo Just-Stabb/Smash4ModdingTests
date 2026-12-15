@@ -118,6 +118,15 @@ REGIONS = [
      'a GroundModule with the game\'s full ray check (lt_core\'s bctrl -> bl lg_ray), and acmd_ext\'s accessor cache '
      'cleared of a dead object\'s WorkModule at a new object\'s set-up (WM_RESET -> trampoline 0x037EE50C -> lg_wmr): '
      'code only (no writable data); the text grows to here'),
+    ('kind_spill', 0x04C2A000, 0x04C2C000, 'tools/yuya_cave.py',
+     'kind_expand.py\'s cave past 0x04BAD800 (kind_expand.SPILL, kind_expand_incremental.py --spill): with ten kinds '
+     '(Yuya, 0x4A) its tail cases, switch and sound-name tables move here, clear of costume_group / sound_alias / '
+     'kirby_copy_pool in its old tail (exe_chain.py step yuya); descriptor copies stay below 0x04BAD800; the text grows '
+     'to here'),
+    ('yuya_weapons', 0x04C2C000, 0x04C2D000, 'tools/yuya_cave.py',
+     'Yuya\'s weapon kind 0x1AB (his own tico, a copy of Rosalina\'s Luma, article 0) through '
+     'tools/weapon_expand_append.py: its per-kind table entries, descriptor copy / cases, singleton and his article '
+     'list (exe_chain.py step yuya); the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)

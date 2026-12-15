@@ -302,6 +302,21 @@ hooks on Sephiroth's moved vl load / unload cases, written as the same `bl` / `b
 longer runs on this chain, the reserved weapon kinds 0x1A1 - 0x1A4 break its owner scan), the 0x49 row of
 sound_alias_cave.py's table, then `gigamac_copy_cave.py` and `kirby_cem_copy_cave.py`.
 
+**Kind 0x4A (Yuya, line_guard e809477c -> 39fa2062, fighters/yuya/README.md): the cave spills.** Ten kinds no longer
+fit below 0x04BAD800 (costume_group 0x04BAD800, sound_alias 0x04BAE000 - 0x04BAE400, other caves' data to 0x04BAF808,
+kirby_copy_pool 0x04BAFA00 all sit right after it). `kind_expand.SPILL = (BOUNDARY, LO, HI)` (opt-in, None by
+default; `kind_expand_incremental.py --spill B:LO:HI` for build and test) moves every allocation that would cross
+BOUNDARY to [LO, HI): with `0x04BAD800:0x04C2A000:0x04C2C000` (exe_layout region `kind_spill`) the tail cases, the
+descriptor switch table (0x04BACC88 -> 0x04C2A8F0, Greninja's entry 0x30 at 0x04C2A9B0) and the sound-name tables move
+there; strings, descriptor copies and the earlier tables stay below BOUNDARY. Without SPILL (or with nine kinds) the
+lay-out is the old one, word for word. `kind_expand_test.py` checks nothing lands between BOUNDARY and the spill
+region. Past the text end (the region grows the text) the incremental build's reader returns 0. One step of
+`tools/exe_chain.py` (`yuya`, `tools/yuya_cave.py`) does it all: the incremental build (`--list` read from the
+executable's descriptor copies), the three moved words, the 0x4A alias row, then the weapon kinds
+(`weapon_expand_append.py`, region `yuya_weapons`). An earlier chain step that builds from extra_kinds.json must ignore
+the kinds added after it (`gaogaen_rope_cave.py` `as_of_rope`: kind_expand lays the descriptors by the kinds it is
+given).
+
 ### Adding a fighter to a pack that already has one
 
 How Sephiroth v1 (`build/sephiroth_v1_test.zip`) was built on top of Supamario (v5 data, test 18
