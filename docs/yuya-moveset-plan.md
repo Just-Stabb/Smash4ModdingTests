@@ -48,13 +48,11 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
   state does not carry over a lost stock (he respawns in Stand off).
 - **Highway Star's hurtbox, as in ASBR:** only during his attacks (on the attacking limb), including Stand Rush and
   his traveling specials while he's away from Yuya; a hit there hurts Yuya.
-- **When Yuya is hit:** Highway Star stays out on an ordinary hit and **vanishes when Yuya is put into tumble**, as in
-  ASBR (Yuya's animations that start with `STAND_DISAPPEARANCE` are only the launches, knockdowns, bounces, grabs,
-  dizzy and KO ones, never his light flinches). He comes back when Yuya can act again, Stand still on.
-  **Differs from ASBR (to confirm with the user):** the Switch code (docs/asbr-stand-code.md, question 1) shows that
-  in ASBR any hit on Yuya while Highway Star is out plays one of Highway Star's `DMG_S_*` entries, and every one of
-  those, the light flinches (`DMG_S_NUT_*`) included, starts with `STAND_DISAPPEARANCE`: in ASBR he vanishes on every
-  hit. The rule above (vanish on tumble only) is the user's and is what gets built unless they choose ASBR's.
+- **When Yuya is hit:** Highway Star **vanishes on every hit**, light flinches included, as in ASBR (the user chose
+  ASBR's way). In ASBR, any hit on Yuya while he is out plays one of Highway Star's `DMG_S_*` entries, and every one
+  of them starts with `STAND_DISAPPEARANCE`: docs/asbr-stand-code.md, question 1. He comes back when Yuya can act
+  again, with the Stand still on if it was on when the hit landed. Exception: a hit during Stand Rush turns the Stand
+  off, so he stays away.
 - **Facial animation:** wanted for Yuya and Highway Star (so the bone budget needs solving, not dropping the face).
 - **Costumes:** ASBR's four colours now; more later.
 - **Sounds:** ASBR's voice files.
