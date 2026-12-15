@@ -31,6 +31,10 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
      - "Highway Star!" (forward punch barrage; `PL_ANM_SPA_S_10`, anm `spa_05`): rush window anm frames 11 - 26.
      - "Sniff sniff sniff!" (rising / downward chop; `PL_ANM_SPA_S_12`, anm `spa_07`): anm frames 11 - 22.
      No normals, jump attacks or other specials allow it. Unsure: whether the window's last frame is included.
+   - **Start pause (the user, as in ASBR):** starting Stand Rush briefly pauses the rest of the game (everyone but
+     Yuya and Highway Star), as ASBR does. Length and what keeps moving to be read from ASBR's code
+     (`ccPlAct_StandRush_Start`, the `ecmn_stand_rush00` effect); the Smash 4 side needs a "stop everyone else for N
+     frames" command (Stage_Freeze stops only the stage, Time_Scale slows everyone).
    - **Hit during Stand Rush (the user, as in ASBR):** the Stand is turned off and Highway Star vanishes at once,
      ending his attack. A hit on Highway Star counts (it is a hit on Yuya). He does not come back when Yuya
      recovers: Yuya is in Stand off. (ASBR's Switch code does the same: its hit handler ends Stand Rush and clears
