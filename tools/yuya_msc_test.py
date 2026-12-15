@@ -67,7 +67,9 @@ The Stand-off specials (README "Stand-off specials"):
      the air off the stage), their end (19, frame 30); the down's runner along the floor (1.5), homing, its flat
      prints, the leap (within 15, aimed once, 14 frames at 1.25, then 0.75 falling), the catch (13), a shield (caught:
      unblockable), an intangible target, a floor's end (no lifetime), sent in the air; the cling on the victim; the
-     Stand turned on in every mode and the neutral's carrier (hits cleared, prints killed, shown); done (19)
+     Stand turned on in every mode and the neutral's carrier (hits cleared, prints killed, shown); done (19); teams
+     (SLOTn_TEAM, tools/team_vars_cave.py, mocked: unset = the slot number, free-for-all): Yuya's teammates never
+     targeted or caught (an ally nearer than the enemy, only allies left = no target), free-for-all as before
   W  (with --base, the previous build) Stand on unchanged: the same Stand-on scenarios (every special: charges, Stand
      Rush, the command grab, the travel and ledge pull; the publish, the shifts; Highway Star's follow, split,
      travel, hit, hidden) run in both builds give the same calls (all but the reads), requests, motions, VARs, places
@@ -89,6 +91,7 @@ FAILS = []
 VAR = 0x0F000318          # VAR_24 (Stand on), VAR_25 (hidden), VAR_26 (claim)
 SHARED = 0x0F000340       # SLOTn_SHARED_k = 0x0F000340 + 8n + k: slot n's VAR_24 + k seen by another object
 POS, KIND = 0x0F000020, 0x0F0000A0
+TEAM_OF = 0x0F000510      # TEAM_OF target t (tools/team_vars_cave.py): t 3 - 10 slots 1 - 8; their team, -1 none
 STARTUP, TOTAL = 6, 16    # yy_toggle_startup() / yy_toggle_total() (placeholders; README)
 AIR_WINDOW = 5            # yy_air_window(): the air dodge's frames 1 - 5 (the user)
 ESC_FRAME = 0x11000002    # EscapeAir's own frame count (status int)
@@ -255,6 +258,7 @@ class Luma(Base):
         self.motion, self.ended, self.slots, self.pre = None, False, {}, None
         self.mframe, self.rate, self.sets = 0.0, None, []
         self.scale = 1.0
+        self.teams = {}                 # slot -> its team (TEAM_OF); unset: the slot number (free-for-all: all differ)
 
     def slot(self, s, kind=0x4A, x=0.0, y=0.0, z=0.0, lr=1.0, status=0, on=0.0, hide=0.0, claim=0.0, motion=0x0,
              frame=0.0, scale=None, mode=0.0):
@@ -280,6 +284,9 @@ class Luma(Base):
         if sid == 0x3 and op == 1:                            # sv_set_mem(1, kind, status, fn)
             self.reg[(a[1], a[2])] = a[3]
             return 0
+        if sid == 0x17 and op == 0 and TEAM_OF + 3 <= a[1] <= TEAM_OF + 10:   # TEAM_OF slot n (team_vars_cave.py)
+            n = a[1] - TEAM_OF - 3
+            return f2i(float(self.teams.get(n, n)))
         if sid == 0x17:
             return f2i(self.floats.get(a[1], 0.0)) if op == 0 else f2i(0.0)
         if sid == 0x16 and op == 0:
@@ -2298,6 +2305,45 @@ def standoff_hs_checks(path, cpath):
           'carrier: hits cleared, his footmark / sole prints killed, shown on his Stand-on self that frame; no print, '
           'carrier motion or clean-up after', all(g[-2] == (True, 1, 1, 1, True) and g[-1] == 0 for g in got) and
           got[2][2], str(got))
+    # V teams (TEAM_OF): the runner never targets, catches or drains a fighter on Yuya's team (slot 1)
+    def team_run(fighters, teams, frames=120):
+        L = hs(-60.0, 0.0, 0x249, 2.0, mode=12.0)
+        L.floats[SHARED + 8 + 4], L.floats[SHARED + 8 + 6] = 0.0, 0.0
+        for s, tx in fighters.items():
+            L.floats[POS + 4 * s], L.floats[POS + 4 * s + 1], L.floats[POS + 4 * s + 3] = tx, 0.0, 1.0
+            L.floats[KIND + 8 * (s + 3) + 5] = 3.0
+        L.teams.update(teams)
+        tr = []
+        for _ in range(frames):
+            L.frame()
+            tr.append((L.pos, L.shared(1, 7)))
+            if L.shared(1, 7) > 12.5:
+                break
+        return L, tr
+    L, tr = team_run({2: 20.0, 3: -45.0}, {1: 0, 2: 0, 3: 1})
+    check('V teams: an ally (slot 2, 20 ahead) nearer than the enemy (slot 3, 45 behind): the enemy targeted, caught '
+          '(VAR_30 3), the ally never', tr[-1][1] == 13.0 and L.shared(1, 6) == 3.0 and tr[-1][0][0] < -30.0 and
+          max(p[0] for p, _m in tr) < 10.0, str((len(tr), tr[-1], L.shared(1, 6))))
+    L, tr = team_run({2: 20.0, 3: -45.0}, {1: 2, 2: 2, 3: 0})
+    check('V teams (Yuya on team 2): the same', tr[-1][1] == 13.0 and L.shared(1, 6) == 3.0, str((tr[-1],
+                                                                                                 L.shared(1, 6))))
+    L, tr = team_run({2: 20.0, 3: 40.0}, {1: 1, 2: 1, 3: 1}, 300)
+    L0, tr0 = team_run({}, {}, 300)
+    check('V teams: only allies left (slots 2 and 3 on his team): no target, none caught (mode 12 on, VAR_30 untouched), '
+          'its way the same as with no fighter at all', tr == tr0 and tr[-1][1] == 12.0 and L.shared(1, 6) == 0.0,
+          str((tr[-1], tr0[-1], L.shared(1, 6))))
+    L, tr = team_run({2: 20.0, 3: -45.0}, {})
+    check('V free-for-all (every team differs): the nearest (slot 2, 20 ahead) targeted and caught, as before',
+          tr[-1][1] == 13.0 and L.shared(1, 6) == 2.0, str((tr[-1], L.shared(1, 6))))
+    L, tr = team_run({2: 20.0, 3: -45.0}, {1: -1, 2: -1, 3: -1})
+    check('V Yuya\'s own team -1 (TEAM_OF: no fighter read): nothing filtered, the nearest caught', tr[-1][1] == 13.0 and L.shared(1, 6) == 2.0,
+          str((tr[-1], L.shared(1, 6))))
+    L, tr = team_run({2: 20.0, 3: -45.0}, {1: 0, 2: 0, 3: 0, 4: 1})
+    L.slot(1, x=-60.0, y=0.0, on=0.0, claim=2.0, motion=0x0, frame=0.0, scale=1.0, mode=13.0)
+    L.floats[SHARED + 8 + 6] = 2.0
+    L.frame()
+    check('V teams: the cling follows only the slot it caught (VAR_30), never looked up by team',
+          near(L.pos, (20.0, FD_SPINE, 0.0)), str(L.pos))
     L, tr, fx = runner(40.0, 0.0, 5)
     L.slot(1, x=-60.0, y=0.0, on=0.0, claim=2.0, motion=0x0, frame=0.0, scale=1.0, mode=19.0)
     L.frame()

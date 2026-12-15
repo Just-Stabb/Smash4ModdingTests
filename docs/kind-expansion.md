@@ -168,7 +168,11 @@ copies (0x04BAC3A8 / AC / B0, 0x04C2C008 / 0C), the tables in region `yuya_motio
 -> d88cfdda, region 0x04C2D000 - 0x04C2E000, trampolines 0x037EE4E0 - 0x037EE4F4, chained in front of Supamario's
 ws_* hooks; then `yuya_stats` (`tools/yuya_stats_cave.py`: Yuya's Stand-on movement stats from his vl file's special_n
 while his Stand is on, the fighters' get_float head 0x02F1DBE4 -> `b 0x04C34004`) -> d376fd4c, region `yuya_stats`
-0x04C34000 - 0x04C35000, the text section grown to it (rpx header words at 0x10470D00); the step list is
+0x04C34000 - 0x04C35000, the text section grown to it (rpx header words at 0x10470D00); then `team_vars`
+(`tools/team_vars_cave.py`: the read-only team variables TEAM_OF 0x0F000510 + target, docs/position-variables.md
+"Team variables"; position_vars' get / set exits for IDs of 0x400 and more, 0x037EDC94 -> `b 0x04C35004` and
+0x037EDCB4 -> `b 0x04C350C8`) -> e3b19926 (Cemu RPXHash 77f7d3b2), region `team_vars` 0x04C35000 - 0x04C36000, the
+text grown to it; the step list is
 exe_chain.py's docstring), each
 in its own `tools/exe_layout.py` region (the series steps in the series cave 0x04B8B000 - 0x04B8C000), each run through `rpx_patch.py` and its test, so a later step (another
 fix) is stacked on the same base and the final executable rebuilt byte for byte.

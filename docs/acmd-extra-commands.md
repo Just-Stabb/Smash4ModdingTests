@@ -1539,6 +1539,7 @@ nothing in this game: its handler is empty. Add by `SUB_FLOAT_2` of a variable h
 | `0x0F000331` | `TRACK_FRAMES` | `Track_Target` frames left (-1 = until stopped) | set them; 0 stops tracking |
 | `0x0F000332` / `333` | `SPEED_X` / `SPEED_Y` | the current speed (all the object's kinetic energies) | — |
 | `0x0F000334` / `335` / `336` | `TEAM` / `HURT_TEAM` / `ATTACK_TEAM` | the object's team ids (-1 = none) | — |
+| `0x0F000510`–`51A`, `51C` | `SELF_TEAM`, `OPP_TEAM`, `LASTHIT_TEAM`, `SLOT1_TEAM`–`SLOT8_TEAM`, `ATKHIT_TEAM` | another fighter's team id (teammates equal, free-for-all all different; -1 = no fighter; exe step team_vars: docs/position-variables.md "Team variables") | — |
 | `0x0F000337` / `338` | `GRAVITY` / `MAX_FALL` | a fighter's gravity and max fall speed in effect (`Gravity_Set`'s, else its own: the gravity energy's; exe_v42); other objects read 0 | — |
 | `0x0F0003C0`–`3C5` | `STICK_ANGLE`, `STICK_ANGLE_RAW`, `STICK_LEN`, `CSTICK_ANGLE`, `CSTICK_ANGLE_RAW`, `CSTICK_LEN` | the sticks' angle in degrees (along the facing / on screen) and how far they're pushed (exe_v43; "Variables in Extra hitboxes" above) | — |
 | `0x0F0003C6`–`3C8` | `ROT_X`, `ROT_Y`, `ROT_Z` | the object's rotation in degrees (as `Rotation_Get`; exe_v43) | — |

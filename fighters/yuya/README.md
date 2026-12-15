@@ -1499,11 +1499,7 @@ footmark at the victim's feet each tick, the runner a sole pair every `yy_fd_tra
 - Side: the OBBs are spheres / capsules (yuya_acmd's rule); hit 1's Place Middle (not blockable crouching) and "+8 on
   block" have no Smash counterpart.
 - Footprint size (`FOOT_SCALE` 0.15, about 1.5 x life size, for readability); the 25 degree tilt is the user's.
-- **Teams (the user: the down special skips teammates) is NOT done.** No MSC (or exe variable) reads another fighter's
-  team: `TEAM` / `HURT_TEAM` / `ATTACK_TEAM` (0x0F000334 - 336) are the object's own, TeamModule's MSC ops 0 - 2 (handler
-  `0x030B5218` -> vt `+0x84`) only set them, and only `Track_Target` (ACMD) compares teams inside the executable. The
-  runner targets the nearest other fighter that isn't KO'd; skipping teammates needs an executable addition (e.g. a
-  per-slot hurt team in the slot state block), out of this MSC-only change.
+- Teams: done in "Teams: the down special skips teammates" below (it needed an executable addition).
 - In game: not seen yet (all of it is tested in the MSC interpreter with the game's modules mocked).
 
 **Checks.**
@@ -1534,3 +1530,40 @@ footmark at the victim's feet each tick, the runner a sole pair every `yy_fd_tra
     python3 -I tools/yuya_fx.py scripts --base OUT --out FX ...
     python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o yuya.mscsb
     python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb
+
+## Teams: the down special skips teammates
+
+The user: in a team battle the Stand-off down special (the footprint runner) never targets, clings to or drains a
+teammate (Team Attack on or off: whenever the fighter is on Yuya's team).
+
+**Executable** (`tools/team_vars_cave.py`, `tools/exe_chain.py` step `team_vars` after `yuya_stats`): the read-only
+variables TEAM_OF `0x0F000510 + target` (docs/position-variables.md "Team variables"): a fighter's TeamModule team id,
+-1 when there is no fighter. In free-for-all every fighter's id differs (the player colour), in a team battle
+teammates share it (the team colour), so "same number" is "same team". Where the id comes from (static reading of the
+executable, not traced in game) is in the cave's docstring and docs/native-notes.md "Teams".
+
+**Highway Star's MSC** (`weapons/tico.c`): `yy_slot_team(s)` = `(int)WorkModuleF(0, 0x0F000513 + s)` (SLOTn_TEAM);
+`yy_fd_target()` (the runner's target, the only place a victim is chosen) skips every slot whose team equals Yuya's
+(`yy_slot`'s) when Yuya's is 0 or more. The catch (`yy_fd_contact`, VAR_30 = that slot), the cling (`yy_fp_cling`,
+follows VAR_30) and Yuya's drain (`yuya.c` `yy_drain`, VAR_30) only ever take that target, so a teammate is never
+caught, clung to or drained. With only teammates left the runner has no target and runs on as it does with nobody
+in the match (no lifetime: it ends as before, on a hit on Yuya, another special, the Stand turned on, his KO). The
+other Stand-off specials' hits are ordinary hitboxes: the game's own team rules apply to them as to any attack.
+`yuya.c` is unchanged.
+
+**Needs** this executable (team_vars, sha1 e3b19926): an older one reads something else for these IDs (its
+category-F table), so ship them together.
+
+**Checks.**
+- `tools/team_vars_test.py OUT IN` (unicorn on the executable's own code, a fake fighter table): 31 ok, 0 failures
+  (free-for-all, teams, empty / not-live slots, KO'd, an article reading, last hit / this attack's hit, every other
+  ID unchanged, writes dropped, deterministic and no byte written).
+- `tools/yuya_msc_test.py ... --base` (the yuya_standoff_asbr build): 320 ok, 0 failed; new V teams scenarios: an ally
+  nearer than the enemy (the enemy caught, VAR_30 its slot), Yuya on another team number, only allies left (no
+  target: the same path as with nobody, mode 12 on, VAR_30 untouched), free-for-all (the nearest caught as before),
+  Yuya's own team -1 (nothing filtered), the cling only follows VAR_30. W (Stand on unchanged): 12 scenarios the same.
+- `tools/msc_stack_check.py`: 0 problems (tico 396 scripts, globals 71; yuya 2428, 101).
+
+**In game, to check:** a 2v2 (Team Attack off, then on): Yuya's down special with his teammate nearer than the
+enemies runs past the teammate to an enemy; while both enemies are KO'd (respawning) it runs on and catches no one,
+not his teammate; free-for-all as before (the nearest caught).

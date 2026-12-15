@@ -331,7 +331,24 @@ COSTUME_VARS = [
      "c01 / c03 / c05 / c07), else 0. Needs exe_v46s (tools/costume_group_cave.py)."),
 ]
 
-POSITION_LINES = _position_lines() + [(vid, title, desc) for vid, _name, title, _note, desc in COSTUME_VARS]
+# the team variables (TEAM_OF, tools/team_vars_cave.py): read only, any target's team id; -1 no fighter there
+TEAM_TARGETS = [(0, "SELF", "Self", "this fighter"),
+                (1, "OPP", "Opponent", "the nearest other fighter (teams not considered)"),
+                (2, "LASTHIT", "Last hit", "the last fighter hit (target 2)")] + \
+    [(3 + s, "SLOT%d" % (s + 1), "Slot %d" % (s + 1), "the fighter in player slot %d (fighter table entry %d)" % (s + 1, s))
+     for s in range(8)] + [(12, "ATKHIT", "This attack's hit", "the fighter this attack hit (target 12)")]
+TEAM_VARS = [
+    (0x0F000510 + t, "%s_TEAM" % nm, "%s team" % title,
+     ("team of target t = ID - 0x0F000510 (0 self, 1 opp, 2 last hit, 3-10 slots 1-8, 12 this attack's hit); "
+      "-1 no fighter (read only; exe step team_vars)") if t == 0 else "",
+     "Read only: the team of %s: its TeamModule team id (the word TEAM 0x0F000334 reads for an object itself). In a "
+     "team battle teammates read the same number (red 0, blue 1, green 2); in free-for-all every fighter's differs. -1 when "
+     "there is no fighter there (an empty slot, a player out of the match, no opponent, no hit). An article's scripts "
+     "read the SLOTn ones (SELF / OPP / LASTHIT / ATKHIT read -1 there: TEAM 0x0F000334 is its own). Writes are ignored. Needs the executable step team_vars (tools/team_vars_cave.py)."
+     % what)
+    for t, nm, title, what in TEAM_TARGETS]
+
+POSITION_LINES = _position_lines() + [(vid, title, desc) for vid, _name, title, _note, desc in COSTUME_VARS + TEAM_VARS]
 
 ALIAS_OUT = os.path.join(HERE, "SM4SHCommand", "Aliases")
 COMBAT_TARGETS = ["SELF", "OPP", "LASTHIT"] + ["SLOT%d" % k for k in range(1, 9)]
@@ -417,7 +434,7 @@ def alias_lines():
     out += [("SLOT%d_SHARED_%d" % (slot + 1, k), 0x0F000340 + 8 * slot + k,
              "VAR_24-VAR_31 of the fighter in that player slot (any object may use them)" if slot == k == 0 else "")
             for slot in range(8) for k in range(8)]
-    out += [(name, vid, note) for vid, name, _title, note, _desc in COSTUME_VARS]
+    out += [(name, vid, note) for vid, name, _title, note, _desc in COSTUME_VARS + TEAM_VARS]
     return out
 
 

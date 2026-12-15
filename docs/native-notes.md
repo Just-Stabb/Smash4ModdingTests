@@ -1751,8 +1751,19 @@ hook in it once (`tools/mewtwo_chain_test.py`). A new cave that hooks the panel 
   - Weapons and items get their owner's team at spawn (`0x02B64740`), with the hurt team equal to
     it.
   - The clank check `0x02C0F180` compares team ids, unless TeamDamage is set (hitbox data `+0x51`).
-  - Not found: the team-attack rule global, where fighters' teams are set at match start, and the
-    attack-versus-hurt filter.
+  - Where a fighter's team id comes from (team_vars, static reading of v288, not traced in game): the select's
+    player record PLAYERINFO (`0x10472888 + slot x 0x3A0`, built by `0x03012D34`) `+0xC` =
+    `0x028E208C(SEL, rules, slot, PSEL +0x9B)`: with the rules' team byte on, the team colour `0x100B0290[SEL +5]`
+    (0 red, 1 blue, 2 green), in free-for-all the player colour `PSEL +0x9B` (a different one per player). The
+    battle set-up `0x02FCC868` copies it (`0x02FCCBA0`) into the create parameter `+0x1C`, then the FighterEntry
+    `+0x18` / `+0x48` (`0x02FCCF5C` / `0x02FCCF64`; other modes 0x2710, `0x02FCCB24`); the fighter set-up `0x02E53E98`
+    copies entry `+0x18` into its module set-up `+0x94` / `+0x98`, kept at accessor `+0x14`'s module `+0xAC`; entry /
+    rebirth sets the TeamModule from it (`0x026D8E30` - `0x026D8F20`, `0x02DB5478` - `0x02DB5490`: `+8` and `+0x28`
+    stored, event 0x1A to the listeners at `+0x3C`). Some modes set a captured fighter's team for a while
+    (`0x026D9384`, `0x026E47A8`, `0x02DDC704`; game modes 9 and 0x27 only, `0x026D9324`). So teammates share `+8`
+    and free-for-all ids all differ: `tools/team_vars_cave.py` reads it for any target (docs/position-variables.md
+    "Team variables").
+  - Not found: the team-attack rule global and the attack-versus-hurt filter.
 - **Time: global slow, per-object slow, stage stop** (exe_v46n's Time_Scale / Target_Time_Scale / Stage_Freeze,
   docs/acmd-extra-commands.md):
   - **The battle frame.** The battle scene's update `0x0309BE34` calls the battle step `0x029108D0(battle)`, with
