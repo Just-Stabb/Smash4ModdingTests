@@ -2,9 +2,12 @@
 """Check that every fighter effect an install's ACMD names resolves in the bank the game loads for it.
 
   python3 tools/effect_ref_check.py FIGHTER [FIGHTER ...] --install DIR [DIR ...] [--vanilla DIR]
+      [--kind KK=NAME ...] [--ids ID ...]
 
 DIR: a data/ root (holding fighter/...), as the user has it: the base install first, then each package in the order
 it was installed (a later one's file wins). --vanilla DIR: the fighters' vanilla files (data/ root) under them all.
+--kind KK=NAME: a fighter kind the install adds (past Smash 4's list), its bank under fighter/NAME/effect/NAME (Yuya:
+--kind 0x4A=yuya). --ids ID ...: effect ids checked as well (those only the MSC calls: Yuya's Stand flashes and aura).
 Every effect.bin of each FIGHTER (fighter/NAME/script/animcmd/body and every weapon/*) is read; each effect command's
 id 0x3KKnnnn (a fighter bank: kind KK) is looked up in fighter/<KK's name>/effect/<KK's name>/<name>.010d0000.efc /
 .ptcl, the bank the game loads for kind KK: a kind's bank sits under its own name (Mega Lucario's effects are
@@ -105,10 +108,14 @@ def effect_ids(path):
     return out
 
 
-def check(fighters, dirs, rep, vanilla=None):
+def check(fighters, dirs, rep, vanilla=None, kinds=None, ids=()):
+    names = dict(enumerate(KINDS))
+    names.update(kinds or {})
     ov = Overlay(dirs)
     banks = {}
     used = {}
+    for g in ids:
+        used.setdefault(g, set()).add(('(--ids)', 0))
     models = {}
     for f in fighters:
         for rel, p in sorted(ov.glob('fighter/%s/script/animcmd/**/effect.bin' % f).items()):
@@ -116,10 +123,11 @@ def check(fighters, dirs, rep, vanilla=None):
                 used.setdefault(g, set()).update((rel, h) for h in hs)
     for g in sorted(used):
         kind, n = (g >> 16) & 0xFF, g & 0xFFFF
-        if kind >= len(KINDS):
-            rep('ERROR', 'R1 bank-missing', 'effect 0x%07X: no fighter kind 0x%X' % (g, kind))
+        if kind not in names:
+            rep('ERROR', 'R1 bank-missing', 'effect 0x%07X: no fighter kind 0x%X (a kind the install adds: --kind)' % (
+                g, kind))
             continue
-        name = KINDS[kind]
+        name = names[kind]
         if kind not in banks:
             base = 'fighter/%s/effect/%s/%s.010d0000' % (name, name, name)
             e, p = ov.find(base + '.efc'), ov.find(base + '.ptcl')
@@ -156,7 +164,7 @@ def check(fighters, dirs, rep, vanilla=None):
         check_materials(ov, name, mname, sorted(gs), rep)
         check_shape(ov, name, mname, sorted(gs), rep, vanilla)
     if vanilla:
-        check_sub_blend(ov, vanilla, banks, used, rep)
+        check_sub_blend(ov, vanilla, banks, used, rep, names)
     for name in sorted({k[0] for k in models}):
         check_clashes(ov, name, rep)
     return len(used)
@@ -366,13 +374,13 @@ def check_shape(ov, name, mname, gs, rep, vanilla=None):
                     who, mesh.name, 100 * r0, 100 * r, f, len(bad), seen))
 
 
-def check_sub_blend(ov, vanilla, banks, used, rep):
+def check_sub_blend(ov, vanilla, banks, used, rep, names=None):
     """R14: subtractive emitters in the sets an install adds to a bank (set names not in the vanilla bank)"""
     import struct as st
     for kind, (ef, pt) in sorted(banks.items()):
         if ef is None or pt is None:
             continue
-        name = KINDS[kind]
+        name = (names or dict(enumerate(KINDS)))[kind]
         vp = os.path.join(vanilla, 'fighter/%s/effect/%s/%s.010d0000.ptcl' % (name, name, name))
         van = set()
         if os.path.exists(vp):
@@ -411,14 +419,17 @@ def main():
     ap.add_argument('fighters', nargs='+')
     ap.add_argument('--install', nargs='+', required=True)
     ap.add_argument('--vanilla')
+    ap.add_argument('--kind', nargs='+', default=[], help='KK=NAME: a kind the install adds')
+    ap.add_argument('--ids', nargs='+', default=[], help='effect ids to check as well (MSC-called)')
     a = ap.parse_args()
+    kinds = {int(k, 0): v for k, v in (x.split('=', 1) for x in a.kind)}
     dirs = ([a.vanilla] if a.vanilla else []) + a.install
     out = []
 
     def rep(level, code, msg):
         out.append((level, code, msg))
         print('%-5s %s: %s' % (level, code, msg))
-    n = check(a.fighters, dirs, rep, a.vanilla)
+    n = check(a.fighters, dirs, rep, a.vanilla, kinds, [int(x, 0) for x in a.ids])
     errs = sum(1 for lv, _c, _m in out if lv == 'ERROR')
     print('%d effect ids checked, %d ERROR, %d WARN' % (n, errs, len(out) - errs))
     sys.exit(1 if errs else 0)
