@@ -648,6 +648,58 @@ namespace Sm4shCommand.Viewer
             h.VarsText = string.Join(", ", o.ToArray());
         }
 
+        /// <summary>v1.7.45 (acmd_vars, tools/acmd_vars_cave.py): a command whose number fields hold variables (an
+        /// effect's X / Size / colour, Set_Frame_Speed's Multiplier, Position_Set's X, ...) is drawn with their values:
+        /// the script's last SET_FLOAT of each (else a stand-in: CmdVarStandIn), worked out as the executable does (|NEG,
+        /// |WORLD facing right, an int field rounded). The command itself (its text, its words) is left as it is.</summary>
+        List<object> CmdVars(ACMDCommand cmd, List<object> p)
+        {
+            if (!ACMDVarFields.Commands.ContainsKey(cmd.Ident))
+                return p;
+            List<object> q = null;
+            string[] syn;
+            try { syn = cmd.ParamSyntax; } catch { syn = new string[0]; }
+            for (int i = 0; i < p.Count && i < 32; i++)
+            {
+                if (!ACMDCommand.IsCmdVarField(cmd.Ident, i))
+                    continue;
+                uint w = ACMDCommand.ParamWord(p[i]);
+                if (!ACMDCommand.IsHitboxVarWord(w))
+                    continue;
+                float v;
+                if (!varValues.TryGetValue((w & ~ACMDCommand.HitboxVarFlagMask) & 0x0FFFFFFF, out v))
+                    v = CmdVarStandIn(cmd.Name, i < syn.Length ? syn[i] : "");
+                float x = ACMDCommand.CmdVarValue(cmd.Ident, i, w, v);
+                if (q == null)
+                    q = new List<object>(p);
+                if (p[i] is float)
+                    q[i] = x;
+                else if (ACMDCommand.IsCmdVarInt(cmd.Ident, i))
+                    q[i] = (int)x;
+                else            // a float field Events.cfg shows as an int: its bits (F() reads them back)
+                    q[i] = BitConverter.ToInt32(BitConverter.GetBytes(x), 0);
+            }
+            return q ?? p;
+        }
+
+        /// <summary>What a variable the script hasn't SET_FLOAT is drawn as: 1 for a size, scale, rate, multiplier, strength
+        /// or speed (not a speed's X / Y), the full value for a colour (255; LAST_PARTICLE_SET_COLOR's R / G / B, 0 - 1: 1)
+        /// or an alpha (an effect's 100, anything else's 255), 0 for the rest (a position, an angle, a speed's X / Y,
+        /// frames): the command drawn as it would be with its usual numbers.</summary>
+        public static float CmdVarStandIn(string command, string field)
+        {
+            string f = (field ?? "").Trim().ToLowerInvariant();
+            string c = command ?? "";
+            if (f == "red" || f == "green" || f == "blue") return 255;
+            if (f == "r" || f == "g" || f == "b") return 1;
+            if (f == "alpha" || f == "a")
+                return c.StartsWith("Graphic_Effect") || c.Contains("EFFECT") ? 100 : 255;
+            foreach (var k in new[] { "size", "scale", "rate", "mul", "strength", "speed" })
+                if (f.Contains(k) && !f.StartsWith("speedx") && !f.StartsWith("speedy"))
+                    return 1;
+            return 0;
+        }
+
         /// <summary>KBMin / KBMax from their parameters: a number (0 or less: none), or a variable (its value: the
         /// script's last SET_FLOAT of it, else none), read as the executable does (hv_value field 0: NEG, at least 0).</summary>
         void KBLimits(HitboxData h, object min, object max)
@@ -706,6 +758,7 @@ namespace Sm4shCommand.Viewer
                 skipWords -= p.Count + 1;
                 return true;
             }
+            p = CmdVars(cmd, p);   // v1.7.45: variables in the number fields (acmd_vars) drawn with their values
             switch (cmd.Ident)
             {
                 case ASYNC:

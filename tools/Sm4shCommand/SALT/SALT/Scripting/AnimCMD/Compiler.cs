@@ -184,6 +184,16 @@ namespace SALT.Moveset.AnimCMD
                     {
                         if (ACMDCommand.IsKBLimitField(crc, i) && (hv & 0x00300000) != 0)
                             throw new ACMDCompileException(line, $"{cmd.Name} parameter {(i < cmd.ParamSyntax.Length ? cmd.ParamSyntax[i] : "")}: a knockback limit's variable is read once, when the command runs: |NEG only (no |FOLLOW or |WORLD)");
+                        // v1.7.45 (acmd_vars): |FOLLOW only on the commands that run again every frame, |WORLD only on
+                        // a horizontal field
+                        if (ACMDCommand.IsCmdVarField(crc, i))
+                        {
+                            string pn = i < cmd.ParamSyntax.Length ? cmd.ParamSyntax[i] : $"#{i + 1}";
+                            if ((hv & 0x00100000) != 0 && ACMDCommand.CmdVarFollow(crc) == 0)
+                                throw new ACMDCompileException(line, $"{cmd.Name} parameter {pn}: its variable is read once, when the command runs: no |FOLLOW here (|FOLLOW: the commands that can run again every frame, e.g. Set_Frame_Speed, SET_SPEED_EX, Position_Set, Gravity_Set, LAST_EFFECT_SET_COLOR)");
+                            if ((hv & 0x00200000) != 0 && !ACMDCommand.IsCmdVarWorld(crc, i))
+                                throw new ACMDCompileException(line, $"{cmd.Name} parameter {pn}: |WORLD is for a horizontal field (an X, a speed's X: times the facing); not {pn}");
+                        }
                         // a variable in an Extra hitbox's Damage ... Size: the word as it is (a float holds its bits)
                         if (specs[i] == 0)
                             cmd.Parameters.Add(unchecked((int)hv));

@@ -9,7 +9,8 @@
       "ai": "base",
       "ui": {
         "id": 59,
-        "name": "Supamario"
+        "name": "Supamario",
+        "series": "mario"
       },
       "weapons": {
         "fireball": "0x185",
@@ -41,7 +42,8 @@
       "ui": {
         "id": 60,
         "name": "Sephiroth",
-        "subtitle": "One-Winged Angel"
+        "subtitle": "One-Winged Angel",
+        "series": "finalfantasy"
       },
       "motions": {
         "0x51": {"anim": "FitZeldaBodyMainC00Attack12", "flags": "0x0", "motion": "attack12"},
@@ -81,10 +83,23 @@
       "cap": "Gaogaen",
       "base": "koopa",
       "ai": "base",
+      "weapons": {
+        "rope": {"kind": "0x1AA", "base": "mario/fireball", "max": 1, "on_hit": 0, "on_hit_bits": "0x1F", "nop2": ["0x1C", "0x3C"],
+                 "anims": ["FitGaogaenRopeAppear", "FitGaogaenRopeWait", "FitGaogaenRopeBend", "FitGaogaenRopeEnd"],
+                 "params": ["0x3E99999A", "0x3F000000", "0x41900000", "0x3F800000", "0x3F800000", "0x3F19999A",
+                            "0x0000001E", "0x3F8CCCCD", "0x3F2B851F", "0x3F000000", "0x3F8A3D71", "0x3E99999A",
+                            "0x3F000000", "0x41F00000", "0x3F800000", "0x3F800000", "0x3F19999A", "0x00000028",
+                            "0x3FD33333", "0x3F000000", "0x3F000000", "0x3FC66666", "0x3E99999A", "0x3F000000",
+                            "0x00000000", "0x3F333333", "0x3F333333", "0x3F19999A", "0x00000028", "0x3F333333",
+                            "0x00000000", "0x3BA3D70A", "0x3F333333", "0x3E99999A", "0x3F000000", "0x41C00000",
+                            "0x3F800000", "0x3F800000", "0x3F19999A", "0x0000001E", "0x3FACCCCD", "0x3F2B851F",
+                            "0x3F333333", "0x3FA00000"]}
+      },
       "ui": {
         "id": 61,
         "name": "Incineroar",
-        "subtitle": "Heel Pokémon"
+        "subtitle": "Heel Pokémon",
+        "series": "pokemon"
       },
       "motions": {
         "0x52": {"anim": "FitKoopaBodyMainC00Attack13", "flags": "0x4", "motion": "attack13 (jab 3: Bowser has a 2-hit jab, slot 0x52 is empty in his table)"},
@@ -144,7 +159,8 @@
       "ui": {
         "id": 62,
         "name": "Steve",
-        "subtitle": "Minecraft"
+        "subtitle": "Minecraft",
+        "series": "minecraft"
       },
       "motions": {
         "0x1D": {"anim": "FitPitBodyMainA03JumpAerialF", "flags": "0x0", "motion": "jumpaerialfront (a normal double jump, jump type 1: Pit has none, his are 0x1F-0x21)"},
@@ -160,7 +176,8 @@
       "ui": {
         "id": 63,
         "name": "Hero",
-        "subtitle": "The Luminary"
+        "subtitle": "The Luminary",
+        "series": "dragonquest"
       },
       "motions": {
         "0x228": {"anim": "FitRefletBodyMainD00SpecialN2", "flags": "0x0", "motion": "specialn2 (Frizzle; custom-move slot)"},
@@ -269,7 +286,8 @@
       "ui": {
         "id": 64,
         "name": "Squirtle",
-        "subtitle": "Tiny Turtle Pok\u00e9mon"
+        "subtitle": "Tiny Turtle Pok\u00e9mon",
+        "series": "pokemon"
       },
       "motions": {
         "0x212": {"anim": "FitMarioBodyMainD00SpecialNHold", "flags": "0x0", "motion": "specialnhold (Water Gun's charge; custom-move slot reused)"},
@@ -299,7 +317,7 @@
         "id": 65,
         "name": "Byleth",
         "subtitle": "A Heroic Legacy",
-        "series": 11
+        "series": "fireemblem"
       },
       "motions": {
         "0x212": {"anim": "FitSZerosuitBodyMainD00SpecialNTurn", "flags": "0x0", "motion": "specialnturn (Failnaught's turn; ZSS's custom-move slot reused)"},
@@ -332,7 +350,7 @@
       "cap": "Cementoss",
       "base": "mario",
       "ai": "base",
-      "ui": {"id": 66, "name": "Cementoss", "subtitle": "Pro Hero"},
+      "ui": {"id": 66, "name": "Cementoss", "subtitle": "Pro Hero", "series": "myheroacademia"},
       "motions": {
         "0x212": {"anim": "FitMarioBodyMainD00SpecialNShot", "flags": "0x0", "motion": "alpha's shot (v2; written by tools/cementoss_cave.py MOTIONS)"},
         "0x216": {"anim": "FitMarioBodyMainD00SpecialAirNShot", "flags": "0x0", "motion": "alpha's shot, air"},
@@ -366,7 +384,7 @@
       "cap": "Gigamac",
       "base": "littlemac",
       "ai": "base",
-      "ui": {"id": 67, "name": "Gigamac", "title": "Giga Mac", "subtitle": "Bruiser from the Bronx"},
+      "ui": {"id": 67, "name": "Gigamac", "title": "Giga Mac", "subtitle": "Bruiser from the Bronx", "series": "punchout"},
       "motions": {
         "0x295": {"anim": "FitLittlemacBodyMainD00SpecialN2", "flags": "0x4", "motion": "final: the Giga KO Uppercut, Little Mac's KO punch animation (Giga Mac's retarget; moves him, as SpecialN2's 0x4)"},
         "0x297": {"anim": "FitLittlemacBodyMainD00SpecialAirN2", "flags": "0x4", "motion": "finalair: the uppercut in the air (SpecialAirN2)"}

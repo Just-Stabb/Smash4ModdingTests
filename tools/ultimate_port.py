@@ -250,6 +250,9 @@ def plan(name, out):
     m = cfg.get('model', {})
     joints = ['--joints', ','.join(m['joints'])] if m.get('joints') else []
     have = ['--have', m['have']] if m.get('have') else []
+    # model.keep_bones: bones the --max-bones cut must keep (merged others instead): Incineroar's keyframed belt-flame
+    # bones HornBRa / HornFL / HornFR / HornR (v7: the cut folded them into Feeler, half his flames stood still)
+    have += ['--keep-bones', ','.join(m['keep_bones'])] if m.get('keep_bones') else []
     # model.snake: Sephiroth's EdgeBladeL (tools/snake_sword.py), table 1 after the joints; a JSON spec or true
     snake = (['--snake'] + ([os.path.join(ROOT, 'fighters', name, m['snake'])] if isinstance(m['snake'], str) else [])
              if m.get('snake') else [])
@@ -419,6 +422,10 @@ def plan(name, out):
                   + (['--cross', p['cross']] if p.get('cross') else [])
                   + [x for k, v in sorted((p.get('set_fits') or {}).items()) for x in ('--set-fit', '%s=%s' % (k, v))]
                   + [x for k, v in sorted((p.get('hexes') or {}).items()) for x in ('--hex', '%s=%s' % (k, v))]
+                  # "reframes": {"*": "K,DX,DY", SET: ...}: the port's art K x its face-frame size, DX, DY chr_90 px
+                  # across, where Ultimate frames the port's chara_0 tighter / looser than the base's (Incineroar)
+                  + [x for k, v in sorted((p.get('reframes') or {}).items())
+                     for x in ('--reframe', v if k == '*' else '%s=%s' % (k, v))]
                   + (['--sets', ','.join(p['sets'])] if p.get('sets') else [])))
     steps.append(('check', 'the package against every bug class so far', [py, t('port_check.py'), name, pkg]))
     return steps

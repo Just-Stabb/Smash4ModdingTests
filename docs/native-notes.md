@@ -2752,6 +2752,23 @@ temporary diag caves' `0x04BCC000`); variables `0x0F0003D0`-`0x0F0003DA`; comman
   +0x1C distance, +0x20 / +0x24 the point, +0x28 kind, +0x2C / +0x30 the normal. The accessor from acmd_ext's cache
   (`acc_of`, filled by its per-frame hook).
 - **Diag on top:** tools/diag_godfist_cave.py chains on `hvv_zero` too (its stub then goes on to `lt_var`).
+- **line_guard v1** (`tools/line_guard_cave.py`, exe_chain.py step `line_guard` after trail_guard, region
+  `0x04C29000`-`0x04C2A000`; test `tools/line_guard_test.py OUT IN`): the netplay crash of 2026-12-14 (host, session 29
+  frame 8566, Donkey Kong vs Cementoss; the minidump pins the guest instruction `0x02C39FEC` `lwz r5, 0x244(r9)` with r9 =
+  [GM + 0x18] = 0). `lt_core` calls the full ray check `0x02C39FB4` directly, not through the GroundModule's vtable, and
+  was given the 0x10-byte placeholder GroundModule (vtable `0x100F87C4`, ctor `0x02BCC788`: the weapon kinds whose
+  module row slot 5 is `0x02BCC788`, Mario's pump among them; its own ray slot is `li r3, 0`), reading past its end. How:
+  `acc_of`'s cache (`0x04B97000`, 64 {WorkModule, accessor}, filled by the per-frame hook, never cleared) still held a dead
+  weapon's accessor under the WorkModule address a new cement block now had, and the block's first status (before its
+  first per-frame hook) wrote LINE_TEST. Now: lt_core's `bctrl` -> `bl lg_ray`, which goes on only for a GroundModule in
+  MEM2 whose vtable (in the data) has `0x02C39FB4` at `+0x474` and whose `+0x18` is in MEM2 (r3 0, nothing met,
+  otherwise); and WM_RESET `0x02BF5864` -> trampoline `0x037EE50C` -> `lg_wmr` clears every cache entry keyed by the
+  new object's WorkModule with another accessor before the chain it had (so a fresh object reads LINE_* 0 until its
+  first per-frame hook, as it always did when the cache had no stale entry; an entry with the object's own accessor,
+  an object set up again, is kept). No writable data; not rollback-related (the cache is in the snapshot's cave
+  range). `tools/acmd_vars_test.py` gives its fake fighter a real-class GroundModule (vtable `0x10106D74`) for
+  Line_Test: its stub vtable isn't one, so line_guard skipped the ray check there that BASE ran (the 42 Line_Test
+  "numbers as before" differences with `--later` line_guard).
 
 ## Variable resets (exe_v46w_vars: New_Var's Reset, Var_Reset_Set)
 
@@ -4340,3 +4357,25 @@ Read from v288 for Got_Hit_Check (docs/acmd-extra-commands.md); all static readi
   +0x18 the attacker's id). A shield shape hit outside the guard statuses 0x1B - 0x1E is a counter's (ShieldModule group 1)
   or Link's shield.
 
+
+## The ACMD interpreter's command call, the frame step and the set-up (acmd_vars v1: `tools/acmd_vars_cave.py`)
+
+Read from the c5f30431 chain (v288 underneath) for variables in commands' number fields (docs/acmd-extra-commands.md
+"Variables in effect, speed and other commands"); unicorn-tested (`tools/acmd_vars_test.py`), not yet in game.
+- The interpreter loop `0x02BEE63C`: `0x02BEE84C` is the mod's `b 0x04B90098` (the command-table fetch chain with the
+  mod's fallbacks); every path comes back to `0x02BEE854 mtctr r0` with r0 the handler and r7 the command's index;
+  `0x02BEE858` on: `stb r12, 8(r27)`, `addi r7, r8, 4` (the parameters), `mr r6 ... r3`, `bctrl`. The handler gets
+  r3 the accessor, r5 the script state (+4 the command pointer, stepped by the handler only while +8 is -1), r6 the
+  exec block, r7 the parameters. The exec block is a stack block the outer caller `0x02BEE950` builds per call
+  ({+0 the rate, +4 the frame, +8 a byte}) and drops after it: `Set_Frame_Duration` writes its +0.
+- Variables: WorkModule `[acc+0x28]`, vt `+0x44` get_float, `+0x84` get_int. MSC wrappers used from a cave:
+  PostureModuleF `0x030B2AF0` (PostureModule `[acc+0x18]` vt `+0x154`; op 0 the facing; returns at `0x030B2B14`),
+  MotionModule `0x030B2A48` (`[acc+0x44]` vt `+0x2D4`; op 7 the motion kind; returns at `0x030B2A6C`).
+- The motion step after a frame's ACMD: `0x02C5F430` (a `b` to the mod's per-frame chain, `0x04C1C9D4` in c5f30431):
+  every object, every frame it moves (not in hitlag). The object's set-up (WorkModule reset): `0x02BF5864` (a `b` to
+  the reset chain's trampoline `0x037EE518`).
+- EffectModule `[acc+0xA0]`: `+0x14` the last effect's handle (vt `+0x2FC` = `0x02C32068`: `lwz r3, 0x14(r3); blr`),
+  what `LAST_EFFECT_SET_...` act on. The effect manager `[0x10353CA4]`: record `handle >> 24` (below 100) at `+0x4040 +
+  0x1C0 i` holds the live handle.
+- The Havok cave's zero run `0x037EE4DC`-`0x037EE510` holds the three trampolines (`0x037EE500` back to `0x02BEE858`,
+  `0x037EE504` to `av_fetch`, `0x037EE508` to `av_wmr`): `0x04C25000` is out of a `b`'s reach from `0x02BEE854`.

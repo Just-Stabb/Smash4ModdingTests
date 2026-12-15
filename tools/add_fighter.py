@@ -50,8 +50,8 @@ The record (one per kind in extra_kinds.json "kinds"; docs/kind-expansion-code.m
           "sort": [61, 61, 61]}}
 ui.name is the UI name (portrait files, MmelChara labels; the executable's character-name table);
 ui.title the displayed name (default ui.name); ui.subtitle the MmelCharaA text (default the
-base's); series / costumes / sort default to the base's
-entry and to "after every fighter". Kinds must be consecutive from 0x41 and ids from 59 (both
+base's); series (a number or a name: tools/series_ids.py; a port's is Ultimate's, not its base's) /
+costumes / sort default to the base's entry and to "after every fighter". Kinds must be consecutive from 0x41 and ids from 59 (both
 are positional in some files); run all records in one call (--kinds) on the vanilla files.
 """
 import argparse
@@ -299,8 +299,13 @@ def edit_params(recs, a, log):
         setv(e, 6, k)          # +0x10 kind
         setv(e, 9, 0)          # +0x1C Mii
         setv(e, 10, 0)         # +0x1D DLC (no DLC list, unlock index or content check)
-        if r['series'] is not None:
-            setv(e, 4, num(r['series']))
+        if r['series'] is not None:          # a number or a name (tools/series_ids.py: VANILLA + ADDED)
+            import series_ids
+            sid, sname = series_ids.resolve(r['series'])
+            if sid is None:
+                raise SystemExit('%s: series %r has no id in the executable (tools/series_ids.py; a new series needs '
+                                 'tools/series_cave.py --add ID:NAME, an executable change)' % (r['name'], r['series']))
+            setv(e, 4, sid)
         if r['costumes'] is not None:
             setv(e, 7, num(r['costumes']))
         fighters = [x for x in ents if x[0][1] < 200]

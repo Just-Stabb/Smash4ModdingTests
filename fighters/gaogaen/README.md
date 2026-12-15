@@ -494,3 +494,272 @@ shipped. The user's installed `data/sound/config/commonsoundtable.csb` (sent aft
 - `port_check gaogaen` over v2, v3, Persistent trails crash fix, v4, kirby_copies_v1, v5, v6 and the user's
   result_param.bin / soundlabeltable.bin / commonsoundtable.csb (`--rpx` v5's executable): 0 errors, 53 warnings
   (A4: no victory fanfare record in bgm_fighter.fbb, a warning; noted in the package README).
+
+## CSS fix (`$S/css_portraits_fix_v1.zip`, installed over v6): portrait framing, series
+
+User: "Incineroar's CSS icon is too zoomed in and his character portrait is also too zoomed in and not positioned
+similarly to other characters"; the pre-battle hexagon icon "too zoomed in by comparison too"; the series emblem
+the Mushroom (Bowser's) instead of the Poke Ball.
+
+**Why v4's art was zoomed**: v4 placed Ultimate's chara_0 (the face frame) through Bowser's cross framing (port.json
+`cross`). Ultimate frames every fighter's face differently: chara_0 -> chara_3 is 1 / 5.70 for Bowser and 1 / 3.98 for
+Incineroar (his head and mane fill the face frame edge to edge; chara_1 -> 3: 2.94 / 2.50, chara_7: 3.10 / 2.31), so
+with Bowser's numbers Incineroar came out ~1.4 - 1.6x the size of a vanilla fighter.
+
+**The refit** (`tools/ultimate_portraits.py --reframe`, port.json `portraits.reframes`, run by the pipeline's
+`portraits` step): K scales about the face frame's centre, DX / DY in chr_90 pixels.
+- `*` 0.66, -225, -137 (chr_11 / 12 / 13 / 70 / 90, crops of one render): head (ears to chin) ~ 100 px of chr_13's
+  448 (v4 ~ 170), the mane's tips 4 px from the top, fist to raised claw across, shown to the thighs. Measured on
+  vanilla chr_13 (Koopa, Donkey, Lizardon, Lucario, Ike, Marth): heads 96 - 140 px, their top 0 - 16 px from the frame
+  top, Bowser / Charizard whole, the standing ones to the thighs.
+- `chr_00` / `chr_10` 0.75 down 25 / 23 px: his head and the base of his mane inside the hexagon as Bowser's head and
+  hair are.
+- `hexes.chr_00` 56.25, 60.5, 49.25, 55: chr_00's inner hexagon measured on its ring (the same alpha in every vanilla
+  chr_00: inside x 7 - 105.5, y 5.5 - 115.5). Found automatically it was x -8 - 106 and a sliver of Bowser's horn
+  stayed above the hexagon.
+- The hexagon background behind the reframed art: the base's neutral dark ring only (`frame_hex` now ignores coloured
+  pixels and clamps to the 2 - 98 percentiles), so no tan patch from Bowser's colours.
+- `ultimate_portraits.py` prints FRAMING WARNING when the fighter's face frame differs from the base's by more than
+  0.85 - 1.18 and no `--reframe` is given.
+- APPROXIMATED: K was chosen by eye against the measurements above, not computed: Ultimate's chara_3 is a different
+  pose from chara_0, so there is no single matching scale. The pre-battle icon was taken to be chr_00 (the hexagon
+  next to the name and series symbol); it is not traced in code, so chr_10 was refitted as well.
+- Contact sheet (vanilla Bowser, DK, Charizard, Lucario | v4 | the fix): `$S/css_portraits_contact.png`.
+
+**Series**: `ui_character_db` value [4] 9 -> 7 (pokemon); tools/extra_kinds.json `ui.series` "pokemon" (a name now,
+`tools/series_ids.py`); port_check U5 checks it.
+
+**The package** also carries the user's ui_character_db.bin with Sephiroth, Steve and Squirtle's series, the
+Extended Memory pack for the missing panel portraits and a stand-in results emblem for Minecraft. The pack was a
+mistake: the user's log shows it was already on (see v2 below).
+
+**Checks**: port_check over v2, v3, Persistent trails, v4, kirby_copies_v1, v5, v6, the user's layer and this
+package (`--rpx` the user's executable): 0 errors; U1 warns for the 36 replaced portraits (expected), U5 gaogaen
+pokemon, U6 Extended Memory 704 MiB.
+
+## CSS fix v2 (`$S/css_portraits_fix_v2.zip`, replaces v1)
+
+- The same reframed portraits and series as v1; Hero (Dragon Quest) and Cementoss (My Hero Academia) get their series
+  through a new executable (user: "Yes, build the new executable for both series"): 101a3866 (Cemu c4ed81a3),
+  `tools/exe_chain.py` = Incineroar v5's c5f30431 (the newest of the chain: every executable fix up to v5) + the
+  series step. `check_gameplay_sites.py` 0 of 3111 sites differ, `check_loaded_words.py` 0 ERROR, no Cemu patch site
+  in or near the cave. Both netplay PCs need it (the user's netplay hello still reports be400445).
+- No Extended Memory pack: the missing panel portraits are not the heap's size (the user's log: 704 MiB, the pack on;
+  `tools/resource_heap_emu.py`). The cause is open (docs/kind-expansion.md, "The panel portrait").
+- `Mmen_MarkN_minecraft` / `_dragonquest` / `_myheroacademia` in the user's en / fr / sp menu.msbt (minecraft's was
+  missing); stand-in results emblems for all three (`add_series.py --result-model`).
+- **Checks**: port_check over v2, v3, Persistent trails, v4, kirby_copies_v1, v5, v6, the user's layer and v2
+  (`--rpx` 101a3866): 0 errors, 89 warnings (U1: the 36 replaced portraits). `--results` for brave, cementoss,
+  pickel, edge, pzenigame: U5 right for each (43, 44, 42, 40, 7); their R3 / R5 errors are the check's view (the
+  fighters' own packages not given), the files are in the user's install.
+
+## v7 (`$S/incineroar_v7.zip`, installed over v6): the v6 report's items
+
+No executable change (v5's c5f30431 stays). The package is `gaogaen.mscsb`, `motion/body`, `bodyentry`, `bodyresult` and
+`bodyroutemap` `main.pac`, and `model.nud` / `metal.nud` / `model.vbn` / `model.nut` for c00 - c07 and l00 - l07 (the
+.nut is v5's to the byte; it is shipped with the .nud as port_check M5 asks). The vl file, the face / eyelid packs and
+everything else stay v6's.
+
+**Up special (Cross Chop): drift on the bounce, turning the leap.** Read from Ultimate's code:
+- SPECIAL_HI's loop (lua2cpp_gaogaen 0x720581cfa0) turns him **once**, toward the stick, when |stick x| >
+  `special_hi_lr_stick_x` 0.3, while the frame is under 10 (`special_air_hi_fall_play_all_rise_frame`).
+- v6 checked the back stick on the first frame only. Now `gao_hi_turn` runs every frame of the start until 10, once
+  (`gao_hi_turned`).
+- HI_BOUND's main (0x720580a6c0) resets and enables the **control energy**, its max speed = his air speed ×
+  `special_hi_bound_control_x_mul` 0.5. v6 had no control energy there, so he couldn't drift. Now the same (energy 2
+  reset, limit `WorkModuleF(0, 0x3000016)` × 0.5, enabled).
+
+**Air side special (Alolan Whip): the stall, the fall, once per airtime.** Ultimate's SPECIAL_S main 0x7205804070 / sub
+0x7205823970, with the flags game_specialairsstart sets:
+- frame 0: gravity on, the stop energy braking from his speed;
+- MOVE_START (frame 1): the motion energy alone (the stall);
+- MOVE_END (frame 39): gravity on from 0, the stop energy braking at his air brake (`GAO_AIR_BRAKE_X` 0.015);
+- AIR_CONTROL (frame 67): the control energy on, max speed his air speed × `special_s_attack_after_control_speed_x_stable`
+  0.7.
+
+v6 put the whole move on Smash 4's kinetic type 0x11 only. On the real exe (`tools/gaogaen_kinetic_test.py`, unicorn on
+c5f30431) 0x11 enables the motion energy alone, with no gravity or control: so he "air stalls but never begins falling".
+Now `gao_s_air_kinetic` steps through the phases on top of 0x11 (KineticModule resets / enables). On the exe: from frame
+39 he falls -0.126 a frame, accelerating to his max fall of -1.76; his x speed brakes.
+
+**Once per airtime.** Ultimate sets INVALID_SPECIAL_AIR_S on the air start. The fighter specializer clears it
+(main.bin 0xab88e0) on the ground, a cliff or water, at rebirth, and on entering CATCH_CUT, CATCH_JUMP, CAPTURE_CUT,
+CAPTURE_JUMP, DAMAGE, DAMAGE_AIR, DAMAGE_FLY, DAMAGE_FLY_ROLL and DAMAGE_FLY_METEOR. Here:
+- the 4 places that change to 0x153 test `gao_s_ok()`;
+- `gao_air_reset()` (in `gao_frame`) clears the flag in the Smash 4 equivalents: not in the air, or in status 0x3c,
+  0x3d, 0x42, 0x43, 0x45 - 0x48, 0xb1 or 0xb2.
+
+Down special's flag (`gao_lw_air_used`) uses the same reset.
+
+**Air side special after the hit: a gentle fall.** S_LARIAT (0x7205805c50) and S_SHOULDER (0x7205805550) run the motion
+alone until FLAG_ENABLE_GRAVITY (Lariat 50, Shoulder 42), then gravity from 0, then the drift from AIR_CONTROL (58 /
+52). v6 left them on 0x11 alone, so he floated. Now `gao_s_hit_kinetic` does the same.
+
+The air toss (SPECIAL_S_THROW, 0x72058048c0) has **no gravity** in Ultimate: the stop energy runs at 0.2 × his speed
+(`special_air_s_catch_speed_x_mul`), braking 0.25 (`_brake_x`). Its `_accel_y` / `_speed_y_max` are loaded but never
+used, so v6's 0.01 / 0.05 slow sink is gone.
+
+**Down special (Revenge) in the air.** v6's stall already matched Ultimate's code (`special_air_lw_speed_y_mul` etc.):
+- his own gravity (0.126) and max fall (1.76) are small, so the stall looks like a normal fall;
+- only the once-per-airtime reset rules are new here (above).
+
+**Belt flames.** Ultimate has no swing physics for him: no swing.prc, his `update.prc` only lists the bones, the
+model.nuanmb is empty, and no helper bone drives a Horn bone. So the flame cards (`gaogaen_emissivefur_beltfire`) move
+only by his motions' keyframes on Feeler + the 8 Horn bones:
+- **108 of Ultimate's 367 animations move them.** The other 259 hold them still, wait, walk, run and jumps among them
+  (Ultimate's a00wait1 / a02run: every Horn track is 1 key).
+- **Fix:** v1's 143-bone cut had folded HornBRa / HornFL / HornFR / HornR into Feeler, so half the flames stood still
+  even in the 108. Now port.json `model.keep_bones` keeps all 8 (`ultimate_fighter.py --keep-bones`). The cut takes the
+  next fewest-vertex leaves instead:
+  - DownlipC (40 face vertices) goes to Jaw;
+  - TeethL1 to TeethL1_offset (its own child);
+  - TailCe (34 vertices) to Roottail;
+  - DownlipC_offset (no vertices).
+- **Rebuilt:** c00 - c07 with every motion pac (body, entry, result, routemap) and l00 - l07 (`low-models`, with cNN's
+  ids as installed).
+- **Unchanged:**
+  - the joint table (every ACMD joint id names the same bone: hitboxes, effects);
+  - the .nut, the mesh list and every material's texture refs;
+  - the beltfire polygon's vertices (now skinned to all 8 Horns again: 19 - 24 vertices on each of the 4 that were folded);
+  - Kirby's copy (its own gaogaencap / gaogaenbody, not his skeleton).
+
+**The opponent "scrunched into a ball" during side special (item 8).** Bowser's grab status 0xBE makes the victim play
+the thrower's victim slots (`E01SpecialS*Zitabata` while held, `E01Thrown*` in the throws). Those animate the 26
+standard bones only (positions only on TransN / HipN / ThrowN; vanilla ThrowN at (0, -10.69, -0.28)). Ultimate's victim
+animations (e01thrown*, d01gaogaenspecials*) are on the same skeleton (Throw (0, -10.688, -0.282)).
+- **Cause:** v1 - v6 converted them onto Incineroar's own 143 bones, a position, rotation and scale on every bone at his
+  lengths. On another fighter that draws a small curled heap. The throws' victims had the same fault.
+- **Fix:** `ultimate_fighter.py` victim slots (`victim_omo`, `victim-slots`) write the standard bones only, as vanilla
+  does.
+- **Held pose:** Ultimate's SwingGaogaenCatched plays the victim's own `capture_pulled_hi` (lua2cpp_common
+  0x720028a510). Here `e02capturepulledhi` is used, held on its last frame for 240 frames. The 3 zitabata slots are the
+  held pose.
+- **Throws:** all 12 `E01Thrown*` come from Ultimate's e01thrown*.
+- New port_check **S37 victim-skeleton** (ERROR).
+
+APPROXIMATED:
+- Ultimate plays each victim's own capture_pulled_hi; Smash 4 plays the thrower's slot, so everyone gets Incineroar's
+  `e02capturepulledhi`, bent onto their own bones.
+- Ultimate's victim then runs to the ropes, bounces and takes the lariat in its own statuses: SWING_GAOGAEN_* (the
+  rope run / bounce / hit motions are the victim's own). Here the victim stays in 0xBE held at ThrowN until the release,
+  so the run / bounce / lariat-damage poses are not played. They would need the victim moved into other statuses from
+  the thrower's MSC; that was not attempted.
+
+**Ropes (not done in v7; done in v8, below).** Ultimate's ropes are articles (`model/rope` 9 bones, 7 meshes; `rope2` for the Final Smash;
+`motion/rope/c00` d01specialsappear / bend / wait / end). FighterSpecializer_Gaogaen::generate_rope places them, which
+is native code.
+- **Why not:** Smash 4 creates and loads an article (its model resource, its motion) from per-kind tables in the
+  executable. Bowser's only article (the breath) has no model folder. A rope article needs an executable change, which
+  the task rules say to clear with the user first, so it was not done.
+- **Possible without an exe change, not done:** the rope meshes inside his body model, on bones keyed in the side
+  special motions and shown only there (visibility in material_anime_body.pac). This needs about 9 more bones out of the
+  full 143 budget. The rope would stay where it is only as long as the motion's root movement matches (it comes from
+  his own root, not a world spot).
+
+**Other specials checked (item 7):**
+- Cancel windows: port_check C1 clean (each status's loop tests CancelModule and the motion_list frame).
+- Revenge: as Ultimate's.
+- Darkest Lariat's air rise: `special_air_n_speed_y` 0.4 sits in helper 0x72058253c0 behind status flags. The
+  instance flag INVALID_SPECIAL_AIR_N_SPPED_Y (once per airtime in name) is never read by the lua code. v6's handling
+  is kept and is NOT proven either way.
+
+**Checks**:
+- `gaogaen_specials_test.py` (GAO_MODEL / PAC / VBN / RPX on the v7 files): 0 problems, 284 ok. New cases:
+  - controls, alolan_whip_air (the phases, the gate and its resets, the toss, the Lariat / Shoulder phases);
+  - cross_chop_turn (once only), and the bound's control energy.
+- `gaogaen_kinetic_test.py c5f30431`: 0 failures (v6's 0x11 never falls; v7's phases, toss, hit and bound on the real
+  exe).
+- `port_check gaogaen` over v2, v3, Persistent trails crash fix, v4_final, kirby_copies_v1, v5, v6, the user's files,
+  then v7 (`--rpx` c5f30431): **0 errors, 53 warnings**, the same warnings as v6. v6 alone now shows the new S37 ERROR,
+  and v6's gaogaen.c the new S38 WARN / S39 ERROR.
+
+## v8 (`$S/incineroar_v8.zip`, installed over v7 and CSS fix v2): the ropes
+
+The user, on the ropes: "Add the ropes through the executable change. Executable changes are fine to do without my
+permission, I just want them to be compatible with rollback when it is changed". This supersedes v7's "Ropes (not
+done)" and its APPROXIMATED victim item (the victim's flight / rope / run poses are now played).
+
+**The executable** (`tools/exe_chain.py` step `gaogaen_rope`, `tools/gaogaen_rope_cave.py`, region `gaogaen_rope`
+0x04C22000 - 0x04C24000 in `tools/exe_layout.py`): chained on series 101a3866, the output is
+**SHA-1 edbe403fccf003ea57ed57fe84887452f8061699**, Cemu "RPX hash (updated)" **fabccc19**
+(`tools/rollback/cemu_rpx_hash.py`), 22213299 bytes; two chain runs give the same bytes. It adds weapon kind 0x1AA
+(Incineroar's rope: a copy of Mario's fireball, max 1, its native per-frame code nopped, 4 motion slots
+FitGaogaenRopeAppear / Wait / Bend / End) and gives Incineroar his own article list [0x5F (Bowser's breath), 0x1AA],
+so the rope is his article 1 (`tools/extra_kinds.json` gaogaen `weapons`; docs/weapon-expansion.md). Both netplay PCs
+need this same exe.
+
+**Rollback** (checked on the chained exe):
+- `tools/rollback/check_gameplay_sites.py`: 0 of 3145 sites differ; `check_loaded_words.py`: 0 ERROR.
+- `rpx_diff` series -> v8: 223 .text words, all in 0x04C22000 - 0x04C22528 or kind 0x1AA's entries in the per-kind
+  tables (0x04BA35D8 his descriptor +8, 0x04BB10E4 / 17E4 / 1EE4 / 25E4 / 27E4 / 2B50 / 4C78 / 4D64 / 75C4), plus 2
+  words of the file info section (0x10470DA4, 0x104714C8: the patcher's CRC / size). No hooked or read code word
+  moved; the text still ends at 0x04C25000 (nothing grows).
+- Every word lies in the snapshot's cave range (0x04B77E20 to the text end; the step asserts it). The cave holds
+  tables and code only: nothing is written there at run time.
+- The rope is a weapon from the game's own weapon manager (heaps and object lists that are snapshotted). Its state is
+  its own MSC work variables; Incineroar's side is his MSC globals and VAR_24 - 29. No host time, no uninitialised
+  reads; the wall / floor tests are the game's stage line tests.
+
+**What is Ultimate's** (sources):
+- The rope (`model/rope/c00`, `motion/rope/c00`): 9 bones (Rot, RopeC, RopeL1 - 3, RopeR1 - 3, Throw_TR), the 7 meshes
+  (pCylinder7Shape skinned to the rope bones; knotL / R, beltL, beltL3, cornerL / R on RopeC), material def_rope_001's
+  textures (ids 0x40C34800 / 0x40C34801, reference/port_bases.json); c00 - c07 the same model. Motions appear 16, wait
+  7, bend 61 frames; the END slot is appear reversed (Ultimate's END status plays appear with set_reverse;
+  d01specialsend is unused). The bend game script's set_int(36, REBOUND_FRAME). `tools/gaogaen_rope.py`;
+  `tools/gaogaen_rope_test.py --ult` checks the bones, frames and Throw_TR against Ultimate's files (max error 0.000).
+- Placement (FighterSpecializer_Gaogaen::generate_rope, main.bin 0xabe800, at SPECIAL_S_THROW's start):
+  param_rope back_meter 4.0 x 10 = the ropes 40 behind him, at his height, facing away from him (they bend away). A
+  wall closer than that: the ropes at the wall and he moves forward to keep 40 (TARGET_X / CHECK_WALL_MOVE).
+- The timeline (vl.prc param_special_s; the SpecialSThrow game script's rates 0.75 from 1, 0.5 from 20, 1 from 60 and
+  FLAG_THROW_ROPE at 37): the opponent flies at through_target_speed 11.2 to the ropes (toss motion frame 37.83: the
+  bend command), the rope's REBOUND_FRAME 36 later it runs back at return_speed 2.8; the lariat area is
+  lariat_offset_x1 -24 to lariat_end_offset_x1 -10 behind him (motion frames 60.10 - 65.10), the failure at
+  failure_offset_x1 -6 (66.53). A press before the area -> the Shoulder at it; in it -> the Lariat at once at rate
+  lariat min 1 to max 2 by how far in; none (or later) -> the failure (S_THROW loop 0x72058223b0).
+- The rope's commands: 1 stand (appear, then wait looped), 2 bend, 3 end (the reversed appear, then removed). The end
+  comes at the release (the hit's throw flag) or when he leaves the toss / hit statuses.
+
+**Gameplay files**: `fighters/gaogaen/gaogaen.c` (gao_rope_make / gao_rope_frame, func_2319 / 2320 / 2325 / 2326),
+`fighters/gaogaen/weapons/rope.c` (generated by `tools/gaogaen_rope_msc.py`), his body `main.pac` re-keyed
+(`gaogaen_rope.body`): the toss's ThrowN carries the opponent along the timeline (the flight, Throw_TR over the bend,
+the landing, the run back); the Lariat's / Shoulder's ThrowN bring it to 3 behind him at their hit (frames 9 / 10); the
+three victim slots play the held pose (0 - 59), Ultimate's d01gaogaenspecialsthrown (plain / dx / girl, 60 - 97) and a
+run (from 98). Built by `tools/gaogaen_build.py MODEL KOOPA PKG ULT` (port.json `specials.build_args` gains `{ult}`;
+the fireball's base files from port_sources `base_fighter_dirs.mario`, else vanilla): its output equals the shipped
+files byte for byte.
+
+APPROXIMATED:
+- Smash 4 plays the victim slots on the victim's own frame count; they are keyed assuming the capture began on the
+  toss's first frame (V = G).
+- The Lariat's pose starts the opponent at the area's middle (-17), so a Lariat pressed at the area's edges jumps up to
+  7 units; the failure has no slot of its own: it plays the Shoulder from 8.57 (the frame its pose is at -6).
+- The run back is Incineroar's own a02run on the standard bones (Ultimate's victim plays its own run); the pose on
+  the ropes is the thrown motion's last frame carried by Throw_TR; the drop from the ropes to the floor takes 4 frames
+  (mine).
+- The wall push moves him only onto a floor (else he stays and the ropes stand closer); there is no blast-zone /
+  stage-bounds check of the ropes' spot.
+- ModAnimNames.txt has the 4 rope scripts' names and `->` lines; Sm4shCommand was not rebuilt here (no mono / xbuild
+  in this environment): the file is copied to the output at build time.
+
+**Checks**:
+- `gaogaen_specials_test.py` (GAO_MODEL / PAC / VBN / RPX on the v8 files): 0 problems, 297 ok; new alolan_ropes,
+  alolan_whip rewritten for the timeline.
+- `gaogaen_rope_test.py` (rope.mscsb, `--ult`, `--built`): 0 problems.
+- `gaogaen_rope_cave.py test`: 0 failed (every weapon kind, by-design failures set apart, the rope's own).
+- `gaogaen_kinetic_test.py` on the v8 exe: 0 failures.
+- `port_check gaogaen` over v2, v3, Persistent trails crash fix, v4_final, kirby_copies_v1, v5, v6, the user's files,
+  v7, CSS fix v2, then v8 (`--rpx` the v8 exe): **0 errors**, 89 warnings (v7's 53 plus CSS fix v2's U1
+  portrait-replaced ones), 15 notes.
+
+## CSS portraits probe (`$S/css_portraits_probe_v1.zip`, a test executable, not a fix)
+
+User (after v2): "The DLC portraits showed fine"; a blank portrait "would appear after being selected, leaving that
+screen and returning". No 400-file bound exists in the preload path (no 0x18F - 0x192 compare in it or in the resource
+code; that code is the same in be400445 and 101a3866), and the cut is inside chr_13's span 58, at about vanilla's
+whole preload (docs/kind-expansion.md, "The panel portrait"); the cause is still not proven, so this is a probe:
+`tools/diag_resalloc_cave.py` on 101a3866 (out 5fb0a572; cave `0x04C06000` - `0x04C07000`, unused, inside the
+rollback snapshot's cave region) logs `S4DIAG res-folder / res-miss / res-heap / res-fail` lines (Cemu Coreinit
+Logging). `diag_resalloc_test.py` 0 failed; `check_gameplay_sites.py` 0 of 3111 differ; `check_loaded_words.py` 0
+ERROR. No data files; the user goes back to the v2 executable after the test. port_check over the same install + v2 +
+the probe: 0 errors, 90 warnings (U6 css-preload now a WARN: the packages add 3.21 MB / 26 files to the preloaded
+folders).
