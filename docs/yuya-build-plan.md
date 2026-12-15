@@ -134,8 +134,9 @@ while the Stand is off, and in ASBR none in idle or movement either (only the at
   multi-hit rehit rules. Nothing to forward, nothing to de-dupe, nothing to snapshot.
 - Follow-off moves (Stand Rush travel): Yuya's MSC owns Luma's position (Luma reads it from Yuya's VARs, so there is
   one source of truth) and moves one proxy joint there with a ModelModule joint op. Ultimate-port-guide trap: joint
-  ops 0 / 1 / 7 append an override entry per new joint with no capacity check: at most one or two joints. If the
-  user says hits on Highway Star during Stand Rush should not hurt Yuya, those moves just leave the proxies off.
+  ops 0 / 1 / 7 append an override entry per new joint with no capacity check: at most one or two joints. Hits on
+  Highway Star during Stand Rush do hurt Yuya (the user), so the proxies stay on there; and any hit during Stand Rush
+  ends it with the Stand off: Luma hidden, Yuya in Stand off, no return when he recovers (the user, as in ASBR).
 - Hiding needs nothing extra: the proxies are off outside attacks, and damage statuses clear them (verify that
   node states reset on status change; if not, Yuya's damage-status hook turns them off).
 
