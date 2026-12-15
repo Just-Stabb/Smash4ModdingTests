@@ -1310,6 +1310,9 @@ and 4 refusals. Preview `yuya_ledge_box.png`: Smashville's right ledge and Battl
 - `tools/yuya_fx_test.py --msc`, `tools/yuya_specials_acmd_test.py`, `tools/yuya_motions_test.py`: 0 failed.
 - `tools/nut_mip_test.py` with the vanilla fighter folders: 0 failed (532 textures).
 - No game.bin / motion change: the effect scripts are the effects package's.
+- `port_check yuya` over phase 1, phase 2, phase 4, the effects package and this one (`--vanilla` Rosalina, `--rpx`
+  phase 4's d376fd4c), from a fresh `git archive`: 0 errors, 61 warnings, 19 notes (without this package: 16 errors,
+  all M19 nut-mips; the warnings the same).
 
 **Build.**
 
