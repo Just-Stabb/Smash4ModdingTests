@@ -68,6 +68,7 @@ the air Yuya has one clip, `atk_s_8l`, for all three, and Highway Star has his o
 | Down air | Stand JH |
 | Up air | Zero Suit Samus's up air, done by Highway Star (not Yuya): her animation retargeted onto his skeleton |
 | Dash attack | "Attack by following their scent!" (the user's 236S): `PL_ANM_SPA_S_15` (Yuya `spa_05`, Highway Star `spa_09`, his hit on anm frames 8 - 14), and on a hit its follow-up `PL_ANM_SPA_S_16` (Yuya and Highway Star `spa_09_hit`) |
+| Side special | "Highway Star!" (forward punch barrage; `PL_ANM_SPA_S_10`, Yuya and Highway Star `spa_05`; Stand Rush in its window, anm frames 11 - 26) |
 
 - Up air: Yuya holds one of his existing Stand-on aerial poses meanwhile; the hitboxes start as Zero Suit Samus's own
   up air hitboxes placed on Highway Star's bones, tuned later.
