@@ -272,6 +272,19 @@ global14; no vtable slot nulled yet: the in-game test says whether the native fo
 toggle (shield + special), Highway Star hidden on every hit / grab / dizzy / KO / respawn with the Stand flag kept
 through the hit, Stand off after a lost stock. Behaviour checked in the interpreter (`tools/yuya_msc_test.py`).
 
+**Next Yuya release (the user): his UI, alongside more than UI** (the next phases' work, not a UI-only package):
+- Portraits in every set the base's port uses (chr_00 / 10 / 11 / 12 / 13 / 40 / 90, chrn_11 / 12 / 40 / 41, stock_90),
+  made from ASBR's own art where it exists: `ui/btlsel/char/bu_4fgm01` (the select bust), `csel_support_4fgm01`,
+  `ui/playerCard/icon_s/icon_s_4fgm01` (small icon), `playercard_bg_4fgm01_01-03`; else rendered from his converted
+  model (as Giga Mac's). The hexagon framing measured against the base's (ultimate_portraits.py --reframe; the
+  CSS-face and preload checks U3 / U4 / U6).
+- Name plates from ASBR's `name_l_4fgm01` / `duel/name/*/name_4fgm01` where the style fits, else drawn; melee.msbt
+  already says "Yuya Fungami" / "Speed King".
+- A JoJo series symbol (series_cave.py --add, logo_to_mark.py in the vanilla grey style), the Rosalina series
+  replaced.
+- The user's chara.lm with the select screen's count frame in their connected style (port_check R6), result_param
+  panel and win cameras, the announcer call (ASBR's `title_call_char_4fgm01` if usable), the victory fanfare record.
+
 ## Risks
 
 - **Native tico code still drives Luma** (follow, AI, catch-up, distance limit of vl 50) after nop2: needs tracing
