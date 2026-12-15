@@ -37,7 +37,8 @@ VANILLA = {
 }
 # added by tools/series_cave.py (the executable): Minecraft for Minecraft World (exe since the stage's v18e); Dragon
 # Quest for Hero and My Hero Academia for Cementoss (css_portraits_fix_v2's executable 101a3866, tools/exe_chain.py)
-ADDED = {'minecraft': 0x2A, 'dragonquest': 0x2B, 'myheroacademia': 0x2C}
+# and JoJo's Bizarre Adventure for Yuya (Yuya phase 2's executable 022a1191: exe_chain.py step jojo_series)
+ADDED = {'minecraft': 0x2A, 'dragonquest': 0x2B, 'myheroacademia': 0x2C, 'jojo': 0x2D}
 PLANNED = {}
 # a vanilla series with DLC (ui_mark_db flag 1): its symbols in ui/replace/append/mark and the DLC content needed
 DLC = {'streetfighter', 'finalfantasy', 'bayonetta', 'minecraft'}

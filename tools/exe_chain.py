@@ -33,6 +33,9 @@ The chain (docs/kind-expansion.md "The series symbol"):
   cave spilled past 0x04BAD800 into region kind_spill 0x04C2A000 - 0x04C2C000, the words other caves wrote in it
   moved, his sound alias row, his own tico weapon kind 0x1AB in region yuya_weapons 0x04C2C000 - 0x04C2D000; the text
   grown to it; test tools/yuya_cave.py test OUT IN)
+- jojo_series: tools/series_cave.py --add 0x2D:jojo (Yuya phase 2: the JoJo series symbol, his ui_character_db series;
+  the series cave 0x04B8B000 - 0x04B8C000 rebuilt from its copy with 0x2A - 0x2C kept, the stub's count 0xCF -> 0xD0,
+  the only original word changed; test tools/series_test.py OUT IN --add 0x2D:jojo)
 - (next steps go here, each in its own region: tools/exe_layout.py)
 """
 import argparse
@@ -54,6 +57,8 @@ STEPS = [
     ('trail_guard', ['trail_guard_cave.py', '--rpx', '{rpx}'], ['motion_trail_test.py', '{out}', '{rpx}', '--guard']),
     ('line_guard', ['line_guard_cave.py', '--rpx', '{rpx}'], ['line_guard_test.py', '{out}', '{rpx}']),
     ('yuya', ['yuya_cave.py', '--rpx', '{rpx}'], ['yuya_cave.py', 'test', '{out}', '{rpx}']),
+    ('jojo_series', ['series_cave.py', '--rpx', '{rpx}', '--add', '0x2D:jojo'],
+     ['series_test.py', '{out}', '{rpx}', '--add', '0x2D:jojo']),
 ]
 
 
