@@ -741,6 +741,14 @@ def relayout(lm, first, style, last=None, face_char='auto'):
         st = faces(states[fi])
         assert sorted(st) == list(range(1, n + 1)), (lab, sorted(st)[:5], len(st))
         own = frame_symbol(states, labels, n)
+        if own is None:
+            # a delta frame (its faces moved, not placed anew) that still places a new face (num_067 in the user's
+            # file: face 67 added to num_066's faces; Yuya phase 1's CSS): the new face takes the symbol the frame's
+            # other faces show, the last symbol chosen or placed before it
+            m = n - 1
+            while m > 0 and own is None:
+                own = chosen.get(m) or frame_symbol(states, labels, m)
+                m -= 1
         new_at = {words(lm.tags[i][1])[5] >> 16 for i in kids
                   if lm.tags[i][0] == T_PLACE and (words(lm.tags[i][1])[4] >> 16) == 1 and words(lm.tags[i][1])[0]}
         fresh = all(d in new_at for d, _e in st.values())          # every face placed anew in this frame
