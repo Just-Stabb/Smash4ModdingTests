@@ -36595,6 +36595,10 @@ int func_2259()
     {
         return yy_n_pre();                  // phase 4: Stand on: the command grab (yy_n_*)
     }
+    if (yy_off_ok())
+    {
+        return yy_n_pre();                  // Stand off: the footprints (yy_fn_*; the same status setup)
+    }
     func_69();
     var0 = WorkModuleF(0, 0x5000004);
     var1 = (float)MotionModule(0, 0x215) + 1.0f;
@@ -36615,6 +36619,10 @@ void func_2260()
     if (yy_n_main())
     {
         return;                             // phase 4: Stand on: the command grab
+    }
+    if (yy_fn_main())
+    {
+        return;                             // Stand off: "Come on, haggle with me a little more."
     }
     WorkModule(0x2711, 0x2100000d);
     func_78(func_2261);
@@ -36796,6 +36804,10 @@ void func_2277()
     {
         return;                             // phase 4: Stand on: "Highway Star!" with its Stand Rush
     }
+    if (yy_fs_main())
+    {
+        return;                             // Stand off: "It can appear and disappear freely..."
+    }
     BattleObject(0x3e8, 0x4d0, PostureModuleF(0), global48);
     func_78(func_2278);
 }
@@ -36842,6 +36854,10 @@ void func_2283()
     if (yy_hi_main())
     {
         return;                             // phase 4: Stand on: the recovery (yy_hi_*)
+    }
+    if (yy_hio_main())
+    {
+        return;                             // Stand off: "I figured out what kind of trap it is!"
     }
     PostureModule(0x271c, WorkModuleF(0, 0x7000002));
     PostureModule(0x2);
@@ -37069,6 +37085,10 @@ void func_2298()
     if (yy_lw_main())
     {
         return;                             // phase 4: Stand on: "Sniff sniff sniff!" with its Stand Rush
+    }
+    if (yy_fl_main())
+    {
+        return;                             // Stand off: "I got you!"
     }
     func_2250(0x1, 0x249, 0x24d, 0x6, 0x6a, 0x9);
     AreaModule(0x2712, 0xb, 0x1);
@@ -37697,6 +37717,14 @@ void yy_publish()
             c = 0.999f;
         }
     }
+    if ((m == 0x215 || m == 0x21d || m == 0x225) && yy_var(0) < 0.5f)
+    {
+        c = yy_fn_q;                        // Stand off: the neutral's charge (tico.c yy_fp_neutral)
+        if (c > 0.999f)
+        {
+            c = 0.999f;
+        }
+    }
     yy_set(3, (float)m + c);
     if (yy_var(7) < 2.5f)
     {
@@ -38236,6 +38264,13 @@ int yy_hi_main()
     {
         return 0;
     }
+    yy_hi_off = 0;
+    return yy_hi_begin();
+}
+
+// (Stand on and off: yy_hi_off picks the Stand-off values)
+int yy_hi_begin()
+{
     yy_hi_ph = 0;
     yy_hi_c = 0;
     yy_hi_t = 0;
@@ -38290,7 +38325,7 @@ void yy_hi_launch()
     {
         func_33();                          // he turns to his aim
     }
-    d = yy_hi_dist_min() + (yy_hi_dist_max() - yy_hi_dist_min()) * (float)yy_hi_c / (float)yy_hi_charge_max();
+    d = yy_hi_dmin() + (yy_hi_dist_max() - yy_hi_dmin()) * (float)yy_hi_c / (float)yy_hi_charge_max();
     yy_set(4, x * d);                       // VAR_28 / VAR_30: the travel vector (VAR_29 stays his size)
     yy_set(6, y * d);
     yy_set(7, 3.0f);
@@ -38393,10 +38428,10 @@ void yy_hi_loop()
     yy_hi_t += 0x1;
     if (yy_hi_ph == 0)
     {
-        if (MotionModuleF(0x1) >= yy_hi_hold_f())
+        if (MotionModuleF(0x1) >= yy_hi_hold_at())
         {
             yy_hi_ph = 0x1;
-            MotionModule(0x2713, yy_hi_hold_f());
+            MotionModule(0x2713, yy_hi_hold_at());
             MotionModule(0x4, 0);
             if (ControlModule(0x2712, 0x1) == 0)
             {
@@ -38407,7 +38442,7 @@ void yy_hi_loop()
     }
     if (yy_hi_ph == 0x1)
     {
-        MotionModule(0x2713, yy_hi_hold_f());
+        MotionModule(0x2713, yy_hi_hold_at());
         MotionModule(0x4, 0);
         if (ControlModule(0x2712, 0x1) && yy_hi_c < yy_hi_charge_max())
         {
@@ -38503,6 +38538,7 @@ void yy_specials_frame()
         WorkModule(0x7, 0x1e00006a, 0x11000003);
         func_16(0x3e, 0x1);                 // the command grab: its throw at once
     }
+    yy_fp_frame();                          // Stand off: the footprints' modes, the drain
 }
 
 // every status change (yy_status_shift)
@@ -38517,9 +38553,13 @@ void yy_specials_shift(int s)
         yy_set(0, 0.0f);                    // hit during Stand Rush: Stand off, Highway Star gone (ASBR)
         yy_mode_reset();
     }
-    else if (yy_rush_on == 0 && yy_var(7) > 0.5f && s != 0x154)
+    else if (yy_rush_on == 0 && yy_var(7) > 0.5f && yy_var(7) < 10.5f && s != 0x154)
     {
         yy_mode_reset();                    // the up special left (a ledge, a hit, ...): Highway Star comes back
+    }
+    else if (yy_var(7) > 10.5f && yy_hide_status(s) && yy_fp_end_on_hit())
+    {
+        yy_mode_reset();                    // Stand off: Yuya hit, his footprints gone (the others go on)
     }
     if (s == 0x36 && yy_n_grab)
     {
@@ -38533,4 +38573,442 @@ void yy_specials_shift(int s)
     {
         yy_n_cmd = 0;
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The Stand-off specials (fighters/yuya/README.md "Stand-off specials"): Highway Star's footprints. In Stand off he
+// stays hidden; for these moves he is the footprints' carrier (weapons/tico.c "Stand-off footprints"): hidden, put
+// where the footprints are, playing one of Luma's attack slots whose game script holds their hits (bone 0; not
+// reflectable / absorbable, shield damage 0: tools/yuya_specials_acmd.py), the footprint effects in its effect script
+// (tools/yuya_fx.py). Each special's status is Rosalina's own (the guard after the Stand-on one in her main / pre):
+// Stand on (yy_on) the Stand-on specials as before, Stand off (yy_off_ok) these, otherwise hers.
+//   neutral (0x152) "Come on, haggle with me a little more.": SpecialN (spa_03) held on its frame yy_fn_hold_f()
+//       while special is held (up to yy_fn_charge_max()); let go (or full): the release the stick picks, up
+//       SpecialNChargeStart 0x215 (spa_03_01), forward / neutral SpecialNReturn 0x21D (spa_03_02), down
+//       SpecialAirNChargeStart 0x225 (spa_03_03, crouching), ground and air. Its charge (0 - 1) in VAR_27's fraction:
+//       Highway Star (motions 9 / 10 / 11) at Yuya's place + the charge x yy_fn_dist() along the aim, on Yuya's frame.
+//   side (0x153) "It can appear and disappear freely...": SpecialS (spa_02) held on yy_fs_hold_f(), charged; on
+//       yy_fs_spawn_f() the footprints are sent ahead (mode 11, VAR_28 / VAR_30 the place: yy_fs_dmin() -
+//       yy_fs_dmax() ahead by the charge): Highway Star stomps there (motion 16, five stomps) on his own.
+//   down (0x155) "I got you!": SpecialLw (spa_01); on its first frame the footprints start yy_fl_spawn() ahead (mode
+//       12): they run, home in, leap (tico.c yy_fd_*); caught (mode 13, VAR_30 the victim's slot): Yuya drains
+//       (yy_dr_*) every yy_dr_every() frames for yy_dr_frames(), healing himself if yy_dr_heal().
+//   up (0x154) "I figured out what kind of trap it is!": the Stand-on up special's code (yy_hi_*, yy_hi_off 1):
+//       SpecialHi (spa_04) held on yy_hio_hold_f(), Highway Star shown with his rising chop (HsOffSpecialHi), then
+//       sent the stick's way (yy_hio_dist_min() - yy_hi_dist_max()) with the same ledge box and pull.
+// The footprint modes (VAR_31): 11 stomps, 12 run, 13 cling (Highway Star sets it), 19 done (Highway Star: Yuya then
+// puts 0). Yuya alternates 11 / 11.25 and 12 / 12.25 so each new one is new to Highway Star. A footprint mode ends
+// when any Stand-off special starts, the Stand is turned on, Yuya is KO'd or (yy_fp_end_on_hit) hit.
+// ---------------------------------------------------------------------------------------------------------------
+
+int yy_fn_ph;               // Stand-off neutral: 0 start, 1 charging, 2 released
+int yy_fn_c;                // ... the charge (frames held)
+float yy_fn_q;              // ... the charge, 0 - 1 (yy_publish: VAR_27's fraction)
+int yy_fs_ph;               // Stand-off side: 0 start, 1 charging, 2 on, 3 sent
+int yy_fs_c;
+float yy_fp_k;              // 0 / 0.25: the next footprint mode's fraction
+int yy_hi_off;              // the up special is the Stand-off one (yy_hio_main)
+int yy_dr_on;               // the down special's drain running
+int yy_dr_t;                // ... its frames
+int yy_fn_m;                // ... the release's motion
+
+// ---- the open decisions / stand-ins (README "Stand-off specials": where each comes from)
+// neutral: the start's frame held while charging (ASBR SPA_03: the footprints leave on anm 5 = game 30)
+float yy_fn_hold_f()
+{
+    return 29.0f;
+}
+
+int yy_fn_charge_max()
+{
+    return 60;
+}
+
+// neutral: how much farther the footprints kick at full charge (units x his size; ASBR's skill objects are encrypted:
+// a stand-in)
+float yy_fn_dist()
+{
+    return 40.0f;
+}
+
+// neutral: the stick past this (up / down) picks the up / low release
+float yy_fn_stick()
+{
+    return 0.5f;
+}
+
+// side: the start's frame held while charging, and the frame the footprints leave (ASBR SPA_02 anm 6 = game 23)
+float yy_fs_hold_f()
+{
+    return 22.0f;
+}
+
+float yy_fs_spawn_f()
+{
+    return 23.0f;
+}
+
+int yy_fs_charge_max()
+{
+    return 60;
+}
+
+// side: how far ahead the footprints appear (units): uncharged ASBR's L place (130 cm ahead), full charge half of
+// Smashville (its ledges at x -69.05 / 70.25: 69.6)
+float yy_fs_dmin()
+{
+    return 13.0f;
+}
+
+float yy_fs_dmax()
+{
+    return 69.6f;
+}
+
+// down: where the footprints start (units x his size ahead: ASBR SPA_01, 140 cm toward the enemy)
+float yy_fl_spawn()
+{
+    return 14.0f;
+}
+
+// down: the drain: damage a tick (%), frames between ticks, frames it lasts, Yuya heals what he drains (1) or not (0)
+float yy_dr_tick()
+{
+    return 1.0f;
+}
+
+int yy_dr_every()
+{
+    return 20;
+}
+
+int yy_dr_frames()
+{
+    return 180;
+}
+
+int yy_dr_heal()
+{
+    return 0x1;
+}
+
+// a footprint move ends when Yuya is hit (1; 0: it goes on)
+int yy_fp_end_on_hit()
+{
+    return 0x1;
+}
+
+// up: Yuya's pose held on this frame while charging (ASBR SPA_04's wind-up: anm 0 - 3 = game 0 - 24), the shortest
+// travel (ASBR SPA_04's own M travel: 23.5 units)
+float yy_hio_hold_f()
+{
+    return 24.0f;
+}
+
+float yy_hio_dist_min()
+{
+    return 23.5f;
+}
+
+// ---- shared
+// Stand off, shown-able (not hidden), no Stand Rush: the Stand-off specials
+int yy_off_ok()
+{
+    if (yy_var(0) < 0.5f && yy_var(1) < 0.5f && yy_rush_on == 0)
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+// a footprint mode running: ended (any Stand-off special starts)
+void yy_fp_clear()
+{
+    if (yy_var(7) > 10.5f)
+    {
+        yy_mode_reset();
+    }
+    yy_dr_on = 0;
+}
+
+// the next footprint mode (11 / 11.25, 12 / 12.25 in turn) at (x, y)
+void yy_fp_send(float md, float x, float y)
+{
+    yy_set(4, x);
+    yy_set(6, y);
+    yy_set(7, md + yy_fp_k);
+    if (yy_fp_k > 0.1f)
+    {
+        yy_fp_k = 0;
+    }
+    else
+    {
+        yy_fp_k = 0.25f;
+    }
+}
+
+// ---- neutral (0x152)
+int yy_fn_main()
+{
+    if (yy_off_ok() == 0)
+    {
+        return 0;
+    }
+    yy_fp_clear();
+    yy_fn_ph = 0;
+    yy_fn_c = 0;
+    yy_fn_q = 0;
+    func_2250(0x1, 0x211, 0x221, 0x6, 0xa, 0x9);
+    func_78(yy_fn_loop);
+    return 0x1;
+}
+
+// the release: the stick picks it (up / down past yy_fn_stick(), else forward), ground and air
+void yy_fn_release()
+{
+    int m;
+    m = 0x21d;
+    if (global32 > yy_fn_stick())
+    {
+        m = 0x215;
+    }
+    else if (global32 < -yy_fn_stick())
+    {
+        m = 0x225;
+    }
+    yy_fn_q = (float)yy_fn_c / (float)yy_fn_charge_max();
+    yy_fn_ph = 0x2;
+    yy_fn_m = m;
+    func_2250(0x1, m, m, 0x6, 0xa, 0x9);
+}
+
+void yy_fn_loop()
+{
+    if (yy_fn_ph == 0x2)
+    {
+        func_2250(StatusModule(0x6), yy_fn_m, yy_fn_m, 0x6, 0xa, 0x9);
+        if (func_2251())
+        {
+            return 0x1;
+        }
+        return 0;
+    }
+    func_2250(StatusModule(0x6), 0x211, 0x221, 0x6, 0xa, 0x9);
+    if (yy_fn_ph == 0)
+    {
+        if (MotionModuleF(0x1) < yy_fn_hold_f())
+        {
+            return 0;
+        }
+        yy_fn_ph = 0x1;
+    }
+    // held on its frame: the charge while special is held (it can't be stored: let go, it goes)
+    if (ControlModule(0x2712, 0x1) && yy_fn_c < yy_fn_charge_max())
+    {
+        yy_fn_c += 0x1;
+        MotionModule(0x2713, yy_fn_hold_f());
+        MotionModule(0x4, 0);
+        return 0;
+    }
+    yy_fn_release();
+    return 0;
+}
+
+// ---- side (0x153)
+int yy_fs_main()
+{
+    if (yy_off_ok() == 0)
+    {
+        return 0;
+    }
+    yy_fp_clear();
+    yy_fs_ph = 0;
+    yy_fs_c = 0;
+    func_2250(0x1, 0x231, 0x235, 0x6, 0xa, 0x9);
+    func_78(yy_fs_loop);
+    return 0x1;
+}
+
+void yy_fs_send()
+{
+    float d;
+    float lr;
+    d = yy_fs_dmin() + (yy_fs_dmax() - yy_fs_dmin()) * (float)yy_fs_c / (float)yy_fs_charge_max();
+    lr = PostureModuleF(0);
+    yy_fp_send(11.0f, PostureModuleF(0x1) + lr * d, PostureModuleF(0x2));
+    yy_fs_ph = 0x3;
+}
+
+void yy_fs_loop()
+{
+    func_2250(StatusModule(0x6), 0x231, 0x235, 0x6, 0xa, 0x9);
+    if (yy_fs_ph == 0 && MotionModuleF(0x1) >= yy_fs_hold_f())
+    {
+        yy_fs_ph = 0x1;
+    }
+    if (yy_fs_ph == 0x1)
+    {
+        if (ControlModule(0x2712, 0x1) && yy_fs_c < yy_fs_charge_max())
+        {
+            yy_fs_c += 0x1;
+            MotionModule(0x2713, yy_fs_hold_f());
+            MotionModule(0x4, 0);
+            return 0;
+        }
+        yy_fs_ph = 0x2;
+        MotionModule(0x4, 1.0f);
+    }
+    if (yy_fs_ph == 0x2 && MotionModuleF(0x1) >= yy_fs_spawn_f())
+    {
+        yy_fs_send();
+    }
+    if (func_2251())
+    {
+        return 0x1;
+    }
+}
+
+// ---- down (0x155)
+int yy_fl_main()
+{
+    if (yy_off_ok() == 0)
+    {
+        return 0;
+    }
+    yy_fp_clear();
+    func_2250(0x1, 0x249, 0x24d, 0x6, 0x6a, 0x9);
+    yy_fp_send(12.0f, PostureModuleF(0x1) + PostureModuleF(0) * yy_fl_spawn() * yy_size(), PostureModuleF(0x2));
+    func_78(yy_fl_loop);
+    return 0x1;
+}
+
+void yy_fl_loop()
+{
+    if (func_2251())
+    {
+        return 0x1;
+    }
+    if (!StatusModule(0x6))
+    {
+        func_2250(0, 0x249, 0x24d, 0x6, 0x6a, 0x9);
+    }
+}
+
+// his size (yy_publish's VAR_29), 1 before it is published
+float yy_size()
+{
+    float sc;
+    sc = yy_var(5);
+    if (sc < 0.3f)
+    {
+        return 1.0f;
+    }
+    return sc;
+}
+
+// ---- up (0x154): the Stand-on one's code with its Stand-off values
+int yy_hio_main()
+{
+    if (yy_off_ok() == 0)
+    {
+        return 0;
+    }
+    yy_fp_clear();
+    yy_hi_off = 0x1;
+    return yy_hi_begin();
+}
+
+float yy_hi_hold_at()
+{
+    if (yy_hi_off)
+    {
+        return yy_hio_hold_f();
+    }
+    return yy_hi_hold_f();
+}
+
+float yy_hi_dmin()
+{
+    if (yy_hi_off)
+    {
+        return yy_hio_dist_min();
+    }
+    return yy_hi_dist_min();
+}
+
+// ---- the drain (every frame, yy_specials_frame): mode 13, VAR_30 the slot the footprints cling to
+float yy_slot_q(int s, int q)
+{
+    return WorkModuleF(0, 0x0f000100 + 0x20 * (s + 0x3) + q);
+}
+
+void yy_drain()
+{
+    int s;
+    int st;
+    float h;
+    float sc;
+    s = (int)yy_var(6);
+    if (yy_dr_on == 0)
+    {
+        yy_dr_on = 0x1;
+        yy_dr_t = 0;
+    }
+    yy_dr_t += 0x1;
+    st = (int)WorkModuleF(0, 0x0f0000a2 + 0x8 * (s + 0x3));
+    if (s < 0 || s > 0x7 || WorkModuleF(0, 0x0f000023 + 0x4 * s) == 0 || st == 0xb1 || st == 0xb2 || st == 0x14c
+        || yy_dr_t > yy_dr_frames())
+    {
+        yy_dr_on = 0;
+        yy_mode_reset();                    // over: Highway Star back to his hidden place
+        return;
+    }
+    if (yy_dr_t % yy_dr_every() != 0)
+    {
+        return;
+    }
+    if (yy_slot_q(s, 0x1b) > 0.5f || yy_slot_q(s, 0x1c) > 0.5f)
+    {
+        return;                             // intangible / invincible: this tick misses
+    }
+    WorkModule(0, yy_slot_q(s, 0x17) + yy_dr_tick(), 0x0f000100 + 0x20 * (s + 0x3) + 0x17);
+    if (yy_dr_heal())
+    {
+        h = yy_dr_tick();
+        if (h > DamageModuleF(0))
+        {
+            h = DamageModuleF(0);
+        }
+        if (h > 0)
+        {
+            DamageModule(0x9, -h);
+        }
+    }
+    sc = yy_size();
+    EffectModule(0x3, 0x34a002e, WorkModuleF(0, 0x0f000020 + 0x4 * s), WorkModuleF(0, 0x0f000021 + 0x4 * s) + 9.0f * sc,
+                 WorkModuleF(0, 0x0f000022 + 0x4 * s), 0, 1.5708f, 0, sc, 0, 0xffffffff);
+}
+
+// every frame (yy_specials_frame): the footprint modes' ends Yuya acts on, the drain
+void yy_fp_frame()
+{
+    float md;
+    md = yy_var(7);
+    if (md < 10.5f)
+    {
+        yy_dr_on = 0;
+        return;
+    }
+    if (yy_var(0) > 0.5f || md > 18.5f)
+    {
+        yy_dr_on = 0;
+        yy_mode_reset();                    // the Stand turned on / Highway Star is done
+        return;
+    }
+    if (md > 12.5f && md < 13.5f)
+    {
+        yy_drain();
+        return;
+    }
+    yy_dr_on = 0;
 }

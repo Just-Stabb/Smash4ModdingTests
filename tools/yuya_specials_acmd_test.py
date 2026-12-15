@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """tools/yuya_specials_acmd.py over a tools/yuya_acmd.py output:
 
-  python3 tools/yuya_specials_acmd_test.py BASE/fighter/yuya/script/animcmd
+  python3 tools/yuya_specials_acmd_test.py BASE/fighter/yuya/script/animcmd [P220DEC yuya_motions.json]
 
 Builds it twice into temporary folders and checks: the same bytes both times; every script of game / effect.bin but
 the changed ones BASE's; each changed script ends in one Script_End; the Stand Rush cue on every frame of each window
 (yuya.c's frames inside it) in the ground and air side / down game scripts, answered once (World_Stop(30, 4), VAR_30
 1); the effect script's flash on VAR_30 1 (and VAR_30 2) on the same frames, the base's own early frames kept; the
 command grab's box on the ground only, FRAME(28) - FRAME(30), its radius x --scale; sound / expression / tico untouched.
+With ASBR's data folder and yuya_motions.json (the Stand-off footprints): the body files the same bytes as without them
+(Stand on unchanged); Highway Star's game.bin changed in the four carrier scripts only, his other files untouched; every
+footprint hit on his bone 0, shield damage 0, not reflectable / absorbable, kick type and sound; the neutral's carrier
+hits on the frames of ASBR's ATKHITs (the table) and inside Yuya's release motion; the five stomps on STOMP_FRAMES.
 """
 import filecmp
 import os
@@ -44,14 +48,61 @@ def blocks(cmds):
     return out
 
 
+def standoff(base, a, tmp, asbr, motions):
+    c, d = os.path.join(tmp, 'c'), os.path.join(tmp, 'd')
+    Y.build(base, c, 1.15, asbr, motions)
+    Y.build(base, d, 1.15, asbr, motions)
+    check('Stand off: deterministic (Highway Star\'s game.bin, two builds)',
+          filecmp.cmp(os.path.join(c, 'weapon', 'tico', 'game.bin'), os.path.join(d, 'weapon', 'tico', 'game.bin'),
+                      shallow=False))
+    check('Stand off: every body file the same bytes as without the footprints (Stand on unchanged)',
+          all(filecmp.cmp(os.path.join(a, 'body', f), os.path.join(c, 'body', f), shallow=False)
+              for f in os.listdir(os.path.join(a, 'body'))))
+    tb, tc = os.path.join(base, 'weapon', 'tico'), os.path.join(c, 'weapon', 'tico')
+    check('Stand off: Highway Star\'s other files untouched', all(
+        filecmp.cmp(os.path.join(tb, f), os.path.join(tc, f), shallow=False) for f in os.listdir(tb) if f != 'game.bin'))
+    old = acmd.ACMDFile.load(os.path.join(tb, 'game.bin'))
+    new = acmd.ACMDFile.load(os.path.join(tc, 'game.bin'))
+    names = [n for n, _r, _a in Y.FOOT_N] + [Y.FOOT_S]
+    crcs = {acmd.crc(n) for n in names}
+    other = [hex(k) for k in old.scripts if k not in crcs and enc(old.scripts[k]) != enc(new.scripts[k])]
+    check('Stand off: tico game.bin changed in %s only' % ' / '.join(names),
+          not other and set(new.scripts) == set(old.scripts) and all(enc(old.scripts[k]) != enc(new.scripts[k])
+                                                                    for k in crcs), ' '.join(other[:5]))
+    _f, rows = Y.foot_scripts(asbr, motions)
+    import yuya_acmd as YA
+    _d, body, _t = YA.records(motions)
+    for name, rec, _angle in Y.FOOT_N:
+        sc = new.scripts[acmd.crc(name)]
+        hits = [c for c in sc if c.name in ('Special_Hitbox', 'Extended_Special_Hitbox')]
+        good = hits and all(h.params[2] == 0 and h.params[18] == 0 and h.params[29] == 0 and h.params[30] == 0 and
+                            h.params[23] == Y.KICK_REGION and h.params[20] == Y.KICK_SFX for h in hits)
+        check('%s: %d footprint hits on bone 0, shield 0, not reflectable / absorbable, kick' % (name, len(hits)),
+              bool(good))
+        bl = blocks(sc)
+        want = sorted({float(int(r['frames'].split('-')[0]) - 1) for r in rows if r['script'] == name})
+        on = sorted(f for f, cs in bl.items() if any('Hitbox' in c.name and 'Remove' not in c.name for c in cs))
+        check('%s: hits come on at the frames of ASBR\'s ATKHITs (%s)' % (name, ' '.join('%g' % (f + 1) for f in on)),
+              on == want and max(bl) < body[rec]['frames'])
+    st = blocks(new.scripts[acmd.crc(Y.FOOT_S)])
+    on = sorted(f + 1 for f, cs in st.items() if any(c.name == 'Special_Hitbox' for c in cs))
+    hits = [c for c in new.scripts[acmd.crc(Y.FOOT_S)] if c.name == 'Special_Hitbox']
+    check('%s: five stomps on %s, the last the finisher, shield 0, not reflectable / absorbable' % (
+        Y.FOOT_S, list(Y.STOMP_FRAMES)), on == [float(f) for f in Y.STOMP_FRAMES] and len(hits) == 5 and
+        all(h.params[18] == 0 and h.params[29] == 0 and h.params[30] == 0 for h in hits) and
+        hits[-1].params[3] == Y.STOMP_LAST['dmg'] and hits[0].params[3] == Y.STOMP_HIT['dmg'])
+
+
 def main():
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 4):
         raise SystemExit(__doc__)
     base = sys.argv[1]
     tmp = tempfile.mkdtemp()
     a, b = os.path.join(tmp, 'a'), os.path.join(tmp, 'b')
     Y.build(base, a, 1.15)
     Y.build(base, b, 1.15)
+    if len(sys.argv) == 4:
+        standoff(base, a, tmp, *sys.argv[2:])
     same = all(filecmp.cmp(os.path.join(a, 'body', f), os.path.join(b, 'body', f), shallow=False)
                for f in ('game.bin', 'effect.bin'))
     check('deterministic: two builds, the same bytes', same)

@@ -105,6 +105,10 @@ STANDOFF = {'StandOnAttack11': 'Attack11', 'StandOnAttackS3S': 'attacks3', 'Stan
 # rates are baked) and each Stand-on slot gets its Stand-off one's
 SPECIALS = ('SpecialN', 'SpecialAirN', 'SpecialS', 'SpecialAirS', 'SpecialHi', 'SpecialAirHi', 'SpecialLw',
             'SpecialAirLw')
+# the Stand-off neutral special's releases (yuya.c yy_no_*): Rosalina's unused (non-looping) neutral-special slots
+STANDOFF_N = {'SpecialNChargeStart': 'up (spa_03_01, PL_ANM_SPA_05)',
+              'SpecialNReturn': 'forward (spa_03_02, PL_ANM_SPA_06)',
+              'SpecialAirNChargeStart': 'low, crouching (spa_03_03, PL_ANM_SPA_07)'}
 TICO = {
     'Attack11': dict(role='move'), 'AttackS3S': dict(role='move'), 'AttackLw3': dict(role='move'),
     'AttackS4S': dict(role='move'), 'AttackLw4': dict(role='move'), 'AttackDash': dict(role='move'),
@@ -597,7 +601,9 @@ def build(a):
         for g in groups:
             for r in g[3]:
                 row('tico', 'Hs ' + name, r, r['conv'], e, None,
-                    flag='special: a plain hit only (its MSC is the next phase)' if spec['role'] == 'special' else '')
+                    flag=('special: played over his up-special flight (Stand off: tico.c yy_launch)' if
+                          name.startswith('HsOff') else 'special: a plain hit (its special\'s MSC times it)')
+                    if spec['role'] == 'special' else '')
         for x in skipped:
             notes.append('tico %s: %s at anm %s (%s) left out: a command grab, needs MSC' % (
                 name, x['reaction'][10:], x['on'], e['event']))
@@ -765,6 +771,21 @@ def build(a):
             sc = files[fn].scripts.get(h)
             files[fn].scripts[hj] = list(sc) if sc else [acmd.Command(acmd.END)]
         cancel[j] = timing_of(on)['length']
+        if i is not None:
+            cancel[i] = timing_of(rec)['length']        # the Stand-off special's own slot: cancel = its motion's end
+    # ---- the Stand-off neutral special's releases (Rosalina's unused charge slots, README "Stand-off specials"):
+    # Yuya's spa_03_01 / 02 / 03; their hits are the footprints' (Highway Star's hidden carrier, tools/
+    # yuya_specials_acmd.py), so Yuya's four scripts are empty (Rosalina's charge loops, her return's hitbox, the air
+    # slots' JUMPs to the ground ones: out)
+    for name in STANDOFF_N:
+        rec = body[name]
+        i, h = slot('body', rec)
+        generated.add(h)
+        for fn in ('game', 'effect', 'sound', 'expression'):
+            files[fn].scripts[h] = [acmd.Command(acmd.END)]
+        cancel[i] = timing_of(rec)['length']
+        notes.append('body %s: %s; its scripts emptied (the footprints carry the hits), cancel %d' % (
+            name, STANDOFF_N[name], cancel[i]))
     # ---- every other slot Yuya's animation plays (all his records' motions, custom variants included): Rosalina's
     # own effects (and a LAST_EFFECT_SET_* on one), her voice and own sounds, her dodges' vanish (Visibility) out;
     # the common effects / sounds stay at her frames. Her wand glows out of every script

@@ -28,6 +28,22 @@ effect.bin
   (VAR_30 1) the start flash plays (the common smash flash 0x1000010 on his spine, joint 12, as phase 2's charge
   flash: a placeholder for ASBR's effect 0x36) and VAR_30 = 2 (Yuya's MSC goes on at once).
 
+With --asbr P220DEC --motions yuya_motions.json (README "Stand-off specials"), Highway Star's weapon/tico game.bin
+also gets the Stand-off footprints' hits. In Stand off he is hidden; for these moves he is the footprints' carrier
+(weapons/tico.c yy_fp_*): his model stays hidden, he is placed where the footprints are and plays one of Luma's
+attack slots no Highway Star move uses (never played otherwise), whose game script below holds the hits, on bone 0
+(his posture scale = Yuya's size sizes them: no --scale). Not reflectable, not absorbable, shield damage 0:
+- attack12 / attack13 / attack100 (tico motions 9 / 10 / 11): the neutral special's footprint kicks, aimed up /
+  forward / low. ASBR's own hits: Yuya's PRM entries PL_ANM_SPA_05 / 06 / 07 (spa_03_01 / 02 / 03), every ATKHIT box
+  on trall (forward / up offsets x 0.1 -> Z / Y on his bone 0, Yuya's place at no charge), timed on Yuya's release
+  motion (his frame, yuya_motions.json's rates: the carrier follows it), converted by tools/yuya_acmd.py's rule
+  (convert(), sizes and capsules as hitbox_cmds); kick type and sound.
+- attackairb (tico motion 16): the side special's five stomps, its own timeline from the footprint's spawn (mode 11).
+  ASBR's skill object (4fgm_skl_spa02_bullet) is encrypted (data/skill/4fgm01_x.xfbin): STAND-IN values, every one
+  flagged: stomps on STOMP_FRAMES, the first four Highway Star's converted SPA_S_10 RUSH hit (1.5 %%, 361, KBG 100,
+  set knockback 25), the fifth his converted SPA_04 rising chop finisher (8 %%, 86, KBG 105, BKB 70); a sphere of his
+  SPA_04 box's size (half 45 / 55 / 40 cm: 4.63) sitting on the ground.
+
 Every changed script is printed; tools/yuya_specials_acmd_test.py checks them and their Sm4shCommand round trip.
 """
 import argparse
@@ -48,6 +64,18 @@ GRAB_ON, GRAB_OFF = 28, 30
 GRAB_R = 4.64                           # (40 x 50 x 50) ** (1/3) x 0.1
 GRAB_Y = round(1.0 + 10.69 - 1.5, 2)    # 10.19
 GRAB_Z = round(13.0 - 0.88 + 6.5, 2)    # 18.62
+
+# ---- Stand off: the footprints' carrier scripts (Highway Star's tico game.bin; README "Stand-off specials")
+# carrier script -> (Yuya's release record in yuya_motions.json, angle)
+FOOT_N = (('attack12', 'SpecialNChargeStart', 'up'), ('attack13', 'SpecialNReturn', 'forward'),
+          ('attack100', 'SpecialAirNChargeStart', 'low'))
+FOOT_S = 'attackairb'
+STOMP_FRAMES = (8, 16, 24, 32, 40)      # the stomps' game frames from the spawn (stand-in: the skill is encrypted)
+STOMP_LIVE = 2                          # frames each stomp is live
+STOMP_R = 4.63                          # Highway Star's SPA_04 box half sizes (45, 55, 40) cm: geometric mean x 0.1
+STOMP_HIT = dict(dmg=1.5, angle=361, kbg=100, fkb=25, bkb=0, sfxl=1)    # his SPA_S_10 RUSH hit, converted
+STOMP_LAST = dict(dmg=8.0, angle=86, kbg=105, fkb=0, bkb=70, sfxl=2)    # his SPA_04 SMASH_UP finisher, converted
+KICK_REGION, KICK_SFX = 6, 2            # kick hit type / sound (yuya_acmd.region_of on a leg)
 
 
 def C(name, *p):
@@ -126,7 +154,70 @@ def merge_frames(a, b):
     return res
 
 
-def build(base, out, scale):
+class _Carrier:
+    """yuya_acmd's rig interface for the carrier: every PRM box on his bone 0 (TransN, joint id 0) at its trall offset
+    (his place = Yuya's at no charge; ASBR's boxes sit on Yuya's trall)"""
+    joints = {'TransN': -1}
+
+    def bone(self, raw):
+        return 'TransN'
+
+    def attach(self, name):
+        return 'TransN'
+
+    def world(self, motion, fr):
+        import numpy as np
+        return {'TransN': np.eye(4)}
+
+
+def stomp_hit(hid, v):
+    common = [hid, 0, 0, float(v['dmg']), v['angle'], v['kbg'], v['fkb'], v['bkb'], STOMP_R, 0.0, STOMP_R, 0.0,
+              0, 0.0, 1.0, 1.0, 1, 1, 0, v['sfxl'], KICK_SFX, 3, 1, KICK_REGION, 0x3F, 0, 0xF, 0, 1, 0, 0, 0, 0, 0, 3,
+              0, 0, 0, 0, 0]
+    return C("Special_Hitbox", *(common + [0]))
+
+
+def foot_scripts(asbr, motions):
+    """{carrier script: commands}, rows (one per hit) for the README table"""
+    import yuya_acmd as YA
+    d, body, _tico = YA.records(motions)
+    prm = YA.load_prm(os.path.join(asbr, '4fgm01prm.bin.xfbin'))
+    rig = _Carrier()
+    out, rows = {}, []
+    for script, rec_name, angle in FOOT_N:
+        rec = body[rec_name]
+        clip = rec['clips'][0].split('[')[0]
+        e = YA.pick_entry(prm, rec['entry'], clip)
+        hits, skipped = YA.plain_hits(e)
+        assert hits and not skipped, (rec_name, len(hits))
+        groups, nfr = YA.build_hits(rec, hits, rig, rec['motion'])
+        for g in groups:
+            for c in g[2]:
+                c.params[20], c.params[23] = KICK_SFX, KICK_REGION     # footprints kick: kick type and sound
+                assert c.params[18] == 0 and c.params[29] == 0 and c.params[30] == 0   # shield dmg, reflect, absorb
+            for r in g[3]:
+                rows.append(dict(script=script, angle=angle, frames='%d-%d' % (r['f_on'], r['f_off']),
+                                 dmg=r['conv']['dmg'], deg=r['conv']['angle'], kbg=r['conv']['kbg'],
+                                 fkb=r['conv']['fkb'], bkb=r['conv']['bkb'], size=r['radius'], capsule=r['capsule'],
+                                 prm='%s %s ATKHIT%d anm %s-%s %s dmg %g L%d box %s' % (
+                                     e['source'], e['event'], r['h']['group'], r['h']['on'], r['h']['off'],
+                                     r['h']['reaction'][10:], r['h']['dmg'], r['h']['level_raw'],
+                                     [r['h']['fields'][k] for k in ('i_0x38', 'i_0x3C', 'i_0x40', 'i_0x44', 'i_0x48')])))
+        out[script] = YA.script_from(groups, nfr, 'move')
+    ev = []
+    for k, f in enumerate(STOMP_FRAMES):
+        v = STOMP_LAST if k == len(STOMP_FRAMES) - 1 else STOMP_HIT
+        ev.append((f - 1, 1, [stomp_hit(0, v)]))
+        ev.append((f - 1 + STOMP_LIVE, 0, [C("Remove_All_Hitboxes")]))
+        rows.append(dict(script=FOOT_S, angle='stomp %d' % (k + 1), frames='%d-%d' % (f, f + STOMP_LIVE - 1),
+                         dmg=v['dmg'], deg=v['angle'], kbg=v['kbg'], fkb=v['fkb'], bkb=v['bkb'], size=STOMP_R,
+                         capsule=False, prm='STAND-IN (4fgm_skl_spa02_bullet is encrypted): %s' % (
+                             'his SPA_04 SMASH_UP finisher' if v is STOMP_LAST else 'his SPA_S_10 RUSH hit')))
+    out[FOOT_S] = YA.sequence(ev)
+    return out, rows
+
+
+def build(base, out, scale, asbr=None, motions=None):
     body_in, body_out = os.path.join(base, "body"), os.path.join(out, "body")
     if os.path.abspath(base) != os.path.abspath(out):
         if os.path.isdir(out):
@@ -154,6 +245,14 @@ def build(base, out, scale):
         put(eff, name, rush_effect(lo, hi, frames_before(eff.scripts.get(acmd.crc(name), []), lo)), "effect")
     game.save(os.path.join(body_out, "game.bin"))
     eff.save(os.path.join(body_out, "effect.bin"))
+    if asbr and motions:
+        tdir = os.path.join(out, "weapon", "tico")
+        tgame = acmd.ACMDFile.load(os.path.join(os.path.join(base, "weapon", "tico"), "game.bin"))
+        foot, _rows = foot_scripts(asbr, motions)
+        for name, cmds in foot.items():
+            assert acmd.crc(name) in tgame.scripts, name
+            put(tgame, name, cmds, "tico game")
+        tgame.save(os.path.join(tdir, "game.bin"))
     return changed
 
 
@@ -162,10 +261,23 @@ def main():
     ap.add_argument("--base", required=True, help="tools/yuya_acmd.py's script/animcmd folder")
     ap.add_argument("--out", required=True, help="a new folder: the animcmd with the specials")
     ap.add_argument("--scale", type=float, default=1.0, help="the radius scale yuya_acmd.py --scale used (1.15)")
+    ap.add_argument("--asbr", help="ASBR's decrypted data folder (4fgm01prm.bin.xfbin): with --motions, the Stand-off "
+                    "footprints' carrier scripts too")
+    ap.add_argument("--motions", help="tools/yuya_motions.py's yuya_motions.json (the release motions' rates)")
+    ap.add_argument("--table", help="write the footprints' hits here")
     a = ap.parse_args()
-    for tag, name in build(a.base, a.out, a.scale):
-        f = acmd.ACMDFile.load(os.path.join(a.out, "body", tag + ".bin"))
+    for tag, name in build(a.base, a.out, a.scale, a.asbr, a.motions):
+        f = acmd.ACMDFile.load(os.path.join(a.out, "weapon", "tico", "game.bin") if tag == "tico game" else
+                               os.path.join(a.out, "body", tag + ".bin"))
         print("%s %s: %d commands" % (tag, name, len(f.scripts[acmd.crc(name)])))
+    if a.table and a.asbr and a.motions:
+        _f, rows = foot_scripts(a.asbr, a.motions)
+        with open(a.table, "w") as fh:
+            fh.write("Yuya's Stand-off footprints (Highway Star's carrier scripts; tools/yuya_specials_acmd.py)\n")
+            for r in rows:
+                fh.write("%-10s %-9s %-7s dmg %-4g angle %-3d kbg %-3d fkb %-2d bkb %-3d r %g%s  %s\n" % (
+                    r['script'], r['angle'], r['frames'], r['dmg'], r['deg'], r['kbg'], r['fkb'], r['bkb'], r['size'],
+                    ' capsule' if r['capsule'] else '', r['prm']))
 
 
 if __name__ == "__main__":
