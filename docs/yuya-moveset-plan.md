@@ -67,6 +67,7 @@ the air Yuya has one clip, `atk_s_8l`, for all three, and Highway Star has his o
 | Forward air | Stand JM |
 | Down air | Stand JH |
 | Up air | Zero Suit Samus's up air, done by Highway Star (not Yuya): her animation retargeted onto his skeleton |
+| Dash attack | his 236S: read as the Stand-mode 236 special, "Highway Star!" (`PL_ANM_SPA_S_10`, anm `spa_05`; to confirm) |
 
 - Open (Stand on): what Yuya does during the up air (a jump / fall pose, or a clip); the hitboxes of the up air (ZSS's
   own as a start, placed on Highway Star's bones?); the rest of Stand on (up tilt, up smash, back air, specials, grab).
