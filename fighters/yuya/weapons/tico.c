@@ -945,7 +945,7 @@ void func_61()
         {
             SoundModule(0x2710, 0x4a50066);
         }
-        EffectModule(0x3, 0x3270012, var0, var1, var2, 0, 0, M_PI * var5, var6 * 1.0f, 0, 0xffffffff);
+        // effects pass: Luma's KO effect (Rosalina's bank id 0x3270012) taken out: nothing of Luma's on Highway Star
         MotionModule(0x4, 0);
         WorkModule(0x2710, 0x20000018);
     }
@@ -2317,7 +2317,7 @@ void func_127()
         }
         if (var7 == 0)
         {
-            var7 = EffectModule(0xb, 0x3270013, 0x7d0, 0, 0, 0, 0, 0, 0, 1.0f, 0x1, 0x4000, 0, var1);
+            var7 = 0;                   // effects pass: Luma's flyroll aura (0x3270013) taken out
         }
     }
     WorkModule(0x7, var7, 0x11000009);
@@ -4792,6 +4792,59 @@ int yy_find_owner()
     return best;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Effects (fighters/yuya/README.md "Effects (first build)"): ASBR's common Stand effects on Highway Star, from his
+// visibility (every show / hide of phases 2 and 4 goes through yy_vis). Shown after hidden: the Stand-on flash
+// (0x34A002A, ecmn_stand_start00) where he is and the gold aura (0x34A002D, EffYuyaStandAura, following his RotN:
+// ASBR's t0) at his size; hidden after shown: the Stand-off flash (0x34A002B) and the aura ended. The flashes are
+// world-placed (EffectModule 0x3, as Luma's own KO effect after hiding him: a following effect is hidden with him).
+// The aura model is 401 frames (one period of its scroll): renewed every 400 (0x190) frames while he is shown.
+// ---------------------------------------------------------------------------------------------------------------
+int yy_fx_vis;              // shown on the last yy_vis (0 / 1)
+int yy_fx_t;                // frames since the aura was made
+
+void yy_fx_flash(int id)
+{
+    EffectModule(0x3, id, PostureModuleF(0x1), PostureModuleF(0x2) + 10.25f * yy_scale(), PostureModuleF(0x3), 0, 0,
+                 0, yy_scale(), 0, 0xffffffff);
+}
+
+void yy_fx_aura()
+{
+    EffectModule(0x2723, 0x34a002d, 0x1, 0x1);
+    EffectModule(0x2712, 0x34a002d, 0x7d2, 0, 0, 0, 0, 0, 0, yy_scale(), 0);
+    yy_fx_t = 0;
+}
+
+void yy_vis(int on)
+{
+    VisibilityModule(0x2710, on);
+    if (on)
+    {
+        if (yy_fx_vis == 0)
+        {
+            yy_fx_flash(0x34a002a);
+            yy_fx_aura();
+        }
+        else
+        {
+            yy_fx_t += 0x1;
+            if (yy_fx_t >= 0x190)
+            {
+                yy_fx_aura();
+            }
+        }
+        yy_fx_vis = 0x1;
+        return;
+    }
+    if (yy_fx_vis)
+    {
+        yy_fx_flash(0x34a002b);
+        EffectModule(0x2723, 0x34a002d, 0x1, 0x1);
+    }
+    yy_fx_vis = 0;
+}
+
 void yy_pin()
 {
     int st;
@@ -4804,7 +4857,7 @@ void yy_pin()
     HitModule(0x2710, 0x3);
     if (yy_slot < 0)
     {
-        VisibilityModule(0x2710, 0);
+        yy_vis(0);
         AttackModule(0x2719);
         return;
     }
@@ -4831,11 +4884,11 @@ void yy_pin()
     }
     if (yy_shared(yy_slot, 0) > 0.5f && yy_shared(yy_slot, 1) < 0.5f)
     {
-        VisibilityModule(0x2710, 0x1);
+        yy_vis(0x1);
         yy_follow();                        // shown: his paired motion on Yuya's frame, his hitboxes live
         return;
     }
-    VisibilityModule(0x2710, 0);
+    yy_vis(0);
     AttackModule(0x2719);
     if (MotionModule(0x7) != yy_motion || MotionModule(0x2712))
     {
@@ -5348,7 +5401,7 @@ void yy_split(float md)
         yy_sp_dmg = DamageModuleF(0);
     }
     PostureModule(0x2714, yy_sp_x, yy_sp_y, yy_sp_z);
-    VisibilityModule(0x2710, 0x1);
+    yy_vis(0x1);
     if (md > 1.5f)
     {
         HitModule(0x2710, 0x3);             // his attack has ended: he waits for Yuya's Stand off
@@ -5663,7 +5716,7 @@ void yy_slide(float sp)
 void yy_travel(float md)
 {
     float sp;
-    VisibilityModule(0x2710, 0x1);
+    yy_vis(0x1);
     if (md < 3.5f || yy_tv_on == 0)
     {
         if (md > 4.5f)
