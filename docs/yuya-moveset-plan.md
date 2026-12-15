@@ -38,6 +38,10 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
   - Only on hit or on shield (not on whiff), from the moment the hit connects; any direction; steps can be skipped
     (jab > smash, tilt > special...); the chain only goes forward (assumed: no step twice).
   - A smash attack chained into doesn't charge; one started outside the chain charges as usual.
+  - Normals chained into (a tilt or smash reached through the chain) have lower knockback than when used on their own.
+    Open: how much lower (a factor on base and growth, or set values per move), and whether specials chained into are
+    lowered too. Built as a "chained" flag set by the cancel (MSC) that the move's ACMD tests to pick its lower
+    knockback hitboxes.
   - In the air: any aerial that hits (or is shielded) can cancel into a special; aerials don't chain into each other.
 
 ## How it is built (outline, to be detailed once every move is described)
