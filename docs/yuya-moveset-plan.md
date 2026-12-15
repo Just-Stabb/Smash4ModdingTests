@@ -37,8 +37,20 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
 
 ## Moves
 
-- **Jab:** his 5M (the user).
-- **Up and back attacks:** ASBR gives Yuya none; the user will decide them later.
+| Smash 4 move | ASBR move |
+|---|---|
+| Jab | 5M |
+| Up tilt | 5L |
+| Down tilt | 2M |
+| Forward smash | 5H |
+| Down smash | 2H |
+| Neutral air | JL |
+| Forward air | JH |
+| Down air | JM |
+
+- Not yet chosen: forward tilt, up smash, up air, back air (ASBR gives Yuya no up or back attacks; the user decides
+  later), the specials, grab and throws. Unused so far: 2L.
+- Open: whether each line covers both Stand off and Stand on (ASBR's `ATK_*` and `ATK_S_*` versions of the same input).
 - **Cancel chain (like ASBR's L > M > H > special):** jab > tilt > smash attack (no charge) > specials.
   - Only on hit or on shield (not on whiff), from the moment the hit connects; any direction; steps can be skipped
     (jab > smash, tilt > special...); the chain only goes forward (assumed: no step twice).
