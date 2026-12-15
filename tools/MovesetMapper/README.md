@@ -5,7 +5,7 @@ animations (FBX), map the source rig's bones to the base's, and say which clip (
 slot. It saves a mapping file that Claude builds the port from. The design, the stages and the mapping file's fields are in
 `docs/moveset-mapper.md`.
 
-**Version:** 0.5.1 (stage 1: the FBX reader, the project, the skeleton map, the slot list with trimming, save / load; a 3D
+**Version:** 0.5.2 (stage 1: the FBX reader, the project, the skeleton map, the slot list with trimming, save / load; a 3D
 preview of the source model and the base fighter's model, skinned and textured; 0.3.0: playback in Smash game frames at
 1/8x - 2x, motion rate changes partway through a slot, filled from a clip's rate data, and that data's hitboxes in the
 preview; 0.3.1: the base fighter's own hitboxes from its game script, the clip and the base fighter on their own speeds,
@@ -16,7 +16,9 @@ playing clip previews, suggested moves from rules files with a reason and how su
 every change and "Export mapping for Claude"; the 0.4 pages behind "Advanced editing"; 0.5.1: slot parts, a Stand's
 side of a move played with your character's (its clip of the same PRM entry, its rates and hitboxes) or a move borrowed from
 another Smash 4 fighter onto the Stand's skeleton with that fighter's hitboxes, set up from the review and the skeleton
-map's "Map for:", clips used whole, held or looped, Stand Rush windows on the strip). The retargeted model (stage 2) and the specials / stats / effects
+map's "Map for:", clips used whole, held or looped, Stand Rush windows on the strip; 0.5.2: move sets as two forms of one
+fighter, the moves they share shown as "Same as Stand off" and built once, a part's clip paired by a map of PRM entries or
+names, a pick's own parts). The retargeted model (stage 2) and the specials / stats / effects
 pickers (stage 3) aren't in yet. It stays a planning tool: it never writes a script; the mapping file is what it saves.
 
 It is its own app with its own package. It is built on Sm4shCommand's code (`tools/Sm4shCommand`: SALT and SM4SHCommand, by
@@ -43,7 +45,8 @@ The window opens on four tabs, made to be used in order (docs/moveset-mapper.md 
   come from a rules file in `rules/` next to the exe, picked by your clips' names (`asbr.json`: JoJo's ASBR clips from
   `tools/xfbin_to_fbx.py`), with a character's override file on top when one fits (`asbr_4fgm01.json`: Yuya's Stand-off
   moves from the user's plan, the moves not chosen yet left to you, and a Stand-on move set drawn from the clips whose
-  PRM entry is a Stand-mode one); docs/moveset-mapper.md "Auto-mapping rules" says how to write
+  PRM entry is a Stand-mode one, its basics his own clips with Highway Star's Stand-mode ones, the rest the same as
+  Stand off's); docs/moveset-mapper.md "Auto-mapping rules" says how to write
   one for another game or character.
 - **Clips:** every clip as a card with your model in it. The card under the mouse and the selected one play; "Play every
   card" plays them all. Find, the kind filter and "Only clips not used yet" narrow them. Click a card to see it big (with
@@ -64,6 +67,27 @@ stance. When the rules give sets, or after Edit > "Add a move set (a stance)..."
 switches between them; Clips, Review, Progress and the Advanced pages then work on that set alone (its own decisions,
 review and counts). Edit > "Rename this move set..." / "Remove this move set". The mapping keeps the other sets in its
 optional `sets` list; a fighter without sets shows no box and works as before.
+
+**Two forms (v0.5.2):** when the sets are two forms of one fighter (Yuya's Stand on and Stand off share his hurt, throws,
+taunts, ledge and getup moves), the rules make the shared moves "the same as Stand off" (`inherit`): they show as
+**Same as Stand off** (teal) in the review, the gallery's move list and Progress, play Stand off's clip, count as decided,
+and are built once (the mapping's `"use": "inherit", "inherit": "main"`). Pick another clip or keep the Smash 4 move to
+give one its own; **✔ Same as Stand off** puts it back. Review's "Show" lists them ("The same as another move set"). A
+move left to you can show the other form's clip for now (`for_now`), with this form's part. In Yuya's rules:
+
+```json
+"parts": [{"id": "stand", "label": "Highway Star", "clips": "^4hws01_", "folder": "../../4hws01/anims",
+           "pair_entry": [["^PL_ANM_(BAS|GRD)_(.*)$", "PL_ANM_$1_S_$2"]], "pair": [["^(bas|grd)_(.*)$", "$1_s_$2"]]}],
+"pick": [{"slots": "SpecialHi", "clip": "spa_04", "entry": "PL_ANM_SPA_04", "parts": ["stand"], "why": "..."}],
+"sets": [{"id": "stand_on", "label": "Stand on", "inherit": "main", "parts": ["stand"],
+          "pick": [{"slots": "Fall", "clip": "bas_jump_lp", "confidence": 0.85, "why": "..."}],
+          "choose": [{"slots": "^(Wait.*|Walk.*|Jump.*|Fall.*|Guard.*)$", "for_now": "main", "why": "..."}]}]
+```
+
+Stand on's fall is Yuya's `bas_jump_lp` (`PL_ANM_BAS_FALL`) with Highway Star's `bas_s_jump_lp`, paired by its entry
+`PL_ANM_BAS_S_FALL` (`pair_entry`); his guard loop `grd_s_nut_lp` has no entry and is paired by name (`pair`). The
+Stand-off up special alone carries Highway Star (the pick's `parts`). `inherit_slots` (a regular expression on the script
+name) limits what a set shares.
 
 Every change can be undone: Edit > Undo / Redo, Ctrl+Z / Ctrl+Y, or the Undo / Redo buttons on the menu row. Hover over a
 button for what it does.
@@ -224,7 +248,7 @@ This builds on a copy in `WORK` (with Sm4shCommand's two case links) and leaves 
 
 To package it:
 
-    python3 tools/MovesetMapper/package.py BIN_DIR MovesetMapper-0.5.1.zip
+    python3 tools/MovesetMapper/package.py BIN_DIR MovesetMapper-0.5.2.zip
 
 The zip holds MovesetMapper.exe and its config; SM4SHCommand.exe, SALT.dll and FastColoredTextBox.dll (the Sm4shCommand
 code it uses); AnimNames.txt and ModAnimNames.txt; Events.cfg (Sm4shCommand's command definitions, for the base's
@@ -253,6 +277,11 @@ this README. It doesn't include Sm4shCommand's other editor files.
     `spa_05` with a Stand Rush window), the Stand's own clips with hitboxes (`stand/anims/9xyz01_*`, the skinned model
     beside it) and `rules/` (asbr.json and an override with a "Stand on" set carrying the part, picks by entry, a held
     pose with a move borrowed from testbase);
+  - (v0.5.2) `stand_forms/`: one fighter's two forms: its clips (`9def01_bas_nut`, `bas_jump_lp` as `PL_ANM_BAS_FALL`,
+    `grd_nut_lp`, `spa_04` ...), the Stand's (`stand/anims/9uvw01_*`: Stand-mode basics with entries of their own,
+    `PL_ANM_BAS_S_X`, or none, `bas_s_fall` and `bas_s_jump_lp` telling the entry map from the name map) and `rules/` (a
+    part with `pair_entry` / `pair`, a main-set pick with its own parts, Stand on inheriting from main with `for_now`
+    choices, Half inheriting only its damage moves from Stand on);
   - `expected.json`, which holds the generator's own values.
 - `mapper_test.cs` holds the C# tests. Build it next to the exe:
 
@@ -300,7 +329,11 @@ this README. It doesn't include Sm4shCommand's other editor files.
     part kept; a held pose as long as the part), borrowing (refused for a non-fighter folder, the motion by script name,
     bones suggested), the borrowed move's hitboxes on the part's mapped bone (to 0.001), none off its hit frames, a clip
     part's model / purple skeleton / hitbox / note, the summary, the file saved and read back the same, the gallery's
-    held / looped clip keeping the part, Keep clearing it, the skeleton map's choices;
+    held / looped clip keeping the part, Keep clearing it, the skeleton map's choices; (v0.5.2) two forms: the part's
+    entry and name maps (`PairPart`: the same entry first, then the entry map, then the name map, none), the sets'
+    `inherit` / `inherit_slots`, `for_now`, a pick's own parts, the suggestion lines, a chain (Half -> Stand on ->
+    main), the inherited slots recorded decided (`use` inherit, accepted), Counts / Inherited, `Resolve`, Accept, suggest
+    again (all or not), Check (a loop, a missing set), the summary, the file saved and read back the same;
   - the play clock: four loops of a slot of two trimmed clips with rates and a hold, at every speed, a tick a game frame
     and on the Windows timer's 15.6 ms ticks with late ones, started mid-slot, an hour in, without loop.
 
@@ -329,8 +362,11 @@ this README. It doesn't include Sm4shCommand's other editor files.
   the review drawing both (caption, purple skeleton, hitbox, loop length), the Stand Rush band, the borrow flow ("Use this
   for now", Borrow..., one undo step, the borrowed move's hitboxes, the held pose's length), the skeleton map for the part
   ("Map for:", its bones, a choice going to the part's map, back to the bone map), Accept keeping the part's bones, the
-  gallery's "Use as" (held at the shown frame, not offered without parts), the buttons at 1280x720. `only=friendly` (with
-  `gui=`) runs just those (`only=parts`: the slot parts' checks alone).
+  gallery's "Use as" (held at the shown frame, not offered without parts), the buttons at 1280x720; (v0.5.2) two forms:
+  the Stand-off special with the Stand, the Stand-on basics paired by entry and by name, a `for_now` move, an inherited
+  move ("✔ Same as Stand off": status, pill, button, reason, Stand off's clip), Show "The same as another move set" and
+  the counter, a move decided in Stand off shown in Stand on, Progress's same-as tile, 1280x720. `only=friendly` (with
+  `gui=`) runs just those (`only=parts`: the slot parts' and two forms' checks alone).
 
   `mono MapperTest.exe automap CLIPS [base=FIGHTER] [rules=FILE] [set=ID] [slots=A,B,...]` prints every suggestion with its
   confidence and reason (as `tools/moveset_automap.py`); `friendly NAME,NAME...` the plain names of script names;
@@ -361,6 +397,12 @@ this README. It doesn't include Sm4shCommand's other editor files.
   clips and their kind, the Stand-on lines (by entry, held, borrowed), part clips never suggested alone, broken parts in
   a rules file, the checker on a slot's `parts` and the `auto` keys `entry` / `hold_frame` / `parts` / `notes` (errors,
   warnings and questions); with the bin, C# = Python with a Stand (both sets) and the C# mapping with parts checked.
+  (v0.5.2) Two forms: the part's maps (`pair_part`: precedence, none), `inherit`, `inherit_slots`, chains and loops,
+  `for_now`, a pick's parts, broken rules (templates naming a missing group, pairs that aren't, a pick's unknown part,
+  `for_now` at the top, a set inheriting from itself or an unknown set); the checker on `use: "inherit"` (counts,
+  `same_as`, `motions` built once, errors for the set itself, an unknown set, a loop, a question for an undecided end);
+  with the bin, C# = Python on `stand_forms/` for main, Stand on and Half (testbase's slots and every Smash slot) and the
+  C# mapping with two forms checked.
 
 ## Code
 

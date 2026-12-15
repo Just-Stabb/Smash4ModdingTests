@@ -35,26 +35,58 @@
      "notes": "ASBR: 236 + L / M / H; Highway Star\u0027s footprints run along the ground, homing in on the opponent (they can leap at an airborne one), and on contact cling to them and drain nutrients over time. Built in MSC later."},
     {"slots": "SpecialHi", "clip": "spa_04", "entry": "PL_ANM_SPA_04",
      "why": "his Stand-off up special is \"I figured out what kind of trap it is!\" (PL_ANM_SPA_04, Highway Star\u0027s three-hit rising chop on anm frames 8, 13 and 18; the user's plan; ASBR's command list, jojowiki)",
-     "notes": "In Smash it works like the Stand-on up special: charged, aimed in any direction, Highway Star travels and can grab a ledge, pulling Yuya to it. Built in MSC later: the Mapper only puts in the clips. Highway Star\u0027s own clip for it is 4hws01_spa_04 (the same entry; not yet shown with Yuya\u0027s in Stand off)."},
+     "notes": "In Smash it works like the Stand-on up special: charged, aimed in any direction, Highway Star travels and can grab a ledge, pulling Yuya to it. Built in MSC later: the Mapper only puts in the clips. Highway Star\u0027s own clip for it is 4hws01_spa_04 (the same entry).", "parts": ["stand"]},
     {"slots": "SpecialAirHi", "clip": "spa_04", "entry": "PL_ANM_SPA_04",
      "why": "his Stand-off up special in the air is \"I figured out what kind of trap it is!\" (PL_ANM_SPA_04, Highway Star\u0027s three-hit rising chop on anm frames 8, 13 and 18; the user's plan; ASBR's command list, jojowiki)",
-     "notes": "In Smash it works like the Stand-on up special: charged, aimed in any direction, Highway Star travels and can grab a ledge, pulling Yuya to it. Built in MSC later: the Mapper only puts in the clips. Highway Star\u0027s own clip for it is 4hws01_spa_04 (the same entry; not yet shown with Yuya\u0027s in Stand off)."}
+     "notes": "In Smash it works like the Stand-on up special: charged, aimed in any direction, Highway Star travels and can grab a ledge, pulling Yuya to it. Built in MSC later: the Mapper only puts in the clips. Highway Star\u0027s own clip for it is 4hws01_spa_04 (the same entry).", "parts": ["stand"]}
   ],
   "choose": [
     {"slots": "^(AttackS3.*|AttackHi4.*|AttackAirHi|AttackAirB|LandingAirHi|LandingAirB)$",
      "why": "not chosen yet (the user's plan: forward tilt, up smash, up air and back air are the user's to decide)"}
   ],
   "_comment_sets": "Stand on is its own move set (docs/yuya-moveset-plan.md). A Stand-mode clip is one whose PRM entry is PL_ANM_ATK_S_* or PL_ANM_SPA_S_* (atk_s_5l ..., and the Stand specials spa_05 - spa_09_hit, whose file names don't say so); spa_09 has no PRM entry of its own (its hit, spa_09_hit, is PL_ANM_SPA_S_16), so it is named. 2L is unused so far.",
-  "_comment_parts": "Highway Star is a part of Yuya's Stand-on moves: his own clips (4hws01_*, in the converter's 4hws01/anims folder next to Yuya's) play with Yuya's, the one the same PRM entry plays (his sidecars carry the same entries, and the hitboxes).",
+  "_comment_parts": "Highway Star is a part of Yuya's Stand-on moves (and of the Stand-off up special, a pick's own parts): his own clips (4hws01_*, in the converter's 4hws01/anims folder next to Yuya's) play with Yuya's, the one the same PRM entry plays (his sidecars carry the same entries, and the hitboxes). His Stand-mode basics are entries of their own, PL_ANM_BAS_S_X / PL_ANM_GRD_S_X against Yuya's PL_ANM_BAS_X / PL_ANM_GRD_X (pair_entry: Yuya's bas_jump_lp, PL_ANM_BAS_FALL, plays with Highway Star's bas_s_jump_lp, PL_ANM_BAS_S_FALL); the few with no entry (grd_s_nut_lp, the guard loop) are paired by name (pair: bas_X / grd_X with bas_s_X / grd_s_X).",
+  "_comment_stand_toggle": "The Stand toggle's animations (no slot yet): summoning Highway Star is PL_ANM_STY_S_IN (Yuya's 4fgm01_atk_s_5h, Highway Star's 4hws01_sty_s_in), dismissing him PL_ANM_STY_S_OUT (Yuya's 4fgm01_atk_s_5m, Highway Star's 4hws01_sty_s_out). Yuya plays his Stand 5H / 5M clip for them (their sidecars carry both entries).",
   "parts": [
-    {"id": "stand", "label": "Highway Star", "clips": "^4hws01_", "folder": "../../4hws01/anims"}
+    {"id": "stand", "label": "Highway Star", "clips": "^4hws01_", "folder": "../../4hws01/anims",
+     "pair_entry": [["^PL_ANM_(BAS|GRD)_(.*)$", "PL_ANM_$1_S_$2"]],
+     "pair": [["^(bas|grd)_(.*)$", "$1_s_$2"]]}
   ],
   "sets": [
     {"id": "main", "label": "Stand off", "except": "^(atk_2l|spa_09)$", "except_prm": "^PL_ANM_(ATK|SPA)_S_"},
-    {"id": "stand_on", "label": "Stand on", "only": "^(spa_09|bas_axis_(front|back)|bas_jojo_01_(lp|ed))$", "only_prm": "^PL_ANM_(ATK|SPA)_S_", "choose_rest": true,
-     "choose_why": "not chosen yet (the user's plan: the rest of Stand on is the user's to decide)",
+    {"id": "stand_on", "label": "Stand on",
+     "only": "^(spa_09|bas_axis_(front|back)|bas_jojo_01_(lp|ed)|bas_(nut|nut_jump|nut_turn|nut_crouch|jump_(front|back)|jump(_front|_back)?_lp|land|walk_front|dash_front|air_recovery|crouch|crouch_nut)|grd_(nut|nut_lp|crash))$",
+     "only_prm": "^PL_ANM_(ATK|SPA)_S_",
+     "_comment_inherit": "Stand on and Stand off are two forms of one fighter (docs/yuya-moveset-plan.md): what differs is the stats, the attacks and specials, and the idle / roll / spot dodge / fall / jump animations (with walk, dash, turn, crouch and shield: Highway Star is out). Everything else this set neither picks nor leaves to the user (hurt, launched, tumbling, lying / getup, tech, ledge, air dodge, taunts, victory poses, the grab and throws, the Final Smash) is the same as Stand off (inherit), built once.",
+     "inherit": "main",
      "parts": ["stand"],
      "pick": [
+       {"slots": "Wait1", "clip": "bas_nut", "confidence": 0.9, "why": "his Stand-on idle is his own bas_nut, as in Stand off, with Highway Star's Stand-mode bas_s_nut (the user's plan: the Stand-on idle, jumps and falls are ASBR's)"},
+       {"slots": "JumpSquat", "clip": "bas_nut_jump", "confidence": 0.85, "why": "his Stand-on jump squat is his own bas_nut_jump, as in Stand off, with Highway Star's Stand-mode bas_s_nut_jump (the user's plan: the Stand-on idle, jumps and falls are ASBR's)"},
+       {"slots": "JumpF", "clip": "bas_jump_front", "confidence": 0.8, "why": "his Stand-on jump is his own bas_jump_front, as in Stand off, with Highway Star's Stand-mode bas_s_jump_front (the user's plan: the Stand-on idle, jumps and falls are ASBR's)"},
+       {"slots": "JumpB", "clip": "bas_jump_back", "confidence": 0.8, "why": "his Stand-on back jump is his own bas_jump_back, as in Stand off, with Highway Star's Stand-mode bas_s_jump_back (the user's plan: the Stand-on idle, jumps and falls are ASBR's)"},
+       {"slots": "JumpAerialF", "clip": "bas_air_recovery", "confidence": 0.6, "why": "his Stand-on double jump is his own bas_air_recovery, as in Stand off, with Highway Star's Stand-mode bas_s_air_recovery (the user's plan: the Stand-on idle, jumps and falls are ASBR's)"},
+       {"slots": "Fall", "clip": "bas_jump_lp", "confidence": 0.85, "why": "his Stand-on fall is his own bas_jump_lp, as in Stand off, with Highway Star's Stand-mode bas_s_jump_lp (the user's plan: the Stand-on idle, jumps and falls are ASBR's)"},
+       {"slots": "FallF", "clip": "bas_jump_front_lp", "confidence": 0.8, "why": "his Stand-on forward fall is his own bas_jump_front_lp, as in Stand off, with Highway Star's Stand-mode bas_s_jump_front_lp (the user's plan: the Stand-on idle, jumps and falls are ASBR's)"},
+       {"slots": "FallB", "clip": "bas_jump_back_lp", "confidence": 0.8, "why": "his Stand-on back fall is his own bas_jump_back_lp, as in Stand off, with Highway Star's Stand-mode bas_s_jump_back_lp (the user's plan: the Stand-on idle, jumps and falls are ASBR's)"},
+       {"slots": "FallAerial", "clip": "bas_jump_lp", "confidence": 0.6, "why": "his Stand-on fall after a double jump is his own bas_jump_lp, as in Stand off, with Highway Star's Stand-mode bas_s_jump_lp (the user's plan: the Stand-on idle, jumps and falls are ASBR's)"},
+       {"slots": "FallAerialF", "clip": "bas_jump_front_lp", "confidence": 0.6, "why": "his Stand-on forward fall after a double jump is his own bas_jump_front_lp, as in Stand off, with Highway Star's Stand-mode bas_s_jump_front_lp (the user's plan: the Stand-on idle, jumps and falls are ASBR's)"},
+       {"slots": "FallAerialB", "clip": "bas_jump_back_lp", "confidence": 0.6, "why": "his Stand-on back fall after a double jump is his own bas_jump_back_lp, as in Stand off, with Highway Star's Stand-mode bas_s_jump_back_lp (the user's plan: the Stand-on idle, jumps and falls are ASBR's)"},
+       {"slots": "LandingLight", "clip": "bas_land", "confidence": 0.85, "why": "his Stand-on landing is his own bas_land, as in Stand off, with Highway Star's Stand-mode bas_s_land (the user's plan: the Stand-on idle, jumps and falls are ASBR's)"},
+       {"slots": "LandingHeavy", "clip": "bas_land", "confidence": 0.6, "why": "his Stand-on heavy landing is his own bas_land, as in Stand off, with Highway Star's Stand-mode bas_s_land (the user's plan: the Stand-on idle, jumps and falls are ASBR's)"},
+       {"slots": "WalkSlow", "clip": "bas_walk_front", "confidence": 0.75, "why": "his Stand-on slow walk is his own bas_walk_front, as in Stand off, with Highway Star's Stand-mode bas_s_walk_front (the user's plan: paired as the idle, jumps and falls)"},
+       {"slots": "WalkMiddle", "clip": "bas_walk_front", "confidence": 0.85, "why": "his Stand-on walk is his own bas_walk_front, as in Stand off, with Highway Star's Stand-mode bas_s_walk_front (the user's plan: paired as the idle, jumps and falls)"},
+       {"slots": "WalkFast", "clip": "bas_walk_front", "confidence": 0.7, "why": "his Stand-on fast walk is his own bas_walk_front, as in Stand off, with Highway Star's Stand-mode bas_s_walk_front (the user's plan: paired as the idle, jumps and falls)"},
+       {"slots": "Turn", "clip": "bas_nut_turn", "confidence": 0.85, "why": "his Stand-on turn is his own bas_nut_turn, as in Stand off, with Highway Star's Stand-mode bas_s_nut_turn (the user's plan: paired as the idle, jumps and falls)"},
+       {"slots": "TurnRun", "clip": "bas_nut_turn", "confidence": 0.4, "why": "his Stand-on run turn is his own bas_nut_turn, as in Stand off, with Highway Star's Stand-mode bas_s_nut_turn (the user's plan: paired as the idle, jumps and falls)"},
+       {"slots": "Dash", "clip": "bas_dash_front", "confidence": 0.8, "why": "his Stand-on initial dash is his own bas_dash_front, as in Stand off, with Highway Star's Stand-mode bas_s_dash_front (the user's plan: paired as the idle, jumps and falls)"},
+       {"slots": "Run", "clip": "bas_dash_front", "confidence": 0.65, "why": "his Stand-on run is his own bas_dash_front, as in Stand off, with Highway Star's Stand-mode bas_s_dash_front (the user's plan: paired as the idle, jumps and falls)"},
+       {"slots": "Squat", "clip": "bas_nut_crouch", "confidence": 0.85, "why": "his Stand-on crouch is his own bas_nut_crouch, as in Stand off, with Highway Star's Stand-mode bas_s_nut_crouch (the user's plan: paired as the idle, jumps and falls)"},
+       {"slots": "SquatWait", "clip": "bas_crouch", "confidence": 0.85, "why": "his Stand-on crouching is his own bas_crouch, as in Stand off, with Highway Star's Stand-mode bas_s_crouch (the user's plan: paired as the idle, jumps and falls)"},
+       {"slots": "SquatRv", "clip": "bas_crouch_nut", "confidence": 0.85, "why": "his Stand-on stand up from a crouch is his own bas_crouch_nut, as in Stand off, with Highway Star's Stand-mode bas_s_crouch_nut (the user's plan: paired as the idle, jumps and falls)"},
+       {"slots": "Guard", "clip": "grd_nut_lp", "confidence": 0.85, "why": "his Stand-on shield is his own grd_nut_lp, as in Stand off, with Highway Star's Stand-mode grd_s_nut_lp (the user's plan: paired as the idle, jumps and falls)"},
+       {"slots": "GuardOn", "clip": "grd_nut", "confidence": 0.8, "why": "his Stand-on shield up is his own grd_nut, as in Stand off, with Highway Star's Stand-mode grd_s_nut (the user's plan: paired as the idle, jumps and falls)"},
+       {"slots": "ShieldBreakFly", "clip": "grd_crash", "confidence": 0.5, "why": "his Stand-on shield break is his own grd_crash, as in Stand off, with Highway Star's Stand-mode grd_s_crash (the user's plan: paired as the idle, jumps and falls)"},
        {"slots": "EscapeF", "clip": "bas_axis_front", "entry": "PL_ANM_BAS_AXIS_FRONT", "why": "his Stand-on forward roll is his rotate (ASBR's axis step, bas_axis_front; the user's plan)", "notes": "Read as forward: axis_front against axis_back for the back roll; swap them if they look the wrong way round."},
        {"slots": "EscapeB", "clip": "bas_axis_back", "entry": "PL_ANM_BAS_AXIS_BACK", "why": "his Stand-on back roll is his rotate (ASBR's axis step, bas_axis_back; the user's plan)", "notes": "Read as back: axis_back against axis_front for the forward roll; swap them if they look the wrong way round."},
        {"slots": "EscapeN", "clip": "bas_jojo_01_lp", "entry": "PL_ANM_BAS_CANCEL", "join": ["bas_jojo_01_ed"], "why": "his Stand-on spot dodge is his Flash Cancel (ASBR's PL_ANM_BAS_CANCEL: bas_jojo_01_lp, then PL_ANM_BAS_CANCEL_ED bas_jojo_01_ed; the user's plan)", "notes": "The Flash Cancel loop is 50 anm frames, far longer than a spot dodge: trim or speed it up in the review."},
@@ -97,6 +129,11 @@
         "why": "his Stand-on up special in the air is \"It still remembers your scent!\" (PL_ANM_SPA_S_11, Highway Star hits on anm frames 15-24; the user's plan)",
         "notes": "In Smash it becomes an angleable recovery, built in MSC later: the Mapper only puts in the clips."}
      ],
-     "choose": [{"slots": ".", "why": "not chosen yet (the user's plan: the rest of Stand on, e.g. up tilt, up smash, back air and the grab, is the user's to decide)"}]}
+     "choose": [
+       {"slots": "^(Wait.*|Walk.*|Turn.*|Dash.*|Run.*|Jump.*|Fall.*|Landing(Light|Heavy|FallSpecial)|Squat.*|Guard.*)$", "for_now": "main",
+        "why": "his clip for it is yours to pick, any of his clips (the user's plan: the Stand-on basics are his own clips with Highway Star's Stand-mode ones)"},
+       {"slots": "^(Attack.*|LandingAir.*|Special.*)$",
+        "why": "not chosen yet (the user's plan: the rest of Stand on's attacks, e.g. up tilt, up smash and back air, are the user's to decide)"}
+     ]}
   ]
 }

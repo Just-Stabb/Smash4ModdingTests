@@ -42,7 +42,7 @@ namespace MovesetMapper.Gui
         readonly Timer clock = new Timer { Interval = 40 };
         readonly System.Diagnostics.Stopwatch since = System.Diagnostics.Stopwatch.StartNew();
 
-        public const string AppVersion = "0.5.1";
+        public const string AppVersion = "0.5.2";
 
         public MainForm()
         {
@@ -237,8 +237,15 @@ namespace MovesetMapper.Gui
             RedoButton.ToolTipText = History.RedoLabel != null ? "Redo: " + History.RedoLabel + " (Ctrl+Y)" : "Redo (Ctrl+Y)";
             SetStatus(Project.Base == null ? "Start here: choose your clips and the Smash 4 fighter (Start tab)." :
                 (Project.Mapping.Sets.Count > 1 ? Project.Mapping.Active.Shown + " - " : "") +
-                string.Format("{0}: {1} moves - {2} from your clips, {3} keep the Smash 4 move, {4} left. {5} clip file(s), {6} bones mapped.",
-                              Project.Base.Name, c[3], c[0], c[1], c[2], Project.Mapping.Sources.Count, Project.BoneMap.Bones.Count(b => b.Value.Action == "map")));
+                string.Format("{0}: {1} moves - {2} from your clips, {3} keep the Smash 4 move, {4}{5} left. {6} clip file(s), {7} bones mapped.",
+                              Project.Base.Name, c[3], c[0], c[1], SameCount(), c[2], Project.Mapping.Sources.Count, Project.BoneMap.Bones.Count(b => b.Value.Action == "map")));
+        }
+
+        /// <summary>(v0.5.2) "60 the same as Stand off, " for the counts ("" when no move is another set's).</summary>
+        string SameCount()
+        {
+            int n = Project.Inherited();
+            return n == 0 ? "" : n + " the same as another set, ";
         }
 
         public void SetStatus(string text) { status.Text = text; }
@@ -306,7 +313,7 @@ namespace MovesetMapper.Gui
         string StatusCounts()
         {
             var c = Project.Counts();
-            return string.Format("{0} from your clips, {1} keep the Smash 4 move, {2} left.", c[0], c[1], c[2]);
+            return string.Format("{0} from your clips, {1} keep the Smash 4 move, {2}{3} left.", c[0], c[1], SameCount(), c[2]);
         }
 
         /// <summary>Adds a move set and edits it (the first time, the main set is named too when it has no name).</summary>
@@ -569,6 +576,7 @@ namespace MovesetMapper.Gui
         {
             if (e == null || e.Use == null) return "";
             if (e.Use == "base") return "Smash 4 move kept";
+            if (e.Use == "inherit") return "same as " + p.Mapping.InheritLabel(e.Inherit);
             return string.Join(" + ", e.Pieces.Select(x =>
             {
                 var c = p.Clip(x.Source, x.Clip);

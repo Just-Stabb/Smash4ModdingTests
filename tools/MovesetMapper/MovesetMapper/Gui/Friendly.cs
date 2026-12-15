@@ -20,7 +20,8 @@ namespace MovesetMapper.Gui
                                      Low = Color.FromArgb(200, 75, 60), Keep = Color.FromArgb(95, 110, 140),
                                      Accent = Color.FromArgb(35, 105, 200), Muted = Color.FromArgb(100, 106, 118),
                                      Page = Color.FromArgb(246, 247, 250), Card = Color.White, Line = Color.FromArgb(214, 219, 228),
-                                     Picked = Color.FromArgb(225, 238, 255), Hover = Color.FromArgb(240, 245, 252);
+                                     Picked = Color.FromArgb(225, 238, 255), Hover = Color.FromArgb(240, 245, 252),
+                                     Same = Color.FromArgb(20, 130, 140);     // (v0.5.2) "the same as Stand off": another set's move
 
         public static Color LevelColor(string level)
         {

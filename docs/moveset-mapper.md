@@ -1,6 +1,6 @@
 # Moveset Mapper: a GUI for describing a fighter port from any game (design)
 
-**Status:** stage 1 built: `tools/MovesetMapper/` (v0.5.1; build, use and tests in its README), the mapping file below, and
+**Status:** stage 1 built: `tools/MovesetMapper/` (v0.5.2; build, use and tests in its README), the mapping file below, and
 `tools/moveset_mapper.py` (reads and checks a mapping file). v0.2.0 adds a 3D preview: the source model (from the FBX,
 skinned and textured, with extra models such as a stand) posed by the clip, beside the base fighter's model playing its own
 motion, and the clip on the base skeleton through the bone map. v0.3.0 plays everything in Smash game frames (60 a second)
@@ -21,6 +21,11 @@ Stand's side of the move (its own clip, picked by the same PRM entry, with its o
 from another Smash 4 fighter (retargeted onto the Stand's skeleton through a bone map, with that fighter's hitboxes on the
 mapped bones). Review plays both characters together; "Borrow from a Smash 4 fighter..." and the skeleton map's
 "Map for:" set a borrowed move up; the gallery can use a clip whole, one frame of it held, or looped ("Slot parts (v0.5.1)").
+v0.5.2 treats two move sets as **two forms of one fighter**: a move the forms share is "the same as Stand off" (the
+mapping's `use: "inherit"`), decided once and built once; the rules say which moves a set shares (`inherit`,
+`inherit_slots`), leave a move to the user with the other form's clip for now (`for_now`), pair a part's clip by a map of
+PRM entries or names when no clip holds the same entry (`pair_entry`, `pair`: Highway Star's Stand-mode basics), and give
+one pick its own parts (`pick[].parts`: the Stand-off up special with Highway Star) ("Auto-mapping rules" below).
 Stages 2 and 3 are still the design below.
 
 ## Purpose
@@ -187,7 +192,8 @@ Frames are the clip's own (its fps); `first`, `last` and the rate rows' `from` c
 | `sets[]` | (v0.5.0, optional) move sets: a fighter whose moves change with a stance (Yuya's Stand off / Stand on) has one set of slot decisions per stance. `sets[0]` is `{"id": "main", "label": ...}` and has no `slots`: the main set's decisions are the file's own `slots`. Every other entry is `{"id", "label", "slots"}` (ids unique; the GUI makes them from the label: `stand_on`) with its own `slots` in the same layout as the top-level one. Written only when there is more than one set or the main set has a label; a file without `sets` is one set, as before. |
 | `slots.FOLDER.KEY` | one entry per motion slot that has a decision, notes or marks (untouched slots aren't written). FOLDER is the motion folder (`body`, `bodyentry`, `bodyresult`, ...); KEY the motion's key in the pac (`C00Attack11` from `FitMarioBodyMainC00Attack11.omo`). |
 | `.name` | the script name Sm4shCommand shows (the key without its first 3 characters: `Attack11`). |
-| `.use` | `"source"` (clips from the FBX files), `"base"` (keep the base fighter's animation) or `null` (undecided: the checker lists it as a question). |
+| `.use` | `"source"` (clips from the FBX files), `"base"` (keep the base fighter's animation), (v0.5.2) `"inherit"` (in a move set: the same as another set's slot, see `.inherit`) or `null` (undecided: the checker lists it as a question). |
+| `.inherit` | (v0.5.2, with `use "inherit"`) the id of the move set whose decision for this slot it plays (default `main`): Stand on's hurt, throws, taunts ... are Stand off's. The slot has no pieces, rates or parts of its own; it may name a set that inherits in turn (a chain, followed to the set that decides). The build writes each motion once: a slot from the source is built in its own set, an inherited slot plays the motion of the slot its chain ends at (or that set's kept base animation). The checker errors on an inherit naming the set itself, a set the file hasn't got, or a chain that leads back to the slot; it asks when the chain ends at an undecided slot; its summary counts each set's inherited slots and the motions to build (`same_as()` / `motions()` in `tools/moveset_mapper.py`). |
 | `.new` | `true`: a slot the base hasn't got (a new move). Its key is a capital letter, two digits and a name (`D00SpecialNHold`); it gets a ModAnimNames.txt line and a motion.mtable entry in the build. It can't use `"base"`. |
 | `.pieces[]` | with `use "source"`: the clips joined in order, each `{source (an id), clip (a take name), first, last}`. |
 | `.length` | `"source"` (the pieces' own length in game frames, with the rates), `"base"` (retimed to the base motion's frame count, so the base's script timing still fits) or a number of game frames. A fixed length keeps the rates' shape and scales every rate by one factor ("Timing"). |
@@ -199,7 +205,7 @@ Frames are the clip's own (its fps); `first`, `last` and the rate rows' `from` c
 | `.notes` | free text for what isn't an animation (charging, holding, stances, command grabs, multi-part specials). Shown in the app as a text box; the checker lists every slot's notes as questions. |
 | `.marks` | **stage 2, reserved** (the Mapper keeps it as read; the checker already checks it): `hits[]` (`id`, `first`, `last`, `bone` (a base bone or an extra source bone), `size`, `offset` [x, y, z], `strength` {`damage`, `angle`, `kbg`, `bkb`, ...} or `like` {`fighter`, `script`, `scale`}), `projectiles[]` (`frame`, `bone`, `what`), `cancel` (the IASA frame), `effects[]` / `sounds[]` (`frame`, `bone`, `name`), `invincible[]` (`first`, `last`, `bones`). Frames count in the slot's result (game frames, after the rates, `length` and `hold`). |
 | `.parts[]` | (v0.5.1, optional) the slot's other characters, shown with it in the preview and the review (Yuya's Stand-on moves: Highway Star's side). Each is `{"id", "label", ...}` and either a **clip part** `{"pieces": [...], "rates_from": ENTRY}` (pieces as the slot's own, from a loaded source: the Stand's clip of the same PRM entry; `rates_from` the rate data set it plays with, e.g. `PL_ANM_ATK_S_8M`) or a **borrowed move** `{"borrow": {"fighter", "hint", "script", "motion", "model", "bones"}}`: `fighter` a Smash 4 fighter folder (relative to the mapping; `null` until chosen), `hint` the fighter the rules name (`szerosuit`), `script` / `motion` its move (`AttackAirHi`, `body/C05AttackAirHi`), `model` the part's model FBX (the Stand's), `bones` the part's bone map (part bone -> that fighter's bone, the bone map's `{"action", "to", "by"}` entries). The build makes only the slot's own clips: a part is for the preview and for Claude (the Stand's own animation and a borrowed move's hitboxes are built from it in stage 3). The checker errors on a malformed part (not a list, no `id`, a bad piece, a motion without its folder, a bad bone action), warns about a missing fighter folder or model, and asks when no fighter is chosen yet or no bone is mapped. |
-| `.auto` | (v0.5.0, optional) what the auto-map suggested for the slot and what came of it: `{"rules", "use", "clips", "confidence", "level", "why", "status"}`. `rules`: the rules file's `name`; `use`: `"source"` (a clip) or `"base"` (no clip matched well enough: keep the base); `clips`: with `source`, the suggested pieces (`source`, `clip`, `first`, `last`: whole clips); `confidence` 0 - 1 and `level` (`high`, `medium`, `low`, `keep`; `choose`: a slot the rules leave to the user, `use` `base` and no clips); `why`: the reason in plain words; `status`: `suggested` (not looked at), `accepted` (taken as suggested), `changed` (the user picked another clip or kept the base instead) or `skipped`. v0.5.1 adds `entry` (the PRM entry the clip plays as, whose rates Accept fills), `hold_frame` (a held pose: that clip frame, held as long as the slot's parts), `parts` (the parts Accept puts in, as `.parts`) and `notes` (added to the slot's notes on Accept). Only informative: what is built is the slot's own `use` / `pieces`; the checker warns (never errors) about a malformed one and counts them in its summary. |
+| `.auto` | (v0.5.0, optional) what the auto-map suggested for the slot and what came of it: `{"rules", "use", "clips", "confidence", "level", "why", "status"}`. `rules`: the rules file's `name`; `use`: `"source"` (a clip) or `"base"` (no clip matched well enough: keep the base); `clips`: with `source`, the suggested pieces (`source`, `clip`, `first`, `last`: whole clips); `confidence` 0 - 1 and `level` (`high`, `medium`, `low`, `keep`; `choose`: a slot the rules leave to the user, `use` `base` and no clips); `why`: the reason in plain words; `status`: `suggested` (not looked at), `accepted` (taken as suggested), `changed` (the user picked another clip or kept the base instead) or `skipped`. v0.5.1 adds `entry` (the PRM entry the clip plays as, whose rates Accept fills), `hold_frame` (a held pose: that clip frame, held as long as the slot's parts), `parts` (the parts Accept puts in, as `.parts`) and `notes` (added to the slot's notes on Accept); v0.5.2 `inherit` (the rules made the slot the same as that set's: recorded with the slot's `use "inherit"`, status `accepted`, as the forms share it). Only informative: what is built is the slot's own `use` / `pieces`; the checker warns (never errors) about a malformed one and counts them in its summary. |
 | other top-level keys | reserved for stage 3 (`states`: special sketches, `stats`: numbers or "like fighter X", `trait`); kept as read. |
 
 ### Timing (v0.4.0): real frames and motion rates
@@ -410,6 +416,13 @@ Moveset), where every detail stays: trims, rates, length, hold, yaw and height, 
   **Use as:** the whole clip, this frame held (the frame the player shows: scrub its strip), or looped, for as long as the
   parts last. The Moveset tab's 3D view draws the parts too. The Stand's clips come in with your character's (the rules'
   `parts` say where its folder is) and are their own kind in the gallery ("Highway Star").
+- **Two forms (v0.5.2):** a move the set shares with another (the rules' `inherit`) shows as **Same as Stand off** (a
+  teal pill and status) in the review list, the review and the gallery's move list; its reason says the two forms share it
+  (built once, with Stand off's) and what Stand off plays there (its clip, the Smash 4 move, or its suggestion), and the
+  clip view plays that. **Pick another...** or **Keep Smash 4 move** gives the move its own; **✔ Same as Stand off** puts
+  it back. Review's **Show:** has "The same as another move set", its counter "N same as Stand off"; Progress gets a
+  "same as Stand off" tile and column, and counts them as decided (once, in the other set). A move left to you with
+  `for_now` shows the other form's clip (and this form's part: Highway Star) with **Use this for now**.
 - **Undo:** every change (Edit > Undo / Redo, Ctrl+Z / Ctrl+Y, the buttons on the menu's row) is undone as a step: the whole
   mapping and bone map are kept as text after each change (`Core/History.cs`); quick changes (typing a note, a slider) make
   one step. New / Open start again with nothing to undo.
@@ -469,13 +482,15 @@ check that both print the same suggestions).
 | `rules[]` | `match` (on the stripped name; groups usable as `$1`), `label` (what the reasons and the gallery call the clip: "5H"; plain text), `why` (what it is, in plain words), `slots` {script name: score 0 - 1} (a name ending in `*` is a prefix: `AppealS*` = AppealSR and AppealSL), `join` (clips to add after it, by stripped name with `$1`: a start, loop and end played as one), `share`. Every rule that matches a clip adds its slots; for the same slot and clip the highest score counts. |
 | `checks[]` | score changes from the clip's data, for the slots whose script name matches `slots` (and the clip `match`, `kind`, if given): `first_hit` [min, max] (the real frame of the first hit, with the clip's rates: Sm4shCommand's count, "Timing"), `hits_at_least`, `no_hits` (true: the clip has data but no hits), `height` (`up`, `mid`, `low`). `add` is added when it holds (negative to lower); `why` joins the reason (`{first_hit}`: the real frame; `{hits}`, `{height}`, `{frames}` also filled in). |
 | `pick[]` | set picks: `slots` (a slot name as in `rules`, `*` allowed), `clip` (a stripped clip name), `why`, `confidence` (default 1), `join`. The first pick that fits a slot, whose clip is there, gives it that clip before anything else (the clip counts as used); a pick whose clip is missing is ignored. |
-| `choose[]` | slots left to the user: `slots` (a regular expression on the script name), `why`. They get no clip: `use` `base`, level `choose`, reason "you choose up tilt: WHY". "Accept all" never decides them; Review lists them with "No match yet, or yours to choose" ("You choose"). |
+| `choose[]` | slots left to the user: `slots` (a regular expression on the script name), `why`. They get no clip: `use` `base`, level `choose`, reason "you choose up tilt: WHY". "Accept all" never decides them; Review lists them with "No match yet, or yours to choose" ("You choose"). (v0.5.2) In a set's own `choose`, `for_now` (another set's id) gives the slot that set's suggestion for now, still level `choose`, with this set's parts paired to it: "you choose walk: WHY; for now as in Stand off: ..." (a top-level choose can't take it: the main set has no other set to take its moves from). |
 | `extends` | (an override file) the `name` of the rules file it adds to. See "Per-character overrides". |
 | `parts[]` | (v0.5.1) the parts a character's moves can carry: `id`, `label` (what the review calls it: "Highway Star"), `clips` (a regular expression on the lower-case file name: the part's clips, e.g. `^4hws01_`; they are never suggested on their own) and `folder` (where they are, from the character's clips folder, e.g. `../../4hws01/anims`: the Mapper loads them with the character's). A set lists the parts its moves carry (`parts: ["stand"]`): each suggestion of that set gets the part's clip whose PRM entries hold the suggestion's entry (the pick's `entry`, else the clip's first), with that entry's rates. |
+| `parts[].pair_entry` / `.pair` | (v0.5.2, optional) how a part's clip is paired when none holds the same entry: `pair_entry` a list of `[pattern, template]` on the character's clip's PRM entries (each in turn; `$1` .. `$9` the pattern's groups) making the part's entry: the part clip holding it plays, with its rates (`["^PL_ANM_(BAS\|GRD)_(.*)$", "PL_ANM_$1_S_$2"]`: Yuya's `bas_jump_lp`, `PL_ANM_BAS_FALL`, plays with Highway Star's `bas_s_jump_lp`, `PL_ANM_BAS_S_FALL`); then `pair` the same on the clip's stripped name, making the part clip's stripped name (`["^(bas\|grd)_(.*)$", "$1_s_$2"]`: `grd_nut_lp` with `grd_s_nut_lp`, which has no entry: no rates). The same entry wins, then the entry map, then the name map; a part clip in sorted file-name order. |
+| `pick[].parts` | (v0.5.2) the parts this pick's move carries, in a set whose moves don't (`["stand"]`: the Stand-off up special with Highway Star's clip of its entry). A set's own `parts` still go on all of its moves. |
 | `pick[].entry` / `.hold` / `.choose` / `.borrow` / `.notes` | (v0.5.1) more of a pick: `entry` the PRM entry the clip plays as (one clip, several entries: Yuya's `atk_s_8l` is 8L, 8M and 8H; the pick only fits a clip that has it); `hold` true (the clip's middle frame) or a frame: one frame held for the move, as long as its parts; `choose` a reason: the move is left to the user (level `choose`) but gets the clip for now; `borrow` `{"part", "fighter", "motion"}`: that part does another Smash 4 fighter's move (the fighter's folder name as a hint, the script name), chosen by the user in the review; `notes` added to the slot's notes when accepted (a follow-up on hit, a Stand Rush window, an MSC plan). |
-| `sets[]` | move sets (stances), each `{id, label}` plus what it draws from: `only` (a regular expression on the stripped clip name: only these clips are suggested for the set), `except` (these never are), `only_prm` / `except_prm` (the same on the clip's PRM entry names, the sidecar's rate sets' `entry` as written, `PL_ANM_SPA_S_10`: any of them matching counts; a clip is in when `only` or `only_prm` matches, or neither is given), `choose_rest` (true: every slot no rule or pick of the set fills is left to the user, level `choose`), `choose_why` (that reason), its own `pick` / `choose`, and (v0.5.1) `parts` (the ids of the parts its moves carry). The entry with id `main` configures the main set (whose picks and chooses are the file's top-level ones); every other entry adds a set, recorded in the mapping's `sets`. An override's sets merge with the game's by id. |
+| `sets[]` | move sets (stances), each `{id, label}` plus what it draws from: `only` (a regular expression on the stripped clip name: only these clips are suggested for the set), `except` (these never are), `only_prm` / `except_prm` (the same on the clip's PRM entry names, the sidecar's rate sets' `entry` as written, `PL_ANM_SPA_S_10`: any of them matching counts; a clip is in when `only` or `only_prm` matches, or neither is given), `choose_rest` (true: every slot no rule or pick of the set fills is left to the user, level `choose`), `choose_why` (that reason), its own `pick` / `choose`, (v0.5.1) `parts` (the ids of the parts its moves carry), and (v0.5.2) `inherit` (the id of another set: every slot this set neither picks nor leaves to the user is that set's suggestion, marked the same as it, "(same as Stand off)", recorded as `use "inherit"`: the forms share the move and it is built once; a set may inherit from one that inherits, a loop stops at the set it started from) and `inherit_slots` (a regular expression on the script name: only these slots are inherited, the rest go by the set's own clips and rules). Slots outside the rules' `folders` (e.g. `bodyroutemap`) are inherited too. The entry with id `main` configures the main set (whose picks and chooses are the file's top-level ones); every other entry adds a set, recorded in the mapping's `sets`. An override's sets merge with the game's by id. |
 
-How a suggestion is made: first the picks, then the slots left to the user; every rule matching each clip gives (slot, clip, score) candidates; the checks add to them; the
+How a suggestion is made: first the picks, then the slots left to the user, then (v0.5.2) the slots the set inherits; every rule matching each clip gives (slot, clip, score) candidates; the checks add to them; the
 score is clamped to 0 - 1. Then, best first (ties: the slot's list order, then the clip's name), each slot takes its best
 candidate, a used clip losing `reuse_penalty` per use; a slot whose best is under `keep_below` keeps the base. The reason
 reads `LABEL: WHY, CHECKS, joined with ... -> the move` ("5H: strong standing attack, a long startup (first hit on real
@@ -527,7 +542,23 @@ Highway Star's `spa_09`; on hit its follow-up `PL_ANM_SPA_S_16`, `spa_09_hit`, i
 "Shut up already, you idiot!", the command throw (`spa_08_str`, `PL_ANM_SPA_S_13`, a grab on anm frame
 16; on a grab `spa_08_hit`, `PL_ANM_SPA_S_14`); the down specials "Sniff sniff sniff!" (`spa_07`, `PL_ANM_SPA_S_12`, Stand
 Rush 11-22); the up specials "It still remembers your scent!" (`spa_06`, `PL_ANM_SPA_S_11`, Highway Star hits on anm frames
-15-24; an angleable recovery in MSC later):
+15-24; an angleable recovery in MSC later).
+
+(v0.5.2) Stand on and Stand off are **two forms of one fighter** (the user): what differs is the stats, the attacks and
+specials, and the idle / jump / fall / landing animations, with walk, dash, turn, crouch and shield (Highway Star is out).
+So Stand on `inherit`s Stand off's move for everything it neither picks nor leaves to the user: hurt, launched, tumbling,
+lying and getup, tech, ledge, air dodge, taunts, victory poses, the grab and throws, the Final Smash ("(same as Stand
+off)", built once). The Stand-on basics are picks (the user: the Stand-on idle, jump and fall use their ASBR animations):
+Yuya's own clip, the one Stand off suggests (`bas_nut`, `bas_nut_jump`, `bas_jump_front` / `back`, `bas_air_recovery`,
+`bas_jump_lp` / `front_lp` / `back_lp`, `bas_land`, `bas_walk_front`, `bas_dash_front`, `bas_nut_turn`, `bas_nut_crouch`,
+`bas_crouch`, `bas_crouch_nut`, `grd_nut_lp`, `grd_nut`, `grd_crash`), with Highway Star's Stand-mode clip of it: his
+basics carry entries of their own (`PL_ANM_BAS_S_X` / `PL_ANM_GRD_S_X` against Yuya's `PL_ANM_BAS_X` / `PL_ANM_GRD_X`),
+paired by the part's `pair_entry`; the guard loop `grd_s_nut_lp` has no entry and is paired by name (`pair`). The other
+basics (Wait2, Wait3, the second jump back, the shield's drop and damage) are the user's to pick with Stand off's clip for
+now (`for_now`), the Stand-on attacks not picked yet the user's. The Stand-off up special (ground and air,
+`spa_04` as `PL_ANM_SPA_04`) carries Highway Star (`pick[].parts`), the main set's only part. The Stand toggle's animations
+(no slot yet) are noted in the file: summoning `PL_ANM_STY_S_IN` (Yuya's `atk_s_5h`, Highway Star's `sty_s_in`), dismissing
+`PL_ANM_STY_S_OUT` (`atk_s_5m` / `sty_s_out`).
 
 ```json
 {
@@ -537,7 +568,8 @@ Rush 11-22); the up specials "It still remembers your scent!" (`spa_06`, `PL_ANM
     {"slots": "Attack11", "clip": "atk_5m", "why": "his jab is his 5M (the user's plan)"},
     {"slots": "AttackHi3", "clip": "atk_5l", "why": "his up tilt is his 5L (the user's plan)"},
     ...
-    {"slots": "AttackAirLw", "clip": "atk_8m", "why": "his down air is his JM (the user's plan)"}
+    {"slots": "AttackAirLw", "clip": "atk_8m", "why": "his down air is his JM (the user's plan)"},
+    {"slots": "SpecialHi", "clip": "spa_04", "entry": "PL_ANM_SPA_04", "parts": ["stand"], "why": "his Stand-off up special ..."}
   ],
   "choose": [
     {"slots": "^(AttackS3.*|AttackHi4.*|AttackAirHi|AttackAirB|LandingAirHi|LandingAirB)$",
@@ -545,10 +577,19 @@ Rush 11-22); the up specials "It still remembers your scent!" (`spa_06`, `PL_ANM
   ],
   "sets": [
     {"id": "main", "label": "Stand off", "except": "^(atk_2l|spa_09)$", "except_prm": "^PL_ANM_(ATK|SPA)_S_"},
-    {"id": "stand_on", "label": "Stand on", "only": "^spa_09$", "only_prm": "^PL_ANM_(ATK|SPA)_S_", "choose_rest": true,
-     "choose_why": "not chosen yet (the user's plan: the rest of Stand on is the user's to decide)",
+    {"id": "stand_on", "label": "Stand on", "only": "^(spa_09|bas_(nut|jump_front|...)|grd_(nut|nut_lp|crash))$",
+     "only_prm": "^PL_ANM_(ATK|SPA)_S_",
+     "inherit": "main",
      "parts": ["stand"],
+     "choose": [
+       {"slots": "^(Wait.*|Walk.*|Turn.*|Dash.*|Run.*|Jump.*|Fall.*|Landing(Light|Heavy|FallSpecial)|Squat.*|Guard.*)$",
+        "for_now": "main", "why": "his clip for it is yours to pick, any of his clips (...)"},
+       {"slots": "^(Attack.*|LandingAir.*|Special.*)$", "why": "not chosen yet (...)"}
+     ],
      "pick": [
+       {"slots": "Wait1", "clip": "bas_nut", "confidence": 0.9, "why": "his Stand-on idle is his own bas_nut, as in Stand off, with Highway Star's Stand-mode bas_s_nut ..."},
+       {"slots": "Fall", "clip": "bas_jump_lp", "confidence": 0.85, "why": "..."},
+       ...
        {"slots": "Attack11", "clip": "atk_s_5l", "entry": "PL_ANM_ATK_S_5L", "why": "his Stand-on jab is Stand 5L (the user's plan)"},
        ...
        {"slots": "AttackAirF", "clip": "atk_s_8l", "entry": "PL_ANM_ATK_S_8M", "why": "his Stand-on forward air is Stand JM ..."},
@@ -561,7 +602,9 @@ Rush 11-22); the up specials "It still remembers your scent!" (`spa_06`, `PL_ANM
      ]}
   ],
   "parts": [
-    {"id": "stand", "label": "Highway Star", "clips": "^4hws01_", "folder": "../../4hws01/anims"}
+    {"id": "stand", "label": "Highway Star", "clips": "^4hws01_", "folder": "../../4hws01/anims",
+     "pair_entry": [["^PL_ANM_(BAS|GRD)_(.*)$", "PL_ANM_$1_S_$2"]],
+     "pair": [["^(bas|grd)_(.*)$", "$1_s_$2"]]}
   ]
 }
 ```
@@ -584,6 +627,8 @@ The mapping it makes holds both sets:
                                      "borrow": {"fighter": "../fighter/szerosuit", "hint": "szerosuit", "script": "AttackAirHi",
                                                 "motion": "body/C05AttackAirHi", "model": "../4hws01/4hws01_model.fbx",
                                                 "bones": {"4hws01t0 pelvis": {"action": "map", "to": "HipN", "by": "name"}, ...}}}]},
+       "F00DamageHi1": {"name": "DamageHi1", "use": "inherit", "inherit": "main",
+                        "auto": {"rules": "asbr_4fgm01", "use": "source", "status": "accepted", "inherit": "main", ...}},
        ...}}}
   ]
 }
@@ -592,7 +637,9 @@ The mapping it makes holds both sets:
 `tools/moveset_automap.py FOLDER --rules OVERRIDE.json` (or the test command's `rules=`) loads an override on top of the
 file it extends, from the same folder; `--set ID` (`set=ID`) lists the suggestions for one move set. Both load a part's
 clips from its `folder` and name them in the line: `body/AttackAirF <- 4fgm01_atk_s_8l as PL_ANM_ATK_S_8M with Highway Star:
-4hws01_atk_s_8m [high 1.00] ...`; a held pose reads `(frame 10 held)`, a borrowed move `borrowed AttackAirHi from szerosuit`.
+4hws01_atk_s_8m [high 1.00] ...`; a held pose reads `(frame 10 held)`, a borrowed move `borrowed AttackAirHi from szerosuit`;
+(v0.5.2) an inherited move `body/DamageHi1 <- (same as Stand off) 4fgm01_dmg_nut_jl [high 0.85] ...`, a basic
+`body/Fall <- 4fgm01_bas_jump_lp with Highway Star: 4hws01_bas_s_jump_lp [high 0.85] ...`.
 
 **Borrowing Zero Suit Samus's up air (what to point it at):** on the up air (Stand on), press **Borrow from szerosuit...**
 and choose Zero Suit Samus's own fighter folder from an unpacked Smash 4 install, `fighter/szerosuit` (it must hold her
@@ -606,10 +653,12 @@ with Incineroar's (gaogaen) up air: her files weren't at hand.
 The user's next port, mapped in the Mapper once it is ready (the user: Mapper first, then Yuya):
 - **Base:** Rosalina & Luma (`rosetta`, Luma = Highway Star) in a new character slot (the user's plan,
   docs/yuya-moveset-plan.md; it replaces the earlier Mario base).
-- **Auto-map (v0.5.0; Stand on's picks, with Highway Star, v0.5.1):** `rules/asbr.json` with Yuya's override (`rules/asbr_4fgm01.json`, "Per-character overrides"
+- **Auto-map (v0.5.0; Stand on's picks, with Highway Star, v0.5.1; the two forms, v0.5.2):** `rules/asbr.json` with Yuya's override (`rules/asbr_4fgm01.json`, "Per-character overrides"
   above): two move sets, Stand off (the plan's table picked, the moves not chosen yet left to the user, the rest from the
   rules) and Stand on (its normals and specials only from the Stand-mode clips, the user's Stand-on picks with Highway
-  Star's clip of each one's PRM entry, the up air borrowed from Zero Suit Samus, every other move left to the user). Rosalina's own files weren't at hand when it was tried, so the generic Smash slot list
+  Star's clip of each one's PRM entry, the up air borrowed from Zero Suit Samus; v0.5.2: its idle, jumps, falls, landings,
+  walk, dash, turn, crouch and shield picked with Highway Star's Stand-mode basics, the other basics and attacks left to
+  the user, everything else the same as Stand off). Rosalina's own files weren't at hand when it was tried, so the generic Smash slot list
   stood in for her motion list.
 - **Trait:** Technical. Its addition to docs/character-traits.md and `kirby_copy_trait()` is on hold. It goes in when a change
   next requires rebuilding Kirby's MSC (the user: "Don't rebuild Kirby's msc until a change requires it").

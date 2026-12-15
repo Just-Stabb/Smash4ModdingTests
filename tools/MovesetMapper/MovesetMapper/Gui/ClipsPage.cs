@@ -488,7 +488,7 @@ namespace MovesetMapper.Gui
                 var it = new ListViewItem(MainForm.MoveName(s)) { Tag = s, UseItemStyleForSubItems = false };
                 bool sug = !decided && e != null && e.Auto != null && e.Auto.Use == "source" && e.Auto.Status == AutoPick.Suggested;
                 var sub = it.SubItems.Add(decided ? MainForm.ClipText(p, e) : sug ? "suggested: " + string.Join(" + ", e.Auto.Clips.Select(c => MainForm.ClipLabel(p, c.Source, c.Clip))) : "");
-                it.BackColor = !decided ? Color.FromArgb(255, 236, 236) : e.Use == "source" ? Color.FromArgb(228, 246, 232) : Color.FromArgb(236, 240, 247);
+                it.BackColor = !decided ? Color.FromArgb(255, 236, 236) : e.Use == "source" ? Color.FromArgb(228, 246, 232) : e.Use == "inherit" ? Color.FromArgb(224, 244, 245) : Color.FromArgb(236, 240, 247);
                 sub.BackColor = it.BackColor;
                 sub.ForeColor = decided ? Color.Black : Ui.Muted;
                 it.ToolTipText = it.Text + "  (" + s.Id + ")" + (sub.Text.Length > 0 ? "\n" + sub.Text : "");
