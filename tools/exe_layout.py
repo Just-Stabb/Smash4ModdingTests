@@ -127,6 +127,13 @@ REGIONS = [
      'Yuya\'s weapon kind 0x1AB (his own tico, a copy of Rosalina\'s Luma, article 0) through '
      'tools/weapon_expand_append.py: its per-kind table entries, descriptor copy / cases, singleton and his article '
      'list (exe_chain.py step yuya); the text grows to here'),
+    ('world_stop', 0x04C2D000, 0x04C2E000, '(reserved)',
+     'left for the Stand Rush World_Stop (Yuya\'s specials phase): no builder yet, nothing else may use it'),
+    ('yuya_motions', 0x04C2E000, 0x04C34000, 'tools/yuya_motion_cave.py',
+     'Yuya\'s new motion slots (exe_chain.py step yuya_motions, after jojo_series): kind 0x4A\'s main table (0x253 + '
+     'his Stand-on motions; written at run time by 0x02EA9008, inside the snapshot\'s cave range), its part list and '
+     'grown part tables, and tico 0x1AB\'s entries (121 + Highway Star\'s paired motions; static); the text grows to '
+     'here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)

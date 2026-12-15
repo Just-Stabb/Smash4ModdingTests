@@ -768,7 +768,9 @@ ropeend -> rope/FitGaogaenRopeEnd.omo
 
 // ---- Yuya (yuya: Rosalina 0x4A; Highway Star = her Luma article tico)
 // Phase 3 motions (tools/yuya_motions.py; fighters/yuya/README.md "Phase 3: motions"). Stand-on body motions
-// whose Yuya clip differs from Stand off: <group>StandOn<name> in motion/body (motion-table slots: phase 4/5).
+// whose Yuya clip differs from Stand off: <group>StandOn<name> in motion/body. Motion-table slots 0x253 - 0x264
+// (exe step yuya_motions, tools/yuya_motion_cave.py); their game scripts hold the flags, Highway Star's tico
+// scripts (Luma's names, or the Hs* ones below) his hitboxes (tools/yuya_acmd.py, README "Phase 2: hitboxes").
 StandOnAttack11
 StandOnAttackDash
 StandOnAttackS3S

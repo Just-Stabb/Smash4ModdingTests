@@ -412,6 +412,57 @@
       "ui": {"id": 68, "name": "Yuya", "title": "Yuya Fungami", "subtitle": "Speed King", "series": "jojo"},
       "weapons": {
         "tico": "0x1AB"
+      },
+      "motions_new": [
+        {"anim": "FitRosettaBodyMainC00StandOnAttack11", "flags": "0x0"},
+        {"anim": "FitRosettaBodyMainC00StandOnAttackDash", "flags": "0x4"},
+        {"anim": "FitRosettaBodyMainC01StandOnAttackS3S", "flags": "0x0"},
+        {"anim": "FitRosettaBodyMainC02StandOnAttackLw3", "flags": "0x0"},
+        {"anim": "FitRosettaBodyMainC03StandOnAttackS4S", "flags": "0x4"},
+        {"anim": "FitRosettaBodyMainC04StandOnAttackLw4", "flags": "0x0"},
+        {"anim": "FitRosettaBodyMainC05StandOnAttackAirF", "flags": "0x0"},
+        {"anim": "FitRosettaBodyMainC05StandOnAttackAirHi", "flags": "0x0"},
+        {"anim": "FitRosettaBodyMainC05StandOnAttackAirLw", "flags": "0x0"},
+        {"anim": "FitRosettaBodyMainC05StandOnAttackAirN", "flags": "0x0"},
+        {"anim": "FitRosettaBodyMainD00StandOnSpecialAirN", "flags": "0x0"},
+        {"anim": "FitRosettaBodyMainD00StandOnSpecialN", "flags": "0x0"},
+        {"anim": "FitRosettaBodyMainD01StandOnSpecialAirS", "flags": "0x0"},
+        {"anim": "FitRosettaBodyMainD01StandOnSpecialS", "flags": "0x0"},
+        {"anim": "FitRosettaBodyMainD02StandOnSpecialAirHi", "flags": "0x0"},
+        {"anim": "FitRosettaBodyMainD02StandOnSpecialHi", "flags": "0x4"},
+        {"anim": "FitRosettaBodyMainD03StandOnSpecialAirLw", "flags": "0x0"},
+        {"anim": "FitRosettaBodyMainD03StandOnSpecialLw", "flags": "0x0"}
+      ],
+      "weapon_motions_new": {
+        "0x1AB": [
+          {"anim": "FitRosettaTicoMainA00HsWaitItem", "flags": "0x6000002"},
+          {"anim": "FitRosettaTicoMainA01HsWalkFast", "flags": "0x6000002"},
+          {"anim": "FitRosettaTicoMainA01HsWalkMiddle", "flags": "0x6000002"},
+          {"anim": "FitRosettaTicoMainA01HsWalkSlow", "flags": "0x6000002"},
+          {"anim": "FitRosettaTicoMainA03HsJumpAerialF", "flags": "0x6000000"},
+          {"anim": "FitRosettaTicoMainA03HsJumpB", "flags": "0x6000000"},
+          {"anim": "FitRosettaTicoMainA03HsJumpF", "flags": "0x6000000"},
+          {"anim": "FitRosettaTicoMainA04HsFall", "flags": "0x6000002"},
+          {"anim": "FitRosettaTicoMainA04HsFallAerial", "flags": "0x6000002"},
+          {"anim": "FitRosettaTicoMainA04HsFallAerialB", "flags": "0x6000002"},
+          {"anim": "FitRosettaTicoMainA04HsFallAerialF", "flags": "0x6000002"},
+          {"anim": "FitRosettaTicoMainA04HsFallB", "flags": "0x6000002"},
+          {"anim": "FitRosettaTicoMainA04HsFallF", "flags": "0x6000002"},
+          {"anim": "FitRosettaTicoMainA05HsSquat", "flags": "0x6000000"},
+          {"anim": "FitRosettaTicoMainA05HsSquatRv", "flags": "0x6000000"},
+          {"anim": "FitRosettaTicoMainA05HsSquatWait", "flags": "0x6000000"},
+          {"anim": "FitRosettaTicoMainB00HsGuard", "flags": "0x2"},
+          {"anim": "FitRosettaTicoMainB00HsGuardOn", "flags": "0x0"},
+          {"anim": "FitRosettaTicoMainB02HsEscapeB", "flags": "0x0"},
+          {"anim": "FitRosettaTicoMainB02HsEscapeF", "flags": "0x0"},
+          {"anim": "FitRosettaTicoMainD00HsSpecialAirN", "flags": "0x0"},
+          {"anim": "FitRosettaTicoMainD00HsSpecialN", "flags": "0x0"},
+          {"anim": "FitRosettaTicoMainD01HsSpecialAirS", "flags": "0x0"},
+          {"anim": "FitRosettaTicoMainD02HsOffSpecialAirHi", "flags": "0x4"},
+          {"anim": "FitRosettaTicoMainD02HsOffSpecialHi", "flags": "0x4"},
+          {"anim": "FitRosettaTicoMainD02HsSpecialAirHi", "flags": "0x4"},
+          {"anim": "FitRosettaTicoMainD03HsSpecialAirLw", "flags": "0x0"}
+        ]
       }
     }
   ],

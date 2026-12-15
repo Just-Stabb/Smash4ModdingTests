@@ -2750,8 +2750,8 @@ def check_unplayed_motions(inst, name, kind, base, rec, rep, rpx=None):
     """M17 motion-unplayed (WARN): animations in the port's motion/body* packs that no motion-table slot names (the
     executable's table for the kind, its hand-part tables, the record's "motions"): nothing ever plays them. A
     converter that adds moves under new names (Yuya phase 3: the Stand-on body motions <group>StandOn<name>,
-    tools/yuya_motions.py) needs slots for them (extra_kinds.json "motions", the executable's table rebuilt) before
-    any script or MSC can play them. Read from --rpx or the install's code/cross_f.rpx; an executable without the new
+    tools/yuya_motions.py) needs slots for them (extra_kinds.json "motions_new" / "weapon_motions_new", the executable
+    rebuilt: tools/yuya_motion_cave.py, exe_chain.py step yuya_motions) before any script or MSC can play them. Read from --rpx or the install's code/cross_f.rpx; an executable without the new
     kind's table (a vanilla one) is read for the base's (its three or so leftovers then listed too)"""
     import mtable
     path = _install_rpx(inst, rpx)
@@ -2784,7 +2784,8 @@ def check_unplayed_motions(inst, name, kind, base, rec, rep, rpx=None):
     if miss:
         rep.add('WARN', 'M17 motion-unplayed', '%d animations in the body packs that no motion-table slot names (%s, its '
                 'hand parts, the record\'s "motions"): nothing plays them until they get slots (extra_kinds.json '
-                '"motions", the executable\'s table rebuilt): %s' % (len(miss), which, ', '.join(miss)))
+                '"motions_new" / "weapon_motions_new" and the executable rebuilt: tools/yuya_motion_cave.py; a base\'s '
+                'own unused leftovers are listed too): %s' % (len(miss), which, ', '.join(miss)))
 
 
 def check_victim_skeleton(inst, name, rep):

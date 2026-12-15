@@ -505,6 +505,10 @@ int func_32(int arg0, int arg1)
     {
         return 0x1;
     }
+    if (arg0 == yy_standon_motion(arg1))
+    {
+        return 0x1;                 // the slot's StandOn motion is the slot's (a ground / air switch keeps its frame)
+    }
     return 0;
 }
 
@@ -1784,6 +1788,7 @@ void func_82()
         global45 = ControlModule(0xa, 0x3);
     }
     rolloff_hold_update(); // roll-off: the air speed cap off while the stick holds the way he moves (universal mechanics)
+    yy_publish(); // Yuya: his motion and frame for Highway Star (VAR_27 / VAR_28)
 }
 
 float func_83()
@@ -2150,7 +2155,11 @@ void func_106()
 int func_107(int arg0)
 {
     int var1;
-    var1 = arg0;
+    var1 = yy_standon_motion(arg0); // Stand on: the slot's StandOn motion (custom variants don't apply to it)
+    if (var1 != arg0)
+    {
+        return var1;
+    }
     if (global51 != 0xffffffff)
     {
         if (var1 >= global51 && var1 < global52)
@@ -37513,4 +37522,103 @@ int yy_air_step()
         func_16(0x1d, 0x1);                 // landed: the rest of the switch is the ground toggle's (GuardOff)
     }
     return 0x1;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Hitboxes phase (fighters/yuya/README.md "Phase 2: hitboxes"): the Stand-on motions. The exe's motion table has his
+// 18 StandOn motions at 0x253 - 0x264 (exe_chain.py step yuya_motions); every motion change goes through global21
+// (func_107), which sends these base slots to their StandOn motion while the Stand is on (VAR_24) and Highway Star
+// is shown (VAR_25 0). Shared with the Luma (SLOTn_SHARED_3 / 4 seen from it):
+//   VAR_27 (0x0F00031B) the motion Yuya plays (after the map), every frame (func_82, the per-frame hook)
+//   VAR_28 (0x0F00031C) its frame
+// Highway Star plays his paired motion (weapons/tico.c yy_hs_motion) on that frame. The specials' statuses are still
+// Rosalina's: only their first motion is mapped (the specials phase).
+// ---------------------------------------------------------------------------------------------------------------
+
+int yy_standon_motion(int m)
+{
+    if (yy_var(0) < 0.5f || yy_var(1) > 0.5f)
+    {
+        return m;
+    }
+    if (m == 0x50)
+    {
+        return 0x253;               // Attack11 -> StandOnAttack11 (Stand 5L)
+    }
+    if (m == 0x56)
+    {
+        return 0x254;               // AttackDash -> StandOnAttackDash (SPA_S_15)
+    }
+    if (m == 0x58)
+    {
+        return 0x255;               // AttackS3 -> StandOnAttackS3S (Stand 5M)
+    }
+    if (m == 0x5d)
+    {
+        return 0x256;               // AttackLw3 -> StandOnAttackLw3 (Stand 2M)
+    }
+    if (m == 0x5f)
+    {
+        return 0x257;               // AttackS4 -> StandOnAttackS4S (Stand 5H)
+    }
+    if (m == 0x65)
+    {
+        return 0x258;               // AttackLw4 -> StandOnAttackLw4 (Stand 2H)
+    }
+    if (m == 0x69)
+    {
+        return 0x259;               // AttackAirF -> StandOnAttackAirF (Stand JM)
+    }
+    if (m == 0x6b)
+    {
+        return 0x25a;               // AttackAirHi -> StandOnAttackAirHi (Stand JL held)
+    }
+    if (m == 0x6c)
+    {
+        return 0x25b;               // AttackAirLw -> StandOnAttackAirLw (Stand JH)
+    }
+    if (m == 0x68)
+    {
+        return 0x25c;               // AttackAirN -> StandOnAttackAirN (Stand JL)
+    }
+    if (m == 0x221)
+    {
+        return 0x25d;               // SpecialAirN -> StandOnSpecialAirN (SPA_S_13)
+    }
+    if (m == 0x211)
+    {
+        return 0x25e;               // SpecialN -> StandOnSpecialN
+    }
+    if (m == 0x235)
+    {
+        return 0x25f;               // SpecialAirS -> StandOnSpecialAirS (SPA_S_10)
+    }
+    if (m == 0x231)
+    {
+        return 0x260;               // SpecialS -> StandOnSpecialS
+    }
+    if (m == 0x23d)
+    {
+        if (global18 == 0x2)
+        {
+            return 0x261;           // SpecialHi in the air -> StandOnSpecialAirHi (SPA_S_11)
+        }
+        return 0x262;               // SpecialHi -> StandOnSpecialHi
+    }
+    if (m == 0x24d)
+    {
+        return 0x263;               // SpecialAirLw -> StandOnSpecialAirLw (SPA_S_12)
+    }
+    if (m == 0x249)
+    {
+        return 0x264;               // SpecialLw -> StandOnSpecialLw
+    }
+    return m;
+}
+
+// every frame (func_82): what Highway Star pairs with
+void yy_publish()
+{
+    yy_set(3, (float)MotionModule(0x7));
+    yy_set(4, MotionModuleF(0x1));
 }

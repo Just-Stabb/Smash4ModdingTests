@@ -586,3 +586,105 @@ display.mta, E12, S12, T1), which the model / moveset passes replace.
 Approximated: the portraits are renders, not ASBR's drawn art (lighting, pose and outline mine); the series symbol is
 a drawn "JOJO", not ASBR's logo; the results emblem is the Smash Bros. one; the hexagon's backdrop is fitted, not the
 user's source file; the dark band under his eyes is the face texture's own.
+
+## Phase 2: hitboxes
+
+His hitboxes from ASBR's move data, and his Stand-on normals played for real (they were in main.pac with no slot since
+phase 3). Package (scratch, not in the repo): `yuya_p2/hitboxes/` (`INSTALL_TO_code/cross_f.rpx`, `INSTALL_TO_data/`:
+body and tico animcmd, both MSCs, `fighter_param_vl_yuya.bin`, the face pacs), with `yuya_hitboxes_table.txt` (every
+hit: frames, damage, angle, BKB / KBG / FKB, size, bone, the PRM entry it came from and what was adapted) and
+`previews/`. It goes over phase 1, phase 2's models and UI and phase 3's motions.
+
+**Executable: step `yuya_motions`** (`tools/yuya_motion_cave.py`, test `tools/yuya_motion_test.py`, region
+`yuya_motions` 0x04C2E000 - 0x04C34000; 0x04C2D000 - 0x04C2E000 is reserved for the Stand Rush World_Stop). Kind 0x4A's
+motion table grows 0x253 -> 0x265 (his 18 `StandOn*` motions at 0x253 - 0x264, extra_kinds.json "motions_new") and
+Highway Star's 121 -> 148 (his 27 `Hs*` motions, "weapon_motions_new" 0x1AB). Five words change, all in the earlier
+steps' own copies: the body motion info 0x04BAC3A8 / AC / B0 (table, count, part list) and tico's 0x04C2C008 / 0C;
+none has a relocation (`rpx_reloc_at.py`, vanilla v288, be400445 and the new exe). The chain from c5f30431 gives
+**3b7c9f9ce1f1453e322865ef195b4d5f17b5b25a** (Cemu RPXHash e94203ce), twice byte for byte. Rollback:
+`check_gameplay_sites.py` 0 of 3597 differ, `check_loaded_words.py` 0 ERROR. vl group 1 and both motion.mtables grow
+with the tables (the new vl entries copy their Stand-off slot's bytes).
+
+**MSC.** `yuya.c`: `yy_standon_motion` maps the 18 base slots (Attack11 0x50, AttackDash 0x56, AttackS3 0x58, AttackLw3
+0x5D, AttackS4 0x5F, AttackLw4 0x65, the four aerials, and the specials' first motions; SpecialHi in the air goes to
+StandOnSpecialAirHi) to their StandOn slot while the Stand is on (VAR 0) and Highway Star is shown (VAR 1 0), in
+global21's motion change (func_107) and the custom-variant lookup (func_32); every frame (`yy_publish`, func_82) it
+publishes the motion it plays (VAR 3) and its frame (VAR 4). `weapons/tico.c`: Highway Star plays the paired motion
+(`yy_hs_motion`, 52 pairs) on Yuya's frame and is pinned at offset 0 while Yuya attacks (`yy_attacking`), so his
+hitboxes land where the paired ASBR clip puts them; hidden and idle when the Stand is off.
+`tools/yuya_msc_test.py` (new M / N / P sections): 107 ok, 0 failed.
+
+**Hitboxes** (`tools/yuya_acmd.py`, one rule for every move; `--dump` lists the PRM hits read):
+- Source: each slot's ASBR PRM entry (`4fgm01prm` / `4hws01prm`, the clip phase 3 converted), its ATKHIT commands and
+  the damage block after each (+0x00 level, +0x60 / +0x64 horizontal / vertical launch, +0x6C damage as a u32). The
+  L / M / H / EX strength variants (same frame, same box) give one hit: the middle one by damage.
+- Frames: an anm frame F is live from game frame real_frame(F) (the clip's rate list, as phase 3 baked it: OMO frame =
+  game frame), written FRAME(real_frame - 1); the OFF frame itself is not live; "End" = the group's other off, else
+  on + 2; a same-ATKHIT group re-arms at its next ON (multi-hits); at least 1 frame.
+- Damage = 0.4 x ASBR's, rounded to 0.5. Evidence: a least-squares fit of ASBR's damage on Rosalina's for the same
+  move kinds gives 0.268 against Rosalina alone and 0.463 against Rosalina + Luma (0.435 without the up tilt); Yuya
+  hits with Highway Star as Rosalina does with Luma, so 0.4 sits between and puts his heavies at 12 - 13.5 (Rosalina's
+  fsmash 12).
+- Angle: ASBR's stagger reactions (SMALL_UC, RUSH, COLLAPSE, DUMMY) -> 361; launch reactions (TUMBLE, SMASH,
+  SMASH_UP, SMASH_ROLL, RISE, CRASH_GROUND) -> atan2(v, |h|) (180 - that when h < 0).
+- Knockback: KBG by level L 80 / M 95 / H 105 (Rosalina's M moves 90 - 98, H 102 - 111); BKB stagger 30, launch
+  40 + 10 |v|; RUSH (the rush hits) KBG 100, FKB 25, BKB 0. FKB 0, hitlag / SDI 1, shield damage 0 (never negative:
+  `port_check` S9, and all 108 hitbox commands checked), clang / rebound 1, effect 0; SFX level by tier, punch / kick
+  by bone.
+- Size: ASBR's half sizes x 0.1 (cm -> units: his phase 2 model, from ASBR's at 0.1, stands 18.6 units); sphere radius = their
+  geometric mean; a capsule when the forward (or up) half is >= 1.6 x the others.
+- Position: FK of the slot's own OMO on phase 2's vbn at the first live frame: the PRM bone's world position +
+  (0, up, forward) x 0.1 (model space, +Z forward), written bone-local (rotation only) on the nearest ancestor with a
+  joint id (ACMD bone = jtb entry + 1 for table 0 and the weapon (2000 + entry + 1), table 1's 1000 + k as is).
+- Grabs: ASBR's two boxes (trall, forward 35 / 80, halves 20 / 60 / 60) -> one Extended_Grab_Collision on bone 0,
+  radius 3, Y 3, Z 4.5 -> 7: the part of the boxes above the floor (the boxes are centred on the root, so ASBR's grab
+  reaches from the floor to about his waist).
+- Throws (forward, back): Rosalina's Throw_Specifier template; damage 0.4 x the final hit (35 -> 14), angle 45, KBG
+  105, BKB 60; Throw_Applier at real_frame(final): ThrowF game frame 51, ThrowB 61 (back keeps her FacingRestriction 4,
+  angle 45). The three DUMMY_NOREACTION pre-hits (25 each) are left out.
+- Flags: jab ON 0x2100000D at the hit's end (Attack12 also 0x21000011 for 6 frames); smash charge 0x2100001B at
+  first - 4; aerials 0x2100000D around the hit. Stand-on body scripts hold only the flags, timed on Highway Star's hits;
+  his tico scripts (Luma's names where Luma has the slot, the `Hs*` ones otherwise) hold the hitboxes; motion 0x74's
+  Luma hitboxes are emptied (Highway Star plays it).
+- Cancel: ASBR's cancel masks only open on-hit chains (no IASA), so every converted move's vl group 1 byte 2 = its
+  motion length.
+- Effect / sound / expression scripts of converted slots: Rosalina's, retimed by the first hit's shift; her own
+  effects (bank 0x34A), voice, own sounds and dodge `Visibility` are taken off every slot that plays Yuya's animation
+  (42 effect, 69 sound, 3 expression scripts), her wand glow off every script; the smash-hold flashes moved to his
+  joints 12 / 23 (E13); three vanilla effect scripts that JUMP to themselves (specialairnshoot*) emptied (S12).
+
+**Coverage.**
+- Real (ASBR data): jab 1; up / down tilt, forward / down smash, neutral / forward / down air (Stand off); Highway
+  Star's jab, forward / down tilt, forward / down smash, dash attack, neutral / forward / down air (Stand on); grab,
+  dash grab, pivot grab; forward and back throw.
+- Stand-ins (flagged in the table): jab 2 (5M's hit again: the plan leaves jab 2 / 3 to the user); Stand-on up air
+  (the plan wants Zero Suit Samus's up air on Highway Star; no vanilla ZSS game.bin here and he has no motion for it:
+  his Stand JL hit 6 above Yuya's head).
+- Rosalina's own, kept (her animation still plays; the plan leaves them open, `port.json` "base_scripts_kept"): jab 3,
+  rapid jab (+ end, sub), Stand-off forward tilt, up smash, back air, Stand-off up air, Stand-off dash attack, the
+  angled forward smashes, pummel, up / down throw, ledge / getup / trip attacks, bat swing, motions 0x21D - 0x21F and
+  three special variants.
+- Specials: plain hits only, flagged (Highway Star's up special Stand off 6 / 6 / 8, side special's rush 1.5 x 10 +
+  15, up special 26, down special 16). For the specials phase: HsOffSpecialHi needs Highway Star shown with the Stand
+  off; neutral special's THROW_COMMAND (a command grab) is left out; Stand-off SpecialAirHi has no slot (Rosalina has
+  none; it uses the ground scripts, `port_check` M17 lists it with Rosalina's two unused leftovers AttackLw42 /
+  SpecialAirHiEnd, as vanilla Rosalina's pack has them); Set_Frame_Duration dropped from (Air)SpecialLw (the rates are
+  baked).
+
+**Faces** (`tools/yuya_faces.py`): the result-screen face entries (J02Win*, J02Lose, display.mta) of
+`material_anime_face(_lang).pac` rewritten to default.mta's visibility state (mouth FaceM shown), each entry's frames
+and materials kept: his face moves only by bones (F3 / F4).
+
+**Checks.** `port_check yuya` over phase 1, phase 2 models, UI, phase 3 motions and this package, `--vanilla` Rosalina,
+`--rpx` 3b7c9f9c: 0 ERROR, 64 WARN, 18 notes (pc before: B1, E12, E13, F3, F4, S12, T1). T1 was Rosalina's own two
+effect models (EffRosettaTicoDead2 / EffRosettaTicoFlyrollAura) sharing 0x15122004 for different pictures, in vanilla
+too: `fighter_texture_ids.check` now reports such a clash as INFO `T1 texture-clash-base` (a port's own picture under
+the id is still the ERROR; guide row). Sm4shCommand (SALT, Mono): 984 / 984 scripts of the body and tico game /
+effect / sound / expression files decompile and compile back to the same bytes; no hitbox with shield damage < 0.
+Previews (`previews/`: the package's game.bin read back, the model posed with the slot's OMO at the hit's first live
+frame): jab, Stand-on forward tilt with Highway Star's box, forward smash, forward air, grab.
+
+**Still approximated.** Common effect / sound timings are Rosalina's (retimed); no Yuya swing sounds or voice; the
+smash charge animations are Rosalina's; the result faces are neutral; the 0.4 damage rule and the level knockback are
+mine (ASBR has no Smash knockback); his ASBR stagger hits (most of them, smashes included) are 361 stagger hits here,
+so his Stand-off smashes don't kill early.
