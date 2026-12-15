@@ -452,7 +452,7 @@ check that both print the same suggestions).
 | `pick[]` | set picks: `slots` (a slot name as in `rules`, `*` allowed), `clip` (a stripped clip name), `why`, `confidence` (default 1), `join`. The first pick that fits a slot, whose clip is there, gives it that clip before anything else (the clip counts as used); a pick whose clip is missing is ignored. |
 | `choose[]` | slots left to the user: `slots` (a regular expression on the script name), `why`. They get no clip: `use` `base`, level `choose`, reason "you choose up tilt: WHY". "Accept all" never decides them; Review lists them with "No match yet, or yours to choose" ("You choose"). |
 | `extends` | (an override file) the `name` of the rules file it adds to. See "Per-character overrides". |
-| `sets[]` | move sets (stances), each `{id, label}` plus what it draws from: `only` (a regular expression on the stripped clip name: only these clips are suggested for the set), `except` (these never are), `choose_rest` (true: every slot no rule or pick of the set fills is left to the user, level `choose`), `choose_why` (that reason), and its own `pick` / `choose`. The entry with id `main` configures the main set (whose picks and chooses are the file's top-level ones); every other entry adds a set, recorded in the mapping's `sets`. An override's sets merge with the game's by id. |
+| `sets[]` | move sets (stances), each `{id, label}` plus what it draws from: `only` (a regular expression on the stripped clip name: only these clips are suggested for the set), `except` (these never are), `only_prm` / `except_prm` (the same on the clip's PRM entry names, the sidecar's rate sets' `entry` as written, `PL_ANM_SPA_S_10`: any of them matching counts; a clip is in when `only` or `only_prm` matches, or neither is given), `choose_rest` (true: every slot no rule or pick of the set fills is left to the user, level `choose`), `choose_why` (that reason), and its own `pick` / `choose`. The entry with id `main` configures the main set (whose picks and chooses are the file's top-level ones); every other entry adds a set, recorded in the mapping's `sets`. An override's sets merge with the game's by id. |
 
 How a suggestion is made: first the picks, then the slots left to the user; every rule matching each clip gives (slot, clip, score) candidates; the checks add to them; the
 score is clamped to 0 - 1. Then, best first (ties: the slot's list order, then the clip's name), each slot takes its best
@@ -492,7 +492,9 @@ mapping's `auto.rules` records. Everything else (strip, folders, levels, keep_be
 (jab 5M, up tilt 5L, down tilt 2M, forward smash 5H, down smash 2H, neutral air JL, forward air JH, down air JM); the
 moves not chosen yet (forward tilt, up smash, up air, back air and their landings / charges) are `choose`, so they get no
 weak match; 2L is unused (the main set's `except`). Stand on is its own set of moves: the `stand_on` set draws only from
-the Stand-mode clips (`atk_s_*`, `spa_s_*`) and leaves every other move to the user (`choose_rest`):
+the Stand-mode clips, those whose PRM entry is `PL_ANM_ATK_S_*` or `PL_ANM_SPA_S_*` (`only_prm`: the Stand normals
+`atk_s_*`, and the Stand specials `spa_05` - `spa_09_hit`, whose file names don't say so; `spa_09` has no entry of its own
+and is named), and leaves every other move to the user (`choose_rest`); the Stand-off set leaves those out:
 
 ```json
 {
@@ -509,8 +511,8 @@ the Stand-mode clips (`atk_s_*`, `spa_s_*`) and leaves every other move to the u
      "why": "not chosen yet (the user's plan: forward tilt, up smash, up air and back air are the user's to decide)"}
   ],
   "sets": [
-    {"id": "main", "label": "Stand off", "except": "^(atk_s_|spa_s_|atk_2l$)"},
-    {"id": "stand_on", "label": "Stand on", "only": "^(atk_s|spa_s)_", "choose_rest": true,
+    {"id": "main", "label": "Stand off", "except": "^(atk_2l|spa_09)$", "except_prm": "^PL_ANM_(ATK|SPA)_S_"},
+    {"id": "stand_on", "label": "Stand on", "only": "^spa_09$", "only_prm": "^PL_ANM_(ATK|SPA)_S_", "choose_rest": true,
      "choose_why": "Stand on has its own moves, which the user gives later (no Stand-mode clip fits it)"}
   ]
 }
@@ -538,6 +540,11 @@ file it extends, from the same folder; `--set ID` (`set=ID`) lists the suggestio
 The user's next port, mapped in the Mapper once it is ready (the user: Mapper first, then Yuya):
 - **Base:** Rosalina & Luma (`rosetta`, Luma = Highway Star) in a new character slot (the user's plan,
   docs/yuya-moveset-plan.md; it replaces the earlier Mario base).
+- **Auto-map (v0.5.0):** `rules/asbr.json` with Yuya's override (`rules/asbr_4fgm01.json`, "Per-character overrides"
+  above): two move sets, Stand off (the plan's table picked, the moves not chosen yet left to the user, the rest from the
+  rules) and Stand on (its normals and specials only from the Stand-mode clips, every other move left to the user, as the
+  plan says he gives them later). Rosalina's own files weren't at hand when it was tried, so the generic Smash slot list
+  stood in for her motion list.
 - **Trait:** Technical. Its addition to docs/character-traits.md and `kirby_copy_trait()` is on hold. It goes in when a change
   next requires rebuilding Kirby's MSC (the user: "Don't rebuild Kirby's msc until a change requires it").
 - **Highway Star** (his stand): part of his model, or its own entity, is decided once ASBR's files and his moves are seen.

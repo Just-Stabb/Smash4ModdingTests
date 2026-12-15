@@ -39,7 +39,8 @@ The window opens on four tabs, made to be used in order (docs/moveset-mapper.md 
   reason and how sure it is (Very likely / Maybe / Unsure), or keeps the Smash 4 move when nothing fits. The suggestions
   come from a rules file in `rules/` next to the exe, picked by your clips' names (`asbr.json`: JoJo's ASBR clips from
   `tools/xfbin_to_fbx.py`), with a character's override file on top when one fits (`asbr_4fgm01.json`: Yuya's Stand-off
-  moves from the user's plan, the moves not chosen yet left to you, and a Stand-on move set); docs/moveset-mapper.md "Auto-mapping rules" says how to write
+  moves from the user's plan, the moves not chosen yet left to you, and a Stand-on move set drawn from the clips whose
+  PRM entry is a Stand-mode one); docs/moveset-mapper.md "Auto-mapping rules" says how to write
   one for another game or character.
 - **Clips:** every clip as a card with your model in it. The card under the mouse and the selected one play; "Play every
   card" plays them all. Find, the kind filter and "Only clips not used yet" narrow them. Click a card to see it big (with
@@ -285,8 +286,8 @@ this README. It doesn't include Sm4shCommand's other editor files.
     a character's override file (its picks, the slots left to the user, reuse of a picked clip, "accept all" leaving
     them, the summary, loaded on top of the file it extends, never alone); move sets: added, named, each with its own
     slots and counts, saved as `sets` and read back, the checker's problems prefixed with the set's name, undo keeping
-    the set, the main set not removable, the rules' sets (a set drawing only its own clips, `choose_rest`, the main set's
-    `except`), the summary per set;
+    the set, the main set not removable, the rules' sets (a set drawing only its own clips, by name or by PRM entry,
+    `choose_rest`, the main set's `except`), the summary per set;
   - the play clock: four loops of a slot of two trimmed clips with rates and a hold, at every speed, a tick a game frame
     and on the Windows timer's 15.6 ms ticks with late ones, started mid-slot, an hour in, without loop.
 
