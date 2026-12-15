@@ -11306,6 +11306,18 @@
 "BlendMode",
 "Shader"
 ]
+},
+"88FD788C": {
+"size": 3,
+"name": "World_Stop",
+"format": [
+0,
+0
+],
+"syntax": [
+"Frames",
+"Keep"
+]
 }
 }
 }

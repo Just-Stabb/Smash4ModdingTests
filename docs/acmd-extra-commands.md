@@ -31,6 +31,7 @@ them too.
 |---|---|
 | `Extra_Special_Hitbox` / `Extra_Extended_Special_Hitbox` | hitboxes with hitstun / hitstop / DI extras; Damage / Angle / KBG / FKB / BKB / Size from variables (exe_v43, Sm4shCommand v1.4.11: below) |
 | `Hitbox_Hold` | a hitbox whose hits keep the victim in place (no knockback travel; damage, hitstun, hitlag kept): the rapid-jab setting the port pipeline gives Ultimate's setoff-off rapid-jab hits (exe_v46y_hold, Sm4shCommand v1.7.5: "Hitbox_Hold" below) |
+| `World_Stop` | the whole game stopped for some frames (fighters, articles, items, enemies, their effects, the stage) while the caller (Keep 1), his articles (2) and / or his effects (4) go on: the JoJo Stand Rush pause (world_stop v1, `tools/world_stop_cave.py`, Sm4shCommand v1.7.47; docs/stand-rush-pause.md) |
 | `Hitbox_KB_Limit` | a knockback minimum and cap for any hitbox (KBMin / KBMax; the Extra commands take the same two at their end): exe_v46z_ui13 / gkb24, Sm4shCommand v1.7.36: "Knockback limits" below |
 | `Track_Target` | homing on the nearest fighter |
 | `Thread_Start` / `Thread_Stop` | a block that runs on its own |
