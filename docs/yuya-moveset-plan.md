@@ -51,8 +51,25 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
 - Not yet chosen: forward tilt, up smash, up air, back air (ASBR gives Yuya no up or back attacks; the user decides
   later), the specials, grab and throws. Unused so far: 2L.
 - The table above is **Stand off**. **Stand on has its own, different set of normals** (only a small overlap with
-  Stand off): a second full mapping of the Smash slots, which the user will give. The Stand state picks which set a
-  move uses.
+  Stand off). The Stand state picks which set a move uses.
+
+**Stand on** (ASBR's Stand-mode moves: each has Yuya's clip `4fgm01_atk_s_*` and Highway Star's `4hws01_atk_s_*`; in
+the air Yuya has one clip, `atk_s_8l`, for all three, and Highway Star has his own 8L / 8M / 8H):
+
+| Smash 4 move | ASBR move |
+|---|---|
+| Jab | Stand 5L |
+| Forward tilt | Stand 5M |
+| Down tilt | Stand 2M |
+| Forward smash | Stand 5H |
+| Down smash | Stand 2H |
+| Neutral air | Stand JL |
+| Forward air | Stand JM |
+| Down air | Stand JH |
+| Up air | Zero Suit Samus's up air, done by Highway Star (not Yuya): her animation retargeted onto his skeleton |
+
+- Open (Stand on): what Yuya does during the up air (a jump / fall pose, or a clip); the hitboxes of the up air (ZSS's
+  own as a start, placed on Highway Star's bones?); the rest of Stand on (up tilt, up smash, back air, specials, grab).
 - **Cancel chain (like ASBR's L > M > H > special):** jab > tilt > smash attack (no charge) > specials.
   - Only on hit or on shield (not on whiff), from the moment the hit connects; any direction; steps can be skipped
     (jab > smash, tilt > special...); the chain only goes forward (assumed: no step twice).
