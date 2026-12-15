@@ -513,18 +513,49 @@ of the grid). Package (scratch, not in the repo): `yuya_p2/ui/` with `INSTALL_TO
 `INSTALL_TO_data(us_sp)/`, `INSTALL_TO_data_and_data_us_en/` and `INSTALL_TO_code/` as phase 1's. It goes out with
 the model pass's files in the same release.
 
-**Where the art comes from.** ASBR's own UI art is unusable as shipped: every `patch220/data/ui/*.xfbin` (bu_4fgm01,
-csel_support, icon_s, playercard_bg, name_l, duel name, title_call_char) is compressed and encrypted (no NUCC header,
-entropy 8.0 bits a byte; no tool here decrypts them; the `p220dec` copies are the spc files the user's Drive already
-holds decrypted). So every portrait is **rendered from his ASBR model** (`tools/yuya_portraits.py render`: the FBX of
-4fgm01bod1 / col0-3 from `tools/xfbin_to_fbx.py`, ASBR's own lit / shadow colour maps and iris map, cel shading, ink
-outline; pose `4fgm01_dem_win_02_lp` frame 0, yaw -35). To use ASBR's drawn art instead, the user would supply the
-decrypted (launch data, `data_cpk/ui/...`, plain NUCC as its `ecmn.xfbin` was) `btlsel/char/bu_4fgm01.xfbin`,
-`csel_support_4fgm01.xfbin`, `playerCard/icon_s/icon_s_4fgm01.xfbin` and `btlsel/eng/name_l_4fgm01.xfbin`.
+**Where the art comes from.** ASBR's UI files in the patch (`patch220/data/ui/*.xfbin`: bu_4fgm01, csel_support,
+icon_s, playercard_bg, name_l, duel name, title_call_char) are compressed and encrypted (no NUCC header, entropy 8.0
+bits a byte; no tool here decrypts them), so phase 2 **rendered every portrait from his ASBR model**
+(`tools/yuya_portraits.py render`: the FBX of 4fgm01bod1 / col0-3 from `tools/xfbin_to_fbx.py`, ASBR's own lit / shadow
+colour maps and iris map, cel shading, ink outline; pose `4fgm01_dem_win_02_lp` frame 0, yaw -35). The user then
+supplied the launch-data copies, which are plain NUCC: `btlsel/char/bu_4fgm01.xfbin` (texture bu_4fgm01, DXT5, 1080 x
+1080: Yuya with Highway Star behind him, cut at the thighs; decoded with `tools/xfbin.py` load / parse_texture /
+decode_ntp3), `csel_support_4fgm01.xfbin` (260 x 320, two slanted panels) and `csel_face_220.xfbin` (96 x 96 faces);
+name_l / icon_s not yet. The select-screen sets now come from **ASBR's drawn art** (bu_4fgm01; the panels and faces are
+not used), the rest stay rendered (below).
+
+**ASBR's art** (`tools/yuya_portraits.py art BU_4FGM01.png ART --fbx-dir FBX`, then `build ... --art ART`; not committed):
+- Landmarks, measured by hand on zoomed pixel grids: iris centres (540, 175.6) and (591, 198) (his head rolled ~24
+  degrees), eye midpoint (565.5, 186.8); chin (564, 264), the lowest skin under the mouth (the jaw's ink at y 264 - 266);
+  eye-chin 77.2 px; crown y ~66 (crown-chin 2.56 eye-chins, the model's 2.28).
+- Cleaned: its cream glow round the figure (~8 px, Smash's portraits have none) taken off, the outline's glow-mixed
+  pixels given their inside colour with the glow's share off their alpha; the cut at the thighs faded over 60 px.
+- From the art: chr_13, chr_11, chr_12, chr_90 (the same framing anchors as the render: the user's chr_13 humans moved
+  through Rosalina's sets) and chr_00 / chr_10. Highway Star stays wherever the crop takes him in (chr_11 / 12 / 13 /
+  90: ASBR's composition); Yuya's face is the anchor. Scale the art takes: chr_13 x0.73, chr_11 x0.54, chr_12 x0.38
+  (vertical), chr_00 x0.47, chr_10 x0.48; **chr_90 x1.70, upscaled** (the art's eye-chin 77 px, chr_90 wants 131):
+  modest: a little softer than the other sets at full size, the art's DXT5 blocks not visible at that scale.
+- The hexagons: chin where the user's heads have theirs (y 91 / 103), s near theirs (art's head is taller for its
+  eye-chin, which puts his crown at the hexagon's top), eyes 7 / 8 px right of theirs to centre his head (the back of
+  his head is to the left): chr_00 E (56, 55) s 36; chr_10 E (100, 66) s 37. Every corner clear (port_check U7).
+- chr_70 (his whole figure: the art has no legs) and stock_90 (his head alone: Highway Star's arm is drawn behind it)
+  stay rendered from the model, byte for byte phase 2's, as are the plates.
+- **Costume colours**: the art is colour 1 (navy); colours 2 - 4 (c01 - c03, c05 - c07) are **recoloured from it** by
+  the model's own colour change: per class (coat and trousers, the coat's diamonds, scarf with its ink, belt, hair,
+  gold), a table from col0 luminance to colN colour from the col0 / colN texel pairs of the lit and shadow maps (same
+  UV layout). The art's pixels are sorted into those classes by colour (ink and shading take their nearest classed
+  neighbour's class) with hand-drawn regions for his face / neck / hand (kept), the hair, the scarf and two of Highway
+  Star's dark blue-shaded parts; each pixel becomes its class's colour N at its own luminance. Highway Star (purple,
+  lavender, silver, his gold bracelets, yellow eyes), skin, eyes and tattoo are never changed. Checked on a contact
+  sheet beside the model renders: maroon / blue scarf / green belt / gold diamonds / maroon hair, orange / cream scarf /
+  teal diamonds / olive hair, teal / beige diamonds / blue scarf ink / green hair as the model's, no blotches on
+  Highway Star or the skin. Approximate: the art's coat is drawn near black, so the recoloured coats are darker than
+  the model's (its shading kept); colour 3's hair takes the model's yellow-olive strands as orange-olive streaks on his
+  shaved side; a few dark hatch lines at the scarf knot's edge read as the coat's colour.
 
 **Portraits** (`tools/yuya_portraits.py build`, 47 files, the sets phase 1 shipped, phase 1's files as templates: format,
 size and GIDX id kept, 0x28010900 - 0x2801092E; c00 - c03 ASBR's colours 1 - 4 (navy, maroon, orange, teal: col0 - 3),
-c04 - c07 repeat them):
+c04 - c07 repeat them). Phase 2's (all rendered, `build` without `--art`, still reproduced byte for byte):
 - chr_13 (panel): eyes and eye-chin of the user's chr_13 human fighters (Marth, Ike, Link, Robin: E (228, 101), 56 px).
 - chr_11 / chr_12 / chr_90: that framing moved through Rosalina's sets (each a crop of her chr_90: register_best
   0.84 / 0.84 / 0.80), so his are crops of one render as hers are. chr_70: his whole figure in rows 6 - 506.
@@ -538,6 +569,9 @@ c04 - c07 repeat them):
   msbt text (melee.msbt) is phase 1's.
 - Contact sheet (every set and colour beside Rosalina and the user's Marth / Ike / Link / Robin / Hero) and the select
   grid (`gigamac_build.py css-preview` with the user's chr_10 and his) are in the package's `previews/`.
+- The art update (scratch `yuya_ui2/ui/`, on top of phase 2): the 35 files that changed (chr_00 x8, chr_10, chr_11 x8,
+  chr_12 x8, chr_13 x8, chr_90 x2), with its contact sheet, recolour-vs-model sheet and select grid. port_check over
+  phase 1 + phase 2 + it: 0 errors, U7 clear (9 icons), U3 47 ids from 47 files.
 
 **Select screen**: `ui/lumen/chara/chara.lm` is the user's own, frames 67 - 72 already rewritten, shipped as is (SHA-1
 0c2d18de). port_check R6: 67 entries -> num_067, rows 14 / 13 / 14 / 13 / 13.

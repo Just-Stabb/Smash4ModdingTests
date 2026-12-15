@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Yuya Fungami's Smash 4 portraits, rendered from his ASBR model (his own four colours) and framed as the user's UI
-frames their other fighters.
+"""Yuya Fungami's Smash 4 portraits: ASBR's own drawn select-screen art (recoloured into his four colours) where
+the set crops round his face, renders of his ASBR model elsewhere, framed as the user's UI frames their other
+fighters.
 
   python3 -I tools/yuya_portraits.py render FBX_DIR OUT_DIR [--anim NAME] [--frame F] [--yaw Y] [--eye-chin PX]
-  python3 -I tools/yuya_portraits.py build RENDER_DIR USER_UI ROS_CHR TEMPLATES OUT [--contact PNG] [--log TXT]
+  python3 -I tools/yuya_portraits.py art ART_PNG OUT_DIR [--fbx-dir FBX_DIR] [--keep-glow] [--no-fade]
+  python3 -I tools/yuya_portraits.py build RENDER_DIR USER_UI ROS_CHR TEMPLATES OUT [--art ART_DIR] [--contact PNG]
+                                     [--log TXT]
 
 render  FBX_DIR is tools/xfbin_to_fbx.py's output for 4fgm01 (4fgm01_model.fbx, anims/, tex/ with col1-3/: the
         textures of ASBR's 4fgm01col0-3.xfbin). Untrusted data: read only, run with -I. Writes yuya_cN.png (RGBA,
@@ -13,10 +16,38 @@ render  FBX_DIR is tools/xfbin_to_fbx.py's output for 4fgm01 (4fgm01_model.fbx, 
         on one key light, and an inverted-hull ink outline. Pose: dem_win_02_lp (his second victory pose), frame 0,
         turned YAW degrees (default -35: his body three-quarters and his face a little to
         the viewer's left, as the user's human fighters' portraits).
+art     ART_PNG is ASBR's select art bu_4fgm01 decoded (btlsel/char/bu_4fgm01.xfbin from the launch data, plain
+        NUCC: tools/xfbin.py load / parse_texture / decode_ntp3; 1080 x 1080 DXT5, Yuya with Highway Star behind
+        him, cut at the thighs, straight alpha). Writes art_c0-3.png (ASBR's colours 1-4), art_classes.png (what
+        the recolour sorted each pixel into) and landmarks.json. The art is colour 1; with --fbx-dir colours 2-4
+        are recoloured from it (below), without it every colour is the art as drawn. The art's cream glow round
+        the figure (~8 px; Smash's portraits have none) is taken off, the outline's glow-mixed pixels too (their
+        colour from inside, the glow's share off their alpha), and the cut at the thighs faded over 60 px.
 build   RENDER_DIR from render; USER_UI the user's own ui/replace/chr subset (chr_00 / chr_10 / chr_13 of their
         other fighters: the hexagon icons and the panel art); ROS_CHR vanilla Rosalina's chr folders (her sets are
         crops of one render, the framing every plain set keeps); TEMPLATES Yuya's phase 1 portraits (the files'
         format, size and GIDX texture id are kept, only the picture changes). Writes OUT/<set>/<set>_Yuya_NN.nut.
+        --art ART_DIR (from art): chr_00 / 10 / 11 / 12 / 13 / 90 from ASBR's art, its eyes and chin the anchor
+        as the render's are; chr_70 (the whole figure: the art has no legs) and stock_90 (the head alone: Highway
+        Star's arm is drawn behind it) stay rendered. Logs the scale each set takes the art at (chr_90 x1.70).
+
+The art's landmarks, measured by hand on zoomed pixel grids of bu_4fgm01: iris centres (540, 175.6) and (591, 198)
+(his head is rolled ~24 degrees), so the eye midpoint E (565.5, 186.8); the chin, the lowest skin under the mouth,
+(564, 264) (the jaw's ink at y 264 - 266 in columns 561 - 567); eye-chin s 77.2 px. Crown (hair top) y ~66, so
+crown-chin is 2.56 eye-chins (the model's: 2.28).
+
+The recolour (art --fbx-dir): his colours 2-4 change the coat and trousers, the coat's diamonds, the scarf, the belt,
+the hair and (colour 2) the gold; the model's col0 -> col1-3 lit and shadow maps (same UV layout) give, per class, a
+table from col0 luminance to colN colour (texel pairs binned on col0's luminance, 24 bins; texels sorted by how they
+change: the coat navy -> maroon, the diamonds blue-grey -> gold / teal / beige, the scarf white -> blue, its ink
+in the tails' box, the belt blue -> green, gold kept in colour 4, the hair by its UV boxes). The art's pixels are
+sorted into those classes by their colour (purple / lavender = Highway Star with what his purple closes round, plus
+two hand-drawn regions where his shading is as dark and blue as the coat; skin; gold; navy = coat; light cool grey =
+diamond; light in the scarf's region = scarf; saturated cyan = belt), the ink and shading between taking their
+nearest classed neighbour's class; hand-drawn regions keep his face, neck and hand (the tattoo and irises are as
+blue as the coat, skin highlights as grey as a diamond) and make what isn't skin in the hair region hair. Each
+pixel then becomes its class's colour N at its own luminance (past the table's ends scaled with the luminance, an
+overflow spent on white). Highway Star, skin, the face, eyes and tattoo are never changed.
 
 Framing (the user: "Every portrait must match the user's UI, framed like their other characters"). The anchor is a
 face's eye midpoint E and its eye-to-chin height s (the same measure on every fighter, whatever their hair):
@@ -33,7 +64,11 @@ face's eye midpoint E and its eye-to-chin height s (the same measure on every fi
   y 91 / 103 and their hair to the hexagon's top. Their anime faces are short for their heads (crown-chin ~2.2
   eye-chins) and Yuya's long jaw puts his at 2.28 with flat-top hair, so at their eye-chin his head left the top of the
   hexagon empty and read smaller: his head is sized and placed as theirs, crown near the top, chin where theirs are
-  (chr_00 E (49, 50) s 40 of 128; chr_10 E (93, 63) s 40 of 192 x 128).
+  (chr_00 E (49, 50) s 40 of 128; chr_10 E (93, 63) s 40 of 192 x 128). From the art (ART_TARGET): its head is
+  taller still for its eye-chin (2.56: rolled, seen a little from below), so chin where theirs are and s near theirs
+  puts the crown at the hexagon's top; its head reaches 1.55 eye-chins behind the eyes and 1.1 in front, so the
+  eyes sit 7 / 8 px right of theirs to centre the head (chr_00 E (56, 55) s 36; chr_10 E (100, 66) s 37).
+- Highway Star stays wherever the crop takes him in (chr_11 / 13 / 90 and the strip chr_12: ASBR's composition).
 - stock_90: the head alone (yuya_head), fitted into the box Rosalina's head takes in her icon, with her icon's dark
   outline and drop shadow (ultimate_portraits.style_fit on her icon).
 - chrn_11 / chrn_12 / chrn_40: "YUYA FUNGAMI" in the game's plate style (tools/sm4shclonetool plates: small capitals,
@@ -70,6 +105,15 @@ TARGET = {
     'chr_13': ((228.0, 101.0), 56.0),
     'chr_00': ((49.0, 50.0), 40.0),
     'chr_10': ((93.0, 63.0), 40.0),
+}
+# the hexagons from ASBR's art: his chin where the user's heads have theirs (y 91 / 103), s near the user's own
+# (37.5 / 35): the art's head is taller for its eye-chin (crown - chin 198 px = 2.56 eye-chins, the head rolled and
+# seen from a little below) than the model's (2.28), which puts his crown at the hexagon's top. His head reaches
+# 1.55 eye-chins behind his eyes and 1.1 in front (the back of his head is to the left), so his eyes are 7 / 8 px
+# right of the user's (49 / 92) to centre his head in the hexagon as theirs are
+ART_TARGET = {
+    'chr_00': ((56.0, 55.0), 36.0),
+    'chr_10': ((100.0, 66.0), 37.0),
 }
 CHR70_BOX = (6.0, 506.0)                             # chr_70: Rosalina's figure, crown to toe (rows of 512)
 STOCK_CUT = 0.12                                      # stock_90: the head cut this many eye-chins under the chin
@@ -300,6 +344,254 @@ def render(a):
     print('landmarks: %s' % lm)
 
 
+# ================================================================ art (ASBR's drawn select-screen art)
+# bu_4fgm01 (ASBR's btlsel/char/bu_4fgm01.xfbin, 1080 x 1080 DXT5: Yuya with Highway Star behind him, cut at the
+# thighs), measured by hand on the decoded picture (zoomed pixel grids, docstring):
+ART_EYES = ((540.0, 175.6), (591.0, 198.0))          # iris centres (his right eye, his left eye; the head is rolled)
+ART_CHIN = (564.0, 264.0)                             # the lowest skin under the mouth (jaw ink at y 264 - 266)
+ART_FADE = 60.0                                       # the cut at the thighs (the picture's bottom row) faded over this
+# hand-drawn regions (art pixels): the face and neck and the open hand are never recoloured (skin highlights are
+# as light and grey as the coat's diamonds, the tattoo and irises as blue as the coat); in the hair region what
+# isn't skin is hair; in the scarf region all but its ink and the coat's own navy is the scarf (elsewhere light
+# grey is a diamond)
+ART_FACE = ((445, 130), (650, 100), (650, 205), (615, 225), (592, 250), (572, 270), (560, 282), (525, 282),
+            (495, 262), (470, 235), (445, 215))
+ART_HAIR = ((440, 55), (660, 55), (660, 200), (628, 200), (612, 150), (600, 118), (575, 118), (550, 130),
+            (520, 138), (495, 145), (472, 158), (458, 178), (440, 180))
+ART_SCARF = ((330, 330), (380, 300), (425, 290), (470, 283), (520, 285), (560, 288), (590, 310), (560, 340),
+             (540, 385), (505, 395), (470, 400), (500, 450), (505, 600), (505, 680), (480, 700), (440, 690),
+             (420, 720), (395, 745), (360, 745), (330, 700), (325, 640), (345, 560), (380, 470), (385, 420),
+             (345, 390), (325, 360))
+ART_HAND = ((895, 250), (1065, 250), (1065, 320), (990, 370), (955, 395), (915, 393), (898, 380), (890, 350))
+# Highway Star where his shading is as dark and blue as the coat: his head and arms (up and left of Yuya's
+# shoulder) and his leg on the right (right of Yuya's trouser leg)
+ART_HS = (((0, 0), (440, 0), (440, 200), (400, 262), (340, 300), (305, 330), (290, 370), (0, 370)),
+          ((592, 660), (600, 600), (680, 600), (760, 760), (900, 900), (900, 1080), (645, 1080), (625, 1010),
+           (618, 905), (608, 860), (598, 760)))
+# the classes the model's colours change (col0 -> col1-3, same UV layout), and what the art is sorted into
+KEEP, HS, SKIN, GOLD, COAT, DIAMOND, SCARF, BELT, HAIR = range(9)
+CLASS_NAMES = ('keep', 'Highway Star', 'skin', 'gold', 'coat', 'diamond', 'scarf', 'belt', 'hair')
+TEX_HAIR_BOXES = ((0, 512, 256, 900), (256, 512, 400, 800), (650, 630, 890, 930), (120, 0, 220, 220),
+                  (460, 0, 570, 220))                 # hair in the 2048 x 1024 body map: tuft, comb, side, temples
+TEX_SCARF_BOX = (880, 640, 1400, 900)                  # the scarf's two tails (their ink is blue in colour 4)
+
+
+def _hsv(rgb):
+    mx, mn = rgb.max(-1), rgb.min(-1)
+    d = np.maximum(mx - mn, 1e-6)
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    h = np.where(mx == r, ((g - b) / d) % 6, np.where(mx == g, (b - r) / d + 2, (r - g) / d + 4)) * 60
+    return h, np.where(mx > 0, (mx - mn) / np.maximum(mx, 1e-6), 0), mx
+
+
+def _lin(c):
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+def _srgb(c):
+    c = np.clip(c, 0, 1)
+    return np.where(c <= 0.0031308, c * 12.92, 1.055 * c ** (1 / 2.4) - 0.055)
+
+
+def _lum(lin):
+    return lin @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+
+
+def _poly(pts, w, h):
+    im = Image.new('L', (w, h), 0)
+    ImageDraw.Draw(im).polygon([tuple(p) for p in pts], fill=255)
+    return np.asarray(im) > 127
+
+
+def _dilate(m, r):
+    for _ in range(r):
+        p = np.pad(m, 1)
+        m = p[1:-1, 1:-1] | p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:]
+    return m
+
+
+def _fill_holes(m):
+    """m with every region it encloses filled (a flood of the outside from the padded border)"""
+    # (copied: PIL's floodfill leaves an image made straight from an array unchanged)
+    im = Image.fromarray(np.pad(~m, 1, constant_values=True).astype(np.uint8) * 255).copy()
+    ImageDraw.floodfill(im, (0, 0), 128)
+    return (np.asarray(im) != 128)[1:-1, 1:-1]
+
+
+def _propagate(lab, todo):
+    """every todo pixel (lab < 0) takes the label of its nearest labelled pixel (4-connected growth)"""
+    lab = lab.copy()
+    for _ in range(400):
+        un = todo & (lab < 0)
+        if not un.any():
+            break
+        p = np.pad(lab, 1, constant_values=-1)
+        for nb in (p[:-2, 1:-1], p[2:, 1:-1], p[1:-1, :-2], p[1:-1, 2:]):
+            take = un & (nb >= 0) & (lab < 0)
+            lab[take] = nb[take]
+    return lab
+
+
+def art_classes(rgb, fig):
+    """the art's pixels sorted into CLASS_NAMES (straight RGB 0-1, fig = the figure's pixels): each pixel coloured
+    plainly enough is its class by its colour (and the hand-drawn regions), the ink and shading between take their
+    nearest such neighbour's"""
+    h, w = fig.shape
+    H, Sa, V = _hsv(rgb)
+    face, hair, scarf, hand = (_poly(p, w, h) for p in (ART_FACE, ART_HAIR, ART_SCARF, ART_HAND))
+    skin = (H >= 5) & (H < 45) & (Sa > 0.2) & (V > 0.25)
+    # Highway Star: his purple / lavender (not the scarf's lavender shading) and everything it closes round (his
+    # black diamonds, silver seams), and his dark blue-shaded parts by region
+    purple = fig & (H >= 238) & (H <= 300) & (Sa > 0.10) & (V > 0.18) & ~(scarf & (V > 0.5))
+    hs = fig & (_fill_holes(~_dilate(~_dilate(purple, 4), 4)) | purple)
+    for p in ART_HS:
+        hs |= fig & _poly(p, w, h)
+    inner = fig & ~_dilate(~fig, 3)              # the outline's own pixels take their class from inside
+    lab = np.full((h, w), -1, np.int16)
+    # in the scarf's region all but the ink is the scarf (its shading light grey-blue or lavender, grey in the
+    # knot's folds) unless it is the coat's own navy
+    lab[fig & scarf & (V >= 0.25)] = SCARF
+    lab[fig & (H >= 180) & (H < 238) & (Sa > 0.12) & (~scarf | ((Sa > 0.2) & (V > 0.15) & (V <= 0.5)))] = COAT
+    lab[fig & (H >= 180) & (H < 215) & (Sa > 0.5) & (V > 0.4)] = BELT
+    # the coat's diamonds: light and cool (not the gold's or the skin's highlights; white ones go by neighbours)
+    lab[inner & ~scarf & (V > 0.40) & (Sa < 0.14) & (Sa > 0.02) & (H >= 150) & (H <= 260)] = DIAMOND
+    lab[fig & skin] = SKIN
+    lab[fig & (H >= 30) & (H < 65) & (Sa > 0.45) & (V > 0.35)] = GOLD
+    lab[hs] = HS
+    lab = _propagate(lab, fig)
+    lab[fig & (lab < 0)] = COAT
+    yuya = fig & (lab != HS)
+    lab[yuya & hair & ~skin & (lab != GOLD)] = HAIR      # (by its own colour: the hair's ink is no skin)
+    lab[yuya & (face | hand) & ~(hair & (lab == HAIR))] = KEEP
+    lab[~fig] = KEEP
+    return lab.astype(np.uint8)
+
+
+def texel_luts(fbx_dir, log, bins=24):
+    """for each class the model's colours change: col0 luminance -> colN colour (linear), from the texel pairs of
+    the lit and shadow maps (same UV layout in col0 - 3)"""
+    t = os.path.join(fbx_dir, 'tex')
+    pairs = {k: [[] for _ in range(COLOURS)] for k in (GOLD, COAT, DIAMOND, SCARF, BELT, HAIR)}
+    for m in ('d', 's'):
+        C = [np.asarray(Image.open(os.path.join(t if c == 0 else os.path.join(t, 'col%d' % c),
+                                                't_4fgm01_body01_%s_#%d.png' % (m, c))).convert('RGB'))
+             .astype(np.float32) / 255 for c in range(COLOURS)]
+        (H0, S0, V0), (H1, S1, _V1), (H2, _S2, _V2) = _hsv(C[0]), _hsv(C[1]), _hsv(C[2])
+        hb = np.zeros(C[0].shape[:2], bool)
+        for x0, y0, x1, y1 in TEX_HAIR_BOXES:
+            hb[y0:y1, x0:x1] = True
+        sb = np.zeros_like(hb)
+        x0, y0, x1, y1 = TEX_SCARF_BOX
+        sb[y0:y1, x0:x1] = True
+        ch = np.abs(np.stack(C[1:]) - C[0]).max(-1).max(0) > 0.06
+        cls = {COAT: ~hb & (H0 >= 195) & (H0 <= 245) & (S0 > 0.15) & ((H1 >= 300) | (H1 < 15)) & (S1 > 0.3),
+               DIAMOND: ~hb & (S0 < 0.3) & (H1 >= 25) & (H1 < 60) & (S1 > 0.45) & (H2 >= 80) & (H2 < 180),
+               SCARF: ~hb & (((V0 > 0.4) & (S0 < 0.2) & (H1 >= 195) & (H1 < 225) & (S1 > 0.25)) |
+                             (sb & (V0 < 0.3) & ch)),
+               BELT: ~hb & (H0 >= 190) & (H0 < 215) & (S0 > 0.45) & (H1 >= 90) & (H1 < 170),
+               GOLD: ~hb & (H0 >= 20) & (H0 < 50) & (S0 > 0.4) & (np.abs(C[3] - C[0]).max(-1) < 0.03) & ch,
+               HAIR: hb & (S0 < 0.25) & ch}
+        for k, msk in cls.items():
+            for c in range(COLOURS):
+                pairs[k][c].append(_lin(C[c][msk]))
+    luts = {}
+    for k, per in pairs.items():
+        P = [np.concatenate(p) for p in per]
+        y0 = _lum(P[0])
+        edges = np.unique(np.quantile(y0, np.linspace(0, 1, bins + 1)))
+        idx = np.clip(np.searchsorted(edges, y0, side='right') - 1, 0, len(edges) - 2)
+        ys = np.array([y0[idx == i].mean() for i in range(len(edges) - 1)])
+        cols = [np.array([P[c][idx == i].mean(0) for i in range(len(edges) - 1)]) for c in range(COLOURS)]
+        luts[k] = (ys, cols)
+        log.append('recolour %s: %d texel pairs; mean colour %s' % (
+            CLASS_NAMES[k], len(y0), ' / '.join(str(tuple(int(round(v * 255)) for v in _srgb(P[c].mean(0))))
+                                                for c in range(COLOURS))))
+    return luts
+
+
+def _apply_lut(lut, c, y):
+    """colour c of a class at col0 luminance y (linear): interpolated; past the ends scaled with the luminance,
+    and an overflow spent on white (no hue shift)"""
+    ys, cols = lut
+    out = np.stack([np.interp(y, ys, cols[c][:, j]) for j in range(3)], -1)
+    lo, hi = y < ys[0], y > ys[-1]
+    out[lo] = cols[c][0] * (y[lo] / ys[0])[:, None]
+    out[hi] = cols[c][-1] * (y[hi] / ys[-1])[:, None]
+    m = out.max(-1, keepdims=True)
+    over = m > 1
+    if over.any():
+        k = np.where(over, m, 1)
+        base = out / k
+        out = np.where(over, base + (1 - base) * np.clip((m - 1) / np.maximum(m, 1e-6), 0, 1), out)
+    return out
+
+
+def recolour(rgb, lab, luts, c):
+    """the art (straight RGB, ASBR colour 1) in ASBR colour c + 1: each class's pixels through its texel LUT at
+    the pixel's own luminance; Highway Star, skin and what isn't his clothes / hair kept"""
+    if c == 0:
+        return rgb
+    out = rgb.copy()
+    lin = _lin(rgb)
+    y = _lum(lin)
+    for k, lut in luts.items():
+        m = lab == k
+        if m.any():
+            out[m] = _srgb(_apply_lut(lut, c, y[m]))
+    return out
+
+
+def make_art(a):
+    """the `art` subcommand: ASBR's select art, cleaned, measured and in each colour -> art_cN.png + landmarks"""
+    log = []
+    im = np.asarray(Image.open(a.art).convert('RGBA')).astype(np.float32) / 255
+    rgb, al = im[..., :3].copy(), im[..., 3].copy()
+    h, w = al.shape
+    # ASBR's glow round the figure: cream (255, 255, ~220) fading out over ~8 px; Smash's portraits have none
+    halo = (al < 0.8) & (rgb[..., 0] > 0.9) & (rgb[..., 1] > 0.9) & (rgb[..., 2] > 0.78)
+    fig = (al > 0.0) & ~halo
+    if not a.keep_glow:
+        al[halo] = 0
+        # the outline's own pixels (2 px) are ink mixed with the glow: the colour from inside, the glow's share
+        # (how far the pixel is from that colour towards the cream) taken off the alpha
+        inner = fig & ~_dilate(~fig, 2)
+        band = fig & ~inner
+        idx = np.full((h, w), -1, np.int64)
+        idx[inner] = np.flatnonzero(inner)
+        idx = _propagate(idx, band)
+        ok = band & (idx >= 0)
+        src = rgb.reshape(-1, 3)[idx[ok]]
+        li, lp = src.mean(-1), rgb[ok].mean(-1)
+        t = np.where(li < 0.85, np.clip((lp - li) / np.maximum(0.93 - li, 1e-3), 0, 1), 0)
+        rgb[ok] = src
+        al[ok] *= 1 - t
+        fig &= al > 0.02
+    log.append('art %s: %d x %d; glow %s (%d px)' % (a.art, w, h, 'kept' if a.keep_glow else 'removed',
+                                                     int((halo & (im[..., 3] > 0)).sum())))
+    # the cut at the thighs (the bottom row is opaque): faded out over ART_FADE px
+    rows = np.arange(h, dtype=np.float32) + 0.5
+    al *= np.clip((h - rows) / ART_FADE, 0, 1)[:, None] if a.fade else 1
+    eye = [(ART_EYES[0][0] + ART_EYES[1][0]) / 2, (ART_EYES[0][1] + ART_EYES[1][1]) / 2]
+    lm = {'art': os.path.basename(a.art), 'size': [w, h], 'eyes': ART_EYES, 'eye': eye, 'chin': list(ART_CHIN),
+          'eye_chin_px': ART_CHIN[1] - eye[1]}
+    os.makedirs(a.out_dir, exist_ok=True)
+    lab = art_classes(rgb, fig)
+    pal = np.array([(0, 0, 0), (150, 80, 230), (240, 170, 120), (255, 210, 0), (30, 60, 200), (120, 255, 255),
+                    (255, 255, 255), (0, 200, 120), (220, 0, 180)], np.uint8)
+    Image.fromarray(np.where(fig[..., None], pal[lab], 90).astype(np.uint8)).save(
+        os.path.join(a.out_dir, 'art_classes.png'))
+    log.append('classes: ' + ', '.join('%s %d' % (n, int(((lab == k) & fig).sum())) for k, n in enumerate(CLASS_NAMES)))
+    luts = texel_luts(a.fbx_dir, log) if a.fbx_dir else None
+    for c in range(COLOURS):
+        out = recolour(rgb, lab, luts, c) if luts else rgb
+        Image.fromarray(np.clip(np.concatenate([out, al[..., None]], 2) * 255 + 0.5, 0, 255).astype(np.uint8),
+                        'RGBA').save(os.path.join(a.out_dir, 'art_c%d.png' % c))
+    lm['recoloured'] = bool(luts)
+    json.dump(lm, open(os.path.join(a.out_dir, 'landmarks.json'), 'w'), indent=1)
+    log.append('landmarks: eye %s, chin %s, eye-chin %.1f px' % (eye, ART_CHIN, lm['eye_chin_px']))
+    print('\n'.join(log))
+
+
 # ================================================================ build
 def load_render(d, c, head=False):
     import ultimate_portraits as P
@@ -370,6 +662,14 @@ def build(a):
     lm = json.load(open(os.path.join(a.render_dir, 'landmarks.json')))
     arts = [load_render(a.render_dir, c) for c in range(COLOURS)]
     heads = [load_render(a.render_dir, c, True) for c in range(COLOURS)]
+    # ASBR's drawn art (the `art` subcommand's folder): the sets that crop round his face take it; chr_70 (the
+    # whole figure: the art is cut at the thighs) and stock_90 (the head alone: Highway Star's arm is behind it)
+    # stay rendered
+    alm, arts_d = lm, arts
+    if a.art:
+        alm = json.load(open(os.path.join(a.art, 'landmarks.json')))
+        arts_d = [P.to_float(np.asarray(Image.open(os.path.join(a.art, 'art_c%d.png' % c)).convert('RGBA')))
+                  for c in range(COLOURS)]
     tpl = P.Templates(a.templates)
     cache = {}
 
@@ -384,10 +684,20 @@ def build(a):
     e90 = (F13.ax * ex + F13.bx, F13.ay * ey + F13.by)
     s90 = F13.ay * s13
     log.append('framing: chr_13 eye (%.1f, %.1f), eye-chin %.1f px -> chr_90 eye (%.1f, %.1f), eye-chin %.1f px; '
-               'the render: eye-chin %.1f px' % (ex, ey, s13, e90[0], e90[1], s90, lm['eye_chin_px']))
-    if lm['eye_chin_px'] < s90:
-        log.append('WARNING: the render is smaller than chr_90 needs (%.1f < %.1f px): render with --eye-chin %d'
-                   % (lm['eye_chin_px'], s90, math.ceil(s90)))
+               '%s: eye-chin %.1f px' % (ex, ey, s13, e90[0], e90[1], s90, 'the art' if a.art else 'the render',
+                                         alm['eye_chin_px']))
+    for st in PLAIN + HEX:
+        if st == 'chr_70':
+            continue
+        need = (ART_TARGET if a.art else TARGET)[st][1] if st in HEX else s90 / refs[st].F.ay
+        if a.art:
+            log.append('%s: from the art, eye-chin %.1f px -> %.1f px (x%.2f%s)' % (
+                st, alm['eye_chin_px'], need, need / alm['eye_chin_px'],
+                ', upscaled' if need > alm['eye_chin_px'] else ''))
+    if alm['eye_chin_px'] < s90:
+        log.append('WARNING: the %s is smaller than chr_90 needs (%.1f < %.1f px): x%.2f upscale%s'
+                   % ('art' if a.art else 'render', alm['eye_chin_px'], s90, s90 / alm['eye_chin_px'],
+                      '' if a.art else '; render with --eye-chin %d' % math.ceil(s90)))
     hexes = {st: hex_frame(a.user_ui, st, log) for st in HEX}
 
     def picture(st, c, w, h):
@@ -402,14 +712,14 @@ def build(a):
         if st in PLAIN:
             ref = refs[st]
             F = ref.F
-            k = lm['eye_chin_px'] / s90
-            pic = P.warp(arts[c], k * F.ax, k * (F.bx - e90[0]) + lm['eye'][0], k * F.ay,
-                         k * (F.by - e90[1]) + lm['eye'][1], w, h)
+            k = alm['eye_chin_px'] / s90
+            pic = P.warp(arts_d[c], k * F.ax, k * (F.bx - e90[0]) + alm['eye'][0], k * F.ay,
+                         k * (F.by - e90[1]) + alm['eye'][1], w, h)
             return pic * ref.window_mask()
         if st in HEX:
             inner, ring, bg, _n = hexes[st]
-            (hx, hy), hs = TARGET[st]
-            return ring + P.over(warp_to(arts[c], lm, (hx, hy), hs, w, h), bg) * inner
+            (hx, hy), hs = (ART_TARGET if a.art else TARGET)[st]
+            return ring + P.over(warp_to(arts_d[c], alm, (hx, hy), hs, w, h), bg) * inner
         if st == 'stock_90':
             ref = refs[st]
             style, col, box = stock
@@ -457,7 +767,8 @@ def build(a):
                 note = 'plate "%s"' % ' / '.join(lines)
             else:
                 img = P.to_straight(picture(st, c, t.w, t.h))
-                note = 'ASBR colour %d' % (c + 1)
+                note = 'ASBR colour %d%s' % (c + 1, ', ASBR art' if a.art and st not in ('chr_70', 'stock_90')
+                                             else ', model render')
             new = nut.replace(d, t, np.ascontiguousarray(img))
             dst = os.path.join(a.out, st, '%s_%s_%02d.nut' % (st, UI, nn))
             os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -532,17 +843,26 @@ def main():
     r.add_argument('--yaw', type=float, default=-35.0)
     r.add_argument('--eye-chin', type=float, default=150.0)
     r.add_argument('--eye-gap', type=float, default=EYE_HULL_GAP)
+    r = sp.add_parser('art')
+    r.add_argument('art', help='bu_4fgm01 decoded (RGBA PNG)')
+    r.add_argument('out_dir')
+    r.add_argument('--fbx-dir', help='render\'s FBX_DIR (tex/, tex/col1-3/): recolour the art into ASBR colours 2-4')
+    r.add_argument('--keep-glow', action='store_true', help='keep the art\'s cream glow round the figure')
+    r.add_argument('--no-fade', dest='fade', action='store_false', help='leave the cut at the thighs hard')
     b = sp.add_parser('build')
     b.add_argument('render_dir')
     b.add_argument('user_ui')
     b.add_argument('ros_chr')
     b.add_argument('templates')
     b.add_argument('out')
+    b.add_argument('--art', help='the art subcommand\'s folder: chr_00 / 10 / 11 / 12 / 13 / 90 from ASBR\'s art')
     b.add_argument('--contact')
     b.add_argument('--log')
     a = ap.parse_args()
     if a.cmd == 'render':
         render(a)
+    elif a.cmd == 'art':
+        make_art(a)
     else:
         build(a)
 
