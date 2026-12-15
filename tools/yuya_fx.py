@@ -2,7 +2,7 @@
 """Yuya Fungami's effects (fighters/yuya/README.md "Effects (first build)"): ASBR's common Stand effects in his effect
 bank, and his effect scripts cleaned of Rosalina's / Luma's effects and given Smash 4's common attack effects.
 
-  python3 -I tools/yuya_fx.py bank IN_EFFECT_DIR ECMN_XFBIN OUT_EFFECT_DIR
+  python3 -I tools/yuya_fx.py bank IN_EFFECT_DIR ECMN_XFBIN OUT_EFFECT_DIR [FOOT_XFBIN]
   python3 -I tools/yuya_fx.py scripts --base BASE_ANIMCMD --out OUT_ANIMCMD --rpx RPX --model P2_MODEL \
       --motion MOTION_DIR --skeleton body_skeleton.json --tico-skeleton tico_skeleton.json
 
@@ -13,6 +13,10 @@ OUT_EFFECT_DIR gets the new .ptcl / .efc and model/EffYuyaStandAura/. Appended (
   0x34A002B PtcYuyaStandOff   ecmn_stand_end00: the same pieces, the ring shrinking
   0x34A002C PtcYuyaStandRush  ecmn_stand_rush00: streaks, shock, wave ring, ring
   0x34A002D EffYuyaStandAura  ecmn_stand_aura00's two shells (effect model, model-only entry): the gold aura
+With FOOT_XFBIN (ASBR's data/spc/4fgm01eff1.xfbin, Highway Star's effect file) also his Stand-off footprints
+(README "Stand-off specials"), two effect models (model-only, one-shot):
+  0x34A002E EffYuyaFootmark   4hws01_eff_footmark00: his three bare footprints, skin t_4hws01_eff_footmark00_d
+  0x34A002F EffYuyaFootSole   4hws01_eff_l_sole00 / r_sole00: a left and a right footprint, 4hws01_eff_sole00
 and Rosalina's 42 entries pointed at PtcYuyaNone (one emitter that draws nothing): whatever still asks for one of
 them (Luma's native code: his twinkles, his attack glow; a script missed) gets nothing. No emitter brings a shader:
 every new emitter is a copy of one already in the bank (TicoImpactLight/flare1, TicoDead2/DeadLine1), with ASBR's
@@ -25,7 +29,11 @@ body/effect.bin and weapon/tico/effect.bin changed:
   - the Stand Rush flash placeholder (0x1000010 on joint 12) -> 0x34A002C;
   - each attack script (a slot whose game script has hitboxes, no loop) without Smash's attack effects gets, per hit
     window, AttackLine (0x100008D) the frame before, along the hit's path, and AttackImpact (0x100008F) at the hit,
-    from the hit's centre by forward kinematics of the slot's own animation (the hitbox's bone and offset).
+    from the hit's centre by forward kinematics of the slot's own animation (the hitbox's bone and offset);
+  - Highway Star's footprint carriers (yuya_specials_acmd.py FOOT_N / FOOT_S: hidden, no body to draw a line from)
+    get the footprints instead (foot_effects): EffYuyaFootmark at each footprint hit's centre (a capsule's two ends)
+    when it comes on (not again within FOOT_REDRAW frames at the same place), turned to the move's aim, and the
+    AttackImpact at the window's strongest; the side special's stomps EffYuyaFootSole on the ground and the impact.
 """
 import argparse
 import math
@@ -111,6 +119,27 @@ AURA_GAIN = (2.0, 0.5)   # NU_effColorGain rgb (glare / bloom stand-in, approxim
 AURA_TEX = (0x154AFA00, 0x154AFA01)
 AURA_FLAGS = 0xB0201100  # effect shader: UV transform props, vertex colour
 AURA_EFC_FLAGS = 0x200   # as Luma's EffRosettaTicoFlyrollAura (a long model effect)
+
+# ---------------------------------------------------------------- the footprints (4fgm01eff1.xfbin)
+ID_FOOTMARK, ID_FOOTSOLE = 0x34A002E, 0x34A002F
+FOOT_CLUMPS = ('4hws01_eff_footmark00', '4hws01_eff_l_sole00', '4hws01_eff_r_sole00')
+FOOT_TEXTURES = ('t_4hws01_eff_footmark00_d_#0', '4hws01_eff_sole00_#0')
+# the footmark meshes ask for t_4hws01leg01_d (his leg's skin, in his model file, not here); the file's own
+# t_4hws01_eff_footmark00_d is the same foot's skin on the same UV layout (toes at the left): used
+FOOT_SCALE = 0.15        # cm -> units: 0.1 x 1.5 (his feet drawn larger than life to read at Smash's camera; approx.)
+FOOT_TEX = (0x154AFA02, 0x154AFA03)
+FOOT_FLAGS = AURA_FLAGS  # the effect shader, vertex colour
+FOOT_EFC_FLAGS = 0x100   # one-shot model effect: gone when its animation ends
+# life (frames), pop (scale 0.6 -> 1 over these frames), fade (alpha 1 -> 0 from this frame to the end)
+FOOTMARK_LIFE, FOOTMARK_POP, FOOTMARK_FADE = 30, 3, 18
+FOOTSOLE_LIFE, FOOTSOLE_POP, FOOTSOLE_FADE = 40, 2, 24
+FOOTSOLE_ALPHA = 0.9
+# the meshes lie on the ground (Y up, toes +Z: footmark00's bones and sole00 after ASBR's Z up -> Y up). Smash
+# draws a fighter's model space with X toward the camera (his facing turns +Z to +-X): ground prints would be seen
+# edge on, so they are stood in the screen plane (Y -> X, toes still forward): the camera sees their soles
+SCREEN = np.array([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+SOLE_Y = 1.8  # the sole prints' height: they stand in the screen plane, 1.72 high either side of the centre at size 1
+SOLE_STEP = (2.0, 13.0)  # EffYuyaFootSole: the right print this much (units at FOOT_SCALE: up, ahead) from the left
 
 
 # ================================================================ textures
@@ -371,8 +400,119 @@ def write_aura(xfbin_path, tex, out_dir):
     return d
 
 
+# ================================================================ the footprint models
+def _ry(deg):
+    c, s_ = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return np.array([[c, 0.0, s_], [0.0, 1.0, 0.0], [-s_, 0.0, c]])
+
+
+def foot_meshes(xfbin_path):
+    """{clump: [(mesh name, pos [n, 3] model space, nrm, uv [n, 2], faces [m, 3])]}: footmark00's three meshes placed
+    by its bones (toe, leg: translation, the leg's Y turn), sole00's in ASBR's Z up turned Y up; FOOT_SCALE; SCREEN"""
+    import xfbin as X
+    from xfbin_skeleton import A
+    xf = X.load(xfbin_path)
+    out = {}
+    for cl in xf.clumps():
+        if cl['name'] not in FOOT_CLUMPS:
+            continue
+        bones = {b['name']: b for b in cl['bones']}
+        for m in X.all_models(cl):
+            if m.type != 'nuccChunkModel' or not m.data:
+                continue
+            for g in m.parsed()['nud']['groups']:
+                for me in g['meshes']:
+                    pos = np.asarray(me['pos'], float)
+                    nrm = np.asarray(me['nrm'], float)[:, :3] if me.get('nrm') is not None else np.zeros_like(pos)
+                    if cl['name'] == FOOT_CLUMPS[0]:
+                        leg = bones[m.name]
+                        toe = cl['bones'][leg['parent']]
+                        R = _ry(leg['rot'][1])
+                        pos = pos @ R.T + np.asarray(toe['pos']) + np.asarray(leg['pos'])
+                        nrm = nrm @ R.T
+                    else:
+                        pos, nrm = pos @ A.T, nrm @ A.T
+                    pos = (pos * FOOT_SCALE) @ SCREEN.T
+                    nrm = nrm @ SCREEN.T
+                    out.setdefault(cl['name'], []).append(dict(
+                        name=m.name, pos=pos, nrm=nrm, uv=np.asarray(me['uv'][0], float),
+                        faces=np.asarray(me['faces']).reshape(-1, 3)))
+    assert sorted(out) == sorted(FOOT_CLUMPS) and len(out[FOOT_CLUMPS[0]]) == 3, {k: len(v) for k, v in out.items()}
+    return out
+
+
+def toes_forward(meshes):
+    """the prints' toes (their texture's low U: the toes sit at the textures' left) are at +Z: asserted"""
+    for me in meshes:
+        lo = me['uv'][:, 0] < np.percentile(me['uv'][:, 0], 5)
+        hi = me['uv'][:, 0] > np.percentile(me['uv'][:, 0], 95)
+        assert me['pos'][lo, 2].mean() > me['pos'][hi, 2].mean(), me['name']
+
+
+def write_foot_model(name, meshes, tex_id, rgba, life, pop, fade, alpha, out_dir):
+    """model/NAME: the meshes (centred on their bounds' middle), alpha blended, scaled up over POP frames, faded out
+    from FADE (NU_effColorGain's alpha by the MTA), LIFE frames long"""
+    import mta
+    import nud
+    import nut
+    import xv2_to_nud as XV
+    d = os.path.join(out_dir, 'model', name)
+    os.makedirs(d, exist_ok=True)
+    allp = np.concatenate([me['pos'] for me in meshes])
+    mid = (allp.min(0) + allp.max(0)) / 2.0
+    gain = [[1.0, 1.0, 1.0, alpha * (1.0 if f < fade else max(0.0, 1.0 - (f - fade) / float(life - 1 - fade)))]
+            for f in range(life)]
+    out, mats = [], []
+    for k, me in enumerate(meshes):
+        poly = nud.Polygon()
+        poly.pos = me['pos'] - mid
+        poly.nrm = me['nrm']
+        poly.col = np.full((len(me['pos']), 4), 127.0)
+        poly.uvs = [me['uv']]
+        poly.idx = me['faces'].reshape(-1)
+        mname = '%s_%d' % (name, k)
+        mat = nud.Material(FOOT_FLAGS, 5, 1, 0, 0, 0, 0, 0)        # alpha blended, both faces
+        mat.textures.append(dict(hash=tex_id, map_mode=0, wrap_s=1, wrap_t=1, min_f=3, mag_f=2, mip=6, unk=0, unk2=0))
+        hbits, hval = XV.float_hash(mname)
+        mat.props = [('NU_effRotUV', [0.0] * 4), ('NU_effScaleUV', [1.0, 1.0, 0.0, 0.0]),
+                     ('NU_effTransUV', [0.0] * 4), ('NU_effColorGain', gain[0]),
+                     ('NU_materialHash', [hval, 0.0, 0.0, 0.0])]
+        poly.materials = [mat]
+        mesh = nud.Mesh(mname, [poly], bone=0, bind=8)
+        mesh.sphere = nud._sphere(poly.pos)
+        out.append(mesh)
+        mats.append(dict(name=mname, hash=hbits, props=[dict(name='NU_effColorGain', values=gain, u2=0)]))
+    data = bytearray(nud.write(out))
+    struct.pack_into('>4f', data, 0x20, *nud._sphere(np.concatenate([m.polygons[0].pos for m in out])))
+    open(os.path.join(d, 'model.nud'), 'wb').write(bytes(data))
+    open(os.path.join(d, 'model.nut'), 'wb').write(nut.write_ntwu([(tex_id, 0x33, rgba)]))
+    h = zlib.crc32(b'TopN') & 0xFFFFFFFF
+    open(os.path.join(d, 'model.vbn'), 'wb').write(XV.vbn_le([('TopN', -1, h)]))
+    o = XV.omo_new(life)
+    sc = [(v, v, v) for v in (0.6 + 0.4 * min(1.0, f / float(pop)) for f in range(life))]
+    XV.omo_node(o, h, [(0, 0, 0)] * life, [(0, 0, 0, 1)] * life, sc)
+    open(os.path.join(d, 'model.omo'), 'wb').write(o.encode())
+    open(os.path.join(d, 'model.mta'), 'wb').write(mta.write(life, mats, rate=60, unk=1))
+    open(os.path.join(d, 'model.xmb'), 'wb').write(XV.effect_xmb())
+    return d
+
+
+def write_feet(foot_xfbin, out_dir):
+    fm = foot_meshes(foot_xfbin)
+    tex = asbr_textures(foot_xfbin, FOOT_TEXTURES)
+    mark = fm[FOOT_CLUMPS[0]]
+    left, right = fm[FOOT_CLUMPS[1]][0], fm[FOOT_CLUMPS[2]][0]
+    right = dict(right, pos=right['pos'] + [0.0, SOLE_STEP[0], SOLE_STEP[1]])
+    toes_forward(mark + [left, right])
+    a = write_foot_model('EffYuyaFootmark', mark, FOOT_TEX[0], np.asarray(tex[FOOT_TEXTURES[0]], np.uint8),
+                         FOOTMARK_LIFE, FOOTMARK_POP, FOOTMARK_FADE, 1.0, out_dir)
+    b = write_foot_model('EffYuyaFootSole', [left, right], FOOT_TEX[1], np.asarray(tex[FOOT_TEXTURES[1]], np.uint8),
+                         FOOTSOLE_LIFE, FOOTSOLE_POP, FOOTSOLE_FADE, FOOTSOLE_ALPHA, out_dir)
+    return a, b
+
+
 # ================================================================ bank
-def build_bank(in_dir, xfbin_path, out_dir, log=print):
+def build_bank(in_dir, xfbin_path, out_dir, log=print, foot_xfbin=None):
     import efc as EFC
     import ptcl as P
     stem = 'yuya.010d0000'
@@ -396,10 +536,15 @@ def build_bank(in_dir, xfbin_path, out_dir, log=print):
     ids = [e.add(sets['PtcYuyaStandOn'] + 1, None, 0x100), e.add(sets['PtcYuyaStandOff'] + 1, None, 0x100),
            e.add(sets['PtcYuyaStandRush'] + 1, None, 0x100), e.add(0, 'EffYuyaStandAura', AURA_EFC_FLAGS)]
     assert [BANK << 16 | i for i in ids] == [ID_ON, ID_OFF, ID_RUSH, ID_AURA], ids
+    if foot_xfbin:
+        feet = [e.add(0, 'EffYuyaFootmark', FOOT_EFC_FLAGS), e.add(0, 'EffYuyaFootSole', FOOT_EFC_FLAGS)]
+        assert [BANK << 16 | i for i in feet] == [ID_FOOTMARK, ID_FOOTSOLE], feet
     os.makedirs(out_dir, exist_ok=True)
     open(os.path.join(out_dir, stem + '.ptcl'), 'wb').write(p.build())
     open(os.path.join(out_dir, stem + '.efc'), 'wb').write(e.build())
     write_aura(xfbin_path, tex, out_dir)
+    if foot_xfbin:
+        write_feet(foot_xfbin, out_dir)
     log('bank: %d sets (+%d), %d entries (0x34A0000 - 0x34A0029 -> PtcYuyaNone; 0x%X - 0x%X new), shaders %d (none '
         'added)' % (len(p.sets), len(sets) + 1, len(e.entries), ID_ON, ID_AURA, p.shader_count()))
     return p, e
@@ -579,6 +724,54 @@ def attack_effects(fk, slot, windows, min_gap=4.0):
     return out
 
 
+# the footprint carriers (yuya_specials_acmd.py FOOT_N / FOOT_S): script -> the footmarks' turn (degrees about his
+# X, the screen plane's normal: toes from forward toward up; R = Rz Ry Rx, docs/native-notes.md) or 'stomp'
+FOOT_AIM = {'attack12': -46.0,      # up: SPA_05's boxes rise (35, 35) cm a box: 45 deg (46: the release direction)
+            'attack13': 0.0, 'attack100': 0.0, 'attackairb': 'stomp'}
+FOOT_REDRAW = 8.0                   # a place's footmark is not drawn again within this many frames
+
+
+def hit_points(h):
+    """a hitbox's centre(s) on bone 0: a sphere's, a capsule's two ends"""
+    pts = [tuple(float(x) for x in h.params[9:12])]
+    if h.name.startswith('Extended') and len(h.params) >= 43:
+        pts.append(tuple(float(x) for x in h.params[40:43]))
+    return pts
+
+
+def is_footprints(cmds):
+    """the side special's stomps (yuya_specials_acmd.py), not Luma's back air: every hit on bone 0, a kick"""
+    hits = [c for c in cmds if c.name in HIT_CMDS]
+    return bool(hits) and all(c.params[2] == 0 and c.params[23] == 6 for c in hits)
+
+
+def foot_effects(game_cmds, aim):
+    """[(frame, cmd)] for a footprint carrier: no AttackLine (he is hidden, no body to draw it from)"""
+    out, drawn = [], {}
+    for f, hits in hit_windows(game_cmds) or []:
+        h = max(hits, key=lambda c: (float(c.params[3]), float(np.hypot(*hit_points(c)[-1][1:]))))   # ties: farthest
+        if aim == 'stomp':
+            x, y, z = hit_points(h)[0]
+            out.append((f, C('Graphic_Effect2', ID_FOOTSOLE, 0, 0.0, SOLE_Y, r2(z), 0.0, 0.0, 0.0, 1.0,
+                             0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)))
+            out.append((f, C('Graphic_Effect2', ID_FOOTMARK, 0, 0.0, r2(y), r2(z), 0.0, 0.0, 0.0, 1.0,
+                             0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)))
+        else:
+            for c in hits:
+                for p in hit_points(c):
+                    key = (round(p[1] * 2), round(p[2] * 2))
+                    if f - drawn.get(key, -99.0) < FOOT_REDRAW:
+                        continue
+                    drawn[key] = f
+                    out.append((f, C('Graphic_Effect2', ID_FOOTMARK, 0, 0.0, r2(p[1]), r2(p[2]), aim, 0.0, 0.0, 1.0,
+                                     0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)))
+        p = hit_points(h)[-1]
+        size = r2(min(1.3, 0.8 + 0.03 * float(h.params[3])))
+        out.append((f, C('Graphic_Effect2', IMPACT, 0, 0.0, r2(p[1]), r2(p[2]), 0.0, 0.0, 0.0, size,
+                         0.0, 0.0, 0.0, 0.0, 0.0, 360.0, 0)))
+    return out
+
+
 def rush_call(c, fk, slot, frame):
     """the Stand Rush flash in place of the placeholder: on bone 0 at his spine's (joint 12) place that frame (the
     set's streaks lie in the call's XY plane: Y 90 turns that to the screen, local YZ), else on joint 12 as it was"""
@@ -603,9 +796,11 @@ def resolve(f, h, seen=()):
     return h
 
 
-def pass_file(game, eff, table, fk, drop, rush=False, names=None, log=print):
-    """eff changed in place: drop, rush flash, attack effects. table: slot -> script crc"""
+def pass_file(game, eff, table, fk, drop, rush=False, names=None, log=print, foot=None):
+    """eff changed in place: drop, rush flash, attack effects. table: slot -> script crc. foot: {script crc: aim}
+    (the footprint carriers: foot_effects in place of the attack effects)"""
     done = set()
+    foot = foot or {}
     for h in list(eff.scripts):
         sc = eff.scripts[h]
         new = clean(sc, drop)
@@ -629,6 +824,13 @@ def pass_file(game, eff, table, fk, drop, rush=False, names=None, log=print):
             continue
         esc = eff.scripts.get(h, [acmd.Command(acmd.END)])
         if esc and esc[0].name == 'JUMP':
+            continue
+        if h in foot:
+            # his own script for the carrier (Luma's left-overs there, e.g. attack100's loop, timed for Luma)
+            fx = foot_effects(gsc, foot[h])
+            assert fx, hex(h)
+            eff.scripts[h] = from_timeline(fx) + [acmd.Command(acmd.END)]
+            added.append((slot, len(fx)))
             continue
         win = hit_windows(gsc)
         if not win or has_attack_fx(esc):
@@ -677,7 +879,10 @@ def build_scripts(a, log=print):
         fk = Fk(rigs[kind], slot_anims(hashes, rigs[kind]))
         names = dict(voc)
         names.update({acmd.crc(n): n for n in RUSH_SCRIPTS})
-        added = pass_file(game, eff, table, fk, drop, rush=kind == 'body', names=names, log=log)
+        foot = None
+        if kind == 'tico' and is_footprints(game.scripts.get(acmd.crc('attackairb'), [])):
+            foot = {acmd.crc(n): aim for n, aim in FOOT_AIM.items()}      # the Stand-off footprints are built
+        added = pass_file(game, eff, table, fk, drop, rush=kind == 'body', names=names, log=log, foot=foot)
         eff.save(os.path.join(d, 'effect.bin'))
         log('%s: attack effects added to %d scripts (%d commands)' % (kind, len(added), sum(n for _s, n in added)))
         left = [hex(c.params[0]) for sc in eff.scripts.values() for c in sc if own_old(c)]
@@ -692,12 +897,13 @@ def main():
     b.add_argument('in_dir')
     b.add_argument('xfbin')
     b.add_argument('out_dir')
+    b.add_argument('foot_xfbin', nargs='?', help="ASBR's 4fgm01eff1.xfbin: the Stand-off footprints too")
     s = sub.add_parser('scripts')
     for k in ('base', 'out', 'rpx', 'model', 'motion', 'skeleton', 'tico_skeleton'):
         s.add_argument('--' + k.replace('_', '-'), required=True)
     a = ap.parse_args()
     if a.cmd == 'bank':
-        build_bank(a.in_dir, a.xfbin, a.out_dir)
+        build_bank(a.in_dir, a.xfbin, a.out_dir, foot_xfbin=a.foot_xfbin)
     else:
         build_scripts(a)
 

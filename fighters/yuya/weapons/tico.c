@@ -5022,6 +5022,10 @@ void yy_pin()
         yy_follow();                        // shown: his paired motion on Yuya's frame, his hitboxes live
         return;
     }
+    if (yy_fp_neutral() || yy_off_up())
+    {
+        return;                             // Stand off: the neutral's footprints / the up special
+    }
     yy_vis(0);
     AttackModule(0x2719);
     if (MotionModule(0x7) != yy_motion || MotionModule(0x2712))
@@ -5557,6 +5561,12 @@ int yy_modes()
         return 0x1;
     }
     yy_tv_on = 0;
+    if (md > 10.5f)
+    {
+        yy_fp(md);                          // Stand off: the side / down special's footprints
+        return 0x1;
+    }
+    yy_fp_md = 0;
     if (md > 8.5f)
     {
         HitModule(0x2710, 0x3);             // hit: he waits where he is for Yuya's Stand off
@@ -5660,6 +5670,10 @@ void yy_launch()
     yy_tv_dy = dy / l;
     yy_tv_left = l;
     yy_tv_sp = yy_tv_speed_of(l);
+    if (yy_off_hi((int)yy_shared(yy_slot, 3)))
+    {
+        yy_tv_sp = yy_tvo_speed_of(l);      // Stand off: SPA_04's speeds
+    }
     yy_tv_x = PostureModuleF(0x1);
     yy_tv_y = PostureModuleF(0x2);
     yy_tv_z = yy_slot_pos(yy_slot, 2);
@@ -5681,7 +5695,14 @@ void yy_launch()
         {
             n = 1.0f;
         }
-        MotionModule(0x1, hm, 27.0f, 17.0f / n);   // SPA_S_11's hit frames (game 27 - 44) over the flight
+        if (hm == 0x91)
+        {
+            MotionModule(0x1, hm, 34.0f, 23.0f / n);   // Stand off: SPA_04's three hits (game 35 / 45 / 55)
+        }
+        else
+        {
+            MotionModule(0x1, hm, 27.0f, 17.0f / n);   // SPA_S_11's hit frames (game 27 - 44) over the flight
+        }
     }
     AttackModule(0x2728, 1.0f);
     yy_share(yy_slot, 7, 4.0f);
@@ -5974,4 +5995,594 @@ void yy_travel(float md)
     {
         yy_tv_end();
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Stand-off footprints (yuya.c "The Stand-off specials"; README "Stand-off specials"). In Stand off Highway Star stays
+// hidden (yy_vis 0: no flash, he is already hidden) and carries the footprints' hits: he is put where they are and
+// plays one of Luma's attack slots no Highway Star move uses, its game script the footprints' hits on his bone 0
+// (tools/yuya_specials_acmd.py: not reflectable / absorbable, shield damage 0), its effect script their prints
+// (tools/yuya_fx.py; one-shot effects show while he is hidden: docs/native-notes.md "Effects follow the model's
+// visibility"). No hurtbox (the pin's HitModule 3).
+// - neutral (Yuya's release motions 0x215 up / 0x21D forward / 0x225 low): attack12 / attack13 / attack100 (motions
+//   9 / 10 / 11) on Yuya's frame, at Yuya's place + the charge (VAR_27's fraction) x yy_fn_dist() along the aim.
+// - side (mode 11, VAR_28 / VAR_30 the place): on the ground under it (else there), Yuya's facing, attackairb (motion
+//   16: five stomps) from its frame 0; at yy_fs_life() -> mode 19.
+// - down (mode 12, VAR_28 / VAR_30 the start): the runner, below; caught -> mode 13 (VAR_30 the slot): he sits on
+//   the victim (Yuya drains: yuya.c yy_drain); the lifetime / range out, blocked by a shield, fallen off -> mode 19.
+// - up special, Stand off (Yuya's 0x23D - 0x240 before the launch): shown, his rising chop (HsOffSpecialHi) on
+//   Yuya's frame (yy_follow); the flight is the Stand-on one's (yy_travel) with SPA_04's speeds and hit frames.
+// ---------------------------------------------------------------------------------------------------------------
+float yy_fp_md;             // the footprint mode he set up (a new value from Yuya: a new one)
+float yy_fp_x;
+float yy_fp_y;
+float yy_fp_lr;
+int yy_fd_t;                // the runner: frames
+int yy_fd_air;              // ... 1 in the air (falling or leaping)
+int yy_fd_leap;             // ... frames into a leap (0: none)
+int yy_fd_tr;               // ... frames since the last print
+float yy_fd_vx;
+float yy_fd_vy;
+float yy_fd_dist;           // ... distance run
+float yy_fd_y0;             // ... its start's height (fallen this far under it: gone)
+
+// ---- the stand-ins (ASBR's skill objects are encrypted: data/skill/4fgm01_x.xfbin; README "Stand-off specials")
+// neutral: how much farther the footprints kick at full charge (units x his size; yuya.c yy_fn_dist, the same)
+float yy_fn_dist()
+{
+    return 40.0f;
+}
+
+// side: the stomps' motion runs this many frames (its five stomps on 8 - 40, yuya_specials_acmd.py STOMP_FRAMES)
+float yy_fs_life()
+{
+    return 48.0f;
+}
+
+// down: the runner's speed (units a frame), how fast it turns toward its target (speed change a frame), its
+// lifetime (frames) and range (units run), x his size
+float yy_fd_speed()
+{
+    return 2.4f;
+}
+
+float yy_fd_turn()
+{
+    return 0.2f;
+}
+
+int yy_fd_life()
+{
+    return 100;
+}
+
+float yy_fd_range()
+{
+    return 160.0f;
+}
+
+// down: it leaps at an airborne target within this far ahead / above (units x his size), at this speed, homing, for
+// at most this many frames; then falls (gravity, fall speed)
+float yy_fd_leap_x()
+{
+    return 35.0f;
+}
+
+float yy_fd_leap_h()
+{
+    return 45.0f;
+}
+
+float yy_fd_leap_speed()
+{
+    return 3.0f;
+}
+
+int yy_fd_leap_max()
+{
+    return 30;
+}
+
+float yy_fd_grav()
+{
+    return 0.15f;
+}
+
+float yy_fd_fall()
+{
+    return 2.5f;
+}
+
+// down: it catches a fighter it reaches within this far sideways, from his feet to this high (x his size)
+float yy_fd_reach()
+{
+    return 5.0f;
+}
+
+float yy_fd_height()
+{
+    return 16.0f;
+}
+
+// down: a print every this many frames on the ground; fallen this far under its start: gone
+int yy_fd_trail()
+{
+    return 6;
+}
+
+float yy_fd_lost()
+{
+    return 80.0f;
+}
+
+float yy_slot_q(int s, int q)
+{
+    return WorkModuleF(0, 0x0f000100 + 0x20 * (s + 0x3) + q);
+}
+
+// the carrier's motion on Yuya's frame yf (as yy_follow: rate 1, back on his frame past 1.5 apart, held with it)
+void yy_fp_follow(int hm, float yf)
+{
+    if (MotionModule(0x7) != hm)
+    {
+        MotionModule(0x1, hm, yf, 1.0f);
+        yy_last_yf = yf;
+        return;
+    }
+    if (yf - yy_last_yf < 0.01f && yy_last_yf - yf < 0.01f)
+    {
+        MotionModule(0x4, 0);
+        if (MotionModuleF(0x1) - yf > 0.5f || yf - MotionModuleF(0x1) > 0.5f)
+        {
+            MotionModule(0x2713, yf);
+        }
+    }
+    else
+    {
+        MotionModule(0x4, 1.0f);
+        if (MotionModuleF(0x1) - yf > 1.5f || yf - MotionModuleF(0x1) > 1.5f)
+        {
+            MotionModule(0x2713, yf);
+        }
+    }
+    yy_last_yf = yf;
+}
+
+// the neutral's footprints (pin, hidden): 1 when carrying them
+int yy_fp_neutral()
+{
+    float ymq;
+    int ym;
+    int hm;
+    float ux;
+    float uy;
+    float d;
+    float lr;
+    if (yy_shared(yy_slot, 0) > 0.5f || yy_shared(yy_slot, 1) > 0.5f)
+    {
+        return 0;
+    }
+    ymq = yy_shared(yy_slot, 3);
+    ym = (int)ymq;
+    hm = -1;
+    ux = 1.0f;
+    uy = 0;
+    if (ym == 0x215)
+    {
+        hm = 0x9;                           // up: attack12, along SPA_05's boxes (35, 35) cm a box: (0.695, 0.719)
+        ux = 0.695f;
+        uy = 0.719f;
+    }
+    if (ym == 0x21d)
+    {
+        hm = 0xa;                           // forward: attack13
+    }
+    if (ym == 0x225)
+    {
+        hm = 0xb;                           // low: attack100
+    }
+    if (hm < 0)
+    {
+        return 0;
+    }
+    d = (ymq - (float)ym) * yy_fn_dist() * yy_scale();
+    lr = yy_slot_pos(yy_slot, 3);
+    if (lr == 0)
+    {
+        lr = 1.0f;
+    }
+    PostureModule(0x2714, yy_slot_pos(yy_slot, 0) + lr * ux * d, yy_slot_pos(yy_slot, 1) + uy * d,
+                  yy_slot_pos(yy_slot, 2));
+    yy_vis(0);
+    AttackModule(0x2728, 1.0f);
+    yy_fp_follow(hm, yy_shared(yy_slot, 4));
+    return 0x1;
+}
+
+// Yuya's motion is the Stand-off up special's
+int yy_off_hi(int ym)
+{
+    if (ym >= 0x23d && ym <= 0x240 && yy_shared(yy_slot, 0) < 0.5f)
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+// the Stand-off up special before its launch (pin, hidden): shown, his rising chop on Yuya's frame
+int yy_off_up()
+{
+    if (yy_shared(yy_slot, 1) > 0.5f || yy_off_hi((int)yy_shared(yy_slot, 3)) == 0)
+    {
+        return 0;
+    }
+    yy_vis(0x1);
+    yy_follow();
+    return 0x1;
+}
+
+// up special, Stand off: ASBR SPA_04's ME_FWDVELOCITY_SET L 10 / M 20 / H 30 cm per 1/30 s (0.5 / 1 / 1.5 units a
+// frame), L uncharged to H full (yuya.c yy_hio_dist_min() - yy_hi_dist_max())
+float yy_tvo_speed_of(float l)
+{
+    return yy_lerp(0.5f, 1.5f, (l - 23.5f) / (yy_tv_dmax() - 23.5f)) * yy_scale();
+}
+
+// hold: hidden, no hits
+void yy_fp_hold()
+{
+    yy_vis(0);
+    HitModule(0x2710, 0x3);
+    AttackModule(0x2719);
+}
+
+void yy_fp_done()
+{
+    yy_share(yy_slot, 7, 19.0f);
+    yy_fp_hold();
+}
+
+// the ground under (x, y): its height in yy_lt_y (1), none within reach (0)
+int yy_fp_ground(float x, float y, float down)
+{
+    if (yy_lt(x, y + 3.0f, x, y - down, 0x1) && yy_lt_kind == 0x1)
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+void yy_fp(float md)
+{
+    PostureModule(0x2714, yy_fp_x, yy_fp_y, yy_slot_pos(yy_slot, 2));
+    if (md > 18.5f)
+    {
+        yy_fp_hold();                       // done: Yuya ends the mode
+        return;
+    }
+    if (md > 12.5f)
+    {
+        yy_fp_cling();
+        return;
+    }
+    if (md != yy_fp_md)
+    {
+        yy_fp_md = md;                      // a new one: where Yuya sent it, his facing
+        yy_fp_x = yy_shared(yy_slot, 4);
+        yy_fp_y = yy_shared(yy_slot, 6);
+        yy_fp_lr = yy_slot_pos(yy_slot, 3);
+        if (yy_fp_lr == 0)
+        {
+            yy_fp_lr = 1.0f;
+        }
+        if (PostureModuleF(0) != yy_fp_lr)
+        {
+            PostureModule(0x1);
+            PostureModule(0x2);
+        }
+        if (md < 11.5f)
+        {
+            if (yy_fp_ground(yy_fp_x, yy_fp_y, 40.0f))
+            {
+                yy_fp_y = yy_lt_y;          // the stomps on the ground under it (in the air: there)
+            }
+            MotionModule(0x1, 0x10, 0, 1.0f);
+        }
+        else
+        {
+            yy_fd_begin();
+        }
+        PostureModule(0x2714, yy_fp_x, yy_fp_y, yy_slot_pos(yy_slot, 2));
+    }
+    yy_vis(0);
+    HitModule(0x2710, 0x3);
+    if (md < 11.5f)
+    {
+        AttackModule(0x2728, 1.0f);
+        MotionModule(0x4, 1.0f);
+        if (MotionModuleF(0x1) >= yy_fs_life() || MotionModule(0x7) != 0x10)
+        {
+            yy_fp_done();
+        }
+        return;
+    }
+    AttackModule(0x2719);
+    yy_fd_step();
+    PostureModule(0x2714, yy_fp_x, yy_fp_y, yy_slot_pos(yy_slot, 2));
+}
+
+// ---- the down special's runner
+void yy_fd_begin()
+{
+    yy_fd_t = 0;
+    yy_fd_leap = 0;
+    yy_fd_tr = 0;
+    yy_fd_dist = 0;
+    yy_fd_vx = yy_fp_lr * yy_fd_speed() * yy_scale();
+    yy_fd_vy = 0;
+    yy_fd_y0 = yy_fp_y;
+    yy_fd_air = 0x1;
+    if (yy_fp_ground(yy_fp_x, yy_fp_y, 3.0f))
+    {
+        yy_fp_y = yy_lt_y;
+        yy_fd_air = 0;
+    }
+    if (MotionModule(0x7) != yy_motion)
+    {
+        func_24(yy_motion, 0, 1.0f);        // no hits of his own: the catch is MSC's
+    }
+}
+
+// its target: the nearest other fighter in the match (not KO'd); -1 none
+int yy_fd_target()
+{
+    int s;
+    int best;
+    int st;
+    float bd;
+    float d;
+    best = -1;
+    bd = 0;
+    s = 0;
+    while (s < 0x8)
+    {
+        st = yy_slot_status(s);
+        if (s != yy_slot && yy_slot_pos(s, 3) != 0 && st != 0xb1 && st != 0xb2 && st != 0x14c)
+        {
+            d = (yy_slot_pos(s, 0) - yy_fp_x) * (yy_slot_pos(s, 0) - yy_fp_x)
+                + (yy_slot_pos(s, 1) - yy_fp_y) * (yy_slot_pos(s, 1) - yy_fp_y);
+            if (best < 0 || d < bd)
+            {
+                best = s;
+                bd = d;
+            }
+        }
+        s += 0x1;
+    }
+    return best;
+}
+
+// reached s: 1 caught (mode 13), 2 blocked by a shield (gone), 0 not (out of reach, intangible / invincible)
+int yy_fd_contact(int s)
+{
+    float sc;
+    float dx;
+    float dy;
+    int st;
+    sc = yy_scale();
+    dx = yy_slot_pos(s, 0) - yy_fp_x;
+    dy = yy_fp_y - yy_slot_pos(s, 1);
+    if (dx > yy_fd_reach() * sc || dx < -yy_fd_reach() * sc || dy < -2.0f * sc || dy > yy_fd_height() * sc)
+    {
+        return 0;
+    }
+    st = yy_slot_status(s);
+    if (st >= 0x1b && st <= 0x1e)
+    {
+        return 0x2;
+    }
+    if (yy_slot_q(s, 0x1b) > 0.5f || yy_slot_q(s, 0x1c) > 0.5f)
+    {
+        return 0;
+    }
+    yy_share(yy_slot, 6, (float)s);
+    yy_share(yy_slot, 7, 13.0f);
+    return 0x1;
+}
+
+// its way toward the target: x speed turned by at most yy_fd_turn() a frame
+void yy_fd_home(float tx)
+{
+    float want;
+    float tn;
+    tn = yy_fd_turn() * yy_scale();
+    want = yy_sgn(tx - yy_fp_x) * yy_fd_speed() * yy_scale();
+    if (yy_fd_vx < want - tn)
+    {
+        yy_fd_vx = yy_fd_vx + tn;
+    }
+    else if (yy_fd_vx > want + tn)
+    {
+        yy_fd_vx = yy_fd_vx - tn;
+    }
+    else
+    {
+        yy_fd_vx = want;
+    }
+}
+
+// one frame in the air (falling, or a leap's homing step): lands on a floor (platforms too going down), stops at a
+// wall / ceiling
+void yy_fd_fly()
+{
+    float nx;
+    float ny;
+    nx = yy_fp_x + yy_fd_vx;
+    ny = yy_fp_y + yy_fd_vy;
+    if (yy_lt(yy_fp_x, yy_fp_y, nx, ny, yy_fd_vy < 0))
+    {
+        yy_fp_x = yy_lt_x;
+        yy_fp_y = yy_lt_y;
+        if (yy_lt_kind == 0x1 && yy_fd_vy <= 0)
+        {
+            yy_fd_air = 0;
+            yy_fd_leap = 0;
+            yy_fd_vy = 0;
+            return;
+        }
+        yy_fd_leap = 0;
+        yy_fd_vx = 0;
+        if (yy_fd_vy > 0)
+        {
+            yy_fd_vy = 0;
+        }
+        return;
+    }
+    yy_fd_dist = yy_fd_dist + MathF(0, (nx - yy_fp_x) * (nx - yy_fp_x) + (ny - yy_fp_y) * (ny - yy_fp_y));
+    yy_fp_x = nx;
+    yy_fp_y = ny;
+}
+
+// one frame on the ground: along the floor (platforms too), held at a wall or a floor's end
+void yy_fd_run()
+{
+    float nx;
+    nx = yy_fp_x + yy_fd_vx;
+    if (yy_lt(yy_fp_x, yy_fp_y + 1.0f, nx, yy_fp_y + 1.0f, 0) && yy_lt_kind == 0x2)
+    {
+        return;                             // a wall
+    }
+    if (yy_fp_ground(nx, yy_fp_y, 6.0f))
+    {
+        yy_fd_dist = yy_fd_dist + yy_sgn(yy_fd_vx) * yy_fd_vx;
+        yy_fp_x = nx;
+        yy_fp_y = yy_lt_y;
+        yy_fd_tr += 0x1;
+        if (yy_fd_tr >= yy_fd_trail())
+        {
+            yy_fd_tr = 0;
+            EffectModule(0x3, 0x34a002f, yy_fp_x, yy_fp_y + 0.3f, yy_slot_pos(yy_slot, 2), 0,
+                         1.5708f * yy_sgn(yy_fd_vx), 0, yy_scale(), 0, 0xffffffff);
+        }
+    }
+}
+
+void yy_fd_step()
+{
+    int s;
+    int c;
+    float sc;
+    float tx;
+    float ty;
+    float dx;
+    float dy;
+    float l;
+    sc = yy_scale();
+    yy_fd_t += 0x1;
+    if (yy_fd_t > yy_fd_life() || yy_fd_dist > yy_fd_range() * sc || yy_fp_y < yy_fd_y0 - yy_fd_lost())
+    {
+        yy_fp_done();
+        return;
+    }
+    s = yy_fd_target();
+    if (s >= 0)
+    {
+        c = yy_fd_contact(s);
+        if (c == 0x1)
+        {
+            yy_fp_hold();
+            return;
+        }
+        if (c == 0x2)
+        {
+            yy_fp_done();                   // a shield: gone
+            return;
+        }
+        tx = yy_slot_pos(s, 0);
+        ty = yy_slot_pos(s, 1);
+        if (yy_fd_air == 0)
+        {
+            yy_fd_home(tx);
+            dx = tx - yy_fp_x;
+            if (yy_slot_q(s, 0x16) > 1.5f && dx < yy_fd_leap_x() * sc && dx > -yy_fd_leap_x() * sc
+                && ty - yy_fp_y > 2.0f * sc && ty - yy_fp_y < yy_fd_leap_h() * sc)
+            {
+                yy_fd_air = 0x1;            // an airborne target in reach: the leap
+                yy_fd_leap = 0x1;
+            }
+        }
+        if (yy_fd_leap > 0)
+        {
+            yy_fd_leap += 0x1;
+            dx = tx - yy_fp_x;
+            dy = ty + 8.0f * sc - yy_fp_y;
+            l = MathF(0, dx * dx + dy * dy);
+            if (l < 0.01f)
+            {
+                l = 0.01f;
+            }
+            yy_fd_vx = dx / l * yy_fd_leap_speed() * sc;
+            yy_fd_vy = dy / l * yy_fd_leap_speed() * sc;
+            if (yy_fd_leap > yy_fd_leap_max())
+            {
+                yy_fd_leap = 0;             // the leap is over: it falls
+            }
+        }
+    }
+    else
+    {
+        yy_fd_leap = 0;
+    }
+    if (yy_fd_air)
+    {
+        if (yy_fd_leap == 0)
+        {
+            yy_fd_vy = yy_fd_vy - yy_fd_grav() * sc;
+            if (yy_fd_vy < -yy_fd_fall() * sc)
+            {
+                yy_fd_vy = -yy_fd_fall() * sc;
+            }
+        }
+        yy_fd_fly();
+    }
+    else
+    {
+        yy_fd_run();
+    }
+    if (yy_fd_vx > 0.05f || yy_fd_vx < -0.05f)
+    {
+        if (PostureModuleF(0) != yy_sgn(yy_fd_vx))
+        {
+            PostureModule(0x1);
+            PostureModule(0x2);
+        }
+    }
+    // a catch this frame (after its move)
+    if (s >= 0)
+    {
+        c = yy_fd_contact(s);
+        if (c == 0x1)
+        {
+            yy_fp_hold();
+        }
+        if (c == 0x2)
+        {
+            yy_fp_done();
+        }
+    }
+}
+
+// mode 13: on the victim (VAR_30 his slot), hidden; Yuya drains and ends it
+void yy_fp_cling()
+{
+    int s;
+    s = (int)yy_shared(yy_slot, 6);
+    yy_fp_hold();
+    if (s < 0 || s > 0x7 || yy_slot_pos(s, 3) == 0)
+    {
+        return;
+    }
+    yy_fp_x = yy_slot_pos(s, 0);
+    yy_fp_y = yy_slot_pos(s, 1) + 8.0f * yy_scale();
+    PostureModule(0x2714, yy_fp_x, yy_fp_y, yy_slot_pos(s, 2));
 }

@@ -1320,3 +1320,121 @@ and 4 refusals. Preview `yuya_ledge_box.png`: Smashville's right ledge and Battl
     python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o yuya.mscsb
     python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb
     python3 -I tools/fighter_param.py set fighter_param.bin OUT.bin 74 44=1.15 45=10.957 49=1.035 185=11.04
+
+## Stand-off specials
+
+The four Stand-off specials from the user's notes (`docs/yuya-moveset-plan.md` "Stand-off specials, from the user").
+MSC only, no executable change: each is Rosalina's own special status with one guard line after the Stand-on one
+(`yuya.c` "The Stand-off specials": `yy_off_ok()`, Stand off and no Stand Rush, runs ours; Stand on the Stand-on
+specials exactly as before). Highway Star stays hidden in Stand off and is the footprints' **carrier**: put where the
+footprints are, playing one of Luma's attack slots that no Highway Star move uses, whose game script holds the
+footprints' hits on his bone 0 and whose effect script draws their prints (`weapons/tico.c` "Stand-off footprints").
+His hidden state keeps him from being hit (no hurtbox) and from drawing; one-shot effects still show while he is
+hidden (`docs/native-notes.md`), so the prints are seen. The hits are an article's attacks, not a projectile: nothing
+can reflect or absorb them (reflect / absorb flags 0, shield damage 0). Everything is in VAR_24 - 31 (Yuya) and
+Highway Star's own globals: a rollback replays it like every other Stand state.
+
+| Special | Yuya | Highway Star (carrier) | Hits from |
+|---|---|---|---|
+| Neutral, up | SpecialN held, then SpecialNChargeStart 0x215 (spa_03_01) | attack12 (motion 9) | 4fgm01prm PL_ANM_SPA_05 ATKHIT1-5 |
+| Neutral, forward | SpecialN held, then SpecialNReturn 0x21D (spa_03_02) | attack13 (motion 10) | PL_ANM_SPA_06 ATKHIT1 |
+| Neutral, low (crouching) | SpecialN held, then SpecialAirNChargeStart 0x225 (spa_03_03) | attack100 (motion 11) | PL_ANM_SPA_07 ATKHIT1 |
+| Side | SpecialS (spa_02) | attackairb (motion 16): five stomps | stand-in (below) |
+| Down | SpecialLw (spa_01) | the runner: no motion, MSC contact | the drain (MSC) |
+| Up | SpecialHi (spa_04) | HsOffSpecialHi 0x91 (4hws01_spa_04) | 4hws01 SPA_04 (phase 2's) |
+
+The three release slots are Rosalina's charge-start / return slots, repurposed (`tools/MovesetMapper/rules/
+asbr_4fgm01.json` picks; `tools/yuya_acmd.py` STANDOFF_N empties their scripts: the hits are Highway Star's). Every
+Stand-off special's cancel frame is its motion's length (vl group 1 byte 2: SpecialN / AirN 64, the releases 55 / 69
+/ 59, SpecialS / AirS 61, SpecialHi 74, SpecialLw / AirLw 65).
+
+**Neutral** (`yy_fn_*`). SpecialN runs to frame `yy_fn_hold_f()` 29 (ASBR SPA_03: the footprints leave on anm 5 =
+game 30) and is held there while special is held, up to `yy_fn_charge_max()` 60 frames; let go (or full) it releases
+at once: it can't be stored. The stick picks the release (up / down past `yy_fn_stick()` 0.5, else forward), on the
+ground or in the air. The charge (0 - 1) goes to Highway Star in VAR_27's fraction; he is put at Yuya + charge x
+`yy_fn_dist()` 40 x his size along the aim (up: (0.695, 0.719), the line of SPA_05's boxes, 35 cm a box each way;
+forward / low: straight ahead) and plays the carrier on Yuya's frame. Hits (`tools/yuya_specials_acmd.py --asbr`,
+the usual conversion): each ATKHIT box live from its anm frame, offsets and radii from the PRM box; up 3% at 66
+(the last 68), 23 boxes over five windows (21 - 38); forward / low 3% at 361 four times, the last 3% at 34 / 45
+BKB 60 (forward 29 - 46, low 21 - 38).
+
+**Side** (`yy_fs_*`). SpecialS runs to `yy_fs_hold_f()` 22, held while special is held (60 frames at most); on frame
+`yy_fs_spawn_f()` 23 (ASBR SPA_02's spawn, anm 6) the footprints are sent `yy_fs_dmin()` 13 (ASBR's L place, 130 cm)
+to `yy_fs_dmax()` 69.6 (half of Smashville: its ledges at -69.05 / 70.25) ahead by the charge (mode 11, VAR_28 /
+VAR_30 the place). Highway Star goes onto the ground under that place (in the air if there is none) and runs
+attackairb: five stomps on frames 8 / 16 / 24 / 32 / 40, two frames each; four 1.5% at 361 (KBG 100, set 25), the
+fifth 8% at 86 (KBG 105, BKB 70), r 4.63 at 4.63 up (`STOMP_*`). The stomps go on by themselves: Yuya can act once
+his motion ends.
+
+**Down** (`yy_fl_*`, `tico.c` `yy_fd_*`). On SpecialLw's first frame the footprints start `yy_fl_spawn()` 14 x his
+size ahead (ASBR SPA_01: 140 cm toward the enemy; mode 12). They fall to the floor if sent in the air, run along it
+toward the nearest other fighter (not KO'd), turning by changing speed, leave a sole print every few frames, leap at a
+target in the air within reach, and on contact cling (mode 13, VAR_30 the victim's slot): Highway Star sits on the
+victim and Yuya drains (`yy_drain`: the victim's damage up by a tick, Yuya's down by the same, every 20 frames for
+180). A shield blocks them (gone); intangible / invincible targets are passed through and miss a tick when clinging.
+Off the stage they stop at the edge; at their lifetime or range they are gone (mode 19). Defaults (named constants,
+`tico.c` / `yuya.c`):
+
+| Constant | Default | What |
+|---|---|---|
+| `yy_fd_speed()` | 2.4 | run speed (units a frame, x his size) |
+| `yy_fd_turn()` | 0.2 | speed change a frame when turning toward the target |
+| `yy_fd_life()` / `yy_fd_range()` | 100 / 160 | lifetime (frames) / distance run (x size) |
+| `yy_fd_leap_x()` / `yy_fd_leap_h()` | 35 / 45 | a target in the air this far ahead / above: the leap |
+| `yy_fd_leap_speed()` / `yy_fd_leap_max()` | 3.0 / 30 | leap speed (homing) / its longest (frames), then falls |
+| `yy_fd_grav()` / `yy_fd_fall()` | 0.15 / 2.5 | gravity / fall speed |
+| `yy_fd_reach()` / `yy_fd_height()` | 5 / 16 | the catch: sideways reach, height from the feet (x size) |
+| `yy_fd_trail()` | 6 | a sole print every 6 frames on the ground |
+| `yy_fd_lost()` | 80 | fallen this far under its start: gone |
+| `yy_fl_spawn()` | 14 | where they start (x size ahead) |
+| `yy_dr_tick()` / `yy_dr_every()` / `yy_dr_frames()` | 1% / 20 / 180 | the drain: 9% over 3 seconds |
+| `yy_dr_heal()` | 1 | Yuya heals what he drains (never below 0%) |
+| `yy_fp_end_on_hit()` | 1 | a footprint move ends when Yuya is hit |
+
+A footprint mode also ends when another Stand-off special starts, the Stand is turned on or Yuya is KO'd.
+
+**Up** (`yy_hio_*`). The Stand-on up special's code (`yy_hi_*`, `yy_hi_off` 1): held on `yy_hio_hold_f()` 24
+(SPA_04's wind-up, anm 0 - 3), charged, aimed any way with the stick, Highway Star shown with his rising chop
+(HsOffSpecialHi, phase 2's three hits) and sent `yy_hio_dist_min()` 23.5 (SPA_04's own travel) to the Stand-on
+up special's 139.3 at SPA_04's FWDVELOCITY L 0.5 - H 1.5 a frame by the charge (x his size; `tico.c`
+`yy_tvo_speed_of`), his chop from frame 34 spread over the flight. Same ledge box and pull as the Stand-on one;
+no helplessness (Fall, not FallSpecial).
+
+**Footprints** (`tools/yuya_fx.py bank IN ECMN OUT FOOT_XFBIN`). ASBR's footmark (Yuya's `4fgm01eff1.xfbin`: footmark00's
+three feet, texture `t_4hws01_eff_footmark00_d`) and sole (sole00's two prints, `4hws01_eff_sole00`) meshes built
+into his effect bank as model entries 0x34A002E EffYuyaFootmark and 0x34A002F EffYuyaFootSole (alpha blend, a pop
+from 0.6 and a fade: footmark 30 frames, sole 40), stood in the screen plane. The carriers' effect scripts are only
+the prints: a footmark at each hit centre when it comes on (turned to the aim), the impact at the strongest, the
+stomps a sole pair on the ground plus a footmark and the impact; the drain draws a footmark on the victim each tick,
+the runner a sole pair every `yy_fd_trail()` frames.
+
+**Approximations / stand-ins (ASBR's skill objects are encrypted: `data/skill/4fgm01_x.xfbin`).**
+- Neutral: the charge's distance (40 x size at full) and its 60 frames; the uncharged release comes ~50 frames in
+  (the hold on 29, then the release's own startup): ASBR's Medium is 24.
+- Side: the stomps' timing (every 8 frames), their hits (Highway Star's SPA_S_10 RUSH hit for the first four, his
+  SPA_04 SMASH_UP finisher for the last), the stomp box (SPA_04's half sizes, geometric mean).
+- Down: every runner and drain value above (nothing in the readable data).
+- Footprint size (`FOOT_SCALE` 0.15, about 1.5 x life size, for readability) and their rotations (screen plane;
+  ASBR draws them on the ground).
+- The runner targets the nearest other fighter, teams not checked.
+
+**Checks.**
+- `tools/yuya_msc_test.py NEW_YUYA NEW_TICO --base OLD_YUYA OLD_TICO OLD_yuya.c OLD_tico.c`: 0 failed; U (Yuya's
+  side), V (Highway Star's), W (Stand on unchanged: 7 Yuya and 5 Highway Star scenarios give the same system calls,
+  requests, motions and VAR_24 - 31 with the previous build and this one).
+- `tools/yuya_specials_acmd_test.py ... P220DEC yuya_motions.json`, `tools/yuya_fx_test.py --bank --scripts --msc`,
+  `tools/yuya_motions_test.py`: 0 failed. `tools/msc_stack_check.py`: 0 problems (yuya 2418 scripts, tico 387).
+- Sm4shCommand round trip of the changed ACMD files: 961 / 961 scripts, 141 hitboxes, none with negative shield
+  damage.
+
+**Build** (after the effects package's chain; P220DEC is ASBR's decrypted data):
+
+    python3 -I tools/yuya_motions.py --src P220DEC ...     (as before: the three release motions with them)
+    python3 -I tools/yuya_acmd.py ...                       (as before: the release slots emptied, their cancels)
+    python3 -I tools/yuya_specials_acmd.py --base BASE --out OUT --scale 1.15 --asbr P220DEC \
+        --motions yuya_motions.json --table foot_table.txt
+    python3 -I tools/yuya_fx.py bank PHASE1/fighter/yuya/effect/yuya ASBR/launch_eff/ecmn.xfbin OUT_EFFECT \
+        P220DEC/4fgm01eff1.xfbin
+    python3 -I tools/yuya_fx.py scripts --base OUT --out FX ...
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o yuya.mscsb
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb

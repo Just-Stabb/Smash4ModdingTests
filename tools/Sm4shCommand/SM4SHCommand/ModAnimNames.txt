@@ -818,3 +818,9 @@ HsOffSpecialAirHi -> tico/FitRosettaTicoMainD02HsOffSpecialAirHi.omo
 HsOffSpecialHi -> tico/FitRosettaTicoMainD02HsOffSpecialHi.omo
 HsSpecialAirHi -> tico/FitRosettaTicoMainD02HsSpecialAirHi.omo
 HsSpecialAirLw -> tico/FitRosettaTicoMainD03HsSpecialAirLw.omo
+// The Stand-off specials (fighters/yuya/README.md "Stand-off specials"): no new names. Repurposed slots, under their own
+// names: body SpecialNChargeStart / SpecialNReturn / SpecialAirNChargeStart are the neutral's up / forward / low
+// releases (ASBR spa_03_01 / 02 / 03; their scripts empty: the hits are Highway Star's); Highway Star's attack12 /
+// attack13 / attack100 / attackairb are the footprint carriers (hidden, his hits on bone 0 at the footprints' place:
+// neutral up / forward / low, the side's five stomps; tools/yuya_specials_acmd.py --asbr, effects tools/yuya_fx.py).
+// They play Luma's own animations in motion/tico, so the Hitbox Viewer needs no "->" line for them.

@@ -196,8 +196,8 @@ leaves `PL_ANM_SPA_01` (footprints, `4FGM_SLOT_01` then `4FGM_SLOT_10`) for "I g
 - **Side special ("It can appear and disappear freely...")**: footprints appear in the air ahead and stomp down 5
   times. Charged for more distance, up to half of Smashville (ASBR's buttons set the distance, L < M < H).
 - **Down special ("I got you!")**: in ASBR, footprints run along the ground at high speed, homing in on the opponent
-  (they can leap at an airborne one), and on contact cling to them and drain nutrients (health) over time. Details for
-  Smash are still to be given.
+  (they can leap at an airborne one), and on contact cling to them and drain nutrients (health) over time. Built with
+  named defaults (fighters/yuya/README.md "Stand-off specials"), to be tuned.
 - **Up special ("I figured out what kind of trap it is!")**: works very much like the Stand-on up special (charged,
   aimed in any direction, Highway Star travels and can grab a ledge and pull Yuya to it, no helplessness), with this
   move's animation and Highway Star's three-hit chop.

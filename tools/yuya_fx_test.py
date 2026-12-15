@@ -6,13 +6,15 @@ Stand flashes / aura in tico.c (yy_vis).
 
 With no option: the pure parts (the texture bakes, the script cleaning with its blocks / loops, the attack effects'
 geometry, the Stand Rush call). --bank: yuya_fx.py bank's output (ids, sets, the old entries emptied, no new shader,
-the aura model). --scripts: yuya_fx.py scripts' output (no Rosalina / Luma effect left, Highway Star's effect
-commands only Smash's common attack effects). --msc: tico.c compiled (the flashes and the aura through yy_vis, run in
+the aura model; with the footprints, 0x34A002E / 2F their models, one-shot). --scripts: yuya_fx.py scripts' output (no
+Rosalina / Luma effect left, Highway Star's effect commands only Smash's common attack effects and, in the footprint
+carriers only, the footprints: no AttackLine there, an impact each hit window, the stomps' prints on their frames). --msc: tico.c compiled (the flashes and the aura through yy_vis, run in
 yuya_msc_test.py's interpreter with the game's modules mocked).
 """
 import argparse
 import math
 import os
+import struct
 import sys
 
 import numpy as np
@@ -20,6 +22,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import acmd  # noqa: E402
+import omo  # noqa: E402
 import yuya_fx as FX  # noqa: E402
 
 FAILS = []
@@ -161,6 +164,30 @@ def pure():
     check('rush: no animation: on joint 12 as it was, the id changed', r.params[:2] == [FX.ID_RUSH, FX.RUSH_BONE])
 
 
+def feet_pure():
+    sphere = C('Special_Hitbox', 0, 0, 0, 3.0, 361, 100, 0, 30, 2.0, 0.0, 4.0, 10.0, *([0] * 11 + [6] + [0] * 16 + [0]))
+    caps = C('Extended_Special_Hitbox', 1, 0, 0, 3.0, 361, 100, 0, 30, 2.0, 0.0, 4.0, 12.0, *([0] * 11 + [6] + [0] * 16
+                                                                                                + [0.0, 4.0, 20.0]))
+    game = [C('FRAME', 10.0), sphere, caps, C('FRAME', 12.0), C('Remove_All_Hitboxes'), C('FRAME', 14.0), sphere, caps,
+            C('FRAME', 16.0), C('Remove_All_Hitboxes'), C('FRAME', 20.0), sphere, C('FRAME', 22.0),
+            C('Remove_All_Hitboxes')]
+    fx = FX.foot_effects(game, -46.0)
+    got = [(f, hex(c.params[0]), c.params[3], c.params[4], c.params[5]) for f, c in fx]
+    want = [(10.0, '0x34a002e', 4.0, 10.0, -46.0), (10.0, '0x34a002e', 4.0, 12.0, -46.0),
+            (10.0, '0x34a002e', 4.0, 20.0, -46.0), (10.0, '0x100008f', 4.0, 20.0, 0.0),
+            (14.0, '0x100008f', 4.0, 20.0, 0.0),
+            (20.0, '0x34a002e', 4.0, 10.0, -46.0), (20.0, '0x100008f', 4.0, 10.0, 0.0)]
+    check('footprints: a print at each hit centre (a capsule\'s two ends) when it comes on, not again within 8 frames, '
+          'turned to the aim; the impact at the farthest of the strongest; no AttackLine', got == want, str(got))
+    st = FX.foot_effects([C('FRAME', 7.0), sphere, C('FRAME', 9.0), C('Remove_All_Hitboxes')], 'stomp')
+    check('footprints: a stomp: the sole print standing on the ground, a footmark and the impact at the hit',
+          [(hex(c.params[0]), c.params[3]) for _f, c in st] == [('0x34a002f', FX.SOLE_Y), ('0x34a002e', 4.0),
+                                                                ('0x100008f', 4.0)],
+          str([(hex(c.params[0]), c.params[3]) for _f, c in st]))
+    check('footprints: the stomps are told from Luma\'s back air (every hit on bone 0, a kick)',
+          FX.is_footprints([sphere]) and not FX.is_footprints([C('Special_Hitbox', *([0, 0, 5] + list(sphere.params[3:])))]))
+
+
 def bank(d):
     import efc as EFC
     import ptcl as P
@@ -168,7 +195,22 @@ def bank(d):
     p = P.Ptcl(open(stem + '.ptcl', 'rb').read())
     e = EFC.Efc(open(stem + '.efc', 'rb').read())
     check('bank: ptcl validates', p.validate() == [], str(p.validate()[:3]))
-    check('bank: 46 entries (42 + 4)', len(e.entries) == FX.OLD_ENTRIES + 4, str(len(e.entries)))
+    feet = len(e.entries) == FX.OLD_ENTRIES + 6
+    check('bank: 46 entries (42 + 4), 48 with the footprints', len(e.entries) == FX.OLD_ENTRIES + 4 or feet,
+          str(len(e.entries)))
+    if feet:
+        for g, name, life in ((FX.ID_FOOTMARK, 'EffYuyaFootmark', FX.FOOTMARK_LIFE),
+                              (FX.ID_FOOTSOLE, 'EffYuyaFootSole', FX.FOOTSOLE_LIFE)):
+            x = e.entries[g & 0xFFFF]
+            md = os.path.join(d, 'model', name)
+            o = open(os.path.join(md, 'model.omo'), 'rb').read()
+            m = open(os.path.join(md, 'model.mta'), 'rb').read()
+            frames = (omo.Omo(o).frames, struct.unpack_from('>I', m, 8)[0])
+            check('bank: 0x%X -> the model %s (no set), one-shot (0x100), its files, %d frames (omo, mta)' %
+                  (g, name, life), x[0] == FX.FOOT_EFC_FLAGS and x[1] == 0 and x[2] and
+                  e.models[x[2] - 1] == name and frames == (life, life) and
+                  all(os.path.exists(os.path.join(md, 'model.' + k)) for k in ('nud', 'nut', 'vbn', 'omo', 'mta', 'xmb')),
+                  str((x, frames)))
     none = p.find_set('PtcYuyaNone')
     old = e.entries[:FX.OLD_ENTRIES]
     check('bank: every old entry (0x34A0000 - 0x34A0029) on PtcYuyaNone, no model',
@@ -202,8 +244,32 @@ def scripts(d):
                 left.append((sub, '%08X' % h, 'no Script_End'))
     check('scripts: no Rosalina / Luma bank effect left (0x34A0000 - 0x34A0029), every script ends', not left,
           str(left[:5]))
-    check('scripts: Highway Star\'s effects only AttackLine / AttackImpact', tico_ids <= {FX.LINE, FX.IMPACT},
-          str(sorted(hex(i) for i in tico_ids)))
+    check('scripts: Highway Star\'s effects only AttackLine / AttackImpact (and the footprints)',
+          tico_ids <= {FX.LINE, FX.IMPACT, FX.ID_FOOTMARK, FX.ID_FOOTSOLE}, str(sorted(hex(i) for i in tico_ids)))
+    eff = acmd.ACMDFile.load(os.path.join(d, 'weapon', 'tico', 'effect.bin'))
+    game = acmd.ACMDFile.load(os.path.join(d, 'weapon', 'tico', 'game.bin'))
+    carriers = {acmd.crc(n) for n in FX.FOOT_AIM}
+    if not FX.is_footprints(game.scripts.get(acmd.crc('attackairb'), [])):
+        check('scripts: no footprints anywhere (not built)', not tico_ids & {FX.ID_FOOTMARK, FX.ID_FOOTSOLE})
+        return
+    stray = [hex(h) for h, sc in eff.scripts.items() if h not in carriers and
+             any(FX.is_effect(c) and c.params[0] in (FX.ID_FOOTMARK, FX.ID_FOOTSOLE) for c in sc)]
+    check('scripts: the footprints only in the carriers (attack12 / attack13 / attack100 / attackairb)', not stray,
+          str(stray))
+    for n, aim in FX.FOOT_AIM.items():
+        tl = FX.timeline(eff.scripts[acmd.crc(n)])
+        win = [f for f, _h in FX.hit_windows(game.scripts[acmd.crc(n)])]
+        imp = sorted({f for f, c in tl if c.params[0] == FX.IMPACT})
+        ids = {c.params[0] for _f, c in tl}
+        prints = sorted({f for f, c in tl if c.params[0] in (FX.ID_FOOTMARK, FX.ID_FOOTSOLE)})
+        ok = imp == win and FX.LINE not in ids and prints and set(prints) <= set(win)
+        if aim == 'stomp':
+            ok = ok and sorted({f for f, c in tl if c.params[0] == FX.ID_FOOTSOLE}) == win and len(win) == 5
+        else:
+            ok = ok and all(c.params[5] == aim for _f, c in tl if c.params[0] == FX.ID_FOOTMARK)
+        check('scripts: %s: an impact each hit window (%s), its prints on them%s, no AttackLine' % (
+            n, ' '.join('%g' % w for w in win), ' (a sole print each stomp)' if aim == 'stomp' else
+            ', turned %g' % aim), ok, str((imp, prints)))
 
 
 def msc(path):
@@ -262,6 +328,7 @@ def main():
     ap.add_argument('--msc')
     a = ap.parse_args()
     pure()
+    feet_pure()
     if a.bank:
         bank(a.bank)
     if a.scripts:
