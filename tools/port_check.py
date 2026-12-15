@@ -334,8 +334,22 @@ def check_model(inst, name, rep):
             if dup and count:
                 rep.add('WARN', 'M2 jtb-standin', '%s: table-1 joints share a bone with table 0 (%s): the base\'s '
                         'own code drives table-1 bones (Hero / Steve fix 9: the head came off)' % (tag, dup))
-        if count and count > 138:
-            rep.add('WARN', 'M6 bones', '%s: %d bones (vanilla at most 138; --max-bones)' % (tag, count))
+        # M16 the skinning palette (docs/ultimate-fighter-port.md, "What the bone limit is"): the game's matrix palette is
+        # one per model, NUD header 0x0E (the last vertex bone) + 1 matrices plus a header slot (0x036DD4EC, 0x0370E9FC),
+        # indexed by the vertex's bone byte (no shader array bound); uploads of up to 0x3000 bytes (191 bones) take the
+        # tested fast path (0x036EB220: cmplwi 0x3000), larger ones a path no vanilla model uses (Dr. Mario's 138 the
+        # most). The bone count itself (a vbn's leaf joints, unskinned) costs nothing there
+        if nd:
+            pb0, pb1 = nud_facts(nd)[:2]
+            if pb1 > 255:
+                rep.add('ERROR', 'M16 bone-palette', '%s: NUD bone range %d-%d: a vertex\'s bone index is a byte '
+                        '(0-255)' % (tag, pb0, pb1))
+            elif (pb1 + 2) * 64 > 0x3000:
+                rep.add('WARN', 'M16 bone-palette', '%s: NUD bone range %d-%d: a skinning palette of %d matrices '
+                        '(%d bytes) past the 0x3000-byte upload every vanilla model fits (191 bones): untested in game; '
+                        'order the skinned bones first or cut leaves' % (tag, pb0, pb1, pb1 + 2, (pb1 + 2) * 64))
+        elif count and count > 191:
+            rep.add('WARN', 'M16 bone-palette', '%s: %d bones and no model.nud to read the palette from' % (tag, count))
         if nd:
             b0, b1, polys, texs = nud_facts(nd)
             if b0 < 2 or (count and b1 >= count):

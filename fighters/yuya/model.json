@@ -1,0 +1,67 @@
+{
+ "_doc": "Yuya's and Highway Star's models from ASBR (tools/asbr_model.py, tools/xfbin_skeleton.py; README 'Phase 2: models'). Source files: 4fgm01bod1 / col0-3 (Yuya), 4hws01bod1 / col0-1 (Highway Star). Base: Rosalina's body/c00 and Luma's tico/c00.",
+ "fighter": "yuya",
+ "scale": 0.1,
+ "models": {
+  "body": {
+   "xfbin": "4fgm01bod1.xfbin",
+   "base": "body/c00",
+   "out": "body",
+   "bones": {
+    "prefix": "4fgm01t0",
+    "rename": {
+     "trall": "TransN", "4fgm01t0": "RotN", "pelvis": "HipN", "spine": "WaistN", "spine2": "BustN",
+     "neck": "NeckN", "head": "HeadN",
+     "l clavicle": "LShoulderN", "l upperarm": "LShoulderJ", "l forearm": "LArmJ", "l hand": "LHandN", "l wep d": "LHaveN",
+     "r clavicle": "RShoulderN", "r upperarm": "RShoulderJ", "r forearm": "RArmJ", "r hand": "RHandN", "r wep d": "RHaveN",
+     "l thigh": "LLegJ", "l calf": "LKneeJ", "l foot": "LFootJ", "l toe0": "LToeN",
+     "r thigh": "RLegJ", "r calf": "RKneeJ", "r foot": "RFootJ", "r toe0": "RToeN"
+    },
+    "extra": [
+     {"name": "TicoN", "from_base": true},
+     {"name": "FaceN", "from_base": true},
+     {"name": "HS_TrallN", "parent": "TransN", "proxy_of": "trall", "table1": true},
+     {"name": "HS_NeckN", "parent": "TransN", "proxy_of": "neck", "table1": true},
+     {"name": "HS_SpineN", "parent": "TransN", "proxy_of": "spine", "table1": true}
+    ]
+   },
+   "proxy_source": "4hws01bod1.xfbin",
+   "slots": {"fullhand": "*"},
+   "materials": {
+    "4fgm01bod1_skin": {"template": "skin"},
+    "4fgm01bod1_hair": {"template": "opaque"},
+    "4fgm01bod1_cloth": {"template": "opaque"},
+    "4fgm01bod1_metal": {"template": "opaque"},
+    "4fgm01bod1_blackcloth": {"template": "opaque"},
+    "4fgm01bod1_eye_r": {"template": "opaque", "eye": true},
+    "4fgm01bod1_eye_l": {"template": "opaque", "eye": true}
+   },
+   "colours": ["4fgm01col0.xfbin", "4fgm01col1.xfbin", "4fgm01col2.xfbin", "4fgm01col3.xfbin"],
+   "costumes": [0, 1, 2, 3, 0, 1, 2, 3]
+  },
+  "tico": {
+   "xfbin": "4hws01bod1.xfbin",
+   "base": "tico/c00",
+   "out": "tico",
+   "article": "tico",
+   "bones": {
+    "prefix": "4hws01t0",
+    "rename": {
+     "trall": "TransN", "4hws01t0": "RotN", "pelvis": "HipN", "spine": "WaistN", "head": "HeadN",
+     "l thigh": "LLegJ", "l foot": "LFootJ", "r thigh": "RLegJ", "r foot": "RFootJ",
+     "l upperarm": "LArmJ", "l hand": "LHandN", "r upperarm": "RArmJ", "r hand": "RHandN"
+    },
+    "extra": []
+   },
+   "slots": {"group1": "*"},
+   "materials": {
+    "4hws01bod1_skin": {"template": "opaque"},
+    "4hws01bod1_eye": {"template": "opaque"},
+    "4hws01bod1_metal": {"template": "opaque"}
+   },
+   "colours": ["4hws01col0.xfbin", "4hws01col1.xfbin"],
+   "costumes": [0],
+   "pattern": {"hash_label": "4hws01bod1", "frames": [0, 1, 0, 1, 0, 1, 0]}
+  }
+ }
+}
