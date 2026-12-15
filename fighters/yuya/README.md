@@ -542,10 +542,7 @@ c04 - c07 repeat them):
 **Select screen**: `ui/lumen/chara/chara.lm` is the user's own, frames 67 - 72 already rewritten, shipped as is (SHA-1
 0c2d18de). port_check R6: 67 entries -> num_067, rows 14 / 13 / 14 / 13 / 13.
 
-**Series: JoJo's Bizarre Adventure, id 0x2D (45).** No ASBR logo art is readable (above), so the symbol is drawn: "JOJO"
-in a heavy italic sans (Inter Black Italic), through `tools/logo_to_mark.py --name jojo --templates <user's
-ui/replace/mark> --tex-id 0x2803A040` (wide fit 0.96 / 0.96 / 0.92; mark_00 / 30 / 60 0x2803A040 - 42, in
-`ui/replace/append/mark/`). `tools/add_series.py --no-marks --id 0x2D --title "JoJo's Bizarre Adventure"`:
+**Series: JoJo's Bizarre Adventure, id 0x2D (45).** The symbol is the JoJo's Bizarre Adventure title logo the user supplied (Dec 15: "Can you turn this logo gray and use it for Yuya's series Icon?"; 960 x 479, not committed). Its pink katakana fills and the red kanji are the symbol; the black outlines, the 3D extrusion and the white / outer red rims are the gaps, as the game's own text symbols keep their letters apart. The mask: the katakana = the non-black components enclosed by black (mean saturation >= 0.25, not touching the outside); the kanji = the red pixels a flood from outside the logo can't reach with the white rims (luminance >= 0.55) as walls, specks under 150 px dropped. Then `tools/logo_to_mark.py MASK.png --name jojo --templates <user's ui/replace/mark> --tex-id 0x2803A040` (wide fit 0.96 / 0.96 / 0.92; mark_00 / 30 / 60 0x2803A040 - 42, in `ui/replace/append/mark/`). (The first build drew "JOJO" in Inter Black Italic, before the user gave the logo.) `tools/add_series.py --no-marks --id 0x2D --title "JoJo's Bizarre Adventure"`:
 `ui_mark_db` row `[45, 1, 34, 0]` (on css_portraits_fix_v2's file), `Mmen_MarkN_jojo` in menu.msbt (en: Add Friend
 v2's file, the newest the user has; fr / sp: css_portraits_fix_v2's), the results emblem a stand-in (the Smash Bros.
 emblem, `ui/result/mark/model/jojo/`, texture 0x2803A033). His `ui_character_db` row 68 value [4] 9 (mario) -> 0x2D (one byte,
@@ -584,5 +581,5 @@ files are the same sizes), A4 (above). The ERRORs left are phase 1's gameplay fi
 display.mta, E12, S12, T1), which the model / moveset passes replace.
 
 Approximated: the portraits are renders, not ASBR's drawn art (lighting, pose and outline mine); the series symbol is
-a drawn "JOJO", not ASBR's logo; the results emblem is the Smash Bros. one; the hexagon's backdrop is fitted, not the
+the user's JoJo title logo (above); the results emblem is the Smash Bros. one; the hexagon's backdrop is fitted, not the
 user's source file; the dark band under his eyes is the face texture's own.
