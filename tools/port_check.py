@@ -61,6 +61,9 @@ class Install:
         i = path.find('INSTALL_TO_code/')
         if i >= 0:
             return 'code/' + path[i + len('INSTALL_TO_code/'):]
+        m = re.search(r'INSTALL_TO_data(\(\w+\))/', path)         # a region's own data folder: data(us_fr)/X
+        if m:
+            return 'data%s/%s' % (m.group(1), path[m.end():])
         for i in range(len(path)):
             if (i == 0 or path[i - 1] == '/') and path.startswith(TOPS, i):
                 return path[i:]
@@ -2691,6 +2694,94 @@ def check_motions(inst, name, rec, rep):
                 'moves T-pose: %s' % (len(miss), inst.where('fighter/%s/motion/body/main.pac' % name), ', '.join(miss)))
 
 
+def check_victim_skeleton(inst, name, rep):
+    """S37 victim-skeleton (ERROR): a thrower-side victim slot (E01Thrown* / E01SpecialS*Zitabata: the animation the
+    held or thrown fighter plays on its own skeleton) carrying bones other than the 26 standard ones, or positions on
+    them but TransN / HipN / ThrowN: it was posed onto the port's skeleton, and on the opponent his bind and lengths
+    curl it into a small heap (Incineroar v1 - v6: "the opponent looks scrunched into a ball during side special").
+    ultimate_fighter.victim_omo writes them on the standard bones; `ultimate_fighter.py victim-slots` rewrites an
+    installed main.pac's"""
+    import omo
+    import tempfile
+    import ultimate_fighter as UF
+    pac = inst.get('fighter/%s/motion/body/main.pac' % name)
+    if pac is None:
+        return
+    with tempfile.NamedTemporaryFile(suffix='.pac') as f:
+        f.write(pac)
+        f.flush()
+        ents = omo.pac_read(f.name)
+    std = set(UF.VICTIM_HASHES.values())
+    pos_ok = {UF.VICTIM_HASHES[n] for n in UF.VICTIM_POS}
+    bad = []
+    for n, d in ents:
+        key = re.sub(r'^Fit\w+?BodyMain', '', n[:-4]).lower()
+        if not (key.startswith(('e01thrown', 'e01specials')) and ('thrown' in key or 'zitabata' in key)):
+            continue
+        o = omo.Omo(d)
+        extra = [x for x in o.nodes if x[1] not in std]
+        pos = [x for x in o.nodes if x[1] in std and x[1] not in pos_ok and x[0] & omo.POS]
+        if extra or pos:
+            bad.append('%s (%d other bones, %d positions)' % (n[:-4], len(extra), len(pos)))
+    if bad:
+        rep.add('ERROR', 'S37 victim-skeleton', 'victim slots posed on the port\'s skeleton (%s): the opponent curls into a '
+                'heap; ultimate_fighter.py victim-slots: %s' % (inst.where('fighter/%s/motion/body/main.pac' % name),
+                                                                ', '.join(bad)))
+
+
+def check_air_hang(name, rep):
+    """S38 air-hang (WARN): an air status set up on Smash 4's kinetic type 0x11 (MOTION_AIR: the motion energy only,
+    no gravity: the exe's type set-up, tools/gaogaen_kinetic_test.py) whose main and loop never enable the gravity
+    energy (KineticModule(0xB, 0x1)) and end to Fall: he hangs in the air to the motion's end. Ultimate's
+    FIGHTER_KINETIC_TYPE_MOTION_AIR (CONST[1072]) has gravity; its statuses clear it for the frames the motion alone
+    moves (MOVE_START) and give it back (MOVE_END / FLAG_ENABLE_GRAVITY). Incineroar v6's air Alolan Whip: "stalls but
+    never begins falling" """
+    funcs = _c_funcs(name)
+    if not funcs:
+        return
+    c = open(os.path.join(ROOT, 'fighters', name, name + '.c'), encoding='utf-8', errors='replace').read()
+    bad = []
+    for st, main in re.findall(r'sv_set_mem\(0x1, 0x1, (0x[0-9a-f]+), (\w+)\);', c):
+        if main not in funcs:
+            continue
+        reach = _reach(funcs, main, 3)
+        if 'KineticModule(0, 0x11)' not in funcs[main] and not re.search(
+                r'KineticModule\(0, 0x11\)', ''.join(funcs.get(g, '') for g in re.findall(r'\b(\w+)\(', funcs[main]))):
+            continue
+        if 'KineticModule(0xb, 0x1)' in reach or 'func_16(0xe' not in reach:
+            continue
+        bad.append('%s (%s)' % (st, main))
+    if bad:
+        rep.add('WARN', 'S38 air-hang', '%s.c: air statuses on kinetic type 0x11 (no gravity) that never turn gravity on '
+                'before Fall: %s' % (name, ', '.join(bad)))
+
+
+def check_air_once(name, rep):
+    """S39 air-once (ERROR): port.json "air_once" {status: gate function}: Ultimate's once-an-airtime specials
+    (INVALID_SPECIAL_AIR_* instance flags, reset by the fighter's specializer on the ground, a ledge, a hit, a grab
+    escape, a KO): every transition into the status (func_16(status, ...)) must test the gate. Incineroar v6: "infinite
+    side specials in the air rather than one until he gets hit, lands, grabs ledge, or is KO'd" """
+    cfg = load_port_cfg(name).get('air_once') or {}
+    c = os.path.join(ROOT, 'fighters', name, name + '.c')
+    if not cfg or not os.path.exists(c):
+        return
+    lines = open(c, encoding='utf-8', errors='replace').read().split('\n')
+    funcs = _c_funcs(name)
+    bad = []
+    for st, gate in cfg.items():
+        if st.startswith('_'):
+            continue
+        if gate not in funcs:
+            bad.append('%s: no function %s' % (st, gate))
+            continue
+        for i, ln in enumerate(lines):
+            if re.search(r'func_16\(%s, 0x1\)' % st, ln) and not any(gate + '()' in x for x in lines[max(0, i - 8):i]):
+                bad.append('%s at line %d' % (st, i + 1))
+    if bad:
+        rep.add('ERROR', 'S39 air-once', '%s.c: transitions into a once-an-airtime special without its gate: %s'
+                % (name, ', '.join(bad)))
+
+
 def _frames(script):
     """(frame, command) along a script, branches walked as if taken (the timers FRAME / WAIT)"""
     fr = 0.0
@@ -5131,6 +5222,154 @@ def check_css_faces(inst, name, kind, src, rep, rpx=None):
         'to look in)' % unchecked, '' if errs or missing else ', all placed and bound'))
 
 
+def check_series(inst, name, kind, src, rep, rpx=None):
+    """U5 series (the user, Dec 2026: "All of the ports still use their base fighter's series except for Byleth":
+    Incineroar's select-screen panel and pre-battle strip showed Bowser's Super Mushroom, not the Poke Ball): a
+    fighter's series is ui_character_db.bin value [4]; add_fighter.py copied the base's entry, series and all, unless
+    extra_kinds.json ui.series said otherwise (only Byleth's did). The id's name (the executable's table, 0x0293DD44;
+    tools/series_ids.py) picks the symbol textures (ui/replace[/append]/mark/mark_00|30|60/mark_NN_<name>.nut), the
+    results screen's 3D emblem (ui/result/mark/model/<name>/) and the ui_mark_db.bin row.
+    Expected: ui.series, else ui.series_wanted, else tools/series_ids.ULT_SERIES. ERROR: the entry's series isn't the
+    expected one; the expected name has no id in the executable (a new series: tools/series_cave.py --add, an
+    executable change); a series the vanilla game doesn't have lacks its mark_00 / 30 / 60 textures or its
+    ui_mark_db.bin row in the packages. WARN: no ui/result/mark/model/<name>/ for such a series (what the results
+    screen does without one is unread; a copy of a vanilla emblem's model under the name is the safe stand-in)."""
+    import s4param
+    import series_ids
+    try:
+        rec = record(name)
+    except SystemExit:
+        return
+    ui = rec.get('ui') or {}
+    uid = ui.get('id')
+    want = ui.get('series', ui.get('series_wanted', series_ids.ULT_SERIES.get(rec.get('name'))))
+
+    def get(rel):
+        d = inst.get(rel)
+        if d is None and src.get('vanilla') and os.path.exists(os.path.join(src['vanilla'], rel)):
+            d = open(os.path.join(src['vanilla'], rel), 'rb').read()
+        return d
+    db = get('param/ui/ui_character_db.bin')
+    if db is None or uid is None:
+        rep.add('INFO', 'U5 series', 'no ui_character_db.bin in the packages (or no --vanilla): %s\'s series not checked'
+                % name)
+        return
+    ents = [it for it in s4param.parse(db) if isinstance(it, list) and it[0] == 'group'][0][2]
+    row = [e for e in ents if e[0][1] == uid]
+    if not row:
+        return
+    have = row[0][4][1]
+    bkind = None
+    try:
+        import port_sources
+        bkind = port_sources.kind_of(rec['base'])
+    except Exception:                                  # noqa: BLE001
+        pass
+    bser = [e[4][1] for e in ents if e[0][1] < 59 and e[5][1] == 1 and e[6][1] == bkind]
+    exe = _install_rpx(inst, rpx)
+    names = None
+    if exe:
+        try:
+            names = series_ids.exe_table(exe)
+        except SystemExit:
+            names = None
+        finally:
+            if exe != rpx:
+                os.unlink(exe)
+    how = 'the executable\'s table' if names else 'tools/series_ids.py (vanilla + series_cave.py\'s; no --rpx)'
+    if want is None:
+        if bser and have == bser[0]:
+            rep.add('WARN', 'U5 series', '%s (id %d) has its base\'s series %d and no ui.series in extra_kinds.json'
+                    % (name, uid, have))
+        return
+    sid, sname = series_ids.resolve(want, names)
+    if sid is None:
+        rep.add('ERROR', 'U5 series', '%s\'s series %r has no id in %s: a new series needs an executable change '
+                '(tools/series_cave.py --add 0x%X:%s; then its marks, ui_mark_db row and menu.msbt name: '
+                'tools/logo_to_mark.py, add_series.py). Now: series %d%s' % (
+                    name, want, how, series_ids.PLANNED.get(want, 0), want, have,
+                    ' (the base\'s)' if bser and have == bser[0] else ''))
+        return
+    if have != sid:
+        rep.add('ERROR', 'U5 series', 'ui_character_db.bin id %d (%s): series %d%s, should be %d (%s): his select-screen '
+                'panel, pre-battle strip and results emblem are the wrong series' % (
+                    uid, name, have, ' (the base\'s)' if bser and have == bser[0] else '', sid, sname))
+        return
+    if sname in series_ids.VANILLA and sname not in series_ids.DLC:
+        rep.add('INFO', 'U5 series', '%s: series %d (%s, %s), a vanilla one' % (name, sid, sname, how))
+        return
+    miss = [s for s in ('00', '30', '60') if not any(
+        get('ui/replace/%smark/mark_%s/mark_%s_%s.nut' % (ap, s, s, sname)) is not None for ap in ('append/', ''))]
+    if miss and sname not in series_ids.VANILLA:
+        rep.add('ERROR', 'U5 series', 'series %s (%d) has no mark_%s texture in the packages (ui/replace/append/mark/): '
+                'no symbol where %s\'s should be (tools/logo_to_mark.py / add_series.py; give the package that has them, e.g. '
+                'the Minecraft World stage\'s for minecraft)' % (sname, sid, '/'.join(miss), name))
+    mdb = get('param/ui/ui_mark_db.bin')
+    if mdb is not None and sname not in series_ids.VANILLA:
+        rows = [it for it in s4param.parse(mdb) if isinstance(it, list) and it[0] == 'group'][0][2]
+        if not any(e[0][1] == sid for e in rows):
+            rep.add('ERROR', 'U5 series', 'ui_mark_db.bin has no row for series %d (%s)' % (sid, sname))
+    if sname not in series_ids.VANILLA:
+        import msbt
+        for rel in ('ui/message/menu.msbt', 'data(us_fr)/ui/message/menu.msbt', 'data(us_sp)/ui/message/menu.msbt'):
+            m = inst.get(rel)
+            if m is not None and 'Mmen_MarkN_' + sname not in msbt.Msbt(m).labels:
+                rep.add('WARN', 'U5 series', '%s has no Mmen_MarkN_%s: the series has no name where the game shows it '
+                        '(tools/add_series.py --no-marks --menu)' % (rel, sname))
+    if sname not in series_ids.VANILLA and get('ui/result/mark/model/%s/model.nud' % sname) is None:
+        rep.add('WARN', 'U5 series', 'no ui/result/mark/model/%s/ (the results screen\'s 3D emblem) in the packages' % sname)
+    rep.add('INFO', 'U5 series', '%s: series %d (%s, %s)' % (name, sid, sname, how))
+
+
+# the select screen's preloads (0x0204D790 / 0x0204E4E8): whole folders requested when it opens, replace + append (the
+# folder pair 0x02918974): chr_10 (grid), chrn_11 (name plates), mark_30 (series), chr_00, chr_13 (the panel
+# portraits, [scene + 0x338] = 0xD) and chr_12. Their vanilla sizes (decompressed, the user's unmodified ui of
+# 2026-12: chr_13 replace 454 files 107.0 MB + append 60 files 14.0 MB; all six ~209.2 MB)
+CSS_PRELOAD_SETS = ('chr/chr_10', 'chr/chrn_11', 'mark/mark_30', 'chr/chr_00', 'chr/chr_13', 'chr/chr_12')
+CSS_PRELOAD_VANILLA = 209410816     # vanilla's six folders, replace + append, the game's sizes (1739 files)
+CSS_PRELOAD_USER = 237498112        # the user's install, Dec 2026 (1967 files)
+CSS_PRELOAD_LOADED = 208778496      # what of it loads: all but chr_13's files from Samus_01 on (122 files)
+
+
+def check_css_preload(inst, pkgs, rep, rpx=None):
+    """U6 css-preload, WARN for every byte a package adds to the select screen's preloaded portrait folders (the
+    user, Dec 2026: "The character portraits that are gone are Yoshi, Wario, Zelda, Sheik, Toon Link, Samus, Zero
+    Suit Samus, Wii Fit Trainer, Shulk, Sonic, Supamario, Sephiroth, Steve and Squirtle": every UI name from Samus on,
+    chr_13's order; "The DLC portraits showed fine"; a blank one shows only after it was picked, the screen left and
+    entered again). The select screen requests whole folders (CSS_PRELOAD_SETS, replace then append) into the file
+    resource heap (0x0204D790, 0x0204E4E8; 0x03096758 -> 0x030961F4 -> 0x032D9894); the folder load (0x032DDB48)
+    allocates a ~512 KB-compressed span at a time (0x032DCA88) and, when that fails, one file at a time; a file it
+    can't get memory for stays unloaded without a word (0x032D48C8 returns 0, its throttle [ctx + 0x133A7C]).
+    In the user's install every span before chr_13's span 58 (Rosetta_08 - Samus_07) loads; in span 58 Rosetta_08
+    shows and Samus_01 on don't: the one-at-a-time fallback after the span's allocation failed (inferred, not seen). Measured with the game's sizes (each file 0x80-aligned + 0x80):
+    what loaded is 208.78 MB of the user's 237.50 MB preload; vanilla's whole preload is 209.41 MB (CSS_PRELOAD_
+    VANILLA) and loads. Not the heap's size (704 MiB with the Extended Memory pack, the user's log;
+    tools/resource_heap_emu.py), not a 400-entry bound (none in the preload path), the cause not proven yet:
+    tools/diag_resalloc_cave.py logs the failing allocations (docs/kind-expansion.md "The panel portrait"). Until
+    it is, a package that adds to these folders adds past what is known to load: WARN with the bytes."""
+    import add_fighter
+    vanilla_names = set(add_fighter.UI_NAMES)
+    added = 0
+    files = 0
+    for rel in inst.files:
+        for st in CSS_PRELOAD_SETS:
+            for pre in ('ui/replace/', 'ui/replace/append/'):
+                if rel.startswith(pre + st + '/'):
+                    m = re.match(r'(?:chrn?_\d\d|mark_\d\d)_([A-Za-z]+)', os.path.basename(rel))
+                    if m and m.group(1) not in vanilla_names and st != 'mark/mark_30':
+                        n = len(inst.get(rel))
+                        added += ((n + 0x7F) & ~0x7F) + 0x80
+                        files += 1
+    if files:
+        rep.add('WARN', 'U6 css-preload', 'the packages add %.2f MB (%d files, the game\'s sizes) to the select screen\'s '
+                'preloaded portrait folders; the user\'s install loads only %.2f MB of its %.2f MB preload (vanilla\'s '
+                'whole one: %.2f MB) and the panel portraits past that are blank (docs/kind-expansion.md "The panel '
+                'portrait")' % (added / 1e6, files, CSS_PRELOAD_LOADED / 1e6, CSS_PRELOAD_USER / 1e6,
+                                  CSS_PRELOAD_VANILLA / 1e6))
+    else:
+        rep.add('INFO', 'U6 css-preload', 'the packages add nothing to the select screen\'s preloaded portrait folders')
+
+
 def check_kirby_copy(inst, name, kind, rep, rpx=None):
     """R5 kirby-copy (Giga Mac, user: "allow Kirby to take Giga Mac's copy ability"): tools/gigamac_copy_cave.py's copy
     list (the executable's region at LIST_AT: {kind, granted kind, marker, flags}; v2's gigamac_css_cave.py had it for
@@ -5221,7 +5460,7 @@ def main():
     ap.add_argument('--motion-list')
     ap.add_argument('--strict', action='store_true')
     ap.add_argument('--results', action='store_true', help='only the results-screen checks (R1 win cameras, R2 '
-                    'result_param, R3 result motions, R4 select-screen id, R6 select-screen grid, U4 select-screen faces, U3 portrait texture ids, R5 Kirby copy), for any fighter made playable (a vanilla kind too: littlemacg)')
+                    'result_param, R3 result motions, R4 select-screen id, R6 select-screen grid, U4 select-screen faces, U3 portrait texture ids, U5 series, U6 select-screen preloads, R5 Kirby copy), for any fighter made playable (a vanilla kind too: littlemacg)')
     ap.add_argument('--rpx', help='the executable (motion tables) when the packages hold none (code/cross_f.rpx)')
     a = ap.parse_args()
     import port_sources
@@ -5244,6 +5483,8 @@ def main():
         check_css_grid(inst, src, rep)
         check_css_faces(inst, a.name, kind, src, rep, a.rpx)
         check_portrait_ids(inst, src, rep)
+        check_series(inst, a.name, kind, src, rep, a.rpx)
+        check_css_preload(inst, a.pkgs, rep, a.rpx)
         check_kirby_copy(inst, a.name, kind, rep, a.rpx)
         n = rep.show()
         sys.exit(1 if n['ERROR'] or (a.strict and n['WARN']) else 0)
@@ -5344,6 +5585,8 @@ def main():
     check_css_grid(inst, src, rep)
     check_css_faces(inst, a.name, kind, src, rep, a.rpx)
     check_portrait_ids(inst, src, rep)
+    check_series(inst, a.name, kind, src, rep, a.rpx)
+    check_css_preload(inst, a.pkgs, rep, a.rpx)
     check_kirby_copy(inst, a.name, kind, rep, a.rpx)
     check_rapid_slide(inst, a.name, rep)
     check_camera_effect_exe(inst, a.name, rep)
@@ -5355,6 +5598,9 @@ def main():
     check_tether_reach(a.name, rep)
     check_article_status_reuse(inst, a.name, rep)
     check_result_faces(inst, a.name, base, vanilla, rep)
+    check_victim_skeleton(inst, a.name, rep)
+    check_air_hang(a.name, rep)
+    check_air_once(a.name, rep)
     n = rep.show()
     sys.exit(1 if n['ERROR'] or (a.strict and n['WARN']) else 0)
 

@@ -1,0 +1,236 @@
+# Yuya Fungami (`yuya`): phase 1
+
+Yuya Fungami (JoJo's Bizarre Adventure, from All-Star Battle R: ASBR) with his Stand Highway Star, as a **new kind
+`0x4A`**: folder `fighter/yuya`, Capitalised name `Yuya`, character id **68**, menu name **"Yuya Fungami"**, subtitle
+**"Speed King"**, on **Rosalina's base** (`rosetta`, `0x27`). Highway Star is **his own Luma**: weapon kind **`0x1AB`**
+(a copy of Rosalina's `tico`, article 0 of Yuya's own article list), driven by its own MSC.
+
+Phase 1 is a test of the one thing the whole design rests on (`docs/yuya-build-plan.md` 2.1 / 2.2): **can Luma be
+pinned to Yuya and switched on / off and hidden by MSC alone?** Everything else is Rosalina's for now: her model,
+animations, moves, stats, sounds, portraits, series and CPU AI. Not an Ultimate port (Yuya isn't in Ultimate): the
+values come from Smash 4's files, the user's answers or are placeholders, as noted.
+
+Trait: **Technical** (user), on hold: not in `docs/character-traits.md` or `kirby_copy_trait()` yet, and Kirby's copy
+of Yuya waits for a later phase (Kirby copying kind 0x4A gets the default).
+
+## What's built
+
+### Executable (`tools/yuya_cave.py`, `tools/exe_chain.py` step `yuya`)
+
+The chain: base c5f30431 (Incineroar v5) -> series -> gaogaen_rope -> acmd_vars -> trail_guard -> line_guard
+(e809477c, the user's line_guard v1 executable, reproduced byte for byte) -> **yuya** (`39fa2062e97321badd013ede77350998bcfc7cf9`,
+Cemu RPXHash 16f2878f). One step, four parts, each checked against a stepwise build:
+
+1. `kind_expand_incremental.py build` with `tools/extra_kinds.json`'s `yuya` record (old spec: the record left out;
+   `--list` the earlier ports' article lists, read from the executable's descriptor copies). Ten kinds overflow
+   kind_expand's old cave past 0x04BAD800, where costume_group, sound_alias and kirby_copy_pool live, so
+   **`kind_expand.SPILL`** (`--spill 0x04BAD800:0x04C2A000:0x04C2C000`) moves every allocation that would cross
+   0x04BAD800 to the new region `kind_spill` (0x04C2A000 - 0x04C2C000, used to 0x04C2B360): the tail cases, the
+   descriptor switch table (now 0x04C2A8F0) and the sound-name tables. The nine-kind spec without SPILL lays as before.
+   Kind 0x4A: Rosalina's specializer, descriptor, vl cases and AI; id 68 named `Yuya`, its save record and random-scan
+   entry; base_effects loads his own effect bank (0x34A); base_customs gives id 68 Rosalina's custom moves.
+2. The words other caves had written into the re-laid region, at their new places (3): Greninja's descriptor case
+   (entry 0x30 of the moved switch = 0x04BF49E0) and kirby_copy_pool's two hooks on Sephiroth's vl cases.
+3. sound_alias row 0x4A (0x04BAE14C, 3 words): his own bank ids answer to Rosalina's (se 2043, vc 6038, cheer 6112).
+4. `weapon_expand_append.py`: weapon kind 0x1AB (Rosalina's tico copied: per-kind table entries, descriptor copy /
+   cases, singleton) in the new region `yuya_weapons` (0x04C2C000 - 0x04C2C4F0) and Yuya's own article list (tico ->
+   0x1AB at article 0; descriptor +8 = the list). **No vtable slot is nulled** (see "Native follow" below).
+
+The text grows to 0x04C2D000; the rollback snapshot's cave range runs from 0x04B77E20 to the text end, so both new
+regions are in it. Everything the step writes is tables and data: no hook, no run-time writable state.
+
+`tools/gaogaen_rope_cave.py` now builds against the spec "as of the rope" (`as_of_rope`: kinds past 0x49 and weapon
+kinds past 0x1AA left out), so the earlier chain steps make the same bytes whatever `extra_kinds.json` gains later.
+
+### Data (`tools/add_fighter.py --only yuya`, `--folder`)
+
+- `fighter/yuya/`: Rosalina's folder (443 files; 435 byte-identical to vanilla `fighter/rosetta`), her effect ids
+  renumbered 0x327 -> 0x34A in the body and tico ACMD; the Luma's model / motion / scripts under `model/tico`,
+  `motion/tico`, `script/animcmd/weapon/tico`.
+- Sounds: Rosalina's vanilla banks with Yuya's own BINF ids (`tools/sound_bank_ids.py copy-base`; se 46288, vc 46289,
+  cheer 46290; `reference/port_sound_ids.json`), her soundseq / voiceanim.
+- `script/msc/yuya.mscsb` (from `yuya.c`) and `script/msc/tico/tico.mscsb` (from `weapons/tico.c`): below.
+- `script/animcmd/body/game.bin`: roll-off speed added (`tools/rolloff_acmd.py --plain --add 2.2 EscapeF EscapeB`;
+  EscapeB created; the other 173 scripts unchanged).
+- Params: `fighter_param.bin` with Rosalina's row as kind 0x4A, `fighter_param_vl_yuya.bin` (= vanilla
+  `fighter_param_vl_rosetta.bin`), the AI tables, simple mode, cheer table, `ui_character_db` (id 68 at position 68),
+  `ui_layout_db`, `ui_skill_db`, `ui_sound_call_voice_db` (Rosalina's announcer call).
+  `fighter_param.bin` is Incineroar v4's (sha1 8ad1d7d9, the last one a package shipped; it has Giga Mac's air
+  edits) plus kind 0x4A's row (`fighter_param.py add ... rosetta 0x4A`; every other value kept), sha1 0fcee346.
+  `ui_character_db` is css_portraits_fix_v2's, `ui_layout_db` the user's.
+- `param/ui/result_param.bin`: the user's file plus a `yuya` entry, a copy of `rosetta`'s (`result_param.py add ...
+  yuya --like rosetta`).
+- `sound/config/commonsoundtable.csb`: the user's file plus record 0x47 for Yuya = Rosalina's (`fighter_extras.py
+  common ... --only yuya`).
+- `ui/message/melee.msbt` (English): the user's with MmelCharaN_68 "Yuya Fungami", the C / R "YUYA FUNGAMI", the
+  subtitle "Speed King". French / Spanish: not shipped (the user's files hold no port names).
+- `ui/replace/chr/...`: Rosalina's vanilla portraits under Yuya's names (47 files, texture ids 0x28010900 -
+  0x2801092E); `chr_40` / `chrn_41` don't exist for her in the UI dump.
+
+### Yuya's MSC (`yuya.c`)
+
+Rosalina's MSC (`mscdec -x tools/mscinfo.xml`) plus `tools/universal_mechanics.py --name yuya` (reverse tilts
+func_247 / 248; tilts / down smash / shield out of run, dash and the turns func_715 - 732; roll-off Hero's momentum,
+speed 2.2, air multiplier 1.0: func_362 / 363 / 370 / 372 / 381 / 382, Fall's main func_501, the per-frame hook
+func_82), plus the Stand code at the end (`yy_*`):
+
+- **Shared state** (Yuya's float VARs, seen by the Luma as `SLOTn_SHARED_0 - 2` = 0x0F000340 + 8 x slot + k,
+  `docs/position-variables.md`):
+  `VAR_24` (0x0F000318) Stand on; `VAR_25` (0x0F000319) hidden; `VAR_26` (0x0F00031A) the Luma's claim (1 when Yuya
+  makes his Luma, 2 once it has found him: dittos).
+- **Spawn** (`yy_spawn`): his Luma is made (`ArticleModule(0x2710, 0)`) at match start (Entry 0x14F: its init
+  func_2161 and the status-shift hook, whichever runs first) and at the first status after a KO, **only when he has
+  none** (`ArticleModule(0x2717, 0)`), so a Luma that outlived the KO is kept.
+- **Toggle** (`yy_toggle_check` / `yy_toggle_step`): **shield + special on the ground** (special pressed in GuardOn
+  0x1B or Guard 0x1C) goes to GuardOff (0x1D), whose loop then does nothing else until the toggle's end lag is over.
+  No cooldown. Placeholder lag (user: its own startup and end lag; later the lengths of ASBR's `STY_S_IN` /
+  `STY_S_OUT`): counted from the press frame, the **Stand switches on frame 6** (`yy_toggle_startup()`) and Wait is
+  asked on **frame 16** (`yy_toggle_total()`). A status change before frame 6 (a hit) cuts the toggle short with the
+  Stand as it was; after frame 6 the new state stays. Not in the air.
+- **Hide / show** (`yy_status_shift`, run by func_80 at every status change): `VAR_25` = 1 in every status of
+  `yy_hide_status()` and 0 in every other. **The Stand flag `VAR_24` is never touched by a hit**: it is the flag
+  saved when the hit landed, so when Yuya leaves the hidden statuses Highway Star comes back if and only if the
+  Stand was on at the hit (ASBR: every hit, light flinches included, makes him vanish; he returns when Yuya can act).
+- **KO**: at Dead (0xB1) the Stand goes off (`VAR_24` = 0): **he respawns in Stand off** (user: the Stand doesn't
+  carry over a lost stock). Match start is Stand off too.
+
+**The statuses Highway Star hides in** (`yy_hide_status`; names from `reference/msc-note-sheet/Actions_Fighters.csv`):
+
+| Statuses | What |
+|---|---|
+| 0x3F - 0x44 | grabbed: CapturePull, CaptureWait, CaptureDamage (pummel), CaptureCut, CaptureJump (grab escape), Thrown |
+| 0x45 - 0x4C | every hit: Damage (ground flinch), Damage (air flinch), DamageFly (tumble launch), DamageFlyRoll, WallDamage, CeilingDamage, floor bounce, DamageFall (tumble) |
+| 0x4D - 0x58 | knocked down: DownBound, DownSpot, DownWait, DownEat, DownStand, DownForward / Back, DownAttack, DownDamage |
+| 0x59 - 0x63 | shield break and its tumble, DownFuraFura, FuraFura (dizzy) start / loop / end, sleep (start / loop / air / end), stun |
+| 0x64 - 0x68 | techs: in place, roll, wall tech, wall-tech jump, ceiling tech |
+| 0x83 - 0x89 | tripped: Slip, SlipDown, SlipAttack, SlipStand, SlipEscapeF / B |
+| 0xB1, 0xB2, 0x14C | Dead (KO), Rebirth (respawn platform), waiting to respawn |
+| 0xB4 - 0xC1 | footstooled (pose, end, air, fall); grabbed by Ganondorf's up / side special, Captain Falcon's up special, Bowser's side special, Donkey Kong's cargo throw |
+| 0xC2 - 0xC7 | buried, frozen and their escapes |
+| 0xCD, 0xDA | Tornado, Link's / Toon Link's Final Smash |
+| 0xDF - 0xF0 | inhaled / swallowed (Kirby, Dedede), Wario's bite, Diddy Kong's side special, Yoshi's egg and grab |
+| 0xF6, 0xF7 | Robin's Nosferatu, Midna / Master Hand grabs |
+| 0x100 - 0x103 | Beetle, Mega Man's Final Smash |
+| 0x109, 0x110 - 0x112, 0x114 - 0x14B | other fighters' Final Smashes (and their scenes), Galaga, Nabbit, Zoroark, Mewtwo's side special, Ryu's focus crumple (0x139 / 0x13A), Corrin's side-special pin, ... |
+
+Not hidden: shield stun (0x1E GuardDamage), an edge slip (0x7D MissFoot), the ledge, items, swimming, Entry / Win /
+Lose, his own moves. Highway Star is visible only with **Stand on and not hidden**.
+
+Later phases (user): a hit during **Stand Rush** turns the Stand off and he doesn't come back (phase 1 has no Stand
+Rush); **hits on Highway Star during Stand Rush and the travelling specials do hurt Yuya** (`docs/yuya-build-plan.md`
+2.3, Route 1: proxy hurtboxes on Yuya).
+
+### Highway Star's MSC (`weapons/tico.c`)
+
+Rosalina's Luma MSC with every status replaced (`yy_register`, after Rosalina's own registrations in func_43): for
+statuses 0 - 0x31 pre / main / end are `yy_pre` / `yy_main` / `yy_end` and init / exec / the sixth none. So **no AI,
+no following, no falling, no catch-up, no KO countdown, no respawn timer**: whatever status the game or Rosalina's MSC
+asks for, it is the pinned idle. `yy_pre` is Luma's vanilla status 4 pre (`StatusModule(5, 5, 2, 0, ...)`). The pin
+is `global14` (`yy_pin`), which func_13 calls every frame (hitlag / stop frames too) before the status loops:
+
+- **Owner** (`yy_find_owner`): the kind-0x4A slot whose claim is 1 (nearest of those; the claim then set to 2), else
+  the nearest Yuya. Searched again when the slot is no longer kind 0x4A. No Yuya: hidden, not moved.
+- **Position**: Yuya's position (0x0F000020 + 4 x slot + n) plus **(-7 x his facing, +6)** (`yy_offset_fwd()` /
+  `yy_offset_up()`: placeholder, behind his shoulder; ASBR's per-move `STAND_OFFSET_SET` later), set with
+  `PostureModule(0x2714, x, y, z)`; his facing copied (`PostureModule(1)` + `(2)` when it differs). Not moved while
+  Yuya is Dead or waiting to respawn.
+- **Never hit, never hits**: `HitModule(0x2710, 3)` (hurtbox off) and `AttackModule(0x2719)` (attacks cleared)
+  **every frame**, shown or not. So he can't take damage, be launched or be KO'd by an attack.
+- **Visible** (`VisibilityModule(0x2710, 1 / 0)`) iff `SLOTn_SHARED_0` (Stand on) and not `SLOTn_SHARED_1` (hidden).
+- **Motion**: Rosalina's Luma's FreeWait1 (motion 0x3D, `FitRosettaTicoMainA00FreeWait1`; the id is the index in the
+  executable's tico motion table 0x10421320, 121 crc32s), replayed when it ends or something else plays.
+
+### Native follow
+
+Luma's native per-frame code (vtable +0x74 0x031E4238 and friends) has no position write found in it, so phase 1
+pins by MSC only (kinetic 2, every status replaced, the position set every frame) and nulls no slot. **If Luma
+drifts, lags behind, jitters or snaps between Yuya and somewhere else in game**, the native follow still moves him:
+the next build nulls +0x74 (then +0x34, +0xEC) for kind 0x1AB only (`weapon_expand_append.py` would need its `nop2`
+support on a plain copy). Still to see in game.
+
+## Placeholders and approximations
+
+- Model, animations, moves, hitboxes, stats, sounds, effects, portraits (name plates say Rosalina), announcer call,
+  series (Mario's: JoJo would need a new series entry, an executable change), CSS position, CPU AI: Rosalina's.
+- Toggle lag 6 / 16 frames, Highway Star's offset (-7, +6) and idle motion: placeholders.
+- Rosalina's moves that use Luma (Luma Shot, Star Bits, Gravitational Pull's and every normal's Luma half): the
+  Luma just floats; Rosalina's MSC still asks for his statuses, which all land in the pinned idle.
+- Highway Star can be one frame behind Yuya (the order the game updates them in; Luma reads Yuya's position as the
+  game last wrote it).
+- Highway Star is never KO'd by damage (no hurtbox); whether the game's blast zone removes him when Yuya is KO'd
+  (he's pinned to Yuya until Dead) isn't known: either way a new one is made at respawn if he's gone.
+- No win cameras: `motion/camera/result/yuya/` isn't shipped (Rosalina's vanilla camera isn't in the dumps used), so
+  the results screen uses its default camera for him (port_check R1, below).
+- No victory fanfare record (`bgm_fighter.fbb`): the user's current file isn't available to add to (port_check A4).
+
+## Tests
+
+    python3 tools/yuya_msc_test.py YUYA.mscsb TICO.mscsb     # the Stand's MSC in the interpreter (54 checks)
+    python3 tools/yuya_cave.py test OUT.rpx IN.rpx           # the executable step (and the five tests it runs)
+
+- `tools/yuya_msc_test.py` (Yuya's and the Luma's compiled MSC run in `rolloff_hold_test.py`'s interpreter, modules
+  mocked): A spawn (Entry either order, once; after a KO; never a second), B toggle (GuardOn / Guard + special asks
+  GuardOff, the Stand flips on frame 6, Wait asked on frame 16, nothing in the air or without the press, off again),
+  C a hit cutting the toggle short (before / after the switch), D every status 0 - 0x156 hidden exactly per the list
+  with the Stand flag kept, back after flinch / tumble / down / grab only if the Stand was on, E KO (Stand off at
+  Dead, no Luma made at Dead / waiting, one at Rebirth), F the Luma's whole status table and pre, G the pin (offset,
+  facing, turns, not moved while Yuya is dead), H visibility, I owner and claim (dittos), J the idle motion.
+- `msc_stack_check`: 0 of 2326 (Yuya) / 0 of 303 (Luma) scripts with stack problems. `msc_fingerprint` against
+  vanilla: Yuya's 23 changed functions are exactly the universal mechanics' and the Stand hooks (func_80, 400, 406,
+  410, 2161); the Luma's only func_43. Decompile -> recompile round trip: 0 functions differ (both).
+  `rolloff_hold_test.py`: Yuya as Hero's.
+- `yuya_cave.py test`: the one-call patch = the stepwise build; kind_expand words below the spill boundary or in
+  kind_spill; costume_group / sound_alias / kirby_copy_pool unchanged but the 0x4A row; kind_expand_test (584 ok),
+  base_effects_test (45), base_customs_test (6), sound_alias_cave_test (58), weapon_expand_test (397) with no
+  failure but the by-design ones: comparisons against the already-expanded input (its "unpatched" side), the 3 moved
+  words, Yuya's own article list, Sephiroth's kirby_copy_pool hooks.
+- Rollback (all on vanilla v288, be400445, line_guard e809477c and 39fa2062): `check_gameplay_sites` 0 of 3597
+  sites differ; `check_loaded_words` 0 ERROR; `rpx_reloc_at` on the 35 words the step changes in the original text:
+  no import relocation.
+- `port_check.py yuya PKG --rpx ... --vanilla ...`: what doesn't fit a non-Ultimate stand-in. ERRORs: B1 / S7 / E13 /
+  F3 (Rosalina's moves, effects and faces are the placeholders by design), A1 article-skin (a zero-scale bone in
+  Rosalina's Luma motions), E12 effect-leak, S12 loop-spin (three of her effect scripts), T1 texture-clash (two of
+  her own effect folders), F4 display-face: all in files byte-identical to vanilla Rosalina's (effect.bin: only the
+  ids renumbered); R1 win-camera (above). WARNs: A4 fanfare, U5 series, K1 trait (on hold), U6 the select screen's
+  preload (the known blank panel portraits), the base-leftover lists.
+
+## What to test in game (no debug build needed)
+
+Install the package, pick **Yuya Fungami** (Rosalina's art, id 68), Training mode or a match.
+
+1. **At the start Highway Star is off** (nothing next to Yuya). Hold shield and press special on the ground: Yuya drops
+   his shield, and a few frames in **Luma appears just behind his shoulder**. Do it again: he disappears.
+   - Nothing ever appears: the Luma isn't made or isn't shown. Tell me (and whether Rosalina's own Luma appears in
+     a match with her).
+   - Yuya does a special move instead: the toggle input isn't read in the shield.
+2. **Move around with the Stand on**: walk, dash, run, turn, jump, double jump, fall off the stage, land, roll, ledge.
+   Luma should stay at the same spot relative to Yuya and face his way.
+   - **Stays glued: the pin works and the Highway Star plan holds.**
+   - Glued but a frame behind on fast moves (a small trail when dashing): the update order; fixable, not a blocker.
+   - Drifts away, slides back towards Yuya, jitters, falls, or flickers between Yuya and another place: the game's own
+     Luma follow is still moving him; the next build turns it off for Yuya's Luma.
+3. **Get hit with the Stand on**, by the lightest hit (a jab) and by a strong one (tumble, a knockdown), get grabbed
+   and thrown, get your shield broken: **Luma vanishes for the whole hit / grab / dizzy and comes back as soon as Yuya
+   can act**. With the Stand off he stays off after the hit.
+4. **Toggle and get hit at once**: hit during the first few frames of the toggle keeps the old state, later keeps
+   the new one (either is fine; tell me if it ever gets stuck half-way: Yuya frozen in the shield drop, or Luma
+   visible while hidden).
+5. **Hit Luma** (attack the spot where he floats, throw items at him): nothing happens to him or Yuya. He never hits
+   anyone.
+6. **Get KO'd with the Stand on**: on the respawn platform and after it the Stand is **off**; turning it on works
+   again (Luma back).
+7. **Two Yuyas** (or Yuya against Rosalina): each Luma follows its own Yuya; Rosalina's Luma acts as always.
+8. Use Rosalina's specials: Luma won't shoot or join in (expected in phase 1); tell me about any freeze or crash.
+
+Tell me which of these differ, and for 2. which of the three you see.
+
+## Later phases (user's notes)
+
+- **Facial animation for both Yuya and Highway Star** is wanted: solve the bone budget (Yuya 178 bones), don't drop
+  the face bones.
+- Costumes: **ASBR's four colours** now, more later.
+- Sounds: **ASBR's voice files**.
+- Stand Rush and the travelling specials: hits on Highway Star then **do** hurt Yuya; a hit during Stand Rush turns
+  the Stand off and he doesn't come back.
+- The toggle's lag becomes the lengths of ASBR's `STY_S_IN` / `STY_S_OUT`; the offsets ASBR's `STAND_OFFSET_SET`.
+- `docs/yuya-build-plan.md` (the plan) and `docs/yuya-moveset-plan.md` (the moves).

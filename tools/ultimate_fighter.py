@@ -72,6 +72,8 @@ JOINT_STANDINS = {'Larmor': 'H_ShoulderpadL', 'Rarmor': 'H_ShoulderpadR', 'Busta
 # texture ids: each fighter and costume its own (tools/fighter_texture_ids.py: the game keys loaded textures by id; the
 # old shared 0x40EB0000 made a P2 Squirtle draw with a P1 Steve's textures). None: from OUT (fighter/<name>/model/body/cNN)
 TEX_ID = None
+# bones the --max-bones cut keeps (it merges others instead): --keep-bones (port.json model.keep_bones)
+KEEP_BONES = ()
 PIXEL_ART = 0                   # model --pixel-art N: textures smaller than N blown up to it, nearest
 WHITE = 127                     # vertex color 1.0
 
@@ -1023,7 +1025,7 @@ def build_model(src, base, out, tex_id=TEX_ID, log=print, joints=(), max_bones=N
     base_nud = nud.read(base + '/model.nud')
     pname, prof = profile_for(m.name for m in base_nud)
     base_jtb = open(base + '/model.jtb', 'rb').read()
-    protect = tuple(joints)
+    protect = tuple(joints) + KEEP_BONES
     if snake is not None:                   # tools/snake_sword.py: room for its bones, never the kept bones it protects
         import snake_sword
         kept = needed_bones([src], prof['joints'], joint_bone_budget([src], base_jtb, base_vbn, prof['joints'], max_bones,
@@ -1270,8 +1272,12 @@ KOOPA_MOTIONS = {
     'd03speciallw': 'd03speciallwstart', 'd03specialairlw': 'd03specialairlwstart', 'd03speciallwlanding': 'd03speciallw',
     'd04finalstart': 'd04finalstart', 'd04finalend': 'd04finalend',
     'd04finalairstart': 'd04finalairstart', 'd04finalairend': 'd04finalairend',
-    'a05squatb': 'a05squat', 'a05squatf': 'a05squat', 'e01specialszitabata': 'e01thrownf',
-    'e01specialsdxzitabata': 'e01throwndxf', 'e01specialsgirlzitabata': 'e01throwngirlf',
+    # Incineroar v7: the opponent held by Alolan Whip (Bowser's grab status 0xBE plays these thrower-side slots on him):
+    # Ultimate's SwingGaogaenCatched plays capture_pulled_hi (lua2cpp_common 0x720028a510), the held one's own; his
+    # e02capturepulledhi is the one in these files, held on its last frame (VICTIM_HOLD). v1 - v6: e01thrownf (the
+    # forward throw's spin) converted onto his skeleton: "the opponent looks scrunched into a ball"
+    'a05squatb': 'a05squat', 'a05squatf': 'a05squat', 'e01specialszitabata': 'e02capturepulledhi',
+    'e01specialsdxzitabata': 'e02capturepulledhi', 'e01specialsgirlzitabata': 'e02capturepulledhi',
     'i00swimend': 'i00swimrise', 'i00swimf': 'i00swim', 'j01appealhi': 'j01appealhir', 'j01appeals': 'j01appealsr',
     'j00entry': 'j00entryr',
 }
@@ -1726,6 +1732,115 @@ def compensate_scale(anim, tracks, parent, bind, keep=False):
     return done
 
 
+# -- thrower-side victim slots (the base's E01Thrown* / E01SpecialS*Zitabata: the thrower's animation the held or thrown
+# fighter plays on its own skeleton). The vanilla ones animate the 26 standard bones only, rotations but for TransN /
+# HipN / ThrowN's positions, on the shared victim skeleton (Bowser's E01ThrownF: ThrowN at (0, -10.69, -0.28)), and
+# Ultimate's (e01thrown*, d01gaogaenspecials*) are on that same skeleton (Throw at (0, -10.688, -0.282)). So they go
+# over as Ultimate's own locals on those bones (LegC / ClavicleC folded into their children). Up to Incineroar v6 they
+# were posed onto the fighter's skeleton (every bone, his positions and binds): on another fighter that drew a small
+# curled heap ("the opponent looks scrunched into a ball", user v6; port_check S37 victim-skeleton)
+VICTIM_FOLD = {'LegL': 'LegC', 'LegR': 'LegC', 'ClavicleL': 'ClavicleC', 'ClavicleR': 'ClavicleC'}
+VICTIM_POS = ('TransN', 'HipN', 'ThrowN')
+VICTIM_EMPTY = 0x85081            # the vanilla RotN node's flags (no track)
+# frames a victim slot holds its source's last frame (a pose the base's status keeps for a while: Alolan Whip's hold
+# lasts the catch, the toss's 80 frames and the hit up to its release; Ultimate's capture_pulled_hi stands on its end)
+VICTIM_HOLD = {'e02capturepulledhi': 240}
+
+
+def is_victim_slot(name, base_omo):
+    """a base slot the held / thrown fighter plays: E01 Thrown / Zitabata, its nodes the standard bones' only"""
+    import omo
+    std = {omo_hash(s4) for s4, _u in STANDARD}
+    key = name.lower()
+    return key.startswith(('e01thrown', 'e01specials')) and ('thrown' in key or 'zitabata' in key) and \
+        all(n[1] in std for n in omo.Omo(base_omo).nodes)
+
+
+def omo_hash(name):
+    """a bone's hash as the vbn / omo files carry it (the standard bones' are the same in every fighter)"""
+    return VICTIM_HASHES[name]
+
+
+# the 26 standard bones' hashes (the same in every fighter's model.vbn: checked on Bowser's, Mario's, Incineroar's)
+VICTIM_HASHES = {
+    'TransN': 0x524406E2, 'RotN': 0x4A722254, 'HipN': 0x4ADBB195, 'LLegJ': 0x78716AB0, 'LKneeJ': 0xAE9C53EE,
+    'LFootJ': 0x8A93EC61, 'LToeN': 0x78D16BB0, 'RLegJ': 0x07768B45, 'RKneeJ': 0x44F03595, 'RFootJ': 0x4534FE35,
+    'RToeN': 0x0697CE2B, 'WaistN': 0xFF6AECCF, 'BustN': 0x37D9A969, 'LShoulderN': 0xABEC045E, 'LShoulderJ': 0xABEC0442,
+    'LArmJ': 0x7900621E, 'LHandN': 0x8C360333, 'RShoulderN': 0xC7F71C5C, 'RShoulderJ': 0xC7F71C58, 'RArmJ': 0x0EE3A76A,
+    'RHandN': 0x47FE9C76, 'NeckN': 0x0B690D68, 'HeadN': 0x2D308578, 'RHaveN': 0x47F11BB8, 'LHaveN': 0x8C34831C,
+    'ThrowN': 0x7C8816FC}
+
+
+def victim_omo(anim, head, hold=0):
+    """an Ultimate animation (ssbh anim) as a victim slot: the standard bones' Ultimate locals (thrower-side victim
+    animations are on Smash 4's victim skeleton already; a fighter's own, e.g. capture_pulled_hi, gives its standard
+    bones' rotations), hold: frames more on its last pose"""
+    frames = int(round(anim.final_frame_index)) + 1
+    tracks, _vis = ult_tracks(anim, frames)
+    if hold:
+        tracks = {k: np.concatenate([m, np.repeat(m[-1:], hold, axis=0)]) for k, m in tracks.items()}
+    return victim_omo_tracks(tracks, frames + hold, head)
+
+
+def victim_omo_tracks(tracks, n, head):
+    """a victim slot from Ultimate locals ({Ultimate bone: [n, 4, 4]}) on the standard bones (victim_omo; Incineroar
+    v8's timeline of several animations: tools/gaogaen_rope.py)"""
+    import omo
+    o = omo.Omo(b'OMO ' + head + struct.pack('>HHH', 0, n, 0) + struct.pack('>III', 0x20, 0x20, 0x20))
+    for s4, ul in STANDARD:
+        m = tracks.get(ul)
+        if m is None:
+            m = np.broadcast_to(np.eye(4), (n, 4, 4))
+        if ul in VICTIM_FOLD and VICTIM_FOLD[ul] in tracks:
+            m = tracks[VICTIM_FOLD[ul]] @ m
+        t = m[:, :3, 3]
+        r = m[:, :3, :3] / np.linalg.norm(m[:, :3, :3], axis=1)[:, None, :]
+        q = [tuple(-c for c in x) if x[3] < 0 else tuple(x) for x in _mat_quat(r)]
+        flags, consts, keys = 0, b'', [b''] * n
+        parts = []
+        if s4 in VICTIM_POS:
+            parts.append((t, omo.POS, 0x08 << 16, 0x20 << 16))
+        if s4 not in ('TransN', 'ThrowN', 'RotN') or (s4 == 'RotN' and ul in tracks):
+            parts.append(([x[:3] for x in q], omo.ROT, 5 << 12, 7 << 12))
+        for vals, bit, interp, const in parts:
+            vals = np.asarray(vals, dtype=np.float64)
+            if np.allclose(vals, vals[0], atol=1e-6):
+                flags |= bit | const
+                consts += struct.pack('>3f', *vals[0])
+                continue
+            c, k = omo.interp_track([tuple(v) for v in vals])
+            flags |= bit | interp
+            consts += c
+            keys = [keys[i] + k[i] for i in range(n)]
+        o.nodes.append([flags or VICTIM_EMPTY, omo_hash(s4), consts, keys])
+    return o.encode()
+
+
+def victim_slots(pac, base_pac, motion_dir, prof_motions, log=print):
+    """rewrite an existing main.pac's victim slots (is_victim_slot on the base's own) from Ultimate's animations: the
+    same entries build_motions writes now (a fix package over an earlier build)"""
+    import omo
+    import ssbh_data_py as s
+    base = dict(omo.pac_read(base_pac))
+    ents = omo.pac_read(pac)
+    have = {f[:-7]: f for f in os.listdir(motion_dir) if f.endswith('.nuanmb')}
+    out, done = [], []
+    prefix = os.path.commonprefix([n for n, _ in ents])
+    prefix = prefix[:prefix.index('Main') + 4]
+    for name, data in ents:
+        key = name[len(prefix):-4].lower()
+        if name in base and is_victim_slot(key, base[name]):
+            ult = prof_motions.get(key) or (key if key in have else None)
+            if ult in have:
+                anim = s.anim_data.read_anim(os.path.join(motion_dir, have[ult]))
+                data = victim_omo(anim, omo.Omo(base[name]).head, VICTIM_HOLD.get(ult, 0))
+                done.append('%s <- %s' % (key, ult))
+        out.append((name, data))
+    omo.pac_write(pac, out)
+    log('victim slots (%d): %s' % (len(done), ', '.join(done)))
+    return done
+
+
 def ult_tracks(anim, frames):
     """{bone: [F, 4, 4] local (column vectors)}, {visibility name: [F] bool}"""
     out, vis = {}, {}
@@ -2115,7 +2230,7 @@ def build_motions(motion_dir, src_model, base, out, log=print, add=(), max_bones
     keep = set()
     for c in costumes:
         keep |= needed_bones([c], prof['joints'], joint_bone_budget([c], base_jtb, base_vbn, prof['joints'], max_bones, OWN_JOINTS or prof.get('own_joints')),
-                             animated, joints)
+                             animated, tuple(joints) + KEEP_BONES)
     sk = Skeleton(s.skel_data.read_skel(src_model + '/model.nusktb'), base_vbn, keep)
     sk.add_joint_bones(base_jtb, base_vbn, prof['joints'], OWN_JOINTS or prof.get('own_joints'))
     log('motion skeleton: %d bones (every costume\'s)' % len(sk.bones))
@@ -2144,6 +2259,9 @@ def build_motions(motion_dir, src_model, base, out, log=print, add=(), max_bones
                 ult = 'a00wait1'
             anim = s.anim_data.read_anim(os.path.join(motion_dir, have[ult]))
             frames = int(round(anim.final_frame_index)) + 1
+            if data is not None and is_victim_slot(key, data):
+                entries.append((name, victim_omo(anim, omo.Omo(data).head, VICTIM_HOLD.get(ult, 0))))
+                continue
             tracks, vis = ult_tracks(anim, frames)
             comp = compensate_scale(anim, tracks, sk.ult_parent, sk.ult_local,
                                     keep=ult in COMPENSATE_KEEP.get(os.path.basename(os.path.dirname(os.path.dirname(
@@ -2266,6 +2384,8 @@ def main():
                                                      '(fighters go up to 138; use 136)')
         q.add_argument('--anim-cache', help='JSON file keeping which bones the motions move')
         q.add_argument('--have', help='LEFT,RIGHT: the Ultimate bones that play LHaveN / RHaveN (set_have)')
+        q.add_argument('--keep-bones', default='', help='Ultimate bones the --max-bones cut must keep, others merged '
+                                                        'instead (comma separated; Incineroar\'s belt-flame Horn bones)')
     m.add_argument('--materials-from', help='a shipped model.nud whose materials the meshes keep (mesh by mesh)')
     m.add_argument('--snake', nargs='?', const='default', help='add the extending sword (tools/snake_sword.py; '
                    'a JSON spec, default its SPEC): its bones after --joints in joint table 1')
@@ -2281,12 +2401,21 @@ def main():
     rf.add_argument('base', help='the base fighter folder (its motion/bodyresult names, model/body/c00 profile)')
     rf.add_argument('costumes', nargs='+', help='IN=OUT[=FALLBACK]: a costume folder (model.nud, the face pacs), where '
                     'its rewritten pacs go, a folder for the files IN lacks')
+    vs = sub.add_parser('victim-slots', help='(Incineroar v7) rewrite an installed main.pac\'s thrower-side victim slots '
+                        '(E01Thrown* / E01SpecialS*Zitabata) on the standard bones: victim_slots')
+    vs.add_argument('pac', help='the main.pac to rewrite (in place)')
+    vs.add_argument('base_pac', help='the base fighter\'s vanilla motion/body/main.pac (which slots are victim slots)')
+    vs.add_argument('motion_dir', help='Ultimate\'s motion/body/c00')
     a = ap.parse_args()
+    if a.cmd == 'victim-slots':
+        victim_slots(a.pac, a.base_pac, a.motion_dir, dict(KOOPA_MOTIONS, **KOOPA_MOTION_OVERRIDES))
+        return
     if a.cmd == 'result-faces':
         result_faces(a.motion_dir, a.base, [tuple(c.split('=')) for c in a.costumes])
         return
     joints = [j for j in a.joints.split(',') if j]
-    global OWN_JOINTS
+    global OWN_JOINTS, KEEP_BONES
+    KEEP_BONES = tuple(b for b in a.keep_bones.split(',') if b)
     if a.own_joints:
         OWN_JOINTS = ALL_JOINTS if a.own_joints == 'all' else tuple(a.own_joints.split(','))
     if a.have:

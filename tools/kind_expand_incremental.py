@@ -14,7 +14,9 @@ text-end check is skipped.
       ARGS_OUT as rpx_patch.py arguments. Then re-run tools/kirby_copy_pool_cave.py on the result (it hooks the
       load / unload cases of kinds granted as another kind, which move with the cave) and apply its words.
       --list KIND=ADDR ...: those fighters' article lists at ADDR (tools/weapon_expand_append.py's, exe_v46q)
-  python3 tools/kind_expand_incremental.py test TEST PATCHED ORIGINAL [args]
+      --spill BOUNDARY:LO:HI: kind_expand's allocations from the one that would pass BOUNDARY on go to LO - HI
+      (kind_expand.SPILL: the caves in its old tail from 0x04BAD800; Yuya's tools/yuya_cave.py)
+  python3 tools/kind_expand_incremental.py test TEST PATCHED ORIGINAL [args] [--spill B:LO:HI] [--list KIND=ADDR ...]
       runs tools/TEST.py (kind_expand_test, base_effects_test, base_customs_test) with ORIGINAL read the same way; a
       call the test makes on the original that faults (its unexpanded layout assumptions) returns 0xDEAD and the run
       goes on. Failures that compare with the original's behaviour are expected (the original is expanded already):
@@ -84,7 +86,16 @@ def cmd_build(exe, old, new, out):
     raw = lambda a: K.Image._raw_w(img, a)                                # noqa: E731
     cimg = BC.Img(exe)
     craw = lambda a: BC.Img._raw_w(cimg, a)                               # noqa: E731
-    gens = [('kind_expand', lambda s: K.build(s, exe)[0].words, raw),
+    def past_text(rd):
+        """a word past the executable's text (a --spill region it doesn't have yet) reads 0, as the grown text will"""
+        def read(a):
+            try:
+                return rd(a)
+            except KeyError:
+                assert K.SPILL is not None and K.SPILL[1] <= a < K.SPILL[2], '0x%08X not in the RPX' % a
+                return 0
+        return read
+    gens = [('kind_expand', lambda s: K.build(s, exe)[0].words, past_text(raw)),
             ('base_effects', lambda s: BE.build(s, exe)['patch'], raw),
             ('base_customs', lambda s: BC.build(s, exe)[0], craw)]
     args = []
@@ -157,11 +168,25 @@ def override_lists(pairs):
 def main():
     if len(sys.argv) >= 6 and sys.argv[1] == 'build':
         rest = sys.argv[6:]
+        if '--spill' in rest:
+            i = rest.index('--spill')
+            K.SPILL = tuple(K.num(x) for x in rest[i + 1].split(':'))
+            assert len(K.SPILL) == 3, '--spill BOUNDARY:LO:HI'
+            rest = rest[:i] + rest[i + 2:]
         if rest[:1] == ['--list']:
             override_lists(rest[1:])
         cmd_build(*sys.argv[2:6])
     elif len(sys.argv) >= 5 and sys.argv[1] == 'test':
-        cmd_test(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:])
+        rest = sys.argv[5:]
+        if '--spill' in rest:
+            i = rest.index('--spill')
+            K.SPILL = tuple(K.num(x) for x in rest[i + 1].split(':'))
+            rest = rest[:i] + rest[i + 2:]
+        if '--list' in rest:                  # the lists as the build had them (the rest of the line)
+            i = rest.index('--list')
+            override_lists(rest[i + 1:])
+            rest = rest[:i]
+        cmd_test(sys.argv[2], sys.argv[3], sys.argv[4], rest)
     else:
         sys.exit(__doc__)
 

@@ -1,0 +1,453 @@
+#!/usr/bin/env python3
+"""Yuya phase 1 (fighters/yuya/README.md) in his compiled MSC and his Luma's, run in the MSC interpreter of
+tools/rolloff_hold_test.py with the game's modules mocked:
+
+  python3 tools/yuya_msc_test.py YUYA.mscsb TICO.mscsb [fighters/yuya/yuya.c] [fighters/yuya/weapons/tico.c]
+
+Yuya (the status-shift hook func_80 -> yy_status_shift, the Entry init func_2161, GuardOn / Guard's loops func_400 /
+func_406, GuardOff's loop func_410; func_16, the status request, recorded instead of run):
+  A  his Luma made once at match start (Entry, whichever of the hook and the init runs first) and after a KO (the first
+     status after Dead), never while he has one; the claim (VAR_26) set when made
+  B  the Stand toggle: shield + special on the ground (GuardOn and Guard) asks GuardOff; GuardOff's loop holds him
+     (no other code) for yy_toggle_total() frames, the Stand flips on frame yy_toggle_startup(), then Wait is asked;
+     no toggle in the air or without the special press; a toggle with the Stand on turns it off
+  C  a hit during the toggle cuts it short: before the switch frame the Stand stays as it was, after it the new one
+  D  Highway Star hides (VAR_25 = 1) in every status yy_hide_status() lists (each one named from
+     reference/msc-note-sheet/Actions_Fighters.csv: every hit, flinches included, grabs, dizzy / sleep, KO, respawn) and
+     in no other; the Stand flag (VAR_24) is kept through the hidden statuses, so he comes back on leaving them only if
+     the Stand was on when the hit landed
+  E  KO: the Stand goes off at Dead (he respawns in Stand off), no Luma made at Dead / the waiting status, one after it
+Luma (his status table as func_43 leaves it, the per-frame hook global14):
+  F  every status 0 - 0x31: pre / main / end Yuya's (yy_pre / yy_main / yy_end), init / exec / the 6th none; yy_pre's
+     StatusModule(5, ...) the vanilla status 4's (situation 5, kinetic 2, GC 0)
+  G  the pin, every frame: Yuya's position + (yy_offset_fwd() x his facing, yy_offset_up()), his facing; not moved
+     while Yuya is Dead / waiting; the hurtbox off (HitModule(0x2710, 3)) and the attacks cleared every frame, shown or not
+  H  visible iff the Stand is on (SLOTn_SHARED_0) and not hidden (SLOTn_SHARED_1)
+  I  the owner: the Yuya whose claim is 1 (the claim then 2), nearest of those; else the nearest Yuya; a slot that is
+     no longer Yuya is searched again; no Yuya: hidden, not moved
+  J  the idle (motion 0x3D, FitRosettaTicoMainA00FreeWait1) replayed when it isn't playing or has ended
+Each check prints ok / FAIL; exit 1 on a failure.
+"""
+import csv
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import rolloff_hold_test as rh  # noqa: E402
+
+f2i, i2f = rh.f2i, rh.i2f
+FAILS = []
+VAR = 0x0F000318          # VAR_24 (Stand on), VAR_25 (hidden), VAR_26 (claim)
+SHARED = 0x0F000340       # SLOTn_SHARED_k = 0x0F000340 + 8n + k: slot n's VAR_24 + k seen by another object
+POS, KIND = 0x0F000020, 0x0F0000A0
+STARTUP, TOTAL = 6, 16    # yy_toggle_startup() / yy_toggle_total() (placeholders; README)
+FWD, UP = -7.0, 6.0       # yy_offset_fwd() / yy_offset_up()
+IDLE = 0x3D
+
+
+def check(what, good, detail=''):
+    print('%s %s%s' % ('ok  ' if good else 'FAIL', what, (': ' + detail) if detail else ''))
+    if not good:
+        FAILS.append(what)
+
+
+def names(cpath):
+    src = open(cpath).read()
+    fns, gls = [], []
+    for m in re.finditer(r'^(?:(int|void|float)\s+(\w+)\s*\([^;{]*\)\s*\{|(int|float)\s+(\w+)\s*;)', src, re.M):
+        if m.group(2):
+            fns.append(m.group(2))
+        else:
+            gls.append(m.group(4))
+    return fns, gls
+
+
+def hidden_list():
+    """the statuses Highway Star hides in (fighters/yuya/yuya.c yy_hide_status), as the README lists them"""
+    s = set(range(0x3F, 0x4D)) | set(range(0x4D, 0x69)) | set(range(0x83, 0x8A)) | {0xB1, 0xB2, 0x14C}
+    s |= set(range(0xB4, 0xC8)) | {0xCD, 0xDA, 0xF6, 0xF7} | set(range(0xDF, 0xF1)) | set(range(0x100, 0x104))
+    s |= {0x109} | set(range(0x110, 0x113)) | set(range(0x114, 0x14C))
+    return s
+
+
+class VM(rh.VM):
+    def call(self, script, args=()):
+        if script is self.hold:
+            self.sim.requests.append(tuple(args))
+            return None
+        return rh.VM.call(self, script, args)
+
+
+class Base:
+    def __init__(self, path, cpath):
+        fns, gls = names(cpath)
+        self.vm = vm = VM(path)
+        if len(fns) != len(vm.m.scripts):
+            raise SystemExit('%s: %d functions in the source, %d scripts' % (cpath, len(fns), len(vm.m.scripts)))
+        self.fn = {n: vm.m.scripts[i] for i, n in enumerate(fns)}
+        self.name = {id(vm.m.scripts[i]): n for i, n in enumerate(fns)}
+        self.gi = {n: i for i, n in enumerate(gls)}
+        vm.sim, vm.game, vm.hold = self, self, None
+        self.floats, self.calls, self.requests = {}, [], []
+
+    def G(self, n):
+        return self.vm.g.get(self.gi[n], 0)
+
+    def gset(self, n, v):
+        self.vm.g[self.gi[n]] = v
+
+    def run(self, n, *args):
+        self.vm.steps = 0
+        return self.vm.call(self.fn[n], args)
+
+    def var(self, k):
+        return self.floats.get(VAR + k, 0.0)
+
+
+class Yuya(Base):
+    def __init__(self, path, cpath):
+        Base.__init__(self, path, cpath)
+        self.vm.hold = self.fn['func_16']
+        self.luma, self.made, self.pressed, self.status = False, 0, set(), 0
+
+    def sys(self, sid, a):
+        self.calls.append((sid, tuple(a)))
+        op = a[0] if a else None
+        if sid == 0x17:                                       # WorkModuleF(0, var)
+            return f2i(self.floats.get(a[1], 0.0)) if op == 0 else f2i(0.0)
+        if sid == 0x16 and op == 0:                           # WorkModule(0, value, var): a float var set
+            self.floats[a[2]] = i2f(a[1])
+            return 0
+        if sid == 0x20:                                       # ArticleModule
+            if op == 0x2717 and a[1] == 0:
+                return int(self.luma)
+            if op == 0x2710 and a[1] == 0:
+                self.luma, self.made = True, self.made + 1
+            return 0
+        if sid == 0xE and op == 0x2710:                       # ControlModule: pressed
+            return int(a[1] in self.pressed)
+        if sid == 0x15:                                       # PostureModuleF: facing
+            return f2i(1.0)
+        return 0
+
+    def shift(self, s):
+        """a status change: the hook as func_80 runs it (global4 the new status)"""
+        self.gset('global5', self.G('global4'))
+        self.gset('global4', s)
+        self.status = s
+        self.run('func_80')
+
+
+class Luma(Base):
+    def __init__(self, path, cpath):
+        Base.__init__(self, path, cpath)
+        self.reg, self.vis, self.pos, self.lr = {}, None, (100.0, 50.0, 0.0), 1.0
+        self.motion, self.ended, self.slots, self.pre = None, False, {}, None
+
+    def slot(self, s, kind=0x4A, x=0.0, y=0.0, z=0.0, lr=1.0, status=0, on=0.0, hide=0.0, claim=0.0):
+        self.floats[POS + 4 * s], self.floats[POS + 4 * s + 1] = x, y
+        self.floats[POS + 4 * s + 2], self.floats[POS + 4 * s + 3] = z, lr
+        self.floats[KIND + 8 * (s + 3) + 5] = float(kind)
+        self.floats[KIND + 8 * (s + 3) + 2] = float(status)
+        for k, v in enumerate((on, hide, claim)):
+            self.floats[SHARED + 8 * s + k] = v
+
+    def shared(self, s, k):
+        return self.floats.get(SHARED + 8 * s + k, 0.0)
+
+    def sys(self, sid, a):
+        self.calls.append((sid, tuple(a)))
+        op = a[0] if a else None
+        if sid == 0x3 and op == 1:                            # sv_set_mem(1, kind, status, fn)
+            self.reg[(a[1], a[2])] = a[3]
+            return 0
+        if sid == 0x17:
+            return f2i(self.floats.get(a[1], 0.0)) if op == 0 else f2i(0.0)
+        if sid == 0x16 and op == 0:
+            self.floats[a[2]] = i2f(a[1])
+            return 0
+        if sid == 0x15:                                       # PostureModuleF: 0 facing, 1 / 2 / 3 x, y, z
+            return f2i(self.lr if op == 0 else self.pos[op - 1] if op in (1, 2, 3) else 0.0)
+        if sid == 0x14:                                       # PostureModule
+            if op == 0x2714:
+                self.pos = (i2f(a[1]), i2f(a[2]), i2f(a[3]))
+            elif op == 0x1:                                   # turn round (0x2: the rotation it goes with)
+                self.lr = -self.lr
+            return 0
+        if sid == 0x39 and op == 0x2710:                      # VisibilityModule(0x2710, on)
+            self.vis = a[1]
+            return 0
+        if sid == 0x12:                                       # MotionModule
+            if op == 0x1:
+                self.motion, self.ended = a[1], False
+            elif op == 0x7:
+                return self.motion if self.motion is not None else 0xFFFFFFFF
+            elif op == 0x2712:
+                return int(self.ended)
+            return 0
+        if sid == 0x18 and op == 0x5:                         # StatusModule(5, situation, kinetic, GC, ...)
+            self.pre = tuple(a)
+        return 0
+
+    def frame(self):
+        """func_13's per-frame call of global14"""
+        self.calls = []
+        self.vm.steps = 0
+        tgt = self.vm.at.get(self.G('global14'))
+        if tgt is None:
+            raise SystemExit('global14 is not a function')
+        self.vm.call(tgt)
+
+    def count(self, sid, args):
+        return sum(1 for c in self.calls if c[0] == sid and c[1][:len(args)] == args)
+
+
+def status_names():
+    p = os.path.join(ROOT, 'reference', 'msc-note-sheet', 'Actions_Fighters.csv')
+    out = {}
+    for r in list(csv.reader(open(p)))[1:]:
+        try:
+            out[int(r[0], 16)] = (r[1] or r[2]).strip() or '?'
+        except ValueError:
+            pass
+    return out
+
+
+def yuya_checks(path, cpath):
+    # A: the Luma made at match start, whichever runs first, and only once
+    for order in (('hook', 'init'), ('init', 'hook')):
+        y = Yuya(path, cpath)
+        y.gset('global1', 0x4A)
+        for step in order:
+            if step == 'hook':
+                y.shift(0x14F)
+            else:
+                y.gset('global4', 0x14F)
+                y.run('func_2161')
+        check('A Entry (%s first): one Luma made, claim 1' % order[0], y.made == 1 and y.var(2) == 1.0,
+              'made %d, claim %s' % (y.made, y.var(2)))
+    y = Yuya(path, cpath)
+    y.gset('global1', 0x4A)
+    y.shift(0x14F)
+    for s in (0x0, 0x1B, 0x45, 0x0):
+        y.shift(s)
+    check('A no second Luma while he has one', y.made == 1, 'made %d' % y.made)
+    y.gset('global1', 0x27)
+    y.luma = False
+    y.gset('global4', 0x14F)
+    y.run('func_2161')
+    check('A Rosalina (0x27) Entry still makes hers', y.made == 2)
+
+    # B: the toggle
+    def toggle(y, guard=0x1B, air=False, press=True):
+        y.gset('global18', 2 if air else 0)
+        y.shift(guard)
+        y.requests = []
+        y.pressed = {1} if press else {3}
+        y.run('func_400' if guard == 0x1B else 'func_406')
+        y.pressed = set()
+        return list(y.requests)
+
+    for guard in (0x1B, 0x1C):
+        y = Yuya(path, cpath)
+        y.gset('global1', 0x4A)
+        y.shift(0x14F)
+        y.shift(0)
+        r = toggle(y, guard)
+        check('B %s + special on the ground asks GuardOff' % ('GuardOn' if guard == 0x1B else 'Guard'),
+              r == [(0x1D, 1)], str(r))
+        y.shift(0x1D)
+        flips, reqs, fr = [], [], 0
+        for fr in range(1, 40):
+            y.requests = []
+            before = y.var(0)
+            y.run('func_410')
+            if y.var(0) != before:
+                flips.append(fr)
+            if y.requests:
+                reqs.append((fr, y.requests[:]))
+                break
+        check('B the Stand switches on GuardOff frame %d (on)' % (STARTUP - 1), flips == [STARTUP - 1] and y.var(0) == 1.0,
+              'flips %s, stand %s' % (flips, y.var(0)))
+        check('B Wait asked after the end lag (frame %d), nothing before' % (TOTAL - 1),
+              reqs == [(TOTAL - 1, [(0, 0)])], str(reqs))
+    # B: off again; in the air; no press
+    y.shift(0)
+    toggle(y)
+    y.shift(0x1D)
+    for _ in range(TOTAL):
+        y.run('func_410')
+    check('B a second toggle turns the Stand off', y.var(0) == 0.0, str(y.var(0)))
+    y.shift(0)
+    check('B no toggle in the air', (0x1D, 1) not in toggle(y, air=True))
+    check('B no toggle without the special press', (0x1D, 1) not in toggle(y, press=False))
+    y.gset('global18', 0)
+    y.shift(0x1D)                                            # a plain GuardOff: the vanilla loop
+    check('B a plain GuardOff is not held', y.run('yy_toggle_step') == 0)
+
+    # C: a hit cuts the toggle short
+    for hit_at, want in ((STARTUP - 2, 0.0), (STARTUP + 1, 1.0)):
+        y = Yuya(path, cpath)
+        y.gset('global1', 0x4A)
+        y.shift(0x14F)
+        toggle(y)
+        y.shift(0x1D)
+        for _ in range(hit_at):
+            y.run('func_410')
+        y.shift(0x45)
+        y.shift(0)
+        y.shift(0x1D)
+        check('C hit on GuardOff frame %d: Stand %s, the toggle over' % (hit_at, 'on' if want else 'off'),
+              y.var(0) == want and y.run('yy_toggle_step') == 0, 'stand %s' % y.var(0))
+
+    # D: the hide statuses
+    hid, nm = hidden_list(), status_names()
+    y = Yuya(path, cpath)
+    y.gset('global1', 0x4A)
+    y.shift(0x14F)
+    wrong = []
+    for s in range(0, 0x157):
+        if s in (0xB1,):
+            continue
+        y.floats[VAR] = 1.0
+        y.shift(s)
+        if (y.var(1) == 1.0) != (s in hid) or y.var(0) != 1.0:
+            wrong.append('0x%X %s' % (s, nm.get(s, '?')))
+    check('D hidden in exactly the listed statuses (%d), the Stand flag kept' % len(hid), not wrong, ', '.join(wrong[:8]))
+    for s in (0x45, 0x46, 0x47, 0x3F, 0x5D, 0x41):
+        check('D 0x%X %s hides' % (s, nm.get(s, '?')), s in hid)
+    for s in (0x1E, 0x7D, 0x14F, 0x150, 0x152):
+        check('D 0x%X %s does not' % (s, nm.get(s, '?')), s not in hid)
+    for stand in (1.0, 0.0):
+        y.floats[VAR] = stand
+        y.shift(0)
+        seen = []
+        for s in (0x45, 0x46, 0x4C, 0x50, 0x54, 0x0):
+            y.shift(s)
+            seen.append(y.var(0) > 0.5 and y.var(1) < 0.5)
+        check('D Stand %s at the hit: hidden through flinch / tumble / down, %s after' % (
+              'on' if stand else 'off', 'back' if stand else 'still off'),
+              seen == [False] * 5 + [bool(stand)], str(seen))
+    y.floats[VAR] = 1.0
+    y.shift(0)
+    for s in (0x3F, 0x40, 0x44, 0x0):
+        y.shift(s)
+    check('D grabbed and thrown, then back with the Stand on', y.var(0) == 1.0 and y.var(1) == 0.0)
+
+    # E: KO
+    y = Yuya(path, cpath)
+    y.gset('global1', 0x4A)
+    y.shift(0x14F)
+    y.floats[VAR] = 1.0
+    y.shift(0x47)
+    y.luma = False                                         # the game removes it with him (or not: the check below)
+    made = y.made
+    y.shift(0xB1)
+    a = (y.var(0), y.var(1), y.made - made)
+    y.shift(0x14C)
+    b = (y.var(1), y.made - made)
+    y.shift(0xB2)
+    c = (y.var(1), y.made - made, y.var(2))
+    y.shift(0)
+    d = (y.var(0), y.var(1), y.made - made)
+    check('E Dead: Stand off, hidden, no Luma made', a == (0.0, 1.0, 0), str(a))
+    check('E waiting: hidden, no Luma made', b == (1.0, 0), str(b))
+    check('E Rebirth: hidden, his Luma made, claim 1', c == (1.0, 1, 1.0), str(c))
+    check('E back: Stand off (no carry-over), shown state off, one Luma', d == (0.0, 0.0, 1), str(d))
+    y = Yuya(path, cpath)
+    y.gset('global1', 0x4A)
+    y.shift(0x14F)
+    y.shift(0xB1)
+    y.shift(0xB2)
+    check('E a Luma that outlived the KO is kept (none made)', y.made == 1)
+
+
+def luma_checks(path, cpath):
+    L = Luma(path, cpath)
+    L.run('func_43')
+    want = {L.fn['yy_pre'].bounds[0]: 0, L.fn['yy_main'].bounds[0]: 1, L.fn['yy_end'].bounds[0]: 2}
+    bad = []
+    for s in range(0x32):
+        got = [L.reg.get((k, s)) for k in (0, 1, 2, 3, 4, 6)]
+        if [want.get(g) for g in got[:3]] != [0, 1, 2] or got[3:] != [0, 0, 0]:
+            bad.append('0x%X' % s)
+    check('F every status 0 - 0x31 is the pinned idle (pre / main / end ours, init / exec none)', not bad, ' '.join(bad))
+    check('F global14 is the pin', L.vm.at.get(L.G('global14')) is L.fn['yy_pin'])
+    L.run('yy_pre')
+    check('F pre: StatusModule(5, ...) as Luma\'s vanilla status 4 (situation 5, kinetic 2, GC 0)', L.pre is not None and L.pre[1:4] == (5, 2, 0), str(L.pre))
+
+    # G / H / I / J
+    L = Luma(path, cpath)
+    L.run('func_43')
+    L.slot(0, kind=0x05, x=500.0)                            # someone else
+    L.slot(2, x=30.0, y=10.0, z=0.0, lr=1.0, on=1.0, claim=1.0)
+    L.slot(5, x=110.0, y=50.0, lr=-1.0, on=1.0)              # another Yuya, nearer, no claim
+    L.frame()
+    check('I the claimed Yuya (claim 1) over a nearer one; claim set 2', L.G('yy_slot') == 2 and L.shared(2, 2) == 2.0,
+          'slot %s, claim %s' % (L.G('yy_slot'), L.shared(2, 2)))
+    check('G pinned: his position + (%.0f x facing, %.0f)' % (FWD, UP), L.pos == (30.0 + FWD, 10.0 + UP, 0.0), str(L.pos))
+    check('G hurtbox off and attacks cleared', L.count(0x2D, (0x2710, 3)) == 1 and L.count(0x2E, (0x2719,)) == 1)
+    check('H Stand on, not hidden: shown', L.vis == 1)
+    check('J the idle played', L.motion == IDLE)
+    trail = []
+    for f, (x, lr) in enumerate([(31.5, 1.0), (33.0, 1.0), (33.0, -1.0), (20.0, -1.0)]):
+        L.slot(2, x=x, y=10.0 + f, lr=lr, on=1.0, claim=2.0)
+        L.frame()
+        trail.append(L.pos == (x + FWD * lr, 10.0 + f + UP, 0.0) and L.lr == lr)
+    check('G each frame his position + offset and his facing (turns with him)', all(trail), str(trail))
+    L.slot(2, x=40.0, y=10.0, lr=-1.0, on=1.0, hide=1.0, claim=2.0)
+    L.frame()
+    check('H hidden (a hit): not shown, still pinned, hurtbox off',
+          L.vis == 0 and L.pos == (40.0 - FWD, 16.0, 0.0) and L.count(0x2D, (0x2710, 3)) == 1)
+    L.slot(2, x=40.0, y=10.0, lr=-1.0, on=0.0, claim=2.0)
+    L.frame()
+    check('H Stand off: not shown, hurtbox off, attacks cleared',
+          L.vis == 0 and L.count(0x2D, (0x2710, 3)) == 1 and L.count(0x2E, (0x2719,)) == 1)
+    for st in (0xB1, 0x14C):
+        L.slot(2, x=999.0, y=999.0, lr=-1.0, status=st, on=0.0, hide=1.0, claim=2.0)
+        p = L.pos
+        L.frame()
+        check('G Yuya 0x%X: not moved, hidden' % st, L.pos == p and L.vis == 0)
+    L.slot(2, x=40.0, y=10.0, lr=1.0, on=1.0, claim=2.0)
+    L.ended = True
+    L.frame()
+    check('J the idle replayed when it ended', L.motion == IDLE and not L.ended)
+    L.motion = 0x24
+    L.frame()
+    check('J the idle replayed over another motion', L.motion == IDLE)
+    L.slot(2, kind=0x27)                                      # slot 2 no longer Yuya
+    L.frame()
+    check('I a slot no longer Yuya: the other Yuya found', L.G('yy_slot') == 5, str(L.G('yy_slot')))
+    L.slot(5, kind=0x27)
+    L.frame()
+    check('I no Yuya: hidden', L.vis == 0 and L.G('yy_slot') == 0xFFFFFFFF, str(L.G('yy_slot')))
+    # I: two Lumas, two Yuyas (a ditto): each takes the one that made it
+    L1, L2 = Luma(path, cpath), Luma(path, cpath)
+    for L_ in (L1, L2):
+        L_.run('func_43')
+    L1.pos, L2.pos = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+    for L_ in (L1, L2):
+        L_.slot(1, x=-50.0, on=1.0, claim=2.0)               # Yuya 1's Luma already has him
+        L_.slot(3, x=60.0, on=1.0, claim=1.0)                # Yuya 3 just made his
+    L2.frame()
+    check('I a ditto: the new Luma takes the Yuya that made it, though the other is nearer', L2.G('yy_slot') == 3,
+          str(L2.G('yy_slot')))
+
+
+def main():
+    a = sys.argv[1:]
+    if len(a) < 2:
+        raise SystemExit(__doc__)
+    yc = a[2] if len(a) > 2 else os.path.join(ROOT, 'fighters', 'yuya', 'yuya.c')
+    tc = a[3] if len(a) > 3 else os.path.join(ROOT, 'fighters', 'yuya', 'weapons', 'tico.c')
+    yuya_checks(a[0], yc)
+    luma_checks(a[1], tc)
+    print('%d failed' % len(FAILS))
+    sys.exit(1 if FAILS else 0)
+
+
+if __name__ == '__main__':
+    main()

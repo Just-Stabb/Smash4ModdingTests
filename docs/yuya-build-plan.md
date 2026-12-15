@@ -266,6 +266,12 @@ built yet.
 | 7 | ACMD from ASBR prm (hitboxes, cancel frames, effects / sounds), stats, Stand stat switch | medium-large |
 | 8 | Effects, sounds, UI (portraits, result_param, win camera), port_check non-Ultimate mode, test, package | medium |
 
+**Phase 1 built** (`fighters/yuya/README.md`): kind 0x4A on rosetta with weapon kind 0x1AB (`tools/yuya_cave.py`,
+exe_chain step `yuya`), Luma pinned by MSC alone (every tico status the pinned idle, the position set every frame by
+global14; no vtable slot nulled yet: the in-game test says whether the native follow still moves him), the Stand
+toggle (shield + special), Highway Star hidden on every hit / grab / dizzy / KO / respawn with the Stand flag kept
+through the hit, Stand off after a lost stock. Behaviour checked in the interpreter (`tools/yuya_msc_test.py`).
+
 ## Risks
 
 - **Native tico code still drives Luma** (follow, AI, catch-up, distance limit of vl 50) after nop2: needs tracing

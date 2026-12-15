@@ -54,3 +54,15 @@ light-blue gradient) as a new trail texture pair for her `Sword_Glow` / `Sword_G
 
 Use (effect script, e.g. her forward tilt): her own `Sword_Glow` with `Texture1=272, Texture2=273` in place of
 `0xF0, 0xF1`, everything else as hers.
+
+### The overdrive trail crash (trail_fix v1, 2026-12; `tools/trail_guard_cave.py`, docs/acmd-extra-commands.md "trail_guard v1")
+
+A Corrin mod's scripts crashed netplay games (both PCs at the same frame, in the game's sword-trail draw). Its
+effect.bin AttackHi3 began with a `Thread_Start(ID=9)` / `Set_Loop(-1)` giving four `Sword_Glow`s (272 / 273, joints
+6 / 0xA / 0x19 / 0x18) every frame while the overdrive flag 0x200000B6 was on, with no Thread_Stop: the thread outlives
+the up tilt, so trails piled up (4 a frame) until the game had no vertex memory left for them. The fixed effect.bin
+drops the thread (game.bin's attack100 / CatchAttack Trail_Starts already glow those joints, Trail_Stop ends them);
+the trail_guard executable caps trails (12 per object, 48 in all) and skips a draw that can't get its vertices, so a
+script like that can no longer crash the game. Her overdrive trails drawn black: the trail's texture never loaded
+(trail +0xC2 = 0), i.e. 272 / 273's `.nut` files were missing from her trail folder; trail_fix v1 ships them again.
+Not confirmed in game.

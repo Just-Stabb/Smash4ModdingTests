@@ -1694,3 +1694,18 @@ The user's call: Hero keeps the sizes he had before fighter_sizes_v1 (Robin's ro
 His row is byte for byte the one before fighter_sizes_v1 (the user's 18a6b66e file, = Byleth v17's). Recorded in
 `port.json` `"stats": {"size": {...}}`, which `tools/ultimate_stats.py` (the stats step and `sizes`) and `port_check` P4
 take in place of Ultimate's (P4 INFO names them), so neither the pipeline nor the check puts Ultimate's back.
+
+## Series: Dragon Quest (css_portraits_fix_v2)
+
+User: "Yes, build the new executable for both series." Hero's series is Dragon Quest, id 0x2B (43), which the
+executable gets from `tools/series_cave.py --add 0x2B:dragonquest` (with My Hero Academia 0x2C: the executable
+101a3866, rebuilt by `tools/exe_chain.py` on Incineroar v5's c5f30431); extra_kinds `ui.series.brave.series`
+"dragonquest". The rest, by `tools/add_series.py`: `ui_mark_db` row `[43, 1, 32, 0]`, `Mmen_MarkN_dragonquest`
+"DRAGON QUEST" (en / fr / sp menu.msbt), and a stand-in results emblem (no Smash 4 model: the Smash Bros. emblem,
+`--result-model`, texture 0x2803A031). The symbol, from Ultimate's `series_1_dragonquest` (ui-SSBU):
+
+    python3 tools/logo_to_mark.py series_1_dragonquest.png --keep-light --speckle 0 --name dragonquest \
+        --templates <install>/ui/replace/mark --out OUT --tex-id 0x2803A020
+
+(`--keep-light`: Ultimate's symbol is white on transparency.) port_check U5 (new executable): series 43
+(dragonquest).

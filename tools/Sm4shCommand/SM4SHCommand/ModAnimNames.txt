@@ -758,3 +758,10 @@ AttackDashHit
 AttackS4SHit
 AttackHi4Hit
 AttackLw4Hit
+// v8: his ropes for Alolan Whip (Ultimate's rope article: weapon kind 0x1AA, his article 1; script/animcmd/weapon/rope,
+// 4 motion slots, motion/rope/main.pac: tools/gaogaen_rope.py). Their scripts are empty (Ultimate's Bend game script's
+// REBOUND_FRAME is the rope's MSC's; ropeend plays the appear motion reversed, as Ultimate's END status)
+ropeappear -> rope/FitGaogaenRopeAppear.omo
+ropewait -> rope/FitGaogaenRopeWait.omo
+ropebend -> rope/FitGaogaenRopeBend.omo
+ropeend -> rope/FitGaogaenRopeEnd.omo

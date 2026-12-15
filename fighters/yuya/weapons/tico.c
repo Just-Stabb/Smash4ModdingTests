@@ -1,0 +1,4752 @@
+int global0;
+int global1;
+int global2;
+int global3;
+int global4;
+int global5;
+int global6;
+int global7;
+int global8;
+float global9;
+float global10;
+int global11;
+int global12;
+int global13;
+int global14;
+int global15;
+int global16;
+int global17;
+int global18;
+int global19;
+float global20;
+int global21;
+
+void func_0()
+{
+    global0 = 0;
+    global1 = 0;
+    global2 = 0;
+    global3 = 0;
+    global4 = 0xffffffff;
+    global5 = 0xffffffff;
+    global6 = 0xffffffff;
+    global7 = 0x100;
+    global8 = 0;
+    global9 = global10 = 0;
+    global11 = 0;
+    global12 = 0;
+    global13 = 0;
+    global14 = 0;
+    global15 = 0;
+    global16 = 0;
+    global17 = 0;
+    global18 = 0;
+    global19 = 0;
+    global20 = 0;
+    global21 = 0;
+}
+
+void func_1()
+{
+    printf("sys_line_system_init");
+    callFunc3(func_2);
+}
+
+void func_2()
+{
+    int var0;
+    int var1;
+    global19 = global18;
+    global18 = StatusModule(0x1);
+    var0 = StatusModule(0);
+    if (var0 != 0xffffffff)
+    {
+        if (!(StopModule(0x1) || SlowModule(0x3)))
+        {
+            var1 = sv_get_mem(0x1, 0x4, var0);
+            if (var1 != 0)
+            {
+                (*var1)();
+            }
+        }
+        else
+        {
+            var1 = sv_get_mem(0x1, 0x5, var0);
+            if (var1 != 0)
+            {
+                (*var1)();
+            }
+        }
+    }
+}
+
+void func_3()
+{
+    printf("sys_line_status_end_init");
+    callFunc3(func_4);
+}
+
+void func_4()
+{
+    printf("sys_line_status_end_control");
+    global6 = StatusModule(0x9);
+    if (global6 >= global7)
+    {
+        printf("Warning : @g_status_kind_next_(%d) >= @g_status_kind_max_(%d)", global6, global7);
+        return;
+    }
+    func_20();
+    func_5(global4);
+}
+
+void func_5(int arg0)
+{
+    int var1;
+    if (sys_5(0x5))
+    {
+        sys_1(0x5);
+    }
+    func_6();
+    if (arg0 >= 0)
+    {
+        var1 = sv_get_mem(0x1, 0x2, arg0);
+        if (var1 != 0)
+        {
+            (*var1)();
+        }
+        var1 = sv_get_mem(0x1, 0x6, arg0);
+        if (var1 != 0)
+        {
+            (*var1)();
+        }
+    }
+}
+
+void func_6()
+{
+    if (sys_5(0x1))
+    {
+        sys_1(0x1);
+    }
+    if (sys_5(0x6))
+    {
+        sys_1(0x6);
+    }
+}
+
+void func_7()
+{
+    printf("sys_line_status_shift_init");
+    callFunc3(func_8);
+}
+
+void func_8()
+{
+    int var0;
+    printf("sys_line_status_shift_control");
+    if (global6 != global4 && global6 != 0xffffffff || StatusModule(0x6))
+    {
+        if (global6 >= global7)
+        {
+            printf("Warning : @g_status_kind_next_(%d) >= @g_status_kind_max_(%d)", global6, global7);
+            return;
+        }
+        global8 = 0x1;
+        global5 = global4;
+        global4 = global6;
+        if (func_9(global4))
+        {
+            global4 = StatusModule(0x7);
+            func_9(global4);
+        }
+        func_10(global4);
+        var0 = sv_get_mem(0x1, 0x3, global4);
+        if (var0 != 0)
+        {
+            global2 = var0;
+        }
+        global9 = global10 = 0;
+        global16 = 0;
+        if (global12 != 0)
+        {
+            (*global12)();
+        }
+    }
+}
+
+int func_9(int arg0)
+{
+    int var1;
+    int var2;
+    printf("sub_pre_status_msc: LINE_STATUS_SHIFT status_now:%d", arg0);
+    if (arg0 < 0)
+    {
+        printf("[Error]sub_pre_status_msc undefined status_now");
+        return 0;
+    }
+    var1 = 0;
+    var2 = sv_get_mem(0x1, 0, arg0);
+    if (var2 != 0)
+    {
+        var1 = (*var2)();
+    }
+    else
+    {
+        var1 = 0;
+    }
+    return var1;
+}
+
+void func_10(int arg0)
+{
+    int var1;
+    printf("sub_set_status_msc: LINE_STATUS_SHIFT status_now:%d", arg0);
+    if (arg0 < 0)
+    {
+        printf("[Error]sub_set_status_msc undefined status_now");
+        return;
+    }
+    var1 = sv_get_mem(0x1, 0x1, arg0);
+    if (var1 != 0)
+    {
+        sys_0(0x5, var1);
+    }
+    func_11(arg0);
+}
+
+void func_11(int arg0)
+{
+    int var1;
+    if (arg0 < 0)
+    {
+        return;
+    }
+    var1 = sv_get_mem(0x1, 0x7, arg0);
+    if (var1 != 0)
+    {
+        sys_0(0x1, var1);
+    }
+    var1 = sv_get_mem(0x1, 0x8, arg0);
+    if (var1 != 0)
+    {
+        sys_0(0x6, var1);
+    }
+}
+
+void func_12()
+{
+    printf("sys_line_status_system_init");
+    printf("PLATFORM CAFE");
+    callFunc3(func_13);
+}
+
+void func_13()
+{
+    if (StopModule(0x1) == 0)
+    {
+        if (global8 == 0 && global9 < 1000000.0f)
+        {
+            if (SlowModule(0x2) == 0x1)
+            {
+                global9 += SlowModuleF(0);
+                global3 = 0x1;
+            }
+            else
+            {
+                global9 = global10 + 1.0f;
+                global10 = global9;
+                global3 = 0;
+            }
+        }
+        else
+        {
+            global3 = SlowModule(0x2);
+        }
+    }
+    else
+    {
+        global3 = 0x1;
+    }
+    if (global14 != 0)
+    {
+        (*global14)();
+    }
+    global18 = StatusModule(0x1);
+    global20 = MotionModuleF(0x1);
+    if (global2 != 0)
+    {
+        (*global2)();
+        global2 = 0;
+    }
+    if (!global3)
+    {
+        if (global15 != 0)
+        {
+            (*global15)();
+        }
+        if (global16 != 0)
+        {
+            (*global16)();
+        }
+    }
+    global8 = 0;
+}
+
+int func_14(int arg0)
+{
+    if (arg0 < 0)
+    {
+        return -arg0;
+    }
+    return arg0;
+}
+
+float func_15(float arg0)
+{
+    if (arg0 < (float)0)
+    {
+        return -arg0;
+    }
+    return arg0;
+}
+
+void func_16(float arg0)
+{
+    if (arg0 < 0)
+    {
+        return -1.0f;
+    }
+    else
+    {
+        return 1.0f;
+    }
+}
+
+float func_17(float arg0, float arg1, float arg2)
+{
+    if (arg0 < arg1)
+    {
+        return arg1;
+    }
+    else if (arg0 > arg2)
+    {
+        return arg2;
+    }
+    return arg0;
+}
+
+void func_18(int arg0, int arg1)
+{
+    if (global11)
+    {
+        (*global11)(arg0, arg1);
+    }
+}
+
+void func_19(int arg0, int arg1)
+{
+    StatusModule(0x3, arg0, arg1);
+}
+
+void func_20()
+{
+    int var0;
+    int var1;
+    if (global13)
+    {
+        (*global13)(var0, var1);
+    }
+}
+
+int func_21(int arg0, int arg1)
+{
+    BattleObject(0x19, arg0, arg1);
+    return 0x1;
+}
+
+void func_22(int arg0)
+{
+    StatusModule(0x2, arg0);
+    global19 = global18;
+    global18 = arg0;
+}
+
+void func_23(int arg0, int arg1)
+{
+    StatusModule(0x2, arg0, arg1);
+    global19 = global18;
+    global18 = arg0;
+}
+
+void func_24(int arg0, float arg1, int arg2)
+{
+    int var3;
+    var3 = arg0;
+    if (global21)
+    {
+        var3 = (*global21)(arg0);
+    }
+    MotionModule(0x1, var3, arg1, arg2);
+    global20 = arg1;
+}
+
+void func_25(int arg0)
+{
+    int var1;
+    var1 = arg0;
+    if (global21)
+    {
+        var1 = (*global21)(arg0);
+    }
+    MotionModule(0x3, var1);
+    global20 = MotionModuleF(0x1);
+}
+
+void func_26(int arg0)
+{
+    int var1;
+    var1 = arg0;
+    if (global21)
+    {
+        var1 = (*global21)(arg0);
+    }
+    MotionModule(0x25, var1);
+}
+
+void func_27(int arg0)
+{
+    int var1;
+    var1 = arg0;
+    if (global21)
+    {
+        var1 = (*global21)(arg0);
+    }
+    MotionModule(0x26, var1);
+}
+
+void func_28(int arg0, int arg1, int arg2)
+{
+    int var3;
+    var3 = arg0;
+    if (global21)
+    {
+        var3 = (*global21)(arg0);
+    }
+    MotionModule(0x26, var3, arg1, arg2);
+}
+
+void func_29(int arg0)
+{
+    int var1;
+    var1 = arg0;
+    if (global21)
+    {
+        var1 = (*global21)(arg0);
+    }
+    MotionModule(0x3, var1, MotionModuleF(0x1));
+}
+
+void func_30(int arg0, float arg1, int arg2)
+{
+    int var3;
+    var3 = arg0;
+    if (global21)
+    {
+        var3 = (*global21)(arg0);
+    }
+    MotionModule(0x2b, var3, arg1, arg2);
+    global20 = arg1;
+}
+
+void func_31(int arg0, float arg1, int arg2, int arg3)
+{
+    int var4;
+    var4 = arg0;
+    if (global21)
+    {
+        var4 = (*global21)(arg0);
+    }
+    MotionModule(0x1, var4, arg1, arg2, arg3);
+    global20 = arg1;
+}
+
+int func_32(int arg0)
+{
+    if (randi(0, arg0) == 0)
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+int func_33(int arg0)
+{
+    int var1;
+    var1 = MotionModule(0x7);
+    if (var1 == arg0 || var1 == arg0 + 0x1 || var1 == arg0 + 0x2 || var1 == arg0 + 0x3)
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+int func_34(int arg0, int arg1)
+{
+    if (arg0 == arg1 || arg0 == arg1 + 0x1 || arg0 == arg1 + 0x2 || arg0 == arg1 + 0x3)
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+void func_35()
+{
+    PostureModule(0x271c);
+    PostureModule(0x2);
+}
+
+int func_36()
+{
+    if (global18 == 0)
+    {
+        if (GroundModule(0xd))
+        {
+            return 0x1;
+        }
+    }
+    return 0;
+}
+
+void func_37(int arg0, float arg1, int arg2)
+{
+    int var3;
+    var3 = arg0;
+    if (global21)
+    {
+        var3 = (*global21)(arg0);
+    }
+    MotionModule(0x38, var3, arg1, arg2);
+    global20 = arg1;
+}
+
+void func_38()
+{
+    
+}
+
+float func_39()
+{
+    float var0;
+    var0 = KineticModuleF(0x2, 0x1);
+    return var0;
+}
+
+int func_40(int arg0)
+{
+    return arg0 + WorkModule(0x6, 0x10000005);
+}
+
+void main()
+{
+    printf("ENTRY This Fighter is driven by msc.");
+    func_0();
+    global0 = sys_7(0);
+    global1 = sys_7(0x1);
+    func_43();
+    sys_0(0x2, func_3);
+    sys_0(0x3, func_7);
+    sys_0(0x4, func_12);
+    set_main(func_1);
+}
+
+void func_42()
+{
+    global11 = func_19;
+    global21 = func_40;
+}
+
+void func_43()
+{
+    global7 = 0x32;
+    func_44();
+    yy_register(); // Yuya's Luma: every status the pinned idle (fighters/yuya/README.md)
+    func_42();
+    global21 = 0;
+    yy_slot = -1;
+    global14 = yy_pin; // the pin, every frame
+}
+
+void func_44()
+{
+    sv_set_mem(0x1, 0, 0, func_48);
+    sv_set_mem(0x1, 0x1, 0, func_49);
+    sv_set_mem(0x1, 0x2, 0, func_51);
+    sv_set_mem(0x1, 0, 0x1, func_52);
+    sv_set_mem(0x1, 0x1, 0x1, func_53);
+    sv_set_mem(0x1, 0x2, 0x1, func_55);
+    sv_set_mem(0x1, 0, 0x2, func_56);
+    sv_set_mem(0x1, 0x1, 0x2, func_57);
+    sv_set_mem(0x1, 0x2, 0x2, func_59);
+    sv_set_mem(0x1, 0, 0x3, func_60);
+    sv_set_mem(0x1, 0x1, 0x3, func_61);
+    sv_set_mem(0x1, 0x2, 0x3, func_63);
+    sv_set_mem(0x1, 0, 0x4, func_64);
+    sv_set_mem(0x1, 0x1, 0x4, func_65);
+    sv_set_mem(0x1, 0x2, 0x4, func_67);
+    sv_set_mem(0x1, 0, 0x5, func_68);
+    sv_set_mem(0x1, 0x1, 0x5, func_69);
+    sv_set_mem(0x1, 0x2, 0x5, func_71);
+    sv_set_mem(0x1, 0, 0x6, func_76);
+    sv_set_mem(0x1, 0x1, 0x6, func_77);
+    sv_set_mem(0x1, 0x2, 0x6, func_80);
+    sv_set_mem(0x1, 0, 0x7, func_83);
+    sv_set_mem(0x1, 0x1, 0x7, func_84);
+    sv_set_mem(0x1, 0x2, 0x7, func_87);
+    sv_set_mem(0x1, 0, 0x8, func_88);
+    sv_set_mem(0x1, 0x1, 0x8, func_89);
+    sv_set_mem(0x1, 0x2, 0x8, func_91);
+    sv_set_mem(0x1, 0, 0x9, func_92);
+    sv_set_mem(0x1, 0x1, 0x9, func_93);
+    sv_set_mem(0x1, 0x2, 0x9, func_95);
+    sv_set_mem(0x1, 0, 0xa, func_96);
+    sv_set_mem(0x1, 0x1, 0xa, func_97);
+    sv_set_mem(0x1, 0x2, 0xa, func_99);
+    sv_set_mem(0x1, 0, 0xb, func_102);
+    sv_set_mem(0x1, 0x1, 0xb, func_103);
+    sv_set_mem(0x1, 0x2, 0xb, func_105);
+    sv_set_mem(0x1, 0, 0xc, func_106);
+    sv_set_mem(0x1, 0x1, 0xc, func_107);
+    sv_set_mem(0x1, 0x2, 0xc, func_109);
+    sv_set_mem(0x1, 0, 0xd, func_110);
+    sv_set_mem(0x1, 0x1, 0xd, func_111);
+    sv_set_mem(0x1, 0x2, 0xd, func_113);
+    sv_set_mem(0x1, 0, 0xe, func_114);
+    sv_set_mem(0x1, 0x1, 0xe, func_115);
+    sv_set_mem(0x1, 0x2, 0xe, func_117);
+    sv_set_mem(0x1, 0, 0xf, func_134);
+    sv_set_mem(0x1, 0x1, 0xf, func_135);
+    sv_set_mem(0x1, 0x2, 0xf, func_137);
+    sv_set_mem(0x1, 0, 0x10, func_139);
+    sv_set_mem(0x1, 0x1, 0x10, func_140);
+    sv_set_mem(0x1, 0x2, 0x10, func_142);
+    sv_set_mem(0x1, 0, 0x11, func_144);
+    sv_set_mem(0x1, 0x1, 0x11, func_145);
+    sv_set_mem(0x1, 0x2, 0x11, func_147);
+    sv_set_mem(0x1, 0, 0x12, func_148);
+    sv_set_mem(0x1, 0x1, 0x12, func_149);
+    sv_set_mem(0x1, 0x2, 0x12, func_151);
+    sv_set_mem(0x1, 0, 0x13, func_152);
+    sv_set_mem(0x1, 0x1, 0x13, func_153);
+    sv_set_mem(0x1, 0x2, 0x13, func_155);
+    sv_set_mem(0x1, 0, 0x14, func_156);
+    sv_set_mem(0x1, 0x1, 0x14, func_157);
+    sv_set_mem(0x1, 0x2, 0x14, func_159);
+    sv_set_mem(0x1, 0, 0x15, func_160);
+    sv_set_mem(0x1, 0x1, 0x15, func_161);
+    sv_set_mem(0x1, 0x2, 0x15, func_163);
+    sv_set_mem(0x1, 0, 0x16, func_167);
+    sv_set_mem(0x1, 0x1, 0x16, func_168);
+    sv_set_mem(0x1, 0x2, 0x16, func_170);
+    sv_set_mem(0x1, 0, 0x17, func_171);
+    sv_set_mem(0x1, 0x1, 0x17, func_172);
+    sv_set_mem(0x1, 0x2, 0x17, func_174);
+    sv_set_mem(0x1, 0, 0x18, func_175);
+    sv_set_mem(0x1, 0x1, 0x18, func_176);
+    sv_set_mem(0x1, 0x2, 0x18, func_178);
+    sv_set_mem(0x1, 0, 0x19, func_179);
+    sv_set_mem(0x1, 0x1, 0x19, func_180);
+    sv_set_mem(0x1, 0x2, 0x19, func_182);
+    sv_set_mem(0x1, 0, 0x1a, func_183);
+    sv_set_mem(0x1, 0x1, 0x1a, func_184);
+    sv_set_mem(0x1, 0x2, 0x1a, func_186);
+    sv_set_mem(0x1, 0, 0x1b, func_187);
+    sv_set_mem(0x1, 0x1, 0x1b, func_188);
+    sv_set_mem(0x1, 0x2, 0x1b, func_190);
+    sv_set_mem(0x1, 0, 0x1c, func_195);
+    sv_set_mem(0x1, 0x1, 0x1c, func_196);
+    sv_set_mem(0x1, 0x2, 0x1c, func_199);
+    sv_set_mem(0x1, 0, 0x1d, func_200);
+    sv_set_mem(0x1, 0x1, 0x1d, func_201);
+    sv_set_mem(0x1, 0x2, 0x1d, func_203);
+    sv_set_mem(0x1, 0, 0x1e, func_210);
+    sv_set_mem(0x1, 0x1, 0x1e, func_211);
+    sv_set_mem(0x1, 0x2, 0x1e, func_214);
+    sv_set_mem(0x1, 0, 0x1f, func_219);
+    sv_set_mem(0x1, 0x1, 0x1f, func_220);
+    sv_set_mem(0x1, 0x2, 0x1f, func_222);
+    sv_set_mem(0x1, 0, 0x20, func_215);
+    sv_set_mem(0x1, 0x1, 0x20, func_216);
+    sv_set_mem(0x1, 0x2, 0x20, func_218);
+    sv_set_mem(0x1, 0, 0x21, func_223);
+    sv_set_mem(0x1, 0x1, 0x21, func_224);
+    sv_set_mem(0x1, 0x2, 0x21, func_226);
+    sv_set_mem(0x1, 0, 0x22, func_227);
+    sv_set_mem(0x1, 0x1, 0x22, func_228);
+    sv_set_mem(0x1, 0x2, 0x22, func_230);
+    sv_set_mem(0x1, 0, 0x23, func_206);
+    sv_set_mem(0x1, 0x1, 0x23, func_207);
+    sv_set_mem(0x1, 0x2, 0x23, func_209);
+    sv_set_mem(0x1, 0, 0x24, func_231);
+    sv_set_mem(0x1, 0x1, 0x24, func_232);
+    sv_set_mem(0x1, 0x2, 0x24, func_234);
+    sv_set_mem(0x1, 0, 0x25, func_235);
+    sv_set_mem(0x1, 0x1, 0x25, func_236);
+    sv_set_mem(0x1, 0x2, 0x25, func_238);
+    sv_set_mem(0x1, 0, 0x26, func_239);
+    sv_set_mem(0x1, 0x1, 0x26, func_240);
+    sv_set_mem(0x1, 0x2, 0x26, func_242);
+    sv_set_mem(0x1, 0, 0x27, func_243);
+    sv_set_mem(0x1, 0x1, 0x27, func_244);
+    sv_set_mem(0x1, 0x2, 0x27, func_246);
+    sv_set_mem(0x1, 0, 0x28, func_247);
+    sv_set_mem(0x1, 0x1, 0x28, func_248);
+    sv_set_mem(0x1, 0x2, 0x28, func_250);
+    sv_set_mem(0x1, 0, 0x29, func_251);
+    sv_set_mem(0x1, 0x1, 0x29, func_252);
+    sv_set_mem(0x1, 0x2, 0x29, func_254);
+    sv_set_mem(0x1, 0, 0x2a, func_255);
+    sv_set_mem(0x1, 0x1, 0x2a, func_256);
+    sv_set_mem(0x1, 0x2, 0x2a, func_259);
+    sv_set_mem(0x1, 0, 0x2b, func_261);
+    sv_set_mem(0x1, 0x1, 0x2b, func_262);
+    sv_set_mem(0x1, 0x2, 0x2b, func_264);
+    sv_set_mem(0x1, 0, 0x2c, func_265);
+    sv_set_mem(0x1, 0x1, 0x2c, func_266);
+    sv_set_mem(0x1, 0x2, 0x2c, func_268);
+    sv_set_mem(0x1, 0, 0x2d, func_269);
+    sv_set_mem(0x1, 0x1, 0x2d, func_270);
+    sv_set_mem(0x1, 0x2, 0x2d, func_272);
+    sv_set_mem(0x1, 0, 0x2e, func_273);
+    sv_set_mem(0x1, 0x1, 0x2e, func_274);
+    sv_set_mem(0x1, 0x2, 0x2e, func_276);
+    sv_set_mem(0x1, 0, 0x2f, func_277);
+    sv_set_mem(0x1, 0x1, 0x2f, func_278);
+    sv_set_mem(0x1, 0x2, 0x2f, func_280);
+    sv_set_mem(0x1, 0, 0x30, func_281);
+    sv_set_mem(0x1, 0x1, 0x30, func_282);
+    sv_set_mem(0x1, 0x2, 0x30, func_284);
+    sv_set_mem(0x1, 0, 0x31, func_285);
+    sv_set_mem(0x1, 0x1, 0x31, func_286);
+    sv_set_mem(0x1, 0x2, 0x31, func_288);
+    sv_set_mem(0x1, 0x3, 0xf, func_128);
+    sv_set_mem(0x1, 0x3, 0x10, func_128);
+    sv_set_mem(0x1, 0x3, 0x11, func_128);
+    sv_set_mem(0x1, 0x3, 0x12, func_131);
+    sv_set_mem(0x1, 0x3, 0x13, func_132);
+    sv_set_mem(0x1, 0x4, 0xf, func_129);
+    sv_set_mem(0x1, 0x4, 0x10, func_129);
+    sv_set_mem(0x1, 0x4, 0x11, func_129);
+    sv_set_mem(0x1, 0x4, 0x12, func_133);
+    sv_set_mem(0x1, 0x4, 0x13, func_133);
+    sv_set_mem(0x1, 0x6, 0xf, func_130);
+    sv_set_mem(0x1, 0x6, 0x10, func_130);
+    sv_set_mem(0x1, 0x6, 0x11, func_130);
+    sv_set_mem(0x1, 0x6, 0x12, func_130);
+    sv_set_mem(0x1, 0x6, 0x13, func_130);
+    sv_set_mem(0x1, 0x6, 0x14, func_130);
+}
+
+void func_45()
+{
+    int var0;
+    if (WorkModule(0x10, 0x20000004))
+    {
+        if (global18 == 0x2)
+        {
+            var0 = 0x21;
+        }
+        else
+        {
+            var0 = 0x1c;
+        }
+        WorkModule(0x2710, 0x2000000b);
+    }
+    else
+    {
+        var0 = 0x16;
+    }
+    func_18(var0, 0);
+}
+
+void func_46()
+{
+    PostureModule(0x1);
+    PostureModule(0x2);
+}
+
+int func_47(int arg0)
+{
+    if (PostureModuleF(0) != WorkModuleF(0, arg0))
+    {
+        PostureModule(0x1);
+        PostureModule(0x2);
+        return 0x1;
+    }
+    return 0;
+}
+
+int func_48()
+{
+    StatusModule(0x5, 0x2, 0x23, 0x5, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_49()
+{
+    float var0;
+    var0 = PostureModuleF(0);
+    if (-1.0f == var0)
+    {
+        func_24(0x77, 0, 1.0f);
+    }
+    else
+    {
+        func_24(0x78, 0, 1.0f);
+    }
+    callFunc3(func_50);
+}
+
+void func_50()
+{
+    if (MotionModule(0x2712))
+    {
+        func_18(0x16, 0);
+        return 0x1;
+    }
+}
+
+void func_51()
+{
+    
+}
+
+int func_52()
+{
+    StatusModule(0x5, 0x5, 0x2, 0, 0, 0, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_53()
+{
+    int var0;
+    AreaModule(0x2710, 0);
+    VisibilityModule(0x2710, 0);
+    HitModule(0x2710, 0x3);
+    if (WorkModule(0x10, 0x20000014) == 0)
+    {
+        var0 = 0;
+        if (global5 == 0x3)
+        {
+            var0 = WorkModule(0x6, 0x14000007);
+        }
+        WorkModule(0x7, var0, 0x11000003);
+    }
+    callFunc3(func_54);
+}
+
+void func_54()
+{
+    if (WorkModule(0x10, 0x20000014))
+    {
+        WorkModule(0x7, 0, 0x11000003);
+    }
+    else
+    {
+        WorkModule(0xa, 0x11000003);
+        if (WorkModule(0x6, 0x11000003) < 0)
+        {
+            func_18(0x2, 0);
+            return 0x1;
+        }
+    }
+    if (WorkModule(0x10, 0x20000018))
+    {
+        CameraModule(0x2717, 0);
+        WorkModule(0x2711, 0x20000018);
+    }
+}
+
+void func_55()
+{
+    BattleObject(0x3e8);
+}
+
+int func_56()
+{
+    StatusModule(0x5, 0x2, 0x2, 0x5, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_57()
+{
+    BattleObject(0x3ef);
+    AreaModule(0x2710, 0x1);
+    CameraModule(0x2717, 0x1);
+    VisibilityModule(0x2710, 0x1);
+    if (WorkModule(0x10, 0x20000019))
+    {
+        HitModule(0x2710, 0x3);
+    }
+    WorkModule(0x2710, 0x2000000c);
+    func_24(0x1, 0, 1.0f);
+    callFunc3(func_58);
+}
+
+void func_58()
+{
+    if (MotionModule(0x2712))
+    {
+        func_18(0x16, 0);
+        return 0x1;
+    }
+}
+
+void func_59()
+{
+    
+}
+
+int func_60()
+{
+    StatusModule(0x5, 0x2, 0x2, 0x5, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_61()
+{
+    float var0;
+    float var1;
+    float var2;
+    float var3;
+    int var4;
+    float var5;
+    float var6;
+    WorkModule(0x2711, 0x20000004);
+    WorkModule(0x2711, 0x20000005);
+    AreaModule(0x2710, 0);
+    VisibilityModule(0x2710, 0);
+    HitModule(0x2710, 0x3);
+    if (WorkModule(0x10, 0x20000015))
+    {
+        var0 = PostureModuleF(0x1);
+        var1 = PostureModuleF(0x2);
+        var2 = PostureModuleF(0x3);
+        var3 = 0.20000000298023224f;
+        var4 = EffectModule(0x1e, var0, var1, var2, var3);
+        var5 = EffectModuleF(0, var0, var1, var2, var3);
+        var6 = 1.0f;
+        if (var4 == 0x1)
+        {
+            var6 = 1.2000000476837158f;
+        }
+        SoundModule(0x2710, 0x4a40055);
+        if (!WorkModule(0x10, 0x20000013))
+        {
+            SoundModule(0x2710, 0x4a50066);
+        }
+        EffectModule(0x3, 0x3270012, var0, var1, var2, 0, 0, M_PI * var5, var6 * 1.0f, 0, 0xffffffff);
+        MotionModule(0x4, 0);
+        WorkModule(0x2710, 0x20000018);
+    }
+    else if (WorkModule(0x10, 0x20000017))
+    {
+        MotionModule(0x4, 0);
+        WorkModule(0x2710, 0x20000018);
+    }
+    else
+    {
+        func_24(0x2, 0, 1.0f);
+        WorkModule(0x2711, 0x20000018);
+    }
+    callFunc3(func_62);
+}
+
+void func_62()
+{
+    if (StatusModule(0x6) == 0)
+    {
+        func_18(0x1, 0);
+        return 0x1;
+    }
+}
+
+void func_63()
+{
+    BattleObject(0x3ed);
+}
+
+int func_64()
+{
+    StatusModule(0x5, 0x5, 0x2, 0, 0, 0, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_65()
+{
+    BattleObject(0x3e9);
+    VisibilityModule(0x2710, 0);
+    HitModule(0x2710, 0x3);
+    func_24(0, 0, 1.0f);
+    callFunc3(func_66);
+}
+
+void func_66()
+{
+    float var0;
+    var0 = WorkModuleF(0, 0x1000001) + WorkModuleF(0, 0x400000b);
+    if (var0 >= WorkModuleF(0, 0x7))
+    {
+        PostureModule(0x2714, WorkModuleF(0, 0x4), WorkModuleF(0, 0x5), PostureModuleF(0x3));
+        func_45();
+        return 0x1;
+    }
+    WorkModule(0, var0 + 0, 0x1000001);
+    BattleObject(0x3ea);
+}
+
+void func_67()
+{
+    if (global6 != 0xffffffff)
+    {
+        if (global6 != 0x5)
+        {
+            BattleObject(0x3eb);
+        }
+        VisibilityModule(0x2710, 0x1);
+        HitModule(0x2710, 0);
+    }
+}
+
+int func_68()
+{
+    StatusModule(0x5, 0x2, 0x20, 0, 0, 0, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_69()
+{
+    AreaModule(0x2710, 0);
+    VisibilityModule(0x2710, 0);
+    HitModule(0x2710, 0x3);
+    callFunc3(func_70);
+}
+
+void func_70()
+{
+    int var0;
+    int var1;
+    float var2;
+    if (WorkModule(0x10, 0x21000002) == 0)
+    {
+        var0 = WorkModule(0x6, 0x1000000f);
+        var1 = 0xffffffff;
+        if (WorkModule(0x10, 0x2000001d))
+        {
+            var1 = 0x24;
+        }
+        else if (var0 == 0x1ad || var0 == 0x1ae)
+        {
+            var1 = 0x1e;
+        }
+        else if (var0 == 0x1af || var0 == 0x1b0)
+        {
+            var1 = 0x20;
+        }
+        else if (var0 == 0x1b1)
+        {
+            var1 = 0x22;
+        }
+        else if (var0 == 0x1b2)
+        {
+            var1 = 0x23;
+        }
+        else if (var0 == 0x1b3)
+        {
+            EffectModule(0xa, 0, 0x1, 0x1);
+            if (SoundModule(0x271e, 0x4a40053))
+            {
+                SoundModule(0x2714, 0x4a40053);
+            }
+        }
+        if (var1 != 0xffffffff)
+        {
+            func_24(var1, 0, 1.0f);
+            VisibilityModule(0x2710, 0x1);
+            WorkModule(0x2710, 0x21000002);
+        }
+    }
+    else
+    {
+        if (WorkModule(0x10, 0x2000001d))
+        {
+            var2 = 0.5f;
+        }
+        else
+        {
+            var2 = 1.0f;
+        }
+        PostureModule(0x2715, WorkModuleF(0, 0x4) * var2, WorkModuleF(0, 0x5) * var2, WorkModuleF(0, 0x6) * var2);
+        PostureModule(0x2717, WorkModuleF(0, 0xc), WorkModuleF(0, 0xd), WorkModuleF(0, 0xe));
+        PostureModule(0, WorkModuleF(0, 0x1));
+        PostureModule(0x2);
+        if (MotionModule(0x2712))
+        {
+            var1 = MotionModule(0x7);
+            if (!WorkModule(0x10, 0x2000001d))
+            {
+                var1 = var1 + 0x1;
+            }
+            func_24(var1, 0, 1.0f);
+        }
+    }
+}
+
+void func_71()
+{
+    
+}
+
+int func_72(int arg0)
+{
+    float var1;
+    if (WorkModule(0x10, 0x20000005))
+    {
+        if (WorkModule(0x10, 0x20000004))
+        {
+            if (func_194())
+            {
+                return 0x1;
+            }
+        }
+        else
+        {
+            var1 = 0.5f;
+            if (arg0 == 0 || WorkModule(0x10, 0x2000000a) || WorkModule(0x6, 0x11000003) == WorkModule(0x6, 0x1000000f))
+            {
+                var1 = 500.0f;
+            }
+            if (func_165(var1))
+            {
+                return 0x1;
+            }
+        }
+    }
+    return 0;
+}
+
+void func_73(int arg0, int arg1)
+{
+    if (WorkModule(0x10, 0x20000004) == 0 && WorkModuleF(0, 0x4000015) <= WorkModuleF(0, 0x7))
+    {
+        arg0 = 0x23;
+    }
+    if (arg1 == 0x1 || arg0 != KineticModule(0x18))
+    {
+        KineticModule(0, arg0);
+    }
+}
+
+int func_74()
+{
+    int var0;
+    int var1;
+    int var2;
+    var0 = 0;
+    var1 = WorkModule(0x6, 0x1000000d);
+    var2 = WorkModule(0x6, 0x11000004);
+    if (var2 == 0)
+    {
+        if (var1 != 0x2b && var1 != 0x2c && var1 != 0x2d)
+        {
+            var0 = 0x1;
+        }
+    }
+    else if (var2 == 0x1)
+    {
+        if (var1 != 0x31 && var1 != 0x32 && var1 != 0x33)
+        {
+            var0 = 0x1;
+        }
+    }
+    else if (var1 != 0x2e && var1 != 0x2f && var1 != 0x30)
+    {
+        var0 = 0x1;
+    }
+    if (var0)
+    {
+        func_45();
+        return 0x1;
+    }
+    return 0;
+}
+
+int func_75()
+{
+    int var0;
+    int var1;
+    int var2;
+    if (WorkModule(0x10, 0x20000009) == 0)
+    {
+        return 0;
+    }
+    var0 = WorkModule(0x6, 0x11000001);
+    if (WorkModule(0x10, 0x20000004))
+    {
+        var1 = global18;
+    }
+    else
+    {
+        var1 = WorkModule(0x6, 0x1000000e);
+    }
+    var2 = 0xffffffff;
+    if (var1 == 0)
+    {
+        if (var0 & 0x4)
+        {
+            WorkModule(0x7, 0x1, 0x11000002);
+            var2 = 0xb;
+        }
+        else if (var0 & 0x8)
+        {
+            WorkModule(0x7, 0x2, 0x11000002);
+            var2 = 0xb;
+        }
+        else if (var0 & 0x2)
+        {
+            WorkModule(0x7, 0, 0x11000002);
+            var2 = 0xb;
+        }
+        else if (var0 & 0x1)
+        {
+            var2 = 0x6;
+        }
+    }
+    else if (var0 & 0x1)
+    {
+        var2 = 0xa;
+    }
+    if (var2 != 0xffffffff)
+    {
+        WorkModule(0x2710, 0x2000000a);
+        func_18(var2, 0x1);
+        return 0x1;
+    }
+    return 0;
+}
+
+int func_76()
+{
+    StatusModule(0x5, 0x2, 0xffffffff, 0x5, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_77()
+{
+    int var0;
+    int var1;
+    if (WorkModule(0x10, 0x20000004) == 0)
+    {
+        var0 = 0;
+        var0 = !var0;
+        GroundModule(0x2713, var0);
+        func_47(0xb);
+    }
+    var1 = func_81();
+    func_24(var1, 0, 1.0f);
+    func_73(0x21, 0x1);
+    func_82(var1);
+    if (WorkModule(0x10, 0x2000000a))
+    {
+        if (!StopModule(0x1))
+        {
+            func_79();
+        }
+        global16 = func_79;
+    }
+    callFunc3(func_78);
+}
+
+void func_78()
+{
+    int var0;
+    int var1;
+    int var2;
+    if (WorkModule(0x10, 0x2000000a))
+    {
+        if (WorkModule(0x10, 0x21000003) && WorkModule(0x6, 0x11000004) >= WorkModule(0x6, 0x13000056))
+        {
+            func_18(0x7, 0);
+            return 0x1;
+        }
+        if (WorkModule(0x10, 0x21000004))
+        {
+            var0 = MotionModule(0x7);
+            if (var0 == 0x8)
+            {
+                var1 = 0x9;
+            }
+            else if (var0 == 0x9)
+            {
+                var1 = 0xa;
+            }
+            else
+            {
+                var1 = 0x8;
+            }
+            func_24(var1, 0, 1.0f);
+            func_73(0x21, 0);
+            func_82(var1);
+            WorkModule(0x2711, 0x21000002);
+            WorkModule(0x2711, 0x21000003);
+            WorkModule(0x2711, 0x21000004);
+            return 0;
+        }
+    }
+    else
+    {
+        var2 = WorkModule(0x6, 0x10000010);
+        if (var2 != 0xffffffff)
+        {
+            var0 = MotionModule(0x7);
+            var1 = 0xffffffff;
+            if (var0 == 0x8)
+            {
+                if (var2 == 0x51)
+                {
+                    var1 = 0x9;
+                }
+            }
+            else if (var0 == 0x9)
+            {
+                if (var2 == 0x52)
+                {
+                    var1 = 0xa;
+                }
+                else if (var2 == 0x53 || var2 == 0x54)
+                {
+                    WorkModule(0x7, 0xffffffff, 0x10000010);
+                    func_18(0x7, 0);
+                    return 0x1;
+                }
+            }
+            else if (var0 == 0xa)
+            {
+                if (var2 == 0x50)
+                {
+                    var1 = 0x8;
+                }
+            }
+            if (var1 != 0xffffffff)
+            {
+                func_24(var1, 0, 1.0f);
+                func_73(0x21, 0);
+                func_82(var1);
+                WorkModule(0x7, 0xffffffff, 0x10000010);
+                WorkModule(0x7, var2, 0x11000003);
+                return 0;
+            }
+        }
+    }
+    if (MotionModule(0x2712))
+    {
+        func_45();
+        return 0x1;
+    }
+    if (func_72(0x1))
+    {
+        return 0x1;
+    }
+}
+
+void func_79()
+{
+    int var0;
+    var0 = WorkModule(0x6, 0x11000000);
+    if (ControlModule(0x2710, 0) || ControlModule(0x2711, 0))
+    {
+        WorkModule(0x9, 0x11000004);
+    }
+    if (var0 & 0x1 && WorkModule(0x10, 0x21000002) == 0x1)
+    {
+        WorkModule(0x2710, 0x21000004);
+    }
+}
+
+void func_80()
+{
+    
+}
+
+int func_81()
+{
+    int var0;
+    var0 = WorkModule(0x6, 0x10000010);
+    if (var0 == 0x51)
+    {
+        return 0x9;
+    }
+    else if (var0 == 0x52)
+    {
+        return 0xa;
+    }
+    WorkModule(0x7, var0, 0x11000003);
+    return 0x8;
+}
+
+void func_82(int arg0)
+{
+    int var1;
+    if (arg0 == 0x8)
+    {
+        var1 = 0x1;
+    }
+    else if (arg0 == 0x9)
+    {
+        var1 = 0x2;
+    }
+    else
+    {
+        var1 = 0x3;
+    }
+    if (WorkModule(0x6, 0x1000000d) != 0x56 && WorkModule(0x6, 0x1000000d) != 0x87)
+    {
+        BattleObject(0x3f0, var1, WorkModule(0x10, 0x2000000a));
+    }
+}
+
+int func_83()
+{
+    StatusModule(0x5, 0x2, 0x2, 0x5, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_84()
+{
+    int var0;
+    if (WorkModule(0x10, 0x20000004) == 0)
+    {
+        var0 = 0;
+        var0 = !var0;
+        GroundModule(0x2713, var0);
+        func_47(0xb);
+    }
+    func_24(0xb, 0, 1.0f);
+    BattleObject(0x3f0, 0x4, WorkModule(0x10, 0x2000000a));
+    if (WorkModule(0x10, 0x2000000a))
+    {
+        if (!StopModule(0x1))
+        {
+            func_86();
+        }
+        global16 = func_86;
+    }
+    callFunc3(func_85);
+}
+
+void func_85()
+{
+    int var0;
+    if (WorkModule(0x10, 0x2000000a))
+    {
+        if (WorkModule(0x10, 0x21000002))
+        {
+            func_18(0x8, 0);
+            return 0x1;
+        }
+        if (MotionModule(0xb))
+        {
+            WorkModule(0x2710, 0x21000005);
+        }
+    }
+    else if (WorkModule(0x6, 0x11000004) > 0)
+    {
+        var0 = WorkModule(0x6, 0x1000000f);
+        if (var0 != 0x53 && var0 != 0x54)
+        {
+            func_18(0x8, 0);
+            return 0x1;
+        }
+    }
+    else if (MotionModule(0xb))
+    {
+        WorkModule(0x9, 0x11000004);
+    }
+}
+
+void func_86()
+{
+    int var0;
+    var0 = WorkModule(0x6, 0x11000000);
+    if (var0 & 0x1 || var0 & 0x2)
+    {
+        WorkModule(0x2710, 0x21000004);
+    }
+    if (WorkModule(0x10, 0x21000005))
+    {
+        if (WorkModule(0x10, 0x21000003))
+        {
+            WorkModule(0x2711, 0x21000003);
+            if (WorkModule(0x10, 0x21000004))
+            {
+                WorkModule(0x2711, 0x21000004);
+            }
+            else if (ControlModule(0x2713, 0))
+            {
+                WorkModule(0x2710, 0x21000002);
+            }
+        }
+    }
+}
+
+void func_87()
+{
+    
+}
+
+int func_88()
+{
+    StatusModule(0x5, 0xffffffff, 0xffffffff, 0x7, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_89()
+{
+    int var0;
+    if (WorkModule(0x10, 0x20000004) == 0)
+    {
+        var0 = 0;
+        var0 = !var0;
+        GroundModule(0x2713, var0);
+    }
+    func_24(0xc, 0, 1.0f);
+    WorkModule(0x7, 0x55, 0x11000003);
+    callFunc3(func_90);
+}
+
+void func_90()
+{
+    if (func_72(0x1))
+    {
+        return 0x1;
+    }
+    if (MotionModule(0x2712))
+    {
+        func_45();
+        return 0x1;
+    }
+}
+
+void func_91()
+{
+    
+}
+
+int func_92()
+{
+    StatusModule(0x5, 0x2, 0xffffffff, 0x5, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_93()
+{
+    int var0;
+    if (WorkModule(0x10, 0x20000004) == 0)
+    {
+        var0 = 0;
+        var0 = !var0;
+        GroundModule(0x2713, var0);
+    }
+    func_47(0xb);
+    func_24(0xd, 0, 1.0f);
+    func_73(0x21, 0x1);
+    BattleObject(0x3f0, 0x5, 0);
+    WorkModule(0x7, 0x56, 0x11000003);
+    callFunc3(func_94);
+}
+
+void func_94()
+{
+    if (func_72(0x1))
+    {
+        return 0x1;
+    }
+    if (MotionModule(0x2712))
+    {
+        func_45();
+        return 0x1;
+    }
+}
+
+void func_95()
+{
+    
+}
+
+int func_96()
+{
+    StatusModule(0x5, 0x2, 0xffffffff, 0x5, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_97()
+{
+    int var0;
+    int var1;
+    int var2;
+    int var3;
+    int var4;
+    var0 = WorkModule(0x10, 0x20000004);
+    if (WorkModule(0x10, 0x2000000a))
+    {
+        var1 = func_101();
+    }
+    else
+    {
+        var1 = func_100();
+        if (var0)
+        {
+            if (var1 == 0xf || var1 == 0x10)
+            {
+                func_47(0xb);
+            }
+        }
+        else
+        {
+            func_47(0xb);
+        }
+    }
+    func_24(var1, 0, 1.0f);
+    if (var0)
+    {
+        if (var1 == 0xe || var1 == 0xf || var1 == 0x10)
+        {
+            var2 = 0x2;
+        }
+        else
+        {
+            var2 = 0x21;
+        }
+        func_73(var2, 0x1);
+    }
+    else
+    {
+        var3 = 0;
+        var3 = !var3;
+        GroundModule(0x2713, var3);
+        func_73(0x22, 0x1);
+    }
+    if (var1 == 0xe)
+    {
+        var4 = 0xe;
+    }
+    else if (var1 == 0xf)
+    {
+        var4 = 0xf;
+    }
+    else if (var1 == 0x10)
+    {
+        var4 = 0x12;
+    }
+    else if (var1 == 0x11)
+    {
+        var4 = 0x13;
+    }
+    else if (var1 == 0x12)
+    {
+        var4 = 0x14;
+    }
+    BattleObject(0x3f0, var4, WorkModule(0x10, 0x2000000a));
+    callFunc3(func_98);
+}
+
+void func_98()
+{
+    if (func_72(0))
+    {
+        return 0x1;
+    }
+    if (MotionModule(0x2712))
+    {
+        func_45();
+        return 0x1;
+    }
+}
+
+void func_99()
+{
+    
+}
+
+int func_100()
+{
+    int var0;
+    int var1;
+    var0 = WorkModule(0x6, 0x1000000f);
+    if (var0 == 0x68)
+    {
+        var1 = 0xe;
+    }
+    else if (var0 == 0x69)
+    {
+        var1 = 0xf;
+    }
+    else if (var0 == 0x6a)
+    {
+        var1 = 0x10;
+    }
+    else if (var0 == 0x6b)
+    {
+        var1 = 0x11;
+    }
+    else
+    {
+        var1 = 0x12;
+    }
+    return var1;
+}
+
+int func_101()
+{
+    float var0;
+    float var1;
+    float var2;
+    float var3;
+    int var4;
+    float var5;
+    float var6;
+    var0 = ControlModuleF(0);
+    var1 = ControlModuleF(0x1);
+    var2 = func_15(var0);
+    var3 = func_15(var1);
+    if (var2 < WorkModuleF(0, 0x2000040) && var3 < WorkModuleF(0, 0x2000041))
+    {
+        var4 = 0xe;
+    }
+    else if (ControlModule(0x271d) == 0x1)
+    {
+        var5 = PostureModuleF(0);
+        if (var6 >= 0)
+        {
+            var4 = 0xf;
+        }
+        else
+        {
+            var4 = 0x10;
+        }
+    }
+    else if (var1 >= 0)
+    {
+        var4 = 0x11;
+    }
+    else
+    {
+        var4 = 0x12;
+    }
+    return var4;
+}
+
+int func_102()
+{
+    StatusModule(0x5, 0x2, 0xffffffff, 0x5, 0, 0x1, 0, 0x4, 0, 0);
+    return 0;
+}
+
+void func_103()
+{
+    int var0;
+    int var1;
+    int var2;
+    int var3;
+    int var4;
+    int var5;
+    if (WorkModule(0x10, 0x2000000a))
+    {
+        var0 = WorkModule(0x6, 0x11000002);
+        func_35();
+    }
+    else
+    {
+        var1 = WorkModule(0x6, 0x1000000f);
+        if (var1 == 0x58)
+        {
+            var0 = 0;
+        }
+        else if (var1 == 0x5c)
+        {
+            var0 = 0x1;
+        }
+        else if (var1 == 0x5d)
+        {
+            var0 = 0x2;
+        }
+        WorkModule(0x7, var1, 0x11000003);
+        if (WorkModule(0x10, 0x20000004))
+        {
+            func_47(0xb);
+        }
+        else
+        {
+            func_35();
+        }
+    }
+    if (WorkModule(0x10, 0x20000004) == 0)
+    {
+        var2 = 0;
+        var2 = !var2;
+        GroundModule(0x2713, var2);
+    }
+    if (var0 == 0)
+    {
+        var3 = 0x13;
+        if (WorkModule(0x10, 0x20000004))
+        {
+            var4 = 0x2;
+        }
+        else
+        {
+            var4 = 0x21;
+        }
+        var5 = 0x6;
+    }
+    else if (var0 == 0x1)
+    {
+        var3 = 0x14;
+        var4 = 0x2;
+        var5 = 0x9;
+    }
+    else if (var0 == 0x2)
+    {
+        var3 = 0x15;
+        var4 = 0x21;
+        var5 = 0xa;
+    }
+    func_24(var3, 0, 1.0f);
+    func_73(var4, 0x1);
+    BattleObject(0x3f0, var5, WorkModule(0x10, 0x2000000a));
+    callFunc3(func_104);
+}
+
+void func_104()
+{
+    if (func_72(0x1))
+    {
+        return 0x1;
+    }
+    if (MotionModule(0x2712))
+    {
+        func_45();
+        return 0x1;
+    }
+}
+
+void func_105()
+{
+    
+}
+
+int func_106()
+{
+    StatusModule(0x5, 0x2, 0xffffffff, 0x5, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_107()
+{
+    int var0;
+    int var1;
+    int var2;
+    int var3;
+    int var4;
+    int var5;
+    int var6;
+    var0 = WorkModule(0x10, 0x20000004);
+    var1 = WorkModule(0x6, 0x1000000d);
+    if (var1 == 0x2b || var1 == 0x2c)
+    {
+        var2 = 0x17;
+        var3 = 0;
+        var4 = 0xb;
+    }
+    else if (var1 == 0x31 || var1 == 0x32)
+    {
+        var2 = 0x1a;
+        var3 = 0x1;
+        var4 = 0xc;
+    }
+    else
+    {
+        var2 = 0x1c;
+        var3 = 0x2;
+        var4 = 0xd;
+    }
+    WorkModule(0x7, var3, 0x11000004);
+    if (WorkModule(0x10, 0x20000004) == 0)
+    {
+        var5 = 0;
+        var5 = !var5;
+        GroundModule(0x2713, var5);
+    }
+    if (var0 == 0 || var3 == 0)
+    {
+        func_47(0x1);
+    }
+    if (var0 == 0x1 && (var3 == 0 || var3 == 0x2))
+    {
+        var6 = 0x2;
+    }
+    else
+    {
+        var6 = 0x21;
+    }
+    func_24(var2, 0, 1.0f);
+    KineticModule(0, var6);
+    BattleObject(0x3f0, var4, 0);
+    callFunc3(func_108);
+}
+
+void func_108()
+{
+    if (WorkModule(0x6, 0x11000004) == 0)
+    {
+        func_47(0x1);
+    }
+    if (WorkModule(0x10, 0x21000002))
+    {
+        func_18(0xd, 0);
+        return 0x1;
+    }
+    if (func_74())
+    {
+        return 0x1;
+    }
+}
+
+void func_109()
+{
+    if (global6 == 0xd || global6 == 0xe)
+    {
+        WorkModule(0, MotionModuleF(0x1) + 0, 0x1000001);
+    }
+}
+
+int func_110()
+{
+    StatusModule(0x5, 0x2, 0x2, 0x5, 0, 0x1, 0, 0x10, 0xe, 0);
+    return 0;
+}
+
+void func_111()
+{
+    int var0;
+    int var1;
+    int var2;
+    if (WorkModule(0x10, 0x20000004) == 0)
+    {
+        var0 = 0;
+        var0 = !var0;
+        GroundModule(0x2713, var0);
+    }
+    var1 = WorkModule(0x6, 0x11000004);
+    if (var1 == 0)
+    {
+        var2 = 0x19;
+    }
+    else if (var1 == 0x1)
+    {
+        var2 = 0x1b;
+    }
+    else
+    {
+        var2 = 0x1d;
+    }
+    func_24(var2, 0, 1.0f);
+    callFunc3(func_112);
+}
+
+void func_112()
+{
+    if (WorkModule(0x6, 0x11000004) == 0)
+    {
+        func_47(0x1);
+    }
+    if (func_74())
+    {
+        return 0x1;
+    }
+}
+
+void func_113()
+{
+    
+}
+
+int func_114()
+{
+    StatusModule(0x5, 0x2, 0xffffffff, 0x5, 0, 0x1, 0, 0x10, 0xe, 0);
+    return 0;
+}
+
+void func_115()
+{
+    int var0;
+    int var1;
+    int var2;
+    int var3;
+    int var4;
+    int var5;
+    var0 = WorkModule(0x10, 0x20000004);
+    if (var0 == 0)
+    {
+        var1 = 0;
+        var1 = !var1;
+        GroundModule(0x2713, var1);
+    }
+    AttackModule(0x2728, WorkModuleF(0, 0x1000002));
+    AttackModule(0x272e, WorkModuleF(0, 0x1000003));
+    var2 = WorkModule(0x6, 0x1000000f);
+    if (var2 == 0x5e)
+    {
+        var3 = 0x16;
+    }
+    else if (var2 == 0x61)
+    {
+        var3 = 0x18;
+    }
+    else if (var2 == 0x5f)
+    {
+        var3 = 0x17;
+    }
+    else if (var2 == 0x63)
+    {
+        var3 = 0x1a;
+    }
+    else
+    {
+        var3 = 0x1c;
+    }
+    var4 = WorkModule(0x6, 0x11000004);
+    if (var0 && (var4 == 0 || var4 == 0x2))
+    {
+        var5 = 0x2;
+    }
+    else
+    {
+        var5 = 0x21;
+    }
+    func_28(var3, WorkModuleF(0, 0x1000001), 1.0f);
+    KineticModule(0, var5);
+    WorkModule(0x7, var2, 0x11000003);
+    callFunc3(func_116);
+}
+
+void func_116()
+{
+    if (func_72(0x1))
+    {
+        return 0x1;
+    }
+    if (MotionModule(0x2712))
+    {
+        func_45();
+        return 0x1;
+    }
+}
+
+void func_117()
+{
+    AttackModule(0x272e, 1.0f);
+}
+
+int func_118()
+{
+    if (WorkModule(0x10, 0x20000016))
+    {
+        func_18(0x3, 0);
+        return 0x1;
+    }
+    return 0;
+}
+
+int func_119()
+{
+    if (StopModule(0) == 0x1 || WorkModule(0x6, 0x11000004) > 0)
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+void func_120(int arg0, int arg1)
+{
+    float var2;
+    float var3;
+    float var4;
+    var2 = 1.0f;
+    if (arg1 == 0x1)
+    {
+        var3 = DamageModuleF(0x1);
+        if (var3 > 0)
+        {
+            var4 = (float)MotionModule(0, arg0);
+            var2 = var4 / var3;
+        }
+    }
+    func_24(arg0, 0, var2);
+}
+
+int func_121()
+{
+    if (!func_119() && global18 == 0)
+    {
+        if (func_118() == 0x1)
+        {
+            return 0x1;
+        }
+        func_18(0x15, 0);
+        return 0x1;
+    }
+    return 0;
+}
+
+void func_122()
+{
+    int var0;
+    float var1;
+    float var2;
+    int var3;
+    var0 = (int)DamageModuleF(0x1);
+    var1 = DamageModuleF(0x2);
+    var2 = DamageModuleF(0x3);
+    var3 = StatusModule(0);
+    if (var3 != 0x12 && var3 != 0x13)
+    {
+        if (var0 > 0)
+        {
+            WorkModule(0x2711, 0x21000002);
+            WorkModule(0x7, var0, 0x10000011);
+        }
+        else
+        {
+            WorkModule(0x2710, 0x21000002);
+            WorkModule(0x7, 0, 0x10000011);
+        }
+    }
+}
+
+int func_123()
+{
+    int var0;
+    float var1;
+    float var2;
+    var0 = StopModule(0x1) || SlowModule(0x2);
+    if (var0 == 0)
+    {
+        if (func_119() == 0)
+        {
+            if (WorkModule(0x10, 0x21000006) == 0)
+            {
+                var1 = KineticModuleF(0xb, 0);
+                var2 = (float)WorkModule(0x6, 0x11000003);
+                if (var1 < -1.0f || var2 >= (float)0x3)
+                {
+                    if (func_121())
+                    {
+                        return 0x1;
+                    }
+                    WorkModule(0x2710, 0x21000006);
+                }
+            }
+            else if (func_121())
+            {
+                return 0x1;
+            }
+        }
+    }
+    return 0;
+}
+
+int func_124()
+{
+    float var0;
+    float var1;
+    float var2;
+    if ((global18 == 0x2 || global4 == 0xf) && WorkModule(0x6, 0x10000012) <= 0xf && WorkModule(0x6, 0x11000006) <= 0)
+    {
+        var0 = KineticModuleF(0xa, 0);
+        var1 = KineticModuleF(0xb, 0);
+        var2 = 1.0f;
+        if (GroundModule(0x2722, 0x2) == 0x1 && -var0 > var2 && WorkModule(0x6, 0x11000005) != 0x2)
+        {
+            WorkModule(0x7, 0x2, 0x11000005);
+            func_18(0x12, 0);
+            return 0x1;
+        }
+        if (GroundModule(0x2722, 0x4) == 0x1 && var0 > var2 && WorkModule(0x6, 0x11000005) != 0x1)
+        {
+            WorkModule(0x7, 0x1, 0x11000005);
+            func_18(0x12, 0);
+            return 0x1;
+        }
+        if (global4 != 0xf && global4 != 0x13)
+        {
+            if (GroundModule(0x2722, 0x1) == 0x1 && var1 > var2 && WorkModule(0x6, 0x11000005) != 0x1)
+            {
+                WorkModule(0x7, 0x3, 0x11000005);
+                func_18(0x13, 0);
+                return 0x1;
+            }
+        }
+    }
+    return 0;
+}
+
+void func_125()
+{
+    int var0;
+    float var1;
+    float var2;
+    float var3;
+    float var4;
+    float var5;
+    var0 = GroundModule(0xa);
+    if (var0 != 0)
+    {
+        if (var0 & 0x8)
+        {
+            var1 = GroundModuleF(0x3, 0x8);
+            var2 = GroundModuleF(0x4, 0x8);
+            var3 = GroundModuleF(0x5, 0x8);
+            var4 = GroundModuleF(0x6, 0x8);
+        }
+        else if (var0 & 0x1)
+        {
+            var1 = GroundModuleF(0x3, 0x1);
+            var2 = GroundModuleF(0x4, 0x1);
+            var3 = GroundModuleF(0x5, 0x1);
+            var4 = GroundModuleF(0x6, 0x1);
+        }
+        else if (var0 & 0x2)
+        {
+            var1 = GroundModuleF(0x3, 0x2);
+            var2 = GroundModuleF(0x4, 0x2);
+            var3 = GroundModuleF(0x5, 0x2);
+            var4 = GroundModuleF(0x6, 0x2);
+        }
+        else if (var0 & 0x4)
+        {
+            var1 = GroundModuleF(0x3, 0x4);
+            var2 = GroundModuleF(0x4, 0x4);
+            var3 = GroundModuleF(0x5, 0x4);
+            var4 = GroundModuleF(0x6, 0x4);
+        }
+        var5 = MathF(0x1, -var3, var4);
+        EffectModule(0x3, 0x1000008, var1, var2, 0, 0, 0, var5, 1.0f, 0, 0xffffffff);
+    }
+}
+
+void func_126()
+{
+    WorkModule(0, PostureModuleF(0x1) + 0, 0x1000001);
+    WorkModule(0, PostureModuleF(0x2) + 0, 0x1000002);
+}
+
+void func_127()
+{
+    float var0;
+    int var1;
+    int var2;
+    int var3;
+    int var4;
+    int var5;
+    float var6;
+    int var7;
+    float var8;
+    float var9;
+    float var10;
+    var0 = KineticModuleF(0x3, 0);
+    var1 = WorkModule(0x6, 0x10000014);
+    var2 = 0;
+    if (var1 != WorkModule(0x6, 0x11000008))
+    {
+        var2 = 0x1;
+    }
+    var3 = StopModule(0x1) || SlowModule(0x2);
+    var4 = 0;
+    if (var3 == 0 && var0 >= WorkModuleF(0, 0x2000107))
+    {
+        if (WorkModule(0x10, 0x21000007) == 0)
+        {
+            var5 = WorkModule(0x6, 0x11000007);
+            var6 = MathF(0x3, PostureModuleF(0x1) - WorkModuleF(0, 0x1000001), PostureModuleF(0x2) - WorkModuleF(0, 0x1000002), 0);
+            if (var5 >= WorkModule(0x6, 0x12000108) && var6 >= WorkModuleF(0, 0x2000109))
+            {
+                var4 = 0x1;
+                WorkModule(0x2710, 0x21000007);
+            }
+        }
+        else
+        {
+            var4 = 0x1;
+        }
+        if (var4 == 0x1 && WorkModule(0x10, 0x20000016) == 0)
+        {
+            var4 = 0;
+        }
+        WorkModule(0x9, 0x11000007);
+    }
+    else
+    {
+        WorkModule(0x7, 0, 0x11000007);
+    }
+    var7 = WorkModule(0x6, 0x11000009);
+    if (var4 == 0)
+    {
+        if (var7 != 0)
+        {
+            EffectModule(0x6, var7, 0x12);
+            var7 = 0;
+        }
+    }
+    else
+    {
+        if (var7 != 0 && var2 == 0x1)
+        {
+            EffectModule(0x6, var7, 0);
+            var7 = 0;
+        }
+        if (var7 == 0)
+        {
+            var7 = EffectModule(0xb, 0x3270013, 0x7d0, 0, 0, 0, 0, 0, 0, 1.0f, 0x1, 0x4000, 0, var1);
+        }
+    }
+    WorkModule(0x7, var7, 0x11000009);
+    if (var7 != 0)
+    {
+        var8 = KineticModuleF(0, 0xffffffff);
+        var9 = KineticModuleF(0x1, 0xffffffff);
+        var10 = MathF(0x1, var9, var8) * (float)0xb4 / M_PI;
+        if (var7 != 0)
+        {
+            EffectModule(0x18, var7, 0, 90.0f, var10);
+        }
+        WorkModule(0x7, var1, 0x11000008);
+    }
+    else
+    {
+        WorkModule(0x7, 0xffffffff, 0x11000008);
+    }
+}
+
+void func_128()
+{
+    int var0;
+    int var1;
+    int var2;
+    if (global4 == 0xf || global4 == 0x10)
+    {
+        var0 = 0x3;
+        var1 = 0x1;
+    }
+    else
+    {
+        var0 = 0x4;
+        var1 = 0;
+    }
+    var2 = DamageModule(0x7);
+    if (var2 != 0x3 && var2 != 0x14)
+    {
+        func_120(var0, var1);
+        func_122();
+    }
+    else
+    {
+        WorkModule(0x2710, 0x21000004);
+        WorkModule(0x7, DamageModule(0x8), 0x11000004);
+        func_120(var0, 0x1);
+        if (KineticModule(0x4, 0x1))
+        {
+            WorkModule(0x2710, 0x21000005);
+        }
+        else
+        {
+            WorkModule(0x2711, 0x21000005);
+        }
+        KineticModule(0xc, 0x1);
+        KineticModule(0xc, 0);
+        StatusModule(0x2712, 0x1);
+    }
+    func_126();
+}
+
+void func_129()
+{
+    int var0;
+    if (WorkModule(0x10, 0x21000004))
+    {
+        var0 = WorkModule(0x6, 0x11000004);
+        if (var0 > 0)
+        {
+            var0--;
+            WorkModule(0x7, var0, 0x11000004);
+        }
+        if (var0 <= 0)
+        {
+            WorkModule(0x2711, 0x21000004);
+            KineticModule(0xb, 0);
+            if (WorkModule(0x10, 0x21000005))
+            {
+                KineticModule(0xb, 0x1);
+            }
+            StatusModule(0x2712, 0);
+            func_122();
+        }
+    }
+    else
+    {
+        if (WorkModule(0x10, 0x21000002) == 0)
+        {
+            if (WorkModule(0x6, 0x10000011) <= 0)
+            {
+                WorkModule(0x2710, 0x21000002);
+            }
+        }
+        WorkModule(0x9, 0x11000003);
+        if (global4 == 0x11 || global4 == 0x12 || global4 == 0x13)
+        {
+            func_127();
+        }
+    }
+}
+
+void func_130()
+{
+    
+}
+
+void func_131()
+{
+    float var0;
+    float var1;
+    float var2;
+    func_122();
+    var0 = KineticModuleF(0xa, 0);
+    var1 = KineticModuleF(0xb, 0);
+    var2 = 0;
+    if (WorkModule(0x6, 0x11000005) == 0x2)
+    {
+        var2 = -1.0f;
+    }
+    else
+    {
+        var2 = 1.0f;
+    }
+    if (PostureModuleF(0) * var2 > 0)
+    {
+        func_120(0x4, 0);
+        PostureModule(0, var2);
+        PostureModule(0x2);
+    }
+    else
+    {
+        func_120(0x4, 0);
+    }
+    WorkModule(0x7, 0x3, 0x11000006);
+    HitModule(0x2, 0xf);
+    func_125();
+}
+
+void func_132()
+{
+    float var0;
+    func_122();
+    var0 = KineticModuleF(0xa, 0);
+    func_120(0x4, 0);
+    WorkModule(0x7, 0x3, 0x11000006);
+    WorkModule(0x7, 0, 0x10000012);
+    HitModule(0x2, 0xf);
+    func_125();
+}
+
+void func_133()
+{
+    int var0;
+    func_129();
+    var0 = WorkModule(0x6, 0x11000006);
+    if (var0 > 0)
+    {
+        var0 -= 0x1;
+        WorkModule(0x7, var0, 0x11000006);
+    }
+}
+
+int func_134()
+{
+    StatusModule(0x5, 0, 0x29, 0x1, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_135()
+{
+    if (!StopModule(0x1))
+    {
+        func_138();
+    }
+    global16 = func_138;
+    callFunc3(func_136);
+}
+
+void func_136()
+{
+    if (WorkModule(0x10, 0x21000002) == 0x1 && MotionModule(0x2712))
+    {
+        if (WorkModule(0x10, 0x20000004) == 0x1 && global18 == 0x2)
+        {
+            func_18(0x21, 0);
+            return;
+        }
+        if (global18 == 0)
+        {
+            func_45();
+            return 0x1;
+        }
+    }
+    if (func_124())
+    {
+        return 0x1;
+    }
+    if (global18 == 0x2)
+    {
+        func_18(0x14, 0);
+        return;
+    }
+}
+
+void func_137()
+{
+    
+}
+
+void func_138()
+{
+    if (WorkModule(0x10, 0x21000002) == 0x1 && WorkModule(0x10, 0x21000003) == 0)
+    {
+        WorkModule(0x2710, 0x21000003);
+    }
+}
+
+int func_139()
+{
+    StatusModule(0x5, 0x2, 0x2a, 0x5, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_140()
+{
+    if (!StopModule(0x1))
+    {
+        func_143();
+    }
+    global16 = func_143;
+    callFunc3(func_141);
+}
+
+void func_141()
+{
+    int var0;
+    if (WorkModule(0x10, 0x21000002) == 0x1 && MotionModule(0x2712) == 0x1)
+    {
+        if (WorkModule(0x10, 0x20000004))
+        {
+            var0 = 0x21;
+        }
+        else
+        {
+            var0 = 0x16;
+        }
+        func_18(var0, 0);
+        return 0x1;
+    }
+    if (global18 == 0 && KineticModuleF(0x3, 0) >= 5.0f && !func_119() && WorkModule(0x10, 0x21000002) == 0x1)
+    {
+        func_18(0x15, 0);
+        return 0x1;
+    }
+    if (global18 == 0 && !func_119() && WorkModule(0x10, 0x21000002) == 0x1)
+    {
+        if (WorkModule(0x10, 0x20000004))
+        {
+            var0 = 0x22;
+        }
+        else
+        {
+            var0 = 0x16;
+        }
+        func_18(var0, 0);
+        return 0x1;
+    }
+}
+
+void func_142()
+{
+    
+}
+
+void func_143()
+{
+    if (!(StopModule(0) == 0x1 || WorkModule(0x6, 0x11000004) > 0))
+    {
+        if (WorkModule(0x10, 0x21000002) == 0x1 && WorkModule(0x10, 0x21000003) == 0)
+        {
+            WorkModule(0x2710, 0x21000003);
+        }
+    }
+}
+
+int func_144()
+{
+    StatusModule(0x5, 0x2, 0x2b, 0x5, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_145()
+{
+    callFunc3(func_146);
+}
+
+void func_146()
+{
+    if (MotionModule(0x2712) && WorkModule(0x10, 0x21000002))
+    {
+        if (func_118() == 0x1)
+        {
+            return 0x1;
+        }
+        func_18(0x14, 0);
+        return 0x1;
+    }
+    if (func_123())
+    {
+        return 0x1;
+    }
+    if (func_124())
+    {
+        return 0x1;
+    }
+}
+
+void func_147()
+{
+    
+}
+
+int func_148()
+{
+    StatusModule(0x5, 0x2, 0x2c, 0x5, 0, 0x1, 0x4, 0x28, 0, 0);
+    return 0;
+}
+
+void func_149()
+{
+    WorkModule(0x9, 0x10000012);
+    callFunc3(func_150);
+}
+
+void func_150()
+{
+    func_146();
+}
+
+void func_151()
+{
+    
+}
+
+int func_152()
+{
+    StatusModule(0x5, 0x2, 0x2d, 0x5, 0, 0x1, 0x4, 0x28, 0, 0);
+    return 0;
+}
+
+void func_153()
+{
+    WorkModule(0x9, 0x10000012);
+    callFunc3(func_154);
+}
+
+void func_154()
+{
+    func_146();
+}
+
+void func_155()
+{
+    
+}
+
+int func_156()
+{
+    StatusModule(0x5, 0x2, 0x28, 0x5, 0, 0x1, 0, 0, 0, 0x100);
+    return 0;
+}
+
+void func_157()
+{
+    func_120(0x11, 0);
+    callFunc3(func_158);
+}
+
+void func_158()
+{
+    if (global18 == 0)
+    {
+        func_18(0x15, 0);
+        return 0x1;
+    }
+}
+
+void func_159()
+{
+    
+}
+
+int func_160()
+{
+    StatusModule(0x5, 0, 0x2, 0x1, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_161()
+{
+    func_24(0x5, 0, 1.0f);
+    callFunc3(func_162);
+}
+
+void func_162()
+{
+    int var0;
+    if (!GroundModule(0x2722, 0x8))
+    {
+        if (WorkModule(0x10, 0x20000004))
+        {
+            var0 = 0x21;
+        }
+        else
+        {
+            var0 = 0x16;
+        }
+        func_18(var0, 0);
+        return 0x1;
+    }
+    if (MotionModule(0x2712))
+    {
+        func_45();
+        return 0x1;
+    }
+}
+
+void func_163()
+{
+    
+}
+
+int func_164()
+{
+    if (WorkModule(0x10, 0x2000001a))
+    {
+        func_18(0x1b, 0);
+        return 0x1;
+    }
+    if (WorkModule(0x10, 0x20000006))
+    {
+        func_18(0x19, 0);
+        return 0x1;
+    }
+    if (WorkModule(0x10, 0x20000007) && WorkModule(0x10, 0x20000010))
+    {
+        func_18(0x1a, 0);
+        return 0x1;
+    }
+    return 0;
+}
+
+int func_165(float arg0)
+{
+    if (func_164())
+    {
+        return 0x1;
+    }
+    if (WorkModuleF(0, 0x7) >= arg0)
+    {
+        func_18(0x16, 0);
+        return 0x1;
+    }
+    return 0;
+}
+
+int func_166()
+{
+    int var0;
+    var0 = WorkModule(0x6, 0x1000000d);
+    if (var0 == 0x1 || var0 == 0x99 || var0 == 0x9b || var0 == 0x13 || var0 == 0x14)
+    {
+        return 0x26;
+    }
+    else if (var0 == 0x3)
+    {
+        return 0x28;
+    }
+    else if (var0 == 0x4)
+    {
+        return 0x29;
+    }
+    else if (var0 == 0x2)
+    {
+        return 0x27;
+    }
+    else if (var0 == 0x5)
+    {
+        return 0x2a;
+    }
+    else if (var0 == 0xa)
+    {
+        return 0x30;
+    }
+    else if (var0 == 0xb || var0 == 0xc)
+    {
+        return 0x2f;
+    }
+    else if (var0 == 0x16)
+    {
+        return 0x31;
+    }
+    else if (var0 == 0x17 || var0 == 0x18 || var0 == 0xa2 || var0 == 0xd9)
+    {
+        return 0x32;
+    }
+    else if (var0 == 0x35 || var0 == 0x37 || var0 == 0x39)
+    {
+        return 0x34;
+    }
+    else if (var0 == 0x10 || var0 == 0x15b)
+    {
+        return 0x6;
+    }
+    else if (var0 == 0x19)
+    {
+        return 0x7;
+    }
+    return 0xffffffff;
+}
+
+int func_167()
+{
+    StatusModule(0x5, 0x2, 0x23, 0x5, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_168()
+{
+    int var0;
+    var0 = 0;
+    var0 = !var0;
+    GroundModule(0x2713, var0);
+    callFunc3(func_169);
+}
+
+void func_169()
+{
+    int var0;
+    int var1;
+    int var2;
+    float var3;
+    float var4;
+    float var5;
+    int var6;
+    float var7;
+    float var8;
+    float var9;
+    int var10;
+    float var11;
+    float var12;
+    int var13;
+    float var14;
+    float var15;
+    if (func_164())
+    {
+        return 0x1;
+    }
+    if (func_75())
+    {
+        return 0x1;
+    }
+    var0 = MotionModule(0x7);
+    if (var0 != 0x30 || MotionModule(0x2712))
+    {
+        var2 = WorkModule(0x10, 0x20000010);
+        if (var2)
+        {
+            if (WorkModule(0x10, 0x20000012))
+            {
+                SoundModule(0x2710, 0x4a40054);
+                WorkModule(0x2711, 0x20000012);
+            }
+            var1 = func_166();
+        }
+        else
+        {
+            var1 = 0xffffffff;
+        }
+        if (var0 != var1 && (var1 == 0x31 || var1 == 0x32 || var1 == 0x7) && WorkModule(0x10, 0x20000008) == 0)
+        {
+            var1 = 0xffffffff;
+        }
+        if (var1 != 0x30 && var1 != 0x31 && var1 != 0x32 && var1 != 0x7)
+        {
+            var3 = PostureModuleF(0);
+            var4 = WorkModuleF(0, 0x1);
+            var5 = var3 * var4;
+            if (var2 == 0x1 && var5 < 0)
+            {
+                var6 = WorkModule(0x6, 0x1000000f);
+                if (var6 == 0x10)
+                {
+                    WorkModule(0x7, 0x2b, 0x11000002);
+                    func_18(0x17, 0);
+                    return 0x1;
+                }
+                if (var6 == 0x16)
+                {
+                    WorkModule(0x7, 0x2c, 0x11000002);
+                    func_18(0x17, 0);
+                    return 0x1;
+                }
+            }
+            var7 = WorkModuleF(0, 0x4);
+            if (var3 < 0 && var7 > 0 || var3 > 0 && var7 < 0)
+            {
+                var8 = WorkModuleF(0, 0x2);
+                if (var4 * var8 > 0 && var5 < 0 && (var8 < -0.20000000298023224f || 0.20000000298023224f < var8))
+                {
+                    var9 = 1.0f;
+                }
+                else
+                {
+                    var9 = WorkModuleF(0, 0x4000014);
+                }
+                if (WorkModuleF(0, 0x7) > var9)
+                {
+                    WorkModule(0x7, 0x2d, 0x11000002);
+                    func_18(0x17, 0);
+                    return 0x1;
+                }
+            }
+        }
+        var10 = 0;
+        if (var1 != 0xffffffff || WorkModuleF(0, 0x2) != 0 || WorkModuleF(0, 0x3) != 0)
+        {
+            var10 = 0x1;
+        }
+        else
+        {
+            if (WorkModule(0x10, 0x21000002))
+            {
+                var11 = 1.5f;
+            }
+            else
+            {
+                var11 = 5.0f;
+            }
+            var12 = WorkModuleF(0, 0x7);
+            if (var12 > var11)
+            {
+                var10 = 0x1;
+            }
+        }
+        if (var10 == 0x1)
+        {
+            var13 = 0;
+            if (var1 == 0xffffffff || var1 == 0x2f)
+            {
+                if (var0 == 0x2f || var0 == 0x2e)
+                {
+                    var9 = 0.10000000149011612f;
+                }
+                else
+                {
+                    var9 = 0.5f;
+                }
+                var14 = WorkModuleF(0, 0x5);
+                if (var14 < -var9)
+                {
+                    var1 = 0x2e;
+                }
+                else if (var14 > var9 && var1 == 0x2f)
+                {
+                    
+                }
+                else
+                {
+                    var7 = WorkModuleF(0, 0x4);
+                    if (var9 != 0.5f && -var9 < var7 && var7 < var9)
+                    {
+                        var1 = var0;
+                    }
+                    else
+                    {
+                        var15 = KineticModuleF(0x3, 0);
+                        if (var15 <= WorkModuleF(0, 0x4000013))
+                        {
+                            var1 = 0x26;
+                        }
+                        else
+                        {
+                            var1 = 0x29;
+                        }
+                    }
+                }
+            }
+            else if (var0 == var1 && WorkModule(0x10, 0x20000008) && MotionModule(0x24) == 0)
+            {
+                var13 = 0x1;
+            }
+            if (var0 != var1 || var13 == 0x1)
+            {
+                if (var0 == 0x26 && var1 == 0x29 || var0 == 0x29 && var1 == 0x26)
+                {
+                    func_25(var1);
+                }
+                else
+                {
+                    func_24(var1, 0, 1.0f);
+                }
+            }
+            WorkModule(0x2710, 0x21000002);
+        }
+        else
+        {
+            if (PostureModuleF(0) != WorkModuleF(0, 0x1))
+            {
+                WorkModule(0x7, 0x2d, 0x11000002);
+                func_18(0x17, 0);
+                return 0x1;
+            }
+            if (WorkModule(0x6, 0x1000000d) == 0x1c)
+            {
+                func_18(0x18, 0);
+                return 0x1;
+            }
+            if (WorkModule(0x10, 0x21000002) || StatusModule(0x6))
+            {
+                if (var0 == 0x2b || var0 == 0x2c || var0 == 0x2d)
+                {
+                    var0 = 0x25;
+                }
+                else
+                {
+                    var0 = 0x24;
+                }
+                func_24(var0, 0, 1.0f);
+                WorkModule(0x2711, 0x21000002);
+            }
+            else if (MotionModule(0x2712))
+            {
+                func_24(0x24, 0, 1.0f);
+            }
+        }
+    }
+}
+
+void func_170()
+{
+    
+}
+
+int func_171()
+{
+    StatusModule(0x5, 0x2, 0xffffffff, 0x5, 0, 0x1, 0, 0x4, 0, 0);
+    return 0;
+}
+
+void func_172()
+{
+    int var0;
+    int var1;
+    int var2;
+    var0 = 0;
+    var0 = !var0;
+    GroundModule(0x2713, var0);
+    if (WorkModule(0x10, 0x2000000c))
+    {
+        var1 = 0x2d;
+    }
+    else
+    {
+        var1 = WorkModule(0x6, 0x11000002);
+    }
+    if (var1 != 0x2d)
+    {
+        var2 = 0x22;
+    }
+    else
+    {
+        var2 = 0x23;
+    }
+    func_24(var1, 0, 1.0f);
+    KineticModule(0, var2);
+    callFunc3(func_173);
+}
+
+void func_173()
+{
+    if (func_164())
+    {
+        return 0x1;
+    }
+    if (MotionModule(0x2712))
+    {
+        func_18(0x16, 0);
+        return 0x1;
+    }
+}
+
+void func_174()
+{
+    func_46();
+}
+
+int func_175()
+{
+    StatusModule(0x5, 0x2, 0x2, 0x5, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_176()
+{
+    func_24(0x33, 0, 1.0f);
+    callFunc3(func_177);
+}
+
+void func_177()
+{
+    if (WorkModule(0x6, 0x1000000d) != 0x1c)
+    {
+        func_18(0x16, 0);
+        return 0x1;
+    }
+}
+
+void func_178()
+{
+    
+}
+
+int func_179()
+{
+    StatusModule(0x5, 0x2, 0x2, 0x5, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_180()
+{
+    func_24(0x3b, 0, 1.0f);
+    callFunc3(func_181);
+}
+
+void func_181()
+{
+    if (func_75())
+    {
+        return 0x1;
+    }
+    if (MotionModule(0x2712))
+    {
+        func_18(0x16, 0);
+        return 0x1;
+    }
+}
+
+void func_182()
+{
+    
+}
+
+int func_183()
+{
+    StatusModule(0x5, 0x2, 0xffffffff, 0x5, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_184()
+{
+    int var0;
+    if (WorkModule(0x10, 0x20000007))
+    {
+        var0 = 0x23;
+        if (WorkModule(0x10, 0x20000007) && WorkModule(0x10, 0x20000010))
+        {
+            WorkModule(0x2710, 0x21000000);
+        }
+    }
+    else
+    {
+        var0 = 0x2;
+    }
+    KineticModule(0, var0);
+    func_24(0x3c, 0, 1.0f);
+    callFunc3(func_185);
+}
+
+void func_185()
+{
+    if (func_75())
+    {
+        return 0x1;
+    }
+    if (MotionModule(0x2712))
+    {
+        func_18(0x16, 0);
+        return 0x1;
+    }
+}
+
+void func_186()
+{
+    
+}
+
+int func_187()
+{
+    StatusModule(0x5, 0x2, 0x2, 0x5, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_188()
+{
+    int var0;
+    int var1;
+    var1 = WorkModule(0x6, 0x1000000f);
+    if (var1 == 0x1a7)
+    {
+        var0 = 0x35;
+    }
+    else if (var1 == 0x1a8)
+    {
+        var0 = 0x36;
+    }
+    else if (var1 == 0x1a9)
+    {
+        var0 = 0x37;
+    }
+    else if (var1 == 0x1aa)
+    {
+        var0 = 0x38;
+    }
+    else if (var1 == 0x1ab)
+    {
+        var0 = 0x39;
+    }
+    else
+    {
+        var0 = 0x3a;
+    }
+    func_24(var0, 0, 1.0f);
+    callFunc3(func_189);
+}
+
+void func_189()
+{
+    if (MotionModule(0x2712))
+    {
+        func_18(0x16, 0);
+        return 0x1;
+    }
+}
+
+void func_190()
+{
+    
+}
+
+int func_191(int arg0, int arg1, int arg2, int arg3)
+{
+    int var4;
+    if (!WorkModule(0x10, 0x20000004))
+    {
+        func_18(0x16, 0);
+        return 0x1;
+    }
+    if (func_75())
+    {
+        return 0x1;
+    }
+    if (global18 == 0)
+    {
+        if (arg0 == 0x1)
+        {
+            var4 = WorkModule(0x6, 0x1000000d);
+            if (var4 == 0x1c)
+            {
+                if (global4 != 0x24 && global6 != 0x24)
+                {
+                    func_18(0x24, 0);
+                    return 0x1;
+                }
+            }
+            else if (WorkModule(0x10, 0x2000001a))
+            {
+                func_18(0x27, 0);
+                return 0x1;
+            }
+            else if (WorkModule(0x10, 0x20000006))
+            {
+                if (global4 != 0x25 && global6 != 0x25)
+                {
+                    func_18(0x25, 0);
+                    return 0x1;
+                }
+            }
+        }
+    }
+    else if (global18 == 0x2)
+    {
+        if (arg1 == 0x1)
+        {
+            func_18(0x21, 0);
+            return 0x1;
+        }
+    }
+    if (arg2 || arg3)
+    {
+        return func_193(arg2);
+    }
+    return 0;
+}
+
+int func_192(int arg0)
+{
+    float var1;
+    int var2;
+    float var3;
+    float var4;
+    if (!WorkModule(0x10, 0x2000000d))
+    {
+        var1 = WorkModuleF(0, 0x4000019);
+        if (WorkModule(0x10, 0x2000000f) == 0 && WorkModule(0x6, 0x10000013) < WorkModule(0x6, 0x14000026))
+        {
+            if (WorkModuleF(0, 0x5) >= var1)
+            {
+                return 0x20;
+            }
+            else
+            {
+                var2 = WorkModule(0x6, 0x1000000c);
+                if (0 < var2 && var2 <= WorkModule(0x6, 0x1400001d))
+                {
+                    return 0x20;
+                }
+            }
+        }
+        if (global18 == 0)
+        {
+            if (GroundModule(0x2715) && WorkModuleF(0, 0x5) <= -var1 && WorkModuleF(0, 0x3) <= 0)
+            {
+                return 0x21;
+            }
+        }
+    }
+    if (global18 == 0 && arg0)
+    {
+        var3 = WorkModuleF(0, 0x4);
+        if (-2.0f < var3 && var3 < 2.0f)
+        {
+            if (global4 != 0x1c)
+            {
+                return 0x1c;
+            }
+        }
+        else
+        {
+            var4 = PostureModuleF(0);
+            if (var3 > 0 && var4 < 0 || var3 < 0 && var4 > 0)
+            {
+                return 0x23;
+            }
+            if (global4 != 0x1d)
+            {
+                return 0x1d;
+            }
+        }
+    }
+    return 0xffffffff;
+}
+
+int func_193(int arg0)
+{
+    int var1;
+    var1 = func_192(arg0);
+    if (var1 != 0xffffffff)
+    {
+        func_18(var1, 0);
+        return 0x1;
+    }
+    return 0;
+}
+
+int func_194()
+{
+    if (func_191(0x1, 0, 0, 0))
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+int func_195()
+{
+    int var0;
+    if (global18 == 0x2)
+    {
+        StatusModule(0x2711, 0x21);
+        return 0x1;
+    }
+    if (WorkModule(0x10, 0x2000000b))
+    {
+        var0 = func_192(!WorkModule(0x10, 0x21000001));
+        if (global5 != var0 && var0 != 0xffffffff && var0 != 0x1c)
+        {
+            StatusModule(0x2711, var0);
+            return 0x1;
+        }
+    }
+    StatusModule(0x5, 0, 0x2, 0x1, 0, 0x1, 0x2, 0, 0, 0);
+    return 0;
+}
+
+void func_196()
+{
+    int var0;
+    int var1;
+    var0 = 0x1;
+    var0 = !var0;
+    GroundModule(0x2713, var0);
+    WorkModule(0x7, 0, 0x10000013);
+    WorkModule(0x2711, 0x2000000e);
+    var1 = MotionModule(0x7);
+    if (var1 == 0x43 || var1 == 0x44)
+    {
+        var1 = 0x3e;
+    }
+    else
+    {
+        var1 = 0x3d;
+    }
+    func_24(var1, 0, 1.0f);
+    if (WorkModule(0x10, 0x21000001))
+    {
+        WorkModule(0x7, WorkModule(0x6, 0x14000033), 0x11000003);
+        WorkModule(0, WorkModuleF(0, 0x7) + 0, 0x1000001);
+    }
+    if (!StopModule(0x1))
+    {
+        func_198();
+    }
+    global16 = func_198;
+    callFunc3(func_197);
+}
+
+void func_197()
+{
+    int var0;
+    int var1;
+    int var2;
+    float var3;
+    if (WorkModule(0x10, 0x2000000b) || WorkModule(0x10, 0x2000000e))
+    {
+        var0 = 0x1;
+    }
+    else
+    {
+        var0 = 0;
+    }
+    var1 = var0;
+    if (WorkModule(0x10, 0x21000001))
+    {
+        var2 = WorkModule(0x6, 0x11000003);
+        var3 = func_15(WorkModuleF(0, 0x1000001) - WorkModuleF(0, 0x7));
+        if (var2 <= 0 || var3 > WorkModuleF(0, 0x1000001))
+        {
+            WorkModule(0x2711, 0x21000001);
+        }
+        else if (PostureModuleF(0) * WorkModuleF(0, 0x4) > 0)
+        {
+            var0 = 0;
+        }
+    }
+    if (func_191(0x1, 0x1, var0, var1))
+    {
+        return 0x1;
+    }
+    if (MotionModule(0x2712))
+    {
+        if (BattleObject(0x3ee))
+        {
+            return 0;
+        }
+        else
+        {
+            func_24(0x3d, 0, 1.0f);
+        }
+    }
+}
+
+void func_198()
+{
+    WorkModule(0xa, 0x11000003);
+}
+
+void func_199()
+{
+    
+}
+
+int func_200()
+{
+    StatusModule(0x5, 0, 0xffffffff, 0x1, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_201()
+{
+    WorkModule(0x7, 0, 0x10000013);
+    KineticModule(0, 0x26);
+    KineticModule(0x8, 0x1, 1.0f, 0, 1.0f);
+    KineticModule(0xc, 0x1);
+    callFunc3(func_202);
+}
+
+void func_202()
+{
+    int var0;
+    int var1;
+    int var2;
+    float var3;
+    float var4;
+    float var5;
+    float var6;
+    if (global19 == 0 && global18 == 0x2 || global19 != 0 && global18 == 0)
+    {
+        if (global18 == 0x2)
+        {
+            GroundModule(0x2710, 0x5);
+            KineticModule(0xb, 0x1);
+            WorkModule(0x7, WorkModule(0x6, 0x1400002f), 0x11000003);
+        }
+        else
+        {
+            GroundModule(0x2710, 0x1);
+            KineticModule(0x8, 0x1, 1.0f, 0, 1.0f);
+            KineticModule(0xc, 0x1);
+        }
+    }
+    var0 = 0x1;
+    if (global18 == 0x2)
+    {
+        var1 = WorkModule(0x6, 0x11000003);
+        if (var1 > 0)
+        {
+            var1 = var1 - 0x1;
+            WorkModule(0x7, var1, 0x11000003);
+            var0 = 0;
+        }
+    }
+    if (func_191(0x1, var0, 0, 0))
+    {
+        return 0x1;
+    }
+    if (func_193(0x1))
+    {
+        return 0x1;
+    }
+    var2 = MotionModule(0x7);
+    var3 = KineticModuleF(0xa, 0);
+    var4 = func_15(var3);
+    var5 = KineticModuleF(0x6, 0);
+    if (var4 / var5 > 0.5f)
+    {
+        var6 = KineticModuleF(0xa, 0x3);
+        if (var6 < -0.0010000000474974513f || 0.0010000000474974513f < var6)
+        {
+            if (var3 * var6 < 0 && var4 < func_15(var6))
+            {
+                WorkModule(0x2710, 0x21000001);
+                func_18(0x1c, 0);
+                return 0x1;
+            }
+        }
+    }
+    if (func_204(var2, var4))
+    {
+        return 0x1;
+    }
+    func_205(var4, var2);
+}
+
+void func_203()
+{
+    
+}
+
+int func_204(int arg0, float arg1)
+{
+    int var2;
+    float var3;
+    int var4;
+    float var5;
+    float var6;
+    if (arg0 == 0x3f || arg0 == 0x41)
+    {
+        var2 = 0xffffffff;
+        if (arg1 >= WorkModuleF(0, 0x4000024))
+        {
+            if (arg0 == 0x41)
+            {
+                var2 = 0x42;
+            }
+            else
+            {
+                var2 = 0x40;
+            }
+        }
+        var3 = WorkModuleF(0, 0x4000025);
+        var4 = (int)(arg1 / var3);
+        var5 = (float)var4;
+        var6 = var5 * (arg1 - var3 + arg1 - var3 * var5) * 0.5f;
+        if (func_15(WorkModuleF(0, 0x4)) <= var6)
+        {
+            WorkModule(0x7, var4 + 0x1, 0x11000004);
+            WorkModule(0x7, var2, 0x11000005);
+            func_18(0x1e, 0);
+            return 0x1;
+        }
+    }
+    return 0;
+}
+
+void func_205(float arg0, int arg1)
+{
+    int var2;
+    if (arg0 >= WorkModuleF(0, 0x400001e))
+    {
+        var2 = 0x41;
+    }
+    else
+    {
+        var2 = 0x3f;
+    }
+    if (arg1 != var2)
+    {
+        if (arg1 == 0x3f && var2 == 0x41 || arg1 == 0x41 && var2 == 0x3f)
+        {
+            func_25(var2);
+        }
+        else
+        {
+            func_24(var2, 0, 1.0f);
+        }
+    }
+}
+
+int func_206()
+{
+    StatusModule(0x5, 0, 0x2, 0x1, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_207()
+{
+    int var0;
+    WorkModule(0x7, 0, 0x10000013);
+    if (MotionModule(0x7) == 0x41)
+    {
+        var0 = 0x44;
+    }
+    else
+    {
+        var0 = 0x43;
+    }
+    func_24(var0, 0, 1.0f);
+    callFunc3(func_208);
+}
+
+void func_208()
+{
+    int var0;
+    if (func_191(0, 0x1, 0, 0))
+    {
+        return 0x1;
+    }
+    if (MotionModule(0x2712))
+    {
+        if (WorkModule(0x10, 0x2000000e))
+        {
+            var0 = 0x1d;
+        }
+        else
+        {
+            var0 = 0x1c;
+        }
+        func_18(var0, 0);
+        return 0x1;
+    }
+}
+
+void func_209()
+{
+    func_46();
+}
+
+int func_210()
+{
+    StatusModule(0x5, 0, 0x25, 0x2, 0, 0x1, 0, 0x70, 0, 0);
+    return 0;
+}
+
+void func_211()
+{
+    int var0;
+    float var1;
+    float var2;
+    float var3;
+    var0 = WorkModule(0x6, 0x11000005);
+    if (var0 != 0xffffffff)
+    {
+        var1 = (float)WorkModule(0x6, 0x11000004);
+        var2 = (float)MotionModule(0, var0);
+        var3 = var2 / var1;
+        func_24(var0, 0, var3);
+    }
+    if (!StopModule(0x1))
+    {
+        func_213();
+    }
+    global16 = func_213;
+    callFunc3(func_212);
+}
+
+void func_212()
+{
+    float var0;
+    var0 = KineticModuleF(0xa, 0x3);
+    if (var0 < -0.0010000000474974513f || 0.0010000000474974513f < var0)
+    {
+        WorkModule(0x2710, 0x21000001);
+    }
+    if (WorkModule(0x6, 0x11000004) <= 0)
+    {
+        func_18(0x1c, 0);
+        return 0x1;
+    }
+}
+
+void func_213()
+{
+    if (StatusModule(0x6) == 0)
+    {
+        WorkModule(0xa, 0x11000004);
+    }
+}
+
+void func_214()
+{
+    
+}
+
+int func_215()
+{
+    StatusModule(0x5, 0xffffffff, 0x25, 0x7, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_216()
+{
+    float var0;
+    float var1;
+    var0 = WorkModuleF(0, 0x4);
+    if (-5.0f > var0 || var0 > 5.0f)
+    {
+        if (var0 < 0)
+        {
+            var1 = -1.0f;
+        }
+        else
+        {
+            var1 = 1.0f;
+        }
+        WorkModule(0, var1 + 0, 0x1000001);
+        func_47(0x1000001);
+    }
+    func_24(0x47, 0, 1.0f);
+    callFunc3(func_217);
+}
+
+void func_217()
+{
+    if (MotionModule(0x2712))
+    {
+        func_18(0x1f, 0);
+        return 0x1;
+    }
+}
+
+void func_218()
+{
+    
+}
+
+int func_219()
+{
+    StatusModule(0x5, 0x2, 0xffffffff, 0x5, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_220()
+{
+    KineticModule(0, 0x27);
+    func_24(0x46, 0, 1.0f);
+    callFunc3(func_221);
+}
+
+void func_221()
+{
+    if (func_191(0x1, 0, 0x1, 0x1))
+    {
+        return 0x1;
+    }
+    if (global18 == 0)
+    {
+        func_18(0x22, 0);
+        return 0x1;
+    }
+    if (MotionModule(0x2712))
+    {
+        func_18(0x21, 0);
+        return 0x1;
+    }
+}
+
+void func_222()
+{
+    
+}
+
+int func_223()
+{
+    StatusModule(0x5, 0x2, 0x28, 0x5, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_224()
+{
+    int var0;
+    if (global5 == 0x2f)
+    {
+        var0 = 0x6;
+    }
+    else
+    {
+        var0 = 0x45;
+    }
+    func_24(var0, 0, 1.0f);
+    callFunc3(func_225);
+}
+
+void func_225()
+{
+    if (func_191(0x1, 0, 0x1, 0x1))
+    {
+        return 0x1;
+    }
+    if (StatusModule(0x6) == 0 && global18 == 0)
+    {
+        func_18(0x22, 0);
+        return 0x1;
+    }
+}
+
+void func_226()
+{
+    
+}
+
+int func_227()
+{
+    StatusModule(0x5, 0, 0x2, 0x1, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_228()
+{
+    int var0;
+    if (MotionModule(0x7) == 0x6)
+    {
+        var0 = 0x7;
+    }
+    else
+    {
+        var0 = 0x48;
+    }
+    func_24(var0, 0, 1.0f);
+    callFunc3(func_229);
+}
+
+void func_229()
+{
+    if (global18 == 0x2)
+    {
+        func_18(0x21, 0);
+        return 0x1;
+    }
+    if (MotionModule(0x2712))
+    {
+        func_18(0x1c, 0);
+        return 0x1;
+    }
+}
+
+void func_230()
+{
+    
+}
+
+int func_231()
+{
+    StatusModule(0x5, 0, 0x2, 0x1, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_232()
+{
+    func_24(0x49, 0, 1.0f);
+    callFunc3(func_233);
+}
+
+void func_233()
+{
+    if (func_191(0, 0x1, 0, 0))
+    {
+        return 0x1;
+    }
+    if (WorkModule(0x6, 0x1000000d) != 0x1c)
+    {
+        func_18(0x1c, 0);
+        return 0x1;
+    }
+}
+
+void func_234()
+{
+    
+}
+
+int func_235()
+{
+    StatusModule(0x5, 0, 0x2, 0x1, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_236()
+{
+    func_24(0x50, 0, 1.0f);
+    callFunc3(func_237);
+}
+
+void func_237()
+{
+    if (func_191(0, 0x1, 0, 0))
+    {
+        return 0x1;
+    }
+    if (MotionModule(0x2712))
+    {
+        func_18(0x1c, 0);
+        return 0x1;
+    }
+}
+
+void func_238()
+{
+    
+}
+
+int func_239()
+{
+    StatusModule(0x5, 0, 0x2, 0x1, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_240()
+{
+    func_24(0x51, 0, 1.0f);
+    callFunc3(func_241);
+}
+
+void func_241()
+{
+    if (func_191(0, 0x1, 0, 0))
+    {
+        return 0x1;
+    }
+    if (MotionModule(0x2712))
+    {
+        func_18(0x1c, 0);
+        return 0x1;
+    }
+}
+
+void func_242()
+{
+    
+}
+
+int func_243()
+{
+    StatusModule(0x5, 0, 0x2, 0x1, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_244()
+{
+    int var0;
+    int var1;
+    var1 = WorkModule(0x6, 0x1000000f);
+    if (var1 == 0x1a7)
+    {
+        var0 = 0x4a;
+    }
+    else if (var1 == 0x1a8)
+    {
+        var0 = 0x4b;
+    }
+    else if (var1 == 0x1a9)
+    {
+        var0 = 0x4c;
+    }
+    else if (var1 == 0x1aa)
+    {
+        var0 = 0x4d;
+    }
+    else if (var1 == 0x1ab)
+    {
+        var0 = 0x4e;
+    }
+    else
+    {
+        var0 = 0x4f;
+    }
+    func_24(var0, 0, 1.0f);
+    callFunc3(func_245);
+}
+
+void func_245()
+{
+    if (func_191(0, 0x1, 0, 0))
+    {
+        return 0x1;
+    }
+    if (MotionModule(0x2712))
+    {
+        func_18(0x1c, 0);
+        return 0x1;
+    }
+}
+
+void func_246()
+{
+    
+}
+
+int func_247()
+{
+    StatusModule(0x5, 0x2, 0xffffffff, 0x5, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_248()
+{
+    int var0;
+    if (WorkModule(0x10, 0x20000004) == 0)
+    {
+        var0 = 0x23;
+    }
+    else
+    {
+        var0 = 0x2;
+    }
+    KineticModule(0, var0);
+    func_24(0x52 + WorkModule(0x6, 0x10000007), 0, 1.0f);
+    callFunc3(func_249);
+}
+
+void func_249()
+{
+    func_47(0x1);
+}
+
+void func_250()
+{
+    
+}
+
+int func_251()
+{
+    StatusModule(0x5, 0x2, 0xffffffff, 0x5, 0, 0x1, 0, 0, 0x6, 0);
+    return 0;
+}
+
+void func_252()
+{
+    func_24(0x56 + WorkModule(0x6, 0x10000007), 0, WorkModuleF(0, 0x1000002));
+    callFunc3(func_253);
+}
+
+void func_253()
+{
+    func_47(0x1);
+}
+
+void func_254()
+{
+    
+}
+
+int func_255()
+{
+    StatusModule(0x5, 0x2, 0x2f, 0x5, 0, 0, 0, 0, 0x6, 0);
+    return 0;
+}
+
+void func_256()
+{
+    float var0;
+    float var1;
+    float var2;
+    float var3;
+    float var4;
+    float var5;
+    float var6;
+    int var7;
+    var0 = WorkModuleF(0, 0x1000001);
+    var1 = WorkModuleF(0, 0x500000b);
+    var2 = WorkModuleF(0, 0x500000c);
+    AttackModule(0x2728, var1 + (var2 - var1) * var0);
+    var3 = WorkModuleF(0, 0x500000d);
+    var4 = WorkModuleF(0, 0x500000e);
+    AttackModule(0x272e, var3 + (var4 - var3) * var0);
+    var5 = WorkModuleF(0, 0x5000005);
+    var6 = WorkModuleF(0, 0x5000006);
+    var7 = (int)(var5 + (var6 - var5) * var0);
+    WorkModule(0x7, var7, 0x10000004);
+    WorkModule(0x7, var7, 0x10000003);
+    PostureModule(0, WorkModuleF(0, 0x8));
+    PostureModule(0x2);
+    if (var0 >= 1.0f)
+    {
+        HitModule(0x2710, 0x1);
+    }
+    BattleObject(0x3f0, 0x19, 0);
+    func_24(0x5a + WorkModule(0x6, 0x10000007), 0, 1.0f);
+    if (!StopModule(0x1))
+    {
+        func_258();
+    }
+    global16 = func_258;
+    WorkModule(0x2710, 0x20000004);
+    WorkModule(0x2710, 0x2000000b);
+    WorkModule(0x7, 0, 0x10000013);
+    WorkModule(0x2711, 0x2000000f);
+    WorkModule(0x2711, 0x2000000d);
+    callFunc3(func_257);
+}
+
+void func_257()
+{
+    int var0;
+    int var1;
+    int var2;
+    float var3;
+    float var4;
+    float var5;
+    float var6;
+    var0 = 0;
+    var1 = WorkModule(0x6, 0x10000004);
+    if (var1 <= 0)
+    {
+        var0 = 0x1;
+    }
+    if (WorkModule(0x6, 0x10000003) - var1 >= WorkModule(0x6, 0x1500000f))
+    {
+        var2 = GroundModule(0xa);
+        if (var2 != 0)
+        {
+            var3 = WorkModuleF(0, 0x5000010);
+            var4 = PostureModuleF(0);
+            if (var2 & 0x2 && func_260(0x2, var3, var4) || var2 & 0x4 && func_260(0x4, var3, var4) || var2 & 0x8 && func_260(0x8, var3, var4) || var2 & 0x1 && func_260(0x1, var3, var4) || var2 & 0x10 && func_260(0x10, var3, var4) || var2 & 0x20 && func_260(0x20, var3, var4) || var2 & 0x40 && func_260(0x40, var3, var4) || var2 & 0x80 && func_260(0x80, var3, var4))
+            {
+                WorkModule(0x2710, 0x21000002);
+                var0 = 0x1;
+            }
+        }
+    }
+    if (WorkModule(0x10, 0x21000002))
+    {
+        BattleObject(0x3ec);
+        WorkModule(0x2711, 0x21000002);
+    }
+    if (var0)
+    {
+        func_18(0x2b, 0);
+        return 0x1;
+    }
+    if (WorkModule(0x10, 0x21000003))
+    {
+        WorkModule(0x2711, 0x21000003);
+        var5 = WorkModuleF(0, 0x5000011);
+        KineticModule(0x1, var5, var5, var5);
+        var6 = WorkModuleF(0, 0x5000012);
+        AttackModule(0x2728, AttackModuleF(0x2) * var6);
+    }
+}
+
+void func_258()
+{
+    WorkModule(0xa, 0x10000004);
+}
+
+void func_259()
+{
+    AttackModule(0x272e, 1.0f);
+}
+
+int func_260(int arg0, float arg1, float arg2)
+{
+    float var3;
+    float var4;
+    float var5;
+    var3 = GroundModuleF(0x5, arg0);
+    var4 = GroundModuleF(0x6, arg0);
+    var5 = MathF(0x1, var3, var4) * (float)0xb4 / M_PI * arg2 * -1.0f;
+    if (var5 <= arg1 + 0.5f)
+    {
+        return 0;
+    }
+    return 0x1;
+}
+
+int func_261()
+{
+    StatusModule(0x5, 0x2, 0xffffffff, 0x5, 0, 0, 0, 0, 0x6, 0);
+    return 0;
+}
+
+void func_262()
+{
+    func_24(0x5e + WorkModule(0x6, 0x10000007), 0, 1.0f);
+    callFunc3(func_263);
+}
+
+void func_263()
+{
+    if (MotionModule(0x2712))
+    {
+        func_18(0x1c, 0);
+        return 0x1;
+    }
+}
+
+void func_264()
+{
+    
+}
+
+int func_265()
+{
+    StatusModule(0x5, 0xffffffff, 0x2, 0x7, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_266()
+{
+    float var0;
+    func_24(0x62 + WorkModule(0x6, 0x10000008), 0, 1.0f);
+    var0 = WorkModuleF(0, 0x8);
+    if (var0 != 0)
+    {
+        if (var0 < 0)
+        {
+            var0 = -1.0f;
+        }
+        else if (var0 > 0)
+        {
+            var0 = 1.0f;
+        }
+        PostureModule(0, var0);
+        PostureModule(0x2);
+    }
+    WorkModule(0x7, randi(0, 0x2), 0x11000003);
+    WorkModule(0x7, 0, 0x11000005);
+    if (ArticleModule(0x1, 0) >= WorkModule(0x6, 0x16000002))
+    {
+        WorkModule(0x2710, 0x21000004);
+    }
+    BattleObject(0x3f0, 0x41, 0);
+    callFunc3(func_267);
+}
+
+void func_267()
+{
+    int var0;
+    if (WorkModule(0x6, 0x1000000d) == 0x153 && !WorkModule(0x10, 0x21000005))
+    {
+        func_47(0x1);
+    }
+    var0 = MotionModule(0x2712);
+    if (WorkModule(0x6, 0x10000008) != 0)
+    {
+        if (WorkModule(0x10, 0x21000002) == 0x1 && WorkModule(0x10, 0x21000004) == 0)
+        {
+            if (WorkModule(0x6, 0x11000004) < 0x3)
+            {
+                WorkModule(0xa, 0x11000005);
+                if (WorkModule(0x6, 0x11000005) <= 0)
+                {
+                    ArticleModule(0x2718, 0);
+                    WorkModule(0x9, 0x11000004);
+                    WorkModule(0x7, WorkModule(0x6, 0x16000000), 0x11000005);
+                }
+            }
+        }
+        if (WorkModule(0x10, 0x21000003))
+        {
+            var0 = 0x1;
+        }
+    }
+    if (var0)
+    {
+        func_45();
+        return 0x1;
+    }
+}
+
+void func_268()
+{
+    
+}
+
+int func_269()
+{
+    StatusModule(0x5, 0x2, 0x21, 0x5, 0, 0x1, 0, 0x74, 0x1e, 0);
+    return 0;
+}
+
+void func_270()
+{
+    int var0;
+    if (WorkModule(0x10, 0x20000004) == 0)
+    {
+        var0 = 0;
+        var0 = !var0;
+        GroundModule(0x2713, var0);
+    }
+    func_47(0x8);
+    func_24(0x66 + WorkModule(0x6, 0x10000009), 0, 1.0f);
+    WorkModule(0x7, 0xffffffff, 0x11000004);
+    BattleObject(0x3f0, 0x42, 0);
+    callFunc3(func_271);
+}
+
+void func_271()
+{
+    if (MotionModule(0x2712))
+    {
+        func_18(0x2e, 0);
+        return 0x1;
+    }
+}
+
+void func_272()
+{
+    
+}
+
+int func_273()
+{
+    StatusModule(0x5, 0x2, 0x30, 0x5, 0, 0x1, 0, 0x74, 0x1e, 0);
+    return 0;
+}
+
+void func_274()
+{
+    int var0;
+    if (WorkModule(0x10, 0x20000004) == 0)
+    {
+        var0 = 0;
+        var0 = !var0;
+        GroundModule(0x2713, var0);
+    }
+    func_24(0x6a + WorkModule(0x6, 0x10000009), 0, 1.0f);
+    callFunc3(func_275);
+}
+
+void func_275()
+{
+    int var0;
+    if (MotionModule(0x2712))
+    {
+        func_18(0x2f, 0);
+        return 0x1;
+    }
+    if (WorkModule(0x10, 0x20000004) == 0)
+    {
+        if (WorkModule(0x6, 0x11000005) == 0x15a)
+        {
+            var0 = WorkModule(0x6, 0x11000004);
+            if (var0 <= WorkModule(0x6, 0x11000003))
+            {
+                func_18(0x16, 0);
+                return 0x1;
+            }
+        }
+        WorkModule(0x9, 0x11000003);
+    }
+}
+
+void func_276()
+{
+    PostureModule(0x4, 0, 0, 0);
+}
+
+int func_277()
+{
+    StatusModule(0x5, 0x2, 0x31, 0x5, 0, 0x1, 0, 0x74, 0x1e, 0);
+    return 0;
+}
+
+void func_278()
+{
+    int var0;
+    if (WorkModule(0x10, 0x20000004) == 0)
+    {
+        var0 = 0;
+        var0 = !var0;
+        GroundModule(0x2713, var0);
+    }
+    func_24(0x6e + WorkModule(0x6, 0x10000009), 0, 1.0f);
+    callFunc3(func_279);
+}
+
+void func_279()
+{
+    int var0;
+    int var1;
+    if (MotionModule(0x2712))
+    {
+        func_45();
+        return 0x1;
+    }
+    if (WorkModule(0x10, 0x20000004) == 0)
+    {
+        if (WorkModule(0x6, 0x11000005) == 0x15b)
+        {
+            var0 = WorkModule(0x6, 0x11000004);
+            if (var0 <= WorkModule(0x6, 0x11000003))
+            {
+                var1 = WorkModule(0x6, 0x11000006);
+                if (var1 == 0x72 || var1 == 0x19)
+                {
+                    func_18(0x16, 0);
+                    return 0x1;
+                }
+            }
+        }
+        WorkModule(0x9, 0x11000003);
+    }
+}
+
+void func_280()
+{
+    
+}
+
+int func_281()
+{
+    StatusModule(0x5, 0xffffffff, 0xffffffff, 0x7, 0, 0x1, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_282()
+{
+    int var0;
+    if (WorkModule(0x10, 0x20000004) == 0)
+    {
+        var0 = 0x23;
+    }
+    else
+    {
+        var0 = 0x2;
+    }
+    KineticModule(0, var0);
+    func_24(0x72 + WorkModule(0x6, 0x1000000a), 0, 1.0f);
+    BattleObject(0x3f0, 0x43, 0);
+    callFunc3(func_283);
+}
+
+void func_283()
+{
+    if (WorkModule(0x10, 0x20000005))
+    {
+        if (WorkModule(0x10, 0x20000004))
+        {
+            if (func_194())
+            {
+                return 0x1;
+            }
+        }
+        else if (WorkModule(0x6, 0x1000000d) != 0x155)
+        {
+            if (func_165(0))
+            {
+                return 0x1;
+            }
+        }
+    }
+    if (MotionModule(0x2712))
+    {
+        func_45();
+        return 0x1;
+    }
+}
+
+void func_284()
+{
+    
+}
+
+int func_285()
+{
+    StatusModule(0x5, 0xffffffff, 0x2, 0x7, 0, 0, 0, 0, 0, 0);
+    return 0;
+}
+
+void func_286()
+{
+    func_24(0x76, 0, 1.0f);
+    BattleObject(0x3f0, 0x44, 0);
+    callFunc3(func_287);
+}
+
+void func_287()
+{
+    if (MotionModule(0x2712))
+    {
+        func_45();
+        return 0x1;
+    }
+    if (WorkModule(0x10, 0x20000004) && (global19 == 0 && global18 == 0x2 || global19 != 0 && global18 == 0))
+    {
+        if (global18 == 0)
+        {
+            GroundModule(0x2710, 0x1);
+        }
+        else
+        {
+            GroundModule(0x2710, 0x5);
+        }
+    }
+}
+
+void func_288()
+{
+    
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Yuya's Luma (weapon kind 0x1AB), phase 1: Highway Star pinned to Yuya (fighters/yuya/README.md). Every one of the
+// 50 statuses is the same pinned idle (yy_pre / yy_main / yy_end, set over Rosalina's in func_44); the pin itself
+// runs every frame, hitlag included, from the status system's per-frame hook (global14 = yy_pin):
+// - his owner: the Yuya (kind 0x4A) that made him (VAR_26 = 1, claimed: 2), else the nearest Yuya; his slot is kept;
+// - position = Yuya's + (yy_offset_fwd() along Yuya's facing, yy_offset_up()), Yuya's facing; no gravity, no ground
+//   correction, no AI, no catching up (kinetic type 2 and ground correction 0, as Rosalina's hidden-return status 4);
+//   while Yuya is dead (0xB1 / 0x14C) he stays where he was (not into the blast zone);
+// - shown only while Yuya's Stand is on (VAR_24) and Yuya isn't hidden (VAR_25): VisibilityModule;
+// - no hurtbox ever (HitModule 0x2710, 3: phase 1), no hitboxes (AttackModule 0x2719 every frame);
+// - never KO'd, no respawn timer: none of Rosalina's KO / dead-wait / rebirth statuses run (they are yy_main too).
+// ---------------------------------------------------------------------------------------------------------------
+
+int yy_slot;                 // Yuya's player slot (0 - 7), -1: not found yet
+int yy_motion;               // the idle he plays: FitRosettaTicoMainA00FreeWait1 (motion 0x3D)
+
+// the offset from Yuya (placeholder: behind his shoulder; ASBR's per-mode STAND_OFFSET_SET values come later)
+float yy_offset_fwd()
+{
+    return -7.0f;
+}
+
+float yy_offset_up()
+{
+    return 6.0f;
+}
+
+float yy_slot_pos(int s, int n)
+{
+    return WorkModuleF(0, 0x0f000020 + 4 * s + n);
+}
+
+int yy_slot_kind(int s)
+{
+    return (int)WorkModuleF(0, 0x0f0000a0 + 8 * (s + 3) + 5);
+}
+
+int yy_slot_status(int s)
+{
+    return (int)WorkModuleF(0, 0x0f0000a0 + 8 * (s + 3) + 2);
+}
+
+float yy_shared(int s, int k)
+{
+    return WorkModuleF(0, 0x0f000340 + 8 * s + k);
+}
+
+void yy_share(int s, int k, float v)
+{
+    WorkModule(0, v + 0, 0x0f000340 + 8 * s + k);
+}
+
+// the Yuya that made him (claim 1 = made, not claimed yet), nearest first; else the nearest Yuya
+int yy_find_owner()
+{
+    int s;
+    int best;
+    int claimed;
+    float bd;
+    float d;
+    float dx;
+    float dy;
+    best = -1;
+    claimed = 0;
+    bd = 0;
+    s = 0;
+    while (s < 8)
+    {
+        if (yy_slot_kind(s) == 0x4a)
+        {
+            dx = yy_slot_pos(s, 0) - PostureModuleF(0x1);
+            dy = yy_slot_pos(s, 1) - PostureModuleF(0x2);
+            d = dx * dx + dy * dy;
+            if (yy_shared(s, 2) > 0.5f && yy_shared(s, 2) < 1.5f)
+            {
+                if (claimed == 0 || d < bd)
+                {
+                    best = s;
+                    bd = d;
+                    claimed = 0x1;
+                }
+            }
+            else if (claimed == 0 && (best < 0 || d < bd))
+            {
+                best = s;
+                bd = d;
+            }
+        }
+        s += 1;
+    }
+    if (best >= 0 && claimed)
+    {
+        yy_share(best, 2, 2.0f);
+    }
+    return best;
+}
+
+void yy_pin()
+{
+    int st;
+    float lr;
+    yy_motion = 0x3d;
+    if (yy_slot < 0 || yy_slot > 7 || yy_slot_kind(yy_slot) != 0x4a)
+    {
+        yy_slot = yy_find_owner();
+    }
+    HitModule(0x2710, 0x3);
+    AttackModule(0x2719);
+    if (yy_slot < 0)
+    {
+        VisibilityModule(0x2710, 0);
+        return;
+    }
+    st = yy_slot_status(yy_slot);
+    if (st != 0xb1 && st != 0x14c)
+    {
+        lr = yy_slot_pos(yy_slot, 3);
+        if (lr == 0)
+        {
+            lr = 1.0f;
+        }
+        PostureModule(0x2714, yy_slot_pos(yy_slot, 0) + yy_offset_fwd() * lr, yy_slot_pos(yy_slot, 1) + yy_offset_up(),
+                      yy_slot_pos(yy_slot, 2));
+        if (PostureModuleF(0) != lr)
+        {
+            PostureModule(0x1);
+            PostureModule(0x2);
+        }
+    }
+    if (yy_shared(yy_slot, 0) > 0.5f && yy_shared(yy_slot, 1) < 0.5f)
+    {
+        VisibilityModule(0x2710, 0x1);
+    }
+    else
+    {
+        VisibilityModule(0x2710, 0);
+    }
+    if (MotionModule(0x7) != yy_motion || MotionModule(0x2712))
+    {
+        func_24(yy_motion, 0, 1.0f);
+    }
+}
+
+int yy_pre()
+{
+    StatusModule(0x5, 0x5, 0x2, 0, 0, 0, 0, 0, 0, 0);
+    return 0;
+}
+
+void yy_main()
+{
+    func_24(0x3d, 0, 1.0f);
+    yy_pin();
+    callFunc3(yy_loop);
+}
+
+void yy_loop()
+{
+    return 0;
+}
+
+void yy_end()
+{
+}
+
+// every status: the pinned idle (Rosalina's own, registered before, are replaced)
+void yy_register()
+{
+    int s;
+    s = 0;
+    while (s < 0x32)
+    {
+        sv_set_mem(0x1, 0, s, yy_pre);
+        sv_set_mem(0x1, 0x1, s, yy_main);
+        sv_set_mem(0x1, 0x2, s, yy_end);
+        sv_set_mem(0x1, 0x3, s, 0);
+        sv_set_mem(0x1, 0x4, s, 0);
+        sv_set_mem(0x1, 0x6, s, 0);
+        s += 1;
+    }
+}

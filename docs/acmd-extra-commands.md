@@ -4,7 +4,7 @@ These are new commands for game, effect, sound and expression scripts. They need
 `cross_f.rpx` (`tools/acmd_ext_cave.py`, part of the standard build). Without it, a script that uses
 them won't load properly, so ship the executable with any script that uses them.
 
-Sm4shCommand knows them, with tooltips for every parameter. View > Commands (v1.4.7; Leave_Ground_Cancel from v1.4.8, New_Var from v1.4.9, Gravity_Set from v1.4.10, variables in Extra hitboxes from v1.4.11, Position_Place / Position_Offset_Get and Target 12 from v1.4.12, Buffer_Clear / Buffer_Set from v1.4.13, Time_Scale / Target_Time_Scale / Stage_Freeze from v1.7.0 (Stage_Freeze's On 2 / 3 and the flash-free On 1 from v1.7.8), Var_Reset_Set and New_Var's Reset from v1.7.4, Hitbox_Hold from v1.7.5, Effect_Camera from v1.7.6, its v5 squash fix from v1.7.10, Screen_Invert from v1.7.12, Effect_Loop from v1.7.35, Hitbox_KB_Limit and the Extra commands' KBMin / KBMax from v1.7.36) lists all of them in one
+Sm4shCommand knows them, with tooltips for every parameter. View > Commands (v1.4.7; Leave_Ground_Cancel from v1.4.8, New_Var from v1.4.9, Gravity_Set from v1.4.10, variables in Extra hitboxes from v1.4.11, variables in effect / speed / other commands' number fields from v1.7.45, Position_Place / Position_Offset_Get and Target 12 from v1.4.12, Buffer_Clear / Buffer_Set from v1.4.13, Time_Scale / Target_Time_Scale / Stage_Freeze from v1.7.0 (Stage_Freeze's On 2 / 3 and the flash-free On 1 from v1.7.8), Var_Reset_Set and New_Var's Reset from v1.7.4, Hitbox_Hold from v1.7.5, Effect_Camera from v1.7.6, its v5 squash fix from v1.7.10, Screen_Invert from v1.7.12, Effect_Loop from v1.7.35, Hitbox_KB_Limit and the Extra commands' KBMin / KBMax from v1.7.36) lists all of them in one
 group, **New Commands**, at the top of the list (vanilla commands stay in their own groups), in subgroups:
 
 | Subgroup | Commands |
@@ -243,6 +243,259 @@ Damage and Size through the same AttackModule calls the vanilla `Change_Hitbox_D
 (so a size change resizes the hitbox as that command does), and writes Angle / KBG / FKB / BKB into the slot's data
 (`+0x20`-`+0x2C`) with the extras record's check words. Tested in `tools/hitbox_var_test.py` (unicorn) and
 `tools/Sm4shCommand/hitbox_var_test.cs` (the compiler).
+
+## Variables in effect, speed and other commands (acmd_vars v1: `tools/acmd_vars_cave.py`, Sm4shCommand v1.7.45)
+
+The number fields of 124 commands take a variable, the way the Extra hitboxes' Damage ... Size do (above): effect
+spawns' offsets, rotations, sizes, colours and alphas, the `LAST_EFFECT_SET_...` setters, sword trails, the speed /
+momentum commands, `Gravity_Set`, the animation rates, position / rotation, `SET_FLOAT`'s Value, and the mod's own
+commands' amounts and frames. Write the variable where the number goes: `Size=VAR_5`, `Multiplier=charge` (a
+`New_Var`), `SpeedX=VAR_5|WORLD|FOLLOW`, `Z=STICK_ANGLE|FOLLOW`, an ID (`0x0F000300`, `0x10000065|NEG`).
+
+- **Which variables:** any ID from `0x01000000` to `0x1FFFFFFF`, as for the Extra hitboxes: `VAR_0`-`VAR_31`,
+  `New_Var` names, the mod's variables (`STICK_ANGLE`, `POS_...`, `SELF_DAMAGE`, ...), the game's floats
+  (`0x0xxxxxxx`, `WorkModule` get_float) and ints (`0x1xxxxxxx`, get_int, as a float). Not flags.
+- **Encoding:** the ID in the parameter word (a float field holds its bits), flags in bits 20-23: `0x00100000`
+  FOLLOW, `0x00200000` WORLD, `0x00400000` NEG. No number a script uses is such a word (as a float 2.4e-38 - 1e-19,
+  as an int 16 million or more): every vanilla script available here (954 files: the enemies', items', Mario's,
+  Diddy Kong's; 2189 covered commands) and the mod's own (8 files, 567) has none, and Sm4shCommand v1.7.45 compiles
+  and shows every example and game example exactly as v1.7.44 did (1561 blocks, the same bytes and text). Fields
+  that hold ids, hashes, bones, flags or modes are not covered and stay numbers.
+- **The value:** a float variable's value, an int variable's number; `|NEG` minus it; then `|WORLD` (only the (W)
+  fields: horizontal offsets, positions, speeds) times this object's facing (+1 right, -1 left), which turns a screen
+  value (+ = right: a `POS_..._X` difference, `SELF_STICK_X_RAW`) into a facing one (+ = forward: `STICK_X`) and back;
+  then an int field is rounded (halves away from 0: 2.5 -> 3, -2.5 -> -3). The value goes into the command's own
+  parameter word, the game's handler runs as for a number, and the word is put back.
+- **|FOLLOW** depends on the command (the last column below; Sm4shCommand refuses it where it is "once"):
+  - **once** (the spawns, the read-once mod commands): the variable is read when the command runs; the effect is made,
+    the value set. Run the command again for a new value.
+  - **every frame** (the rates, speeds, momentum, `Gravity_Set`, position / rotation, overlays, `SET_FLOAT`): the
+    command runs again every frame after the frame's script, with its |FOLLOW fields read again (the others keep the
+    values of the first run), on a script state of its own (it never steps the script). A command that adds
+    (`ADD_SPEED_NO_LIMIT`, `Add_Momentum`, `Add/Subtract_Momentum`, `ADD_POS`, `Position_Set` Mode 1) adds every
+    frame.
+  - **on its effect** (`LAST_EFFECT_SET_ALPHA / _COLOR / _OFFSET_TO_CAMERA_FLAT / _RATE / _SCALE`,
+    `LAST_PARTICLE_SET_COLOR`): the setter runs again every frame on the effect it set, with the effect module's last
+    effect set to that one for the call.
+  - It ends when the object's motion (animation) kind changes, when the same command runs again on the object (the
+    setters: on the same effect), when the effect is gone (on its effect: the effect manager no longer holds its
+    handle), when the object is set up again (a KO / respawn, an article made again), or, with 24 entries in use over
+    every object, the oldest goes. Every frame the object moves: not in hitlag.
+- **Needs** the cross_f.rpx with acmd_vars (`tools/exe_chain.py`'s acmd_vars step, the acmd_vars v1 package). An
+  older one reads the ID as the number: about 0 in a float field, 16 million or more in an int one.
+- **Sm4shCommand v1.7.45:** the compiler takes the names and flags in these fields (SALT `ACMDVarFields.cs`,
+  generated by `python3 tools/acmd_vars_cave.py --cs`), refuses |FOLLOW on a read-once command and |WORLD off a (W)
+  field, and a decompiled script shows the names. Each command's help has a "## Variables" section and examples. The
+  Hitbox Viewer draws the command with the variable's value (the script's last `SET_FLOAT`, else a stand-in: 1 for a
+  size, scale, rate, multiplier, strength; 255 for a colour, `LAST_PARTICLE_SET_COLOR`'s 1; an effect's alpha 100,
+  else 255; 0 for the rest), |NEG / |WORLD (facing right) / the rounding applied, |FOLLOW as read once.
+
+Examples:
+
+```
+// a flame that grows with a charge (VAR_5, set by the charge loop) and goes white as it charges
+SET_FLOAT(Value=1.5, Variable=VAR_5)
+EFFECT_FOLLOW_COLOR(Graphic=0x1000023, Bone=0, X=0, Y=8, Z=6, XRot=0, YRot=0, ZRot=0, Size=VAR_5, Terminate=1, Red=255, Green=255, Blue=255)
+SET_FLOAT(Value=50, Variable=VAR_6)
+LAST_EFFECT_SET_COLOR(Red=255, Green=VAR_6|FOLLOW, Blue=VAR_6|FOLLOW)
+WAIT(Frames=10)
+SET_FLOAT(Value=255, Variable=VAR_6)
+
+// a dash at +2 on screen (right) whichever way the fighter faces, kept every frame until the animation changes
+SET_FLOAT(Value=2, Variable=VAR_5)
+SET_SPEED_EX_2_arg_form(SpeedX=VAR_5|WORLD|FOLLOW, SpeedY=0)
+
+// a swing whose speed follows VAR_6 every frame; a float whose gravity is a variable
+Set_Frame_Speed(Multiplier=VAR_6|FOLLOW)
+Gravity_Set(Accel=VAR_5|FOLLOW, MaxFall=0.6, Mode=0)
+
+// a projectile turned to the control stick every frame; the fighter hit held at this fighter's point
+Rotation_Set(Target=0, X=0, Y=0, Z=STICK_ANGLE|FOLLOW)
+Position_Set(Target=12, X=POS_SELF_X|FOLLOW, Y=POS_SELF_Y|FOLLOW, Z=0, Mode=0)
+
+// copy a variable (minus it), and keep VAR_5 equal to VAR_3 every frame
+SET_FLOAT(Value=VAR_3|NEG, Variable=VAR_4)
+SET_FLOAT(Value=VAR_3|FOLLOW, Variable=VAR_5)
+```
+
+Every covered command has more in Sm4shCommand's View > Commands (its game example with the field from a variable,
+|FOLLOW, |WORLD and rounding where they apply).
+
+### Movement speed
+
+What a script can set of a fighter's movement, all covered: `SET_SPEED_EX_2_arg_form` (speed; `Add/Set_Momentum2`
+is the CRC-verified 4-argument `SET_SPEED_EX`), `ADD_SPEED_NO_LIMIT`, `Add_Momentum`, `Add/Set_Momentum`,
+`Add/Subtract_Momentum` (velocity setters / adders), `SET_LIMIT_SPEED_EX` (the speed cap; no |WORLD: a cap is a size),
+`Gravity_Set` (gravity and max fall, also as multipliers of the fighter's own with Mode 1), and `SET_FLOAT`'s Value
+(any variable the game or the mod reads, e.g. a fighter_param float through its ID). There is no ACMD command for the
+walk / run / dash / air speed stats, air acceleration, friction or brake (they are fighter_param values the game's
+kinetic code reads; `IT_AI_MOVE_BRAKE` is an item's AI command, not covered). `CLR_SPEED_ALL` and `CHANGE_KINETIC`
+take no number.
+
+### The commands
+
+| Command | Fields that take a variable ((W): \|WORLD too; (int): rounded) | \|FOLLOW |
+|---|---|---|
+| `Graphic_Effect` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot | once |
+| `Graphic_Effect2` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot | once |
+| `Graphic_Effect3` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot | once |
+| `Graphic_Effect4` | X (W), Y, Z, XRot, YRot, ZRot, Size | once |
+| `Graphic_Effect5` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot | once |
+| `Graphic_Effect6` | X (W), Y, Z, XRot, YRot, ZRot, Size, Alpha | once |
+| `Graphic_Effect7` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot, Alpha | once |
+| `External_Graphic` | X (W), Y, Z, XRot, YRot, ZRot, Size | once |
+| `External_Graphic_Effect2` | X (W), Y, Z, XRot, YRot, ZRot, Size | once |
+| `EFFECT_ATTR` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot | once |
+| `EFFECT_COLOR` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot, Red, Green, Blue | once |
+| `EFFECT_COLOR_WORK` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot | once |
+| `EFFECT_CONTINUAL` | Size | once |
+| `EFFECT_FLIP` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot | once |
+| `EFFECT_FLIP_ALPHA` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot, Alpha | once |
+| `EFFECT_FLIP_COLOR` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot, Red, Green, Blue | once |
+| `EFFECT_FLW_POS_NO_STOP` | X (W), Y, Z, RotX, RotY, RotZ, Scale | once |
+| `EFFECT_FLW_POS_STR` | X (W), Y, Z, RotX, RotY, RotZ, Scale | once |
+| `EFFECT_FLW_POS_STRENGTH` | X (W), Y, Z, RotX, RotY, RotZ, Scale, Strength, Rate | once |
+| `EFFECT_FLW_POS_UNSYNC_VIS` | X (W), Y, Z, RotX, RotY, RotZ, Scale | once |
+| `EFFECT_FLW_UNSYNC_VIS` | X (W), Y, Z, RotX, RotY, RotZ, Scale | once |
+| `EFFECT_FOLLOW_COLOR` | X (W), Y, Z, XRot, YRot, ZRot, Size, Red, Green, Blue | once |
+| `EFFECT_FOLLOW_FLIP` | X (W), Y, Z, XRot, YRot, ZRot, Size | once |
+| `EFFECT_FOLLOW_FLIP_ALPHA` | X (W), Y, Z, XRot, YRot, ZRot, Size, Alpha | once |
+| `EFFECT_FOLLOW_FLIP_COLOR` | X (W), Y, Z, XRot, YRot, ZRot, Size, Red, Green, Blue | once |
+| `EFFECT_FOLLOW_FLIP_RND` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot | once |
+| `EFFECT_FOLLOW_FLIP_work_form` | X (W), Y, Z, RotX, RotY, RotZ, Scale | once |
+| `EFFECT_FOLLOW_LIGHT` | X (W), Y, Z, XRot, YRot, ZRot, Size, Red, Green, Blue, LightIntensity, LightX, LightY, LightZ | once |
+| `EFFECT_FOLLOW_NO_STOP_FLIP` | X (W), Y, Z, XRot, YRot, ZRot, Size | once |
+| `EFFECT_FOLLOW_NO_STOP_SLOW_ALL` | X (W), Y, Z, XRot, YRot, ZRot, Size | once |
+| `EFFECT_FOLLOW_NO_STOP_WITH_HANDLE` | X (W), Y, Z, XRot, YRot, ZRot, Size | once |
+| `EFFECT_FOLLOW_NO_STOP_work_form` | X (W), Y, Z, RotX, RotY, RotZ, Scale | once |
+| `EFFECT_FOLLOW_RND_WORK` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot | once |
+| `EFFECT_FOLLOW_STR` | X (W), Y, Z, XRot, YRot, ZRot, Size | once |
+| `EFFECT_FOLLOW_STRENGTH` | X (W), Y, Z, XRot, YRot, ZRot, Size, Strength, SizePerStrength | once |
+| `EFFECT_FOLLOW_SYNC_PARENT` | X (W), Y, Z, XRot, YRot, ZRot, Size | once |
+| `EFFECT_FOLLOW_UNSYNC_VIS_WHOLE` | X (W), Y, Z, XRot, YRot, ZRot, Size | once |
+| `EFFECT_FOLLOW_WITH_HANDLE` | X (W), Y, Z, XRot, YRot, ZRot, Size | once |
+| `EFFECT_FOLLOW_WORK` | X (W), Y, Z, XRot, YRot, ZRot, Size | once |
+| `EFFECT_FOLLOW_VARIATION` | X (W), Y, Z, RotX, RotY, RotZ, Size | once |
+| `EFFECT_FOLLOW_value_form` | X (W), Y, Z, RotX, RotY, RotZ, Scale | once |
+| `EFFECT_GLOBAL` | X (W), Y, Z, XRot, YRot, ZRot, Size | once |
+| `EFFECT_GLOBAL_FOLLOW` | X (W), Y, Z, XRot, YRot, ZRot, Size | once |
+| `EFFECT_LIGHT` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot, Red, Green, Blue, LightIntensity, LightX, LightY, LightZ | once |
+| `EFFECT_STRENGTH` | X (W), Y, Z, XRot, YRot, ZRot, Size, Strength, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot, SizePerStrength | once |
+| `EFFECT_WITH_HANDLE` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot | once |
+| `EFFECT_WORK` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot | once |
+| `EFFECT_WORK_PR` | Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot | once |
+| `EFFECT_WORK_R` | X (W), Y, Z, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot | once |
+| `EM_EFFECT_CENTER` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot | once |
+| `EM_EFFECT_DAMAGE_CENTER` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot | once |
+| `DOWN_EFFECT` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot | once |
+| `DOWN_EFFECT_FLIP` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot | once |
+| `FOOT_EFFECT_FLIP` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot | once |
+| `LANDING_EFFECT_FLIP` | X (W), Y, Z, XRot, YRot, ZRot, Size, RandomX, RandomY, RandomZ, RandomXRot, RandomYRot, RandomZRot | once |
+| `Sword_Glow` | BlurLength (int), X1 (W), Y1, Z1, X2 (W), Y2, Z2, X (W), Y, Z, RotX, RotY, RotZ, Size | once |
+| `Sword_Glow2` | BlurLength (int), X (W), Y, Z, X2 (W), Y2, Z2, X3 (W), Y3, Z3, RotX, RotY, RotZ, Size | once |
+| `AFTER_IMAGE2_ON` | BlurLength (int), X1 (W), Y1, Z1, X2 (W), Y2, Z2, X (W), Y, Z, RotX, RotY, RotZ, Size | once |
+| `AFTER_IMAGE2_ON_WORK` | BlurLength (int), X1 (W), Y1, Z1, X2 (W), Y2, Z2, X (W), Y, Z, RotX, RotY, RotZ, Size | once |
+| `AFTER_IMAGE3_ON_WORK` | BlurLength (int), X1 (W), Y1, Z1, X2 (W), Y2, Z2, X (W), Y, Z, RotX, RotY, RotZ, Size | once |
+| `AFTER_IMAGE3_ON_ATTACH_WORK` | BlurLength (int), X1 (W), Y1, Z1, X2 (W), Y2, Z2, X (W), Y, Z, RotX, RotY, RotZ, Size | once |
+| `AFTER_IMAGE_27_arg_sword_trail_form` | BlurLength (int), X1 (W), Y1, Z1, X2 (W), Y2, Z2, Ex (W), Ey, Ez, Erx, Ery, Erz, Size | once |
+| `AFTER_IMAGE_ON_WORK` | BlurLength (int), X1 (W), Y1, Z1, X2 (W), Y2, Z2, X (W), Y, Z, RotX, RotY, RotZ, Size | once |
+| `Change_Overlay` | Transition, Red, Green, Blue, Alpha | once |
+| `Flash_Light_Effect` | Red, Blue, Green, Alpha, SourceX (W), SourceY | once |
+| `Change_Flash_Light_Color` | TransitionFrames, Red, Blue, Green, Alpha | once |
+| `AREA_WIND_2ND` | Speed, Angle, X (W), Y, Width, Height | once |
+| `AREA_WIND_2ND_RAD` | Speed, Decay, X (W), Y, Radius | once |
+| `MATERIAL_ANIM_SET_FRAME` | Frame | once |
+| `SET_FRAME_ARTICLE` | Frame | once |
+| `SET_POS_ARTICLE` | X (W), Y | once |
+| `SET_ROT_ARTICLE` | RotA, RotB | once |
+| `LAST_EFFECT_SET_ALPHA` | Alpha | on its effect |
+| `LAST_EFFECT_SET_COLOR` | Red, Green, Blue | on its effect |
+| `LAST_EFFECT_SET_OFFSET_TO_CAMERA_FLAT` | Offset | on its effect |
+| `LAST_EFFECT_SET_RATE` | Rate | on its effect |
+| `LAST_EFFECT_SET_SCALE` | ScaleX, ScaleY, ScaleZ | on its effect |
+| `LAST_PARTICLE_SET_COLOR` | R, G, B | on its effect |
+| `Color_Overlay` | Red, Green, Blue, Alpha | every frame |
+| `FLASH_NO_STOP` | Red, Green, Blue, Alpha | every frame |
+| `MATERIAL_ANIM_SET_RATE` | Rate | every frame |
+| `Set_Frame_Speed` | Multiplier | every frame |
+| `Set_Frame_Duration` | Speed | every frame |
+| `SET_RATE_ARTICLE` | Rate | every frame |
+| `ADD_SPEED_NO_LIMIT` | SpeedX (W), SpeedY | every frame |
+| `Add/Set_Momentum` | Horizontal (W), Vertical | every frame |
+| `Add/Set_Momentum2` | Horizontal (W), Vertical | every frame |
+| `Add/Subtract_Momentum` | Horizontal (W), Vertical | every frame |
+| `Add_Momentum` | Horizontal (W), Vertical | every frame |
+| `SET_SPEED_EX_2_arg_form` | SpeedX (W), SpeedY | every frame |
+| `SET_LIMIT_SPEED_EX` | Horizontal, Vertical | every frame |
+| `SET_POS2` | X (W), Y, Z | every frame |
+| `ADD_POS` | X (W), Y, Z | every frame |
+| `SET_ROT` | RotX, RotY, RotZ | every frame |
+| `SET_FLOAT` | Value | every frame |
+| `Position_Set` (mod) | X (W), Y, Z | every frame |
+| `Rotation_Set` (mod) | X, Y, Z | every frame |
+| `Position_Place` (mod) | Fwd (W), Up, Depth, Frames (int) | once |
+| `Motion_Set` (mod) | Frame, Rate | once |
+| `Animation_Rate_Set` (mod) | Rate | every frame |
+| `Gravity_Set` (mod) | Accel, MaxFall | every frame |
+| `Damage_Set` (mod) | Percent | once |
+| `Armor_Set` (mod) | Threshold | once |
+| `Hitstun_Set` (mod) | Frames (int) | once |
+| `Hitstop_Set` (mod) | Frames (int) | once |
+| `Body_State_Set` (mod) | Frames (int) | once |
+| `Status_Set_Hold` (mod) | Frames (int) | once |
+| `Buffer_Clear` (mod) | Frames (int) | once |
+| `Buffer_Set` (mod) | Frames (int) | once |
+| `Input_Set` (mod) | Value | once |
+| `Input_Compare` (mod) | Value | once |
+| `Track_Target` (mod) | Frames (int), Speed, TurnRate, Range | once |
+| `Var_Reset_Set` (mod) | Value | once |
+| `Line_Test` (mod) | X0, Y0, X1, Y1 | once |
+| `Time_Scale` (mod) | Rate, Frames (int) | once |
+| `Target_Time_Scale` (mod) | Rate, Frames (int) | once |
+| `Stage_Freeze` (mod) | Frames (int) | once |
+| `Effect_Loop` (mod) | FadeTime (int) | once |
+| `Effect_Camera` (mod) | X, Y, Z, XRot, YRot, ZRot, Size, Frames (int) | once |
+| `Screen_Invert` (mod) | Strength, Frames (int), FadeIn (int), FadeOut (int), Saturation, Brightness, Red, Green, Blue | once |
+| `Outline_Set` (mod) | Red, Green, Blue, Alpha, Tint, Frames (int), FadeIn (int), FadeOut (int) | once |
+| `Outline_Shell` (mod) | Red, Green, Blue, Alpha, Width, Frames (int), FadeIn (int), FadeOut (int) | once |
+| `Trail_Start` (mod) | BlurLength (int), X1, Y1, Z1, X2, Y2, Z2, X, Y, Z, RotX, RotY, RotZ, Size | once |
+| `Trail_Stop` (mod) | FadeTime (int) | once |
+
+### In the executable
+
+- `FETCH_AT` `0x02BEE854` (the interpreter's `mtctr r0` after the command-table fetch: r0 the handler, r7 the
+  command's index; every path of the fetch chain returns there; the base exe's word `0x7C0903A6`) becomes `b
+  0x037EE504` (trampoline in the Havok cave's zero run `0x037EE4DC`-`0x037EE510`, out of a `b`'s reach otherwise) ->
+  `av_fetch`: a covered index (a byte table for indices below 640, pairs above) sets ctr to `av_wrap` with r11 the
+  command's descriptor; anything else goes back through `0x037EE500` (`b 0x02BEE858`) with its `mtctr r0` done.
+- `av_wrap` (called as the handler: r3 the accessor, r5 the script state, r6 the exec block, r7 the parameters):
+  without a variable in a covered field (and no FOLLOW entry to end) it tail-calls the handler. Otherwise it reads
+  each variable (WorkModule `[acc+0x28]` vt `+0x44` get_float, `+0x84` get_int for `0x1xxxxxxx`), applies NEG /
+  WORLD (PostureModuleF(0) through the MSC wrapper `0x030B2AF0`) / rounding, writes the words, calls the handler,
+  and puts the words back.
+- FOLLOW: a 24-entry table (`0x04C27100`, 0xA0 each: the accessor, the index, the handler, the parameter words, the
+  motion kind (MotionModule wrapper `0x030B2A48` op 7), the effect handle for the setters). `FRAME_AT` `0x02C5F430`
+  (the motion step after the frame's ACMD; base word `b 0x04C1C9D4`, kept as the chain's next) becomes `b av_fhook`,
+  which runs the object's entries on a zeroed state / exec block of its own (the setters with EffectModule
+  `[acc+0xA0]` `+0x14`, the last-effect handle, set to the recorded one; the getter at vt `+0x2FC` checked to be
+  `0x02C32068`; the effect manager `[0x10353CA4]` record `handle >> 24` at `+0x4040 + 0x1C0 i` checked to still
+  hold it), then goes on to `0x04C1C9D4`. `WM_RESET` `0x02BF5864` (the object's set-up; base word `b 0x037EE518`)
+  becomes `b 0x037EE508` -> `av_wmr` (the object's entries emptied), then `0x037EE518`.
+- Region `acmd_vars` `0x04C25000`-`0x04C28000` (`tools/exe_layout.py`; the text grows to it): 'AVR1', the replaced
+  words' targets, code `0x04C25010`-`0x04C258C4`, the descriptors and index tables, the FOLLOW table at the end. The
+  table is writable and inside the rollback snapshot's cave range (cemu patch 0105's `RbAddRegion("cave",
+  0x04B77E20, text end)`, which follows the text end). Nothing reads host time; every word it reads is initialised.
+- Order-free with the other `tools/exe_chain.py` steps: it reads the hooks' targets from its input.
+- Tests: `tools/acmd_vars_test.py PATCHED BASE` (unicorn: each covered command run in the patched and base exes from
+  the interpreter's own fetch, with numbers the same calls / writes / state, each field's six kinds of variable,
+  NEG / WORLD / rounding, FOLLOW for every every-frame and on-its-effect command, its ends, the table full, 40
+  commands not covered unchanged: 25106 checks); `tools/Sm4shCommand/acmd_vars_test.cs` (the compiler, every field,
+  the viewer, every example: 12890 checks).
+- **Not confirmed in game** (all of it is emulator-tested only): which horizontal fields the game reads along the
+  facing and which on screen (so whether |WORLD is needed for a given one); `Set_Frame_Duration`'s |FOLLOW replay
+  sets the motion rate, not the script's own pace (the exec block of the first run is the interpreter's); 3 commands
+  fault in the emulator before their end in both exes alike (Graphic_Effect `0x02BE1544`, DOWN_EFFECT `0x02BE1844`,
+  Line_Test `0x02D4CE64`: what they read is beyond the test's stub modules), so they are compared up to there.
 
 ## Track_Target
 
@@ -1990,6 +2243,59 @@ motion.mtable, 1 the drawn frame, 2 the rate; scripts and threads); other target
 | 0x04B99E68 | 0x04B99094 | 0x04C1F0C8 | Motion_Get's handler-table word (`h_mget` -> `mg_wrap`) |
 | 0x04BD4A0C | 0x4803C675 | 0x4804B361 | status_trail's `bl sh_tick` -> `bl mt_tick` (on to sh_tick) |
 | 0x04C1F000 - 0x04C20FFF | (grown) | 932 words | 'MTR1', the code, the data, the table |
+
+## trail_guard v1: the trail crash fix (`tools/trail_guard_cave.py`, Sm4shCommand v1.7.46)
+
+An executable fix, no new command. Step `trail_guard` of `tools/exe_chain.py` (after acmd_vars; the chain from
+c5f30431 gives e795ad2434001a8fd2d4dc174a92499d06c2612a, Cemu's "RPX hash" 675f1492). Region `trail_guard` in
+`tools/exe_layout.py` (0x04C28000 - 0x04C29000, the text grown to it): 'TGD1', the five old words, the code
+(0x04C28020 - 0x04C282B8); no writable data (nothing to snapshot under rollback).
+
+**The crash** (2026-12, Giga Mac vs a Corrin mod, three times, both netplay PCs at the same frame): `stfsu f0, 0x20(r22)`
+at 0x032F8430 with r22 = 0xFFFFFFE0, lr 0x032F8280. The sword-trail draw 0x032F804C locks its geometry's vertices
+(`[trail+0xAC]` vt +0xCC = 0x036E2A08) and writes them without checking; the lock returns 0 when the transient vertex
+allocator (`[geom+0xC]` vt +0x1C) has no room. The same unchecked lock is at three more places (the +0xB4 lock before a
+memcpy, and the tube draw 0x032F7608's two). The game's own code; vanilla does it too, it only shows when there are far
+more trails than the game ever makes.
+
+**The leak** (the Corrin mod's effect.bin AttackHi3): a `Thread_Start(ID=9, Flags=1)` with `Set_Loop(-1)` giving four
+`Sword_Glow`s every frame while the overdrive flag 0x200000B6 is on, and no Thread_Stop. A thread outlives its move, so
+from the first up tilt on the fighter made 4 new trails a frame whenever overdrive was on; Terminate=1 trails end only at
+an action end, so a long status (a wall-stuck side special, a counter) piled up hundreds of them until the allocator ran
+out. The trail manager (`[0x10423DC8]`, live list +0x10, dying list +0x14) has no limit of its own. The mod's fix: remove
+the thread (Trail_Start in attack100 / CatchAttack already gives the overdrive glow, Trail_Stop ends it). The executable
+guards against any script doing the same:
+
+- **The four locks**: each `bctrl` becomes `b` a stub that does the call and, on 0, goes to the draw's own epilogue
+  (sword 0x032F86FC, tube 0x032F7FBC: they restore from the frame only) after hiding the geometries that would draw the
+  stale buffer (vt +0x34(0)); when the lock works the tube's stubs show them again (the sword draw already hides / shows
+  both itself). The trail is simply missing for that frame.
+- **The cap**: the manager's create 0x032F9128 (`mflr r0` -> `b tg_mk`, replayed) first walks the live list: the new
+  trail's owner is its key & 0x01003FFF (an EffectModule trail's key has 0x10000; other keys have no owner). If the
+  owner already has 12 live trails, its oldest one not held by motion_trail's table goes (else its oldest); else, if
+  48 are live, the oldest of all goes (one not in the table first). It goes through the game's kill 0x032F8F08 (to the
+  dying list: freed by the draw loop 5 frames later, as every killed trail). The same ID of Trail_Start still replaces.
+
+| Address | Before (acmd_vars' chain) | trail_guard v1 | What |
+|---|---|---|---|
+| 0x032F81B8 | 0x4E800421 | 0x4992FE68 | sword draw's +0xAC lock `bctrl` -> `b tg_sa` |
+| 0x032F86D8 | 0x4E800421 | 0x4992F95C | sword draw's +0xB4 lock `bctrl` -> `b tg_sb` |
+| 0x032F7780 | 0x4E800421 | 0x499308D4 | tube draw's +0xAC lock `bctrl` -> `b tg_ta` |
+| 0x032F7EA8 | 0x4E800421 | 0x499301F4 | tube draw's +0xB0 lock `bctrl` -> `b tg_tb` |
+| 0x032F9128 | 0x7C0802A6 | 0x4992EFE4 | the manager's create `mflr r0` -> `b tg_mk` (replayed: `mflr r0; b 0x032F912C`) |
+| 0x04C28000 - 0x04C282B7 | (grown) | 172 words | 'TGD1', the old words, the code |
+
+Tests: `python3 tools/motion_trail_test.py OUT.rpx BEFORE.rpx --guard` (unicorn on the game's draws, create, kill and
+draw loop: each lock failing faults BEFORE at the crash's own instruction and skips cleanly on OUT; 400 trails from the
+leaking pattern: 400 live BEFORE, 12 on OUT; persistent trails kept last; 48 in all; the replace; a dropped record);
+`acmd_vars_test.py OUT ... --later trail_guard's args` and `gaogaen_rope_cave.py test` pass on the chain; rollback:
+`check_gameplay_sites` 0 of 3226 differ, `check_loaded_words` 0 ERROR, no hook on a relocation.
+
+Not confirmed: seen in game only as the crash (the fix not yet tried in game; the up tilt being used before each crash
+is not visible in the logs); which allocator the lock uses (not the graphics heap the 0142 log counts, by its numbers);
+the exact bits of the EffectModule's key word [EM+0x10] (the owner test assumes the low 14 bits and 0x01000000 name the
+object, as the game's own terminate-by-key mask does); Effect_Loop Mode 2's held trail is not protected from the
+48-trail cap.
 
 ## Power multipliers: POWER_MUL, POWER_MUL_STATUS, POWER_MUL_5TH, REACTION_MUL, REACTION_MUL_3RD (power_mul v1: `tools/power_mul_cave.py`, Sm4shCommand v1.7.44)
 
