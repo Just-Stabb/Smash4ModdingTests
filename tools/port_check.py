@@ -578,8 +578,18 @@ def check_scripts(inst, name, kind, base, joints, vanilla, rep):
             names = {i: (mtable.COMMON[i] if i < len(mtable.COMMON) else '') for i in range(len(hashes))}
             vocab = {acmd.crc(n): n for n in vocabulary()}
             same, custom = [], []
+
+            def unsized(cmds):
+                # radii left out: a fighter drawn at another fighter_param 44 scales the base's radii (Yuya's
+                # yuya_acmd --scale) and its moves are still the base's
+                out = []
+                for c in cmds:
+                    syn = c.info.get('syntax') or []
+                    out.append((c.ident, tuple(None if j < len(syn) and syn[j] == 'Size' else v
+                                               for j, v in enumerate(c.params))))
+                return out
             for i, h in enumerate(hashes):
-                if h and h in vgame and h in game and [str(c) for c in game[h]] == [str(c) for c in vgame[h]]:
+                if h and h in vgame and h in game and unsized(game[h]) == unsized(vgame[h]):
                     if any(str(c).startswith(('Hitbox', 'Special_Hitbox', 'Extended')) for c in game[h]):
                         n = names.get(i) or vocab.get(h) or '0x%X' % i
                         (custom if re.search(r'_c[23]$', n) else same).append(n)
@@ -1200,7 +1210,7 @@ def check_msc(inst, name, rep):
                 if fn and re.fullmatch(r'func_\d+', fn[-1]):
                     continue            # the base's decompiled code: its own use
                 ctx = text[max(0, m.start() - 120):m.end() + 60]
-                if re.search(r'lr|facing|turn|dir', ctx, re.I):
+                if re.search(r'\blr\b|facing|\bturn|\bdir', ctx, re.I):       # (\b: "return" isn't a turn)
                     rep.add('WARN', 'C2 facing', '%s:%d: PostureModuleF(0x7) is the model scale, not the facing '
                             '(PostureModuleF(0)): Hero fix 68' % (os.path.relpath(os.path.join(d, f), ROOT), line))
     # C4 a speed set without the facing: kinetic energies are world X (+ = right on screen); the game's own
@@ -2786,6 +2796,61 @@ def check_unplayed_motions(inst, name, kind, base, rec, rep, rpx=None):
                 'hand parts, the record\'s "motions"): nothing plays them until they get slots (extra_kinds.json '
                 '"motions_new" / "weapon_motions_new" and the executable rebuilt: tools/yuya_motion_cave.py; a base\'s '
                 'own unused leftovers are listed too): %s' % (len(miss), which, ', '.join(miss)))
+
+
+def check_shield_joint(inst, name, rep):
+    """M18 shield-joint (ERROR): the shield bubble is drawn on joint 26 (ThrowN: every fighter's MSC func_456 scales it
+    by the shield's health, ModelModule(0, 0x1a, s, s, s)), so GuardOn / Guard must key ThrowN where the shield goes:
+    vanilla Guard motions hold it at the body's middle (Rosalina 10.2, about 0.6 of HeadN's height in the same frame;
+    Guard's 361 frames are the stick's angle, func_455: ThrowN's tilt). A converted guard that leaves ThrowN at its bind
+    under RotN (at the floor) draws the shield on the feet (Yuya phase 2: "His shield is placed on his feet";
+    tools/yuya_motions.py now keys ThrowN from the base's motion). ERROR when ThrowN sits below 0.35 x HeadN's height
+    over TransN in any frame checked; NOTE when Guard is shorter than 361 frames (its frame is the stick's angle)"""
+    import tempfile
+    import omo
+    pac = inst.get('fighter/%s/motion/body/main.pac' % name)
+    vbn = inst.get('fighter/%s/model/body/c00/model.vbn' % name)
+    if pac is None or vbn is None:
+        return
+    with tempfile.TemporaryDirectory() as td:
+        pp, vp = os.path.join(td, 'main.pac'), os.path.join(td, 'model.vbn')
+        open(pp, 'wb').write(pac)
+        open(vp, 'wb').write(vbn)
+        anims = dict(omo.pac_read(pp))
+        bones = omo.vbn_read(vp)
+    names = [b[0] for b in bones]
+    throw = 'ThrowN'
+    jt = inst.get('fighter/%s/model/body/c00/model.jtb' % name)
+    if jt:
+        t0, _t1 = jtb(jt)
+        if len(t0) > 26 and 0 <= t0[26] < len(bones):
+            throw = names[t0[26]]
+    if not all(n in names for n in (throw, 'TransN', 'HeadN')):
+        return
+    bad, notes = [], []
+    for slot in ('B00GuardOn', 'B00Guard'):
+        key = next((k for k in anims if k.endswith(slot + '.omo')), None)
+        if key is None:
+            continue
+        o = omo.Omo(anims[key])
+        for fr in sorted({0, o.frames // 2, o.frames - 1}):
+            w = omo.world(o, bones, fr)
+            t = w['TransN']
+            up = [t[i][1] for i in range(3)]                      # TransN's up axis (column y)
+
+            def height(b):
+                return sum((w[b][i][3] - t[i][3]) * up[i] for i in range(3))
+            hy, ty = height('HeadN'), height(throw)
+            if hy > 0 and ty < 0.35 * hy:
+                bad.append('%s frame %d: %s %.1f, HeadN %.1f' % (slot, fr, throw, ty, hy))
+        if slot == 'B00Guard' and o.frames < 361:
+            notes.append('%s has %d frames (vanilla 361: the frame is the stick\'s angle, ThrowN\'s tilt)' % (key[:-4], o.frames))
+    if bad:
+        rep.add('ERROR', 'M18 shield-joint', 'the shield is drawn on joint 26 (%s) and the guard keeps it low: the bubble '
+                'on the feet (key it at the body\'s middle as the base\'s guard does: tools/yuya_motions.py '
+                'throw_joint_from_base): %s' % (throw, '; '.join(bad)))
+    for n in notes:
+        rep.add('NOTE', 'M18 shield-joint', n)
 
 
 def check_victim_skeleton(inst, name, rep):
@@ -5667,6 +5732,7 @@ def main():
     check_shield_damage(inst, a.name, rep)
     check_motions(inst, a.name, rec, rep)
     check_unplayed_motions(inst, a.name, kind, base, rec, rep, a.rpx)
+    check_shield_joint(inst, a.name, rep)
     check_loop_slots(inst, a.name, rec, base, vanilla, rep)
     check_root_motion(inst, a.name, rec, rep)
     check_slot_flags(inst, a.name, rec, motion_list, rep)

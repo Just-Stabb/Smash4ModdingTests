@@ -37648,10 +37648,12 @@ int yy_standon_motion(int m)
 }
 
 // every frame (func_82): what Highway Star pairs with. Phase 4: VAR_27 carries Yuya's smash charge in its fraction
-// (his attack power - 1, at most 0.999: Highway Star's hits take it; readers truncate to the motion), VAR_29 his
-// scale (fighter_param scale 0x0300002C: Highway Star's offsets scale with him) while VAR_31 is 0 (no mode uses it)
+// (his attack power - 1, at most 0.999: Highway Star's hits take it; readers truncate to the motion); VAR_28 his
+// motion frame while VAR_31 < 3 (from mode 3 on, VAR_28 / VAR_30 carry the up special's vector / ledge)
 float yy_charge;
 
+//   VAR_29 (0x0F00031D) Yuya's size: fighter_param 44 scale (his row: 1.15) x his posture scale (mushrooms, the
+//   stage's), for Highway Star's own scale and his offsets from Yuya (SLOTn_SHARED_5 seen from him: tico.c yy_scale)
 void yy_publish()
 {
     int m;
@@ -37675,11 +37677,11 @@ void yy_publish()
         yy_charge = 1.0f;
     }
     yy_set(3, (float)m + c);
-    yy_set(4, MotionModuleF(0x1));
-    if (yy_var(7) < 0.5f)
+    if (yy_var(7) < 2.5f)
     {
-        yy_set(5, WorkModuleF(0, 0x300002c));
+        yy_set(4, MotionModuleF(0x1));       // from mode 3 on VAR_28 is the up special's (yy_hi_launch)
     }
+    yy_set(5, WorkModuleF(0, 0x300002c) * PostureModuleF(0x7));
     yy_specials_frame();                    // phase 4: the Stand-on specials' per-frame part
 }
 
@@ -37702,12 +37704,13 @@ void yy_smash_hold(float f)
 // Rosalina's own number (0x152 neutral, 0x153 side, 0x154 up, 0x155 down); while the Stand is on (yy_on) its main runs
 // the code below instead of hers (one guard line at the top of her pre / main), so the Stand-off specials (another
 // pass) stay hers to change. Highway Star's side is weapons/tico.c (yy_split, yy_travel). VAR_31 (SLOTn_SHARED_7 seen
-// from him) is the mode the two share; VAR_29 / VAR_30 (SHARED_5 / 6) carry its data:
-//   0  he follows Yuya (VAR_29 = Yuya's scale, VAR_30 free)
+// from him) is the mode the two share; VAR_30 (SHARED_6), and from mode 3 on VAR_28 (SHARED_4, otherwise Yuya's
+// motion frame), carry its data; VAR_29 (SHARED_5) is always Yuya's size (yy_publish):
+//   0  he follows Yuya (VAR_30 free)
 //   1  Stand Rush: he finishes his attack alone where he is (VAR_30: -1 the cue for the game script's World_Stop,
 //      1 its answer, 2 the effect script's flash done); 2 his attack has ended (he says so) -> Stand off
-//   3  up special launch (Yuya: VAR_29 / VAR_30 = the travel vector, world units); 4 he is on his way;
-//   5 / 7  he found a ledge at (VAR_29, VAR_30), the stage on its right (5) / left (7); 6 his travel ended, no ledge
+//   3  up special launch (Yuya: VAR_28 / VAR_30 = the travel vector, world units); 4 he is on his way;
+//   5 / 7  he found a ledge at (VAR_28, VAR_30), the stage on its right (5) / left (7); 6 his travel ended, no ledge
 //   9  he was hit while away (a split or the travel)
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -37860,12 +37863,11 @@ int yy_on()
     return 0;
 }
 
-// back to "he follows Yuya" (VAR_29 his scale again)
+// back to "he follows Yuya" (VAR_28 his motion frame again from the next yy_publish)
 void yy_mode_reset()
 {
     yy_set(7, 0.0f);
     yy_set(6, 0.0f);
-    yy_set(5, WorkModuleF(0, 0x300002c));
     yy_rush_on = 0;
 }
 
@@ -38021,7 +38023,7 @@ int yy_n_victim()
     int s;
     float sc;
     float d;
-    sc = WorkModuleF(0, 0x300002c);
+    sc = yy_var(5);                         // his size: fighter_param 44 x posture scale (yy_publish)
     if (sc < 0.3f)
     {
         sc = 1.0f;
@@ -38140,7 +38142,7 @@ void yy_hi_launch()
         func_33();                          // he turns to his aim
     }
     d = yy_hi_dist_min() + (yy_hi_dist_max() - yy_hi_dist_min()) * (float)yy_hi_c / (float)yy_hi_charge_max();
-    yy_set(5, x * d);
+    yy_set(4, x * d);                       // VAR_28 / VAR_30: the travel vector (VAR_29 stays his size)
     yy_set(6, y * d);
     yy_set(7, 3.0f);
     MotionModule(0x4, 1.0f);
@@ -38160,12 +38162,12 @@ void yy_hi_pull_begin(float md)
     {
         s = -1.0f;
     }
-    sc = WorkModuleF(0, 0x300002c);
+    sc = yy_var(5);                         // his size: fighter_param 44 x posture scale (yy_publish)
     if (sc < 0.3f)
     {
         sc = 1.0f;
     }
-    yy_hi_lx = yy_var(5) - s * yy_hi_hang_x() * sc;
+    yy_hi_lx = yy_var(4) - s * yy_hi_hang_x() * sc;
     yy_hi_ly = yy_var(6) - yy_hi_hang_y() * sc;
     yy_hi_px = PostureModuleF(0x1);
     yy_hi_py = PostureModuleF(0x2);

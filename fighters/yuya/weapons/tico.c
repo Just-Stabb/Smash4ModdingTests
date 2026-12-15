@@ -573,7 +573,6 @@ void func_43()
     func_42();
     global21 = 0;
     yy_slot = -1;
-    yy_scale = 1.0f;
     yy_last_yf = -1.0f;
     global14 = yy_pin; // the pin, every frame
 }
@@ -4590,8 +4589,8 @@ int yy_motion;               // the idle he plays: FitRosettaTicoMainA00FreeWait
 
 // Phase 4: Highway Star's place is ASBR's (docs/asbr-stand-code.md "Placement", "STAND_OFFSET_SET"): every frame he
 // snaps to Yuya's position + the live STAND_MODE offset: its first value along Yuya's facing, its third up (ASBR
-// units: x 0.1 as the model, x Yuya's scale: fighter_param scale 0x0300002C, published by Yuya in VAR_29 =
-// SLOTn_SHARED_5 while no Highway Star mode uses it, cached here as yy_scale). The offset's second value (sideways, ASBR's
+// units: x 0.1 as the model, x Yuya's size: yy_scale(), VAR_29 = SLOTn_SHARED_5, fighter_param 44 x his posture
+// scale). The offset's second value (sideways, ASBR's
 // depth) is dropped: Smash 4's hit tests run in 3D (sphere / capsule distances with z) and every fighter is at z 0,
 // so a depth offset would make his hits miss; the drawn place follows the same position (no separate draw offset).
 // The fourth value (1.1, probably his scale in ASBR) is not used (open).
@@ -4608,7 +4607,6 @@ int yy_motion;               // the idle he plays: FitRosettaTicoMainA00FreeWait
 //   every other motion: the preset (each entry's End RESET with blend -1 = at once).
 // Stand off (hidden) he keeps the preset too (NO_STAND_MODE's values were not read in ASBR).
 float yy_last_yf;            // Yuya's frame last frame (-1: none)
-float yy_scale;              // Yuya's scale (his fighter_param scale), cached while VAR_29 holds it
 
 float yy_pick(int c, float f, float u)
 {
@@ -4675,12 +4673,12 @@ float yy_live(int ym, float yf, int c)
 
 float yy_offset_fwd()
 {
-    return yy_live((int)yy_shared(yy_slot, 3), yy_shared(yy_slot, 4), 0) * 0.1f * yy_scale;
+    return yy_live((int)yy_shared(yy_slot, 3), yy_shared(yy_slot, 4), 0) * 0.1f * yy_scale();
 }
 
 float yy_offset_up()
 {
-    return yy_live((int)yy_shared(yy_slot, 3), yy_shared(yy_slot, 4), 0x1) * 0.1f * yy_scale;
+    return yy_live((int)yy_shared(yy_slot, 3), yy_shared(yy_slot, 4), 0x1) * 0.1f * yy_scale();
 }
 
 float yy_slot_pos(int s, int n)
@@ -4706,6 +4704,32 @@ float yy_shared(int s, int k)
 void yy_share(int s, int k, float v)
 {
     WorkModule(0, v + 0, 0x0f000340 + 8 * s + k);
+}
+
+// Yuya's size (his VAR_29: fighter_param 44 x his posture scale, yuya.c yy_publish); 1 before he has published it.
+// An article is drawn at its own scale (1), not its owner's fighter_param one: Highway Star takes Yuya's as his
+// posture scale (his model, and his hitboxes' radii with it); offsets from Yuya are x this too
+float yy_scale()
+{
+    float k;
+    if (yy_slot < 0 || yy_slot > 7)
+    {
+        return 1.0f;
+    }
+    k = yy_shared(yy_slot, 5);
+    if (k <= 0)
+    {
+        return 1.0f;
+    }
+    return k;
+}
+
+void yy_apply_scale()
+{
+    if (PostureModuleF(0x7) != yy_scale())
+    {
+        PostureModule(0x2713, yy_scale());
+    }
 }
 
 // the Yuya that made him (claim 1 = made, not claimed yet), nearest first; else the nearest Yuya
@@ -4769,14 +4793,7 @@ void yy_pin()
         AttackModule(0x2719);
         return;
     }
-    if (yy_shared(yy_slot, 7) < 0.5f && yy_shared(yy_slot, 5) > 0.3f && yy_shared(yy_slot, 5) < 5.0f)
-    {
-        yy_scale = yy_shared(yy_slot, 5);   // VAR_29: Yuya's scale while no mode uses it (VAR_31 0)
-    }
-    if (yy_scale < 0.3f)
-    {
-        yy_scale = 1.0f;
-    }
+    yy_apply_scale();
     st = yy_slot_status(yy_slot);
     if (st != 0xb1 && st != 0x14c)
     {
