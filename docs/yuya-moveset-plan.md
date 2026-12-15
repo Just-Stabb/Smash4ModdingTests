@@ -35,6 +35,40 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
      meanwhile (move only, or anything, Stand-off moves included); whether hits on Highway Star during the rush hurt
      Yuya (as in ASBR).
 
+## How ASBR does its Stand (read from the game's files)
+
+Source: Yuya's and Highway Star's move data (`4fgm01prm` / `4hws01prm`, patch220), with the command names from
+ASBR.exe's readable data (its `ME_*` names are stored in opcode order; every opcode named before sits at its place
+there; `tools/asbr_prm.py` names them now). ASBR.exe's code is encrypted by its Steam DRM wrapper (the JAPI copy too:
+byte-identical), so what the code does with each command is read from the names and where they are used, not seen.
+
+- **A character of its own, tied to Yuya.** Highway Star has his own model, animations and move data (`4hws01`); the
+  exe names a `ccCharacter_Stand` class with its own damage spheres (`characterStand::m_damageHitSphere`) and attack
+  spheres. Every Stand-mode move of Yuya's has an entry of the same name in Highway Star's data, played with it.
+- **He follows Yuya by default.** Moves where he goes out turn following off and bring him back: `STAND_FOLLOW_OFF`
+  at the start, then `STAND_FOLLOW_ON` + `STAND_GOBACK` (S5M, S5H, "Highway Star!", "Sniff sniff sniff!", "It still
+  remembers your scent!", "Attack by following their scent!", the Stand-off up special, the command throw). His
+  position relative to Yuya is a preset offset per mode (`STAND_OFFSET_SET STAND_MODE` / `NO_STAND_MODE`, reset with
+  `STAND_OFFSET_RESET`; the values are in a data file still scrambled here) and `STAND_RESET_POS` snaps him back.
+- **No hurtbox while he is just standing by.** In every idle, walk, dash, jump, fall, landing, crouch, guard and
+  dodge animation, Highway Star's three hurt spheres (`trall`, `neck`, `spine`) are switched off on frame 0. They
+  come on only in his attacks, sized and moved onto the attacking limb for the active frames (`DMGHIT_SET_OFFSET` /
+  `SET_SIZE` on the bone, then reset): the attack extends what can be hit. (That a hit there damages Yuya is the
+  usual fighting-game rule and fits "an extension of his hurtbox", but the code isn't readable to confirm it.)
+- **When Yuya is hit, Highway Star vanishes.** Every one of Yuya's hit, launch, knockdown, bound, dizzy, grabbed and
+  KO animations starts with `STAND_DISAPPEARANCE`, and so do Highway Star's own hit animations. (How he comes back
+  afterwards is not in the move data: no `STAND_APPEARANCE` is used; likely the code redraws him when Yuya recovers.)
+- **Summon and dismiss:** `PL_ANM_STY_S_IN` draws him (`STAND_DRAW_ON`) and turns his hurtbox state on;
+  `PL_ANM_STY_S_OUT` stops drawing him at its end (`STAND_DRAW_OFF`).
+- **Pushing:** `STAND_BODYHIT_SEPARATE_ON` in his idle, the command throw and the HHA: his body collision kept
+  separate from Yuya's (exact meaning not confirmed).
+- Yuya's own attacks also stretch his own hurtbox onto the attacking limb (e.g. 5L: `spine` moved on frames 4-5).
+
+What it means for Smash (proposed): Highway Star as Luma kept with Yuya by Yuya's code (follow on by default, off and
+back for the moves above, his offset per mode); no hurtbox in his idle / movement; his hurtbox on only in his attacks,
+and a hit there taken by Yuya; Highway Star gone the moment Yuya is hit, back when Yuya can act again (Stand still
+on); summon / dismiss with the STY animations.
+
 ## Highway Star is linked to Yuya
 
 From the user: **"Highway Star and Yuya should be practically linked together."** Read as: Highway Star stays with
