@@ -122,6 +122,21 @@ def _rot10(kb):
     return tuple(c)
 
 
+def rot10_bytes(q):
+    """a quaternion (x, y, z, w) as rotation type 10 (_rot10's inverse): the largest component left out (made positive)
+    and the other three in 20 bits each over [-1/sqrt2, 1/sqrt2]. Well conditioned for any rotation, where type 5's
+    x y z with w rebuilt loses precision as w nears 0 (a local turn near 180 degrees). Vanilla Smash 4 motions use it"""
+    q = [float(x) for x in q]
+    n = math.sqrt(sum(x * x for x in q)) or 1.0
+    q = [x / n for x in q]
+    miss = max(range(4), key=lambda i: abs(q[i]))
+    if q[miss] < 0:
+        q = [-x for x in q]
+    s1 = 1 / math.sqrt(2.0)
+    f = [min(1048575, max(0, int(round((q[i] + s1) / (2 * s1) * 1048575)))) for i in range(4) if i != miss]
+    return struct.pack('>Q', (f[0] << 44) | (f[1] << 24) | (f[2] << 4) | miss)
+
+
 class Omo:
     def __init__(self, data):
         d = data

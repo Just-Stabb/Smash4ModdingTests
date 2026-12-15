@@ -2746,6 +2746,47 @@ def check_motions(inst, name, rec, rep):
                 'moves T-pose: %s' % (len(miss), inst.where('fighter/%s/motion/body/main.pac' % name), ', '.join(miss)))
 
 
+def check_unplayed_motions(inst, name, kind, base, rec, rep, rpx=None):
+    """M17 motion-unplayed (WARN): animations in the port's motion/body* packs that no motion-table slot names (the
+    executable's table for the kind, its hand-part tables, the record's "motions"): nothing ever plays them. A
+    converter that adds moves under new names (Yuya phase 3: the Stand-on body motions <group>StandOn<name>,
+    tools/yuya_motions.py) needs slots for them (extra_kinds.json "motions", the executable's table rebuilt) before
+    any script or MSC can play them. Read from --rpx or the install's code/cross_f.rpx; an executable without the new
+    kind's table (a vanilla one) is read for the base's (its three or so leftovers then listed too)"""
+    import mtable
+    path = _install_rpx(inst, rpx)
+    if path is None:
+        return
+    t, which = None, 'kind 0x%X' % kind
+    try:
+        t = mtable.motion_table(path, kind)
+    except (Exception, SystemExit):         # noqa: BLE001  no table for the new kind in this executable
+        t = None
+    if not t and base.get('kind') is not None:
+        try:
+            t, which = mtable.motion_table(path, base['kind']), 'the base\'s (kind 0x%X: no table for 0x%X in the ' \
+                'executable)' % (base['kind'], kind)
+        except (Exception, SystemExit):     # noqa: BLE001
+            t = None
+    if not t:
+        return
+    played = {h for h, _f in t['main'] if h} | {h for v in t['parts'].values() for h in v if h}
+    played |= {mtable.anim_hash(m['anim']) for m in (rec.get('motions') or {}).values() if m.get('anim')}
+    import omo
+    import tempfile
+    miss = []
+    for path_ in sorted(f for f in inst.files if re.match(r'fighter/%s/motion/body[^/]*/main\.pac$' % re.escape(name), f)):
+        with tempfile.NamedTemporaryFile(suffix='.pac') as f:
+            f.write(inst.get(path_))
+            f.flush()
+            names = [n[:-4] for n, _d in omo.pac_read(f.name)]
+        miss += ['%s/%s' % (path_.split('/')[-2], n) for n in names if mtable.anim_hash(n) not in played]
+    if miss:
+        rep.add('WARN', 'M17 motion-unplayed', '%d animations in the body packs that no motion-table slot names (%s, its '
+                'hand parts, the record\'s "motions"): nothing plays them until they get slots (extra_kinds.json '
+                '"motions", the executable\'s table rebuilt): %s' % (len(miss), which, ', '.join(miss)))
+
+
 def check_victim_skeleton(inst, name, rep):
     """S37 victim-skeleton (ERROR): a thrower-side victim slot (E01Thrown* / E01SpecialS*Zitabata: the animation the
     held or thrown fighter plays on its own skeleton) carrying bones other than the 26 standard ones, or positions on
@@ -5624,6 +5665,7 @@ def main():
     check_weapon_step(inst, a.name, rec, rep)
     check_shield_damage(inst, a.name, rep)
     check_motions(inst, a.name, rec, rep)
+    check_unplayed_motions(inst, a.name, kind, base, rec, rep, a.rpx)
     check_loop_slots(inst, a.name, rec, base, vanilla, rep)
     check_root_motion(inst, a.name, rec, rep)
     check_slot_flags(inst, a.name, rec, motion_list, rep)

@@ -348,6 +348,149 @@ the costume); ours has his materials' hash and col0 / col1 alternating (frames 0
   model.sb is empty).
 - Whether Luma's pattern frame really follows the costume for our weapon kind is not checked in game.
 
+## Phase 3: motions
+
+Yuya's and Highway Star's own animations from ASBR's clips, on phase 2's skeletons (`docs/yuya-build-plan.md` phase 3).
+They ship with phase 2's models: Rosalina's motions keep his body in her proportions, Luma's squash Highway Star.
+
+**Tools.** `tools/asbr_anim_to_omo.py` converts one clip (library + CLI); `tools/yuya_motions.py` builds every pack;
+`tools/asbr_anim_to_omo_test.py` tests both. The skeleton is an input, so a new vbn from phase 2 needs a rebuild, not a
+code change:
+
+    python3 -I tools/yuya_motions.py --src ASBR_DIR --base PHASE1/fighter/yuya --exe cross_f.rpx \
+        --skeleton body_skeleton.json --vbn model/body/c00/model.vbn \
+        --tico-skeleton tico_skeleton.json --tico-vbn model/tico/c00/model.vbn --out OUT
+
+- `ASBR_DIR`: the unpacked ASBR files (4fgm01bod1 / mot* / prm, 4hws01bod1 / mot* / prm).
+- `PHASE1`: phase 1's unzipped `data/fighter/yuya`. Its `motion/body*` folders give the slots and the motions kept.
+- `cross_f.rpx`: a vanilla executable, for Rosalina's and Luma's motion-table flags.
+- The sidecars and vbns: phase 2's (`tools/xfbin_skeleton.py`).
+
+It writes `OUT/fighter/yuya/motion/{body,bodyentry,bodyresult,bodyroutemap,tico}` at install paths, plus three lists:
+- `yuya_motions.txt` / `.json`: each slot's clips, entry, frames, loop and root.
+- The Highway Star table, and the slots each new motion needs.
+- `modanimnames.txt`.
+
+About 1 minute. `--only REGEX` (on the slot key) converts part of it.
+
+**Coordinates and scale.** A Smash bone's world at a frame is `[A R_src C | 0.1 A t_src]`:
+- A is ASBR's Z up turned to Y up: (x, y, z) -> (x, z, -y).
+- C is phase 2's frame change per bone, from the sidecar (identity for the non-standard bones). The vbn's bind agrees
+  with it to 0.0002 rad and 4e-6 units.
+
+Those worlds become locals against the vbn's parents. Scale 0.1 is phase 2's (cm -> Smash units; the fit of ASBR's rest
+to the vbn gives 0.1000000). Every target bone is keyed in every motion (176 / 140), including Yuya's face (it moves
+only by bones) and his hair and cloth (no swing bones). No clip has a zero scale; scales are clamped at 0.01 anyway.
+
+The test converts Yuya's 5L and idle and Highway Star's Stand 5L, reads the OMOs back and runs forward kinematics. The
+results match xfbin_to_fbx's decoded FBX of the same clips:
+- On phase 2's skeletons: positions within 1e-3 units, rotations within 3e-4.
+- On ASBR's own skeleton: 4e-3 (ASBR's non-uniform thigh stretch shears down the leg, as in ASBR).
+
+Rotations near 180 degrees use OMO rotation type 10 (smallest three, 20-bit; vanilla Rosalina and Luma use it too).
+Type 5 rebuilds w from 16-bit x y z, which left Highway Star's arm 2e-2 off. About 2% of tracks use it.
+
+**Timing: 30 fps, speeds baked.** An anm frame is 1/30 s (docs/xfbin-conversion.md "Why 30 fps": ASBR's PRM startup
+frames match its frame data only at 1/30). Smash plays an OMO frame per 60 fps game frame, so every half anm frame is
+sampled. Each slot's PRM entry's `ME_ANM_SPEED_SET` rates are baked in, with the Mapper's / Hitbox Viewer's arithmetic
+(`moveset_mapper.slot_timing`; the 5L's hit lands on game frame 6). Baked rather than left to ACMD because:
+- the OMO frame is then the game frame that ACMD, the vl cancel frames and the MSC's frame tests count;
+- `Set_Frame_Duration` dies with a motion change inside a status;
+- ASBR's Yuya and Highway Star rates differ in four Stand moves (ATK_S_5M, ATK_S_2H, SPA_S_12, SPA_S_16). Each is baked
+  from its own entry, so Highway Star stays in step with Yuya.
+
+A joined slot (pose start + loop + end) takes its first entry's rates.
+
+**Loops and travel: Rosalina's motion-table flags** (read from the exe).
+- A slot whose motion loops (flag 0x2: Wait*, walks, run, falls, DamageFall, FuraFura, Down waits, win waits) samples
+  0 .. the clip's end, the last frame its first pose. ASBR's own loop flag is 0 on every clip.
+- ASBR's `trall` never moves (every Yuya and Highway Star clip: ASBR moves its characters in code). A slot whose motion
+  moves the fighter (flag 0x4: walks, run, rolls, dash grab, tech rolls, Rosalina's dash attack / forward smash / up
+  special) gets Rosalina's TransN travel per frame (resampled when the lengths differ), the speed the game moves her at.
+
+**Slots** (the Moveset Mapper's rules `asbr_4fgm01.json`, sets "main" and "stand_on"). Each clip's facts (frames, PRM
+entries, hits) are read from the xfbin, and reproduce the FBX sidecars' automap line for line.
+- **Stand off**: 99 of Rosalina's slots get Yuya's clips:
+  - the idles (Wait1-3), turn, walks, dash / run, jumps, falls, landings, crouch;
+  - shield on / hold, rolls (bas_axis), spot dodge (Flash Cancel);
+  - jab 1-2 (5M), up tilt (5L), down tilt (2M), forward smash (5H), down smash (2H), neutral / forward / down air (JL /
+    JH / JM);
+  - the four specials and the Final Smash (hha_01);
+  - grabs, pummel cut, throws, damage, tumble, down / getups, techs, dizzy;
+  - taunts (appeal 01-03), entries, wins.
+- **Stand on**: a slot whose Yuya clip is Stand off's shares Stand off's motion (Yuya's own idle, jumps, falls, walk,
+  dash, crouch, shield, rolls), and Highway Star's pairing rides on it. One whose clip differs gets a new body motion
+  `<group>StandOn<name>`. There are 18:
+  - jab (Stand 5L), dash attack (SPA_S_15), forward tilt (S_5M), down tilt (S_2M), forward smash (S_5H), down smash
+    (S_2H);
+  - neutral / forward / down air (S_8L as S_8L / 8M / 8H);
+  - up air (S_8L held at anm frame 10; Highway Star's borrowed Zero Suit Samus up air not converted);
+  - the four specials (SPA_S_13 / 10 / 11 / 12), ground and air.
+- **Still Rosalina's**: 220 slots, listed in `yuya_motions.txt`. They are the slots no rule picks:
+  - item hand / item moves, brakes, run / walk falls, step (ASBR's dash step unused), back double jump;
+  - jab 3 / rapid jab / AttackEnd, forward tilt (Stand off), up smash, back / up air (Stand off), the landing lags;
+  - the specials' charge / start / end parts;
+  - catch wait / pummel, thrown, cliff, swim, ladder, wall, slip, passive wall / ceiling;
+  - bodyroutemap's 4 and bodyresult's Lose.
+
+  Stand on's rapid jab, jab 2-3, up tilt, up smash, back air, landings and charges are "you choose" in the rules.
+- **lhand / rhand**: Rosalina's hand layers key LHandN / LHaveN as well as her fingers. A converted motion's entries
+  there are emptied (one constant node on a Rosalina finger bone Yuya lacks). `rosettapt2` (TicoN) and `rosettasw1`
+  (her skirt bones) are kept as they are.
+
+**Highway Star (`motion/tico/main.pac`, 104 motions, all 140 bones in each).** Clips are paired as ASBR's MOT_FOLLOW
+pairs them (the Stand plays his entry of the same id). His rates come from his own entry.
+
+How he is named and indexed (for phase 4/5's MSC):
+1. A Stand-on slot's pairing goes under **Luma's name for that slot when Luma has one**, with its index in Luma's
+   motion table (exe `0x10421320`: 121 entries of [crc32 of the name, seeded 0xFFFFFFFF; flags]). These are:
+   - A00Wait1 [36], A01Turn [43], A02Dash [40], A02Run [41, 65], A02TurnRun [44], A03JumpSquat [48, 71];
+   - A05LandingLight / Heavy [50 / 49];
+   - C00Attack11 [8], C00AttackDash [13], C01AttackS3S [19], C02AttackLw3 [21], C03AttackS4S [23], C04AttackLw4 [28];
+   - C05AttackAirN / F / Lw [14 / 15 / 18];
+   - D01SpecialS [98-101], D02SpecialHi [106-109], D03SpecialLw [114-117].
+2. Otherwise under a new `FitRosettaTicoMain<group>Hs<name>` (A01HsWalkMiddle, D00HsSpecialN, ...).
+3. A Stand-off move he appears in goes under `<group>HsOff<name>` (up special's 4hws01_spa_04: D02HsOffSpecialHi /
+   AirHi).
+4. Luma's other names get his nearest clip, so phase 1's MSC (it plays A00FreeWait1 [61]) and any of Luma's statuses
+   show him properly: walk, dash, jump, fall, landing, shield, damage, D04Final his hha_01; else his idle bas_s_nut.
+
+`yuya_motions.json` "tico" lists each with its hash, table index (or "new") and the Yuya motions it goes with. The MSC
+plays it when Yuya plays them: a table from Yuya's motion to Highway Star's index. The 27 "new" ones need entries
+appended to Luma's table (exe), or the 121-entry table grown for kind 0x1AB.
+
+**Highway Star inside Yuya's motions.** The proxies HS_TrallN / HS_NeckN / HS_SpineN (joints 1002-1004) are keyed from
+the paired clip, frame for frame on Highway Star's own timeline, so Yuya's ACMD can hit and draw on him. The test
+checks they sit where his trall / neck / spine are in his own motion (4e-15). HaveN bake (Stand-on item moves):
+`asbr_anim_to_omo.have_override` is ready, but no Stand-on item slot is picked yet.
+
+**Placement.** His clips keep ASBR's placement relative to Yuya's origin (in the idle about 2.2 units to Yuya's left).
+In ASBR the Stand object stands at the user's position plus `STAND_OFFSET_SET` and plays these clips there. Phase 1's
+pin adds (-7 x facing, +6) on top (placeholder). Phase 4 sets the offset per move from ASBR's `STAND_OFFSET_SET` (0
+puts him where the clip has him: overlapping Yuya in the idle).
+
+**Checks.** `port_check yuya` over phase 1, phase 2's models and these packs:
+- **A1 passes**: phase 2's 6 A1 errors (Highway Star's unkeyed bones and Luma's zero scales) are gone.
+- **M17 motion-unplayed (WARN, new)** lists the 18 Stand-on body motions (plus 3 of Rosalina's own leftovers): no
+  motion-table slot names them yet.
+- The 3 remaining errors are phase 1 / 2's own: F4 display-face, R1 win cameras, S12 three effect scripts.
+
+The test is `python3 -I tools/asbr_anim_to_omo_test.py [--real ASBR_DIR --sidecars FBX_DIR --skeleton ... --vbn ...
+--tico-skeleton ... --tico-vbn ...]`. Without game data it runs the unit cases:
+- timing, the FK round trip, the OMO writer (type 10 included);
+- the job logic (shared / StandOn / Hs / HsOff / Luma names), base travel.
+
+**Open (phase 4/5 and later).**
+- **Motion-table slots** for the 18 Stand-on body motions (extra_kinds.json "motions" + kind_expand; flags proposed in
+  yuya_motions.json "motion_table_proposal": loop 0x2 / move 0x4). Also entries in Luma's table for the 27 new
+  Highway Star motions. Until then the Stand-on attacks play Stand off's motion.
+- The MSC pairing (Yuya's motion -> Highway Star's index) and the toggle animations: STY_S_IN = Yuya's atk_s_5h at its
+  own rate entry + 4hws01_sty_s_in; STY_S_OUT = atk_s_5m + sty_s_out. These have no slot yet.
+- `STAND_OFFSET_SET` per move for the pin.
+- ASBR's face clips (fce_*, lip_*) are not layered: the face moves as each body clip keys it.
+- Stand-on "you choose" slots; up air's borrowed Zero Suit Samus clip for Highway Star.
+- Joined clips take the first entry's rates. A rebuild on phase 2's final vbn is the command above with the new files.
+
 ## In-game results
 
 - Test 1 (the user, Dec 15): no Luma at the match start (by design: Stand off); shield + special spawned "a luma that

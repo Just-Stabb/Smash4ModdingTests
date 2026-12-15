@@ -1,0 +1,498 @@
+#!/usr/bin/env python3
+"""Yuya's and Highway Star's motions from ASBR (phase 3: fighters/yuya/README.md "## Phase 3: motions").
+
+  python3 -I tools/yuya_motions.py --src ASBR_DIR --base PHASE1_FIGHTER --exe RPX \\
+      --skeleton body_skeleton.json --vbn body/c00/model.vbn \\
+      --tico-skeleton tico_skeleton.json --tico-vbn tico/c00/model.vbn --out OUT [--only REGEX]
+
+ASBR_DIR       the unpacked ASBR files: 4fgm01bod1 / mot* / prm (Yuya), 4hws01bod1 / mot* / prm (Highway Star)
+PHASE1_FIGHTER phase 1's data/fighter/yuya (unzipped): its motion/body* folders (Rosalina's motions, the slots)
+RPX            a vanilla cross_f.rpx: the motion tables' flags (loop 0x2, move 0x4) of Rosalina (kind 0x27) and Luma
+--skeleton ... phase 2's sidecars and model.vbn (tools/xfbin_skeleton.py; the bind frames each motion keys against);
+               left out: the build plan's table on ASBR's own skeleton (asbr_anim_to_omo.Target.default)
+OUT            gets fighter/yuya/motion/{body,bodyentry,bodyresult,bodyroutemap,tico}/*.pac at their install paths,
+               yuya_motions.json (every slot: its clips, entry, frames, loop / root; Highway Star's motion table) and
+               yuya_motions.txt (the same as a list), modanimnames.txt (the ModAnimNames section)
+--only REGEX   convert only the slot keys it matches (e.g. '^[ABC]': the basics and normals); the others keep
+               Rosalina's motion (and Highway Star his idle)
+
+**Slots.** The Moveset Mapper's rules for Yuya (tools/MovesetMapper/rules/asbr_4fgm01.json) on Rosalina's slots, the
+"main" set (Stand off) and "stand_on" (Stand on), through moveset_automap.suggest with each clip's facts read from the
+xfbin (asbr_prm's rate sets: the same facts the converter's sidecars carry). A slot with no pick keeps Rosalina's
+motion. Stand on: a slot whose Yuya clip (pieces, entry, hold) is Stand off's shares Stand off's body motion; one that
+differs gets a new body motion `<group>StandOn<name>` (A00Wait1 -> A00StandOnWait1; script StandOnWait1), which needs
+a motion-table slot (phase 4/5: tools/extra_kinds.json "motions", the exe; proposed in yuya_motions.json).
+
+**Highway Star** (motion/tico/main.pac, Luma's article): a full pack, every one of his 140 bones keyed in every
+motion (port_check A1). A Stand-on slot's paired clip (ASBR's MOT_FOLLOW: the Stand plays its entry of the same id)
+goes under Luma's name for that slot when Luma has one (FitRosettaTicoMainC00Attack11: its index in the exe's tico
+motion table 0x10421320 is known), else under a new `<group>Hs<name>` (C01HsAttackS3S); a Stand-off slot's own pairing
+(a special where he appears) under `<group>HsOff<name>`. Luma's other names get the Highway Star clip nearest their
+meaning (his walk, dash, jump, fall, landing, shield, damage; else his idle). yuya_motions.json "tico" lists each with
+its hash, table index (or "new") and the Yuya motions it goes with: the MSC (phase 4/5) plays it when Yuya plays them.
+
+**Highway Star in Yuya's motions.** The proxies HS_TrallN / HS_NeckN / HS_SpineN (Yuya's joints 1002-1004) are keyed
+from the paired Highway Star clip (his trall / neck / spine, frame for frame on his own timeline, in Yuya's space: the
+clip's placement relative to Yuya, as ASBR stores it), so Yuya's ACMD can put hitboxes and effects on him.
+
+**Timing, loops, travel.** asbr_anim_to_omo: anm frames are 1/30 s, sampled every half frame with the PRM entry's
+speeds baked (Yuya's from his entry, Highway Star's from his own, so the two stay in step when ASBR's differ). A slot
+whose Rosalina motion loops (flag 0x2) loops (0 .. the clip's end: the last frame its first pose); a slot whose
+Rosalina motion moves the fighter (flag 0x4: walks, runs, rolls) gets her TransN travel per frame (ASBR's trall never
+moves: ASBR moves its characters in code). lhand / rhand: a converted motion's entry is emptied (Rosalina's finger
+poses key LHandN / LHaveN too).
+"""
+import argparse
+import json
+import math
+import os
+import re
+import struct
+import sys
+import zlib
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import asbr_anim_to_omo as C  # noqa: E402
+import asbr_prm  # noqa: E402
+import moveset_automap as AM  # noqa: E402
+import moveset_mapper as mm  # noqa: E402
+import omo  # noqa: E402
+
+RULES = os.path.join(HERE, 'MovesetMapper', 'rules', 'asbr_4fgm01.json')
+YUYA, HS = '4fgm01', '4hws01'
+ROSA_KIND = 0x27
+TICO_TABLE, TICO_COUNT = 0x10421320, 121        # Luma's motion table (0x10183814 = {table, 121}: [hash, flags] each)
+BODY_PREFIX, TICO_PREFIX = 'FitRosettaBodyMain', 'FitRosettaTicoMain'
+TRANSN = 0x524406E2
+FOLDERS = ('body', 'bodyentry', 'bodyresult', 'bodyroutemap')
+KEY_RX = re.compile(r'^([A-Z]\d\d)([A-Z].*)$')
+PROXIES = {'HS_TrallN': 'trall', 'HS_NeckN': 'neck', 'HS_SpineN': 'spine'}
+
+# Luma's names no Stand-on slot pairs: the Highway Star clip nearest their meaning (first match), else his idle
+LUMA_FALLBACK = [
+    (r'^D04Final$', 'hha_01'),              # his Final Smash clip (ASBR pairs the Stand's hha_01 with Yuya's)
+    (r'Wait|TurnSpot|Rebirth|Entry|Appeal|Happy|Worry|Win|Catch|Special|Final|Attack', 'bas_s_nut'),
+    (r'Turn', 'bas_s_nut_turn'), (r'WalkBrake|RunBrake', 'bas_s_nut'), (r'Walk', 'bas_s_walk_front'),
+    (r'Dash|Run', 'bas_s_dash_front'), (r'JumpSquat', 'bas_s_nut_jump'), (r'Jump', 'bas_s_jump_front'),
+    (r'Fall', 'bas_s_jump_lp'), (r'Landing', 'bas_s_land'), (r'Shield', 'grd_s_nut_lp'),
+    (r'DamageFly', 'dmg_s_blow_up'), (r'Damage', 'dmg_s_nut'), (r'DownBound', 'dmg_s_air'),
+]
+
+
+def stand_key(key, tag='StandOn'):
+    """A00Wait1 -> A00StandOnWait1 (a Stand-on body motion's key; tag 'Hs' / 'HsOff': Highway Star's new names)"""
+    m = KEY_RX.match(key)
+    if not m:
+        raise ValueError('not a motion key: %r' % key)
+    return m.group(1) + tag + m.group(2)
+
+
+def anim_hash(name):
+    """a motion table's hash of an animation (its name without .omo: crc32 seeded 0xFFFFFFFF, port_check X7)"""
+    return zlib.crc32(name.encode(), 0xFFFFFFFF) & 0xFFFFFFFF
+
+
+def script_hash(script):
+    return zlib.crc32(script.lower().encode()) & 0xFFFFFFFF
+
+
+# ---------------------------------------------------------------- inputs
+def read_base(fighter):
+    """{folder: {pac file: [(name, omo bytes)]}} of phase 1's motion folders"""
+    out = {}
+    for f in FOLDERS + ('tico',):
+        d = os.path.join(fighter, 'motion', f)
+        if os.path.isdir(d):
+            out[f] = {p: omo.pac_read(os.path.join(d, p)) for p in sorted(os.listdir(d)) if p.endswith('.pac')}
+    return out
+
+
+def table_flags(rpx):
+    """({anim hash: flags} of Rosalina's motion table, [(hash, flags)] of Luma's) from the executable"""
+    import mtable
+    import rpx_patch as R
+    body = {h: f for h, f in mtable.motion_table(rpx, ROSA_KIND)['main'] if h}
+    d, _a, _b, secs = R.load(rpx)
+    cache = {}
+    tico = [(R.read_u32(d, secs, TICO_TABLE + 8 * i, cache), R.read_u32(d, secs, TICO_TABLE + 8 * i + 4, cache))
+            for i in range(TICO_COUNT)]
+    return body, tico
+
+
+def facts(rules, rigs):
+    """the Moveset Mapper's clip facts (moveset_automap.clip_facts) from the xfbin: frames and PRM rate sets"""
+    out = []
+    for rig in rigs:
+        for name in rig.names():
+            frames, _loop = rig.length(name)
+            n = int(math.floor(frames + 1e-6)) + 1
+            es = rig.entries.get(name) or []
+            sets = [asbr_prm.rate_set(e) for e in es]
+            out.append(AM.clip_facts(rules, name, name, name, n, C.ANM_FPS, sets[0] if sets else None,
+                                     [s['entry'] for s in sets]))
+    return out
+
+
+def plan(rules, fx, base):
+    """{set id: {slot id 'folder/key': suggestion}} for "main" and "stand_on" on the base's slots"""
+    slots = []
+    for folder in FOLDERS:
+        pac = (base.get(folder) or {}).get('main.pac')
+        if not pac:
+            continue
+        for name, _d in sorted(pac):
+            key = name[len(BODY_PREFIX):-4]
+            slots.append({'folder': folder, 'key': key, 'script': mm.script_name(key), 'new': False})
+    return {s: {g['slot']: g for g in AM.suggest(rules, fx, slots, s)} for s in ('main', 'stand_on')}
+
+
+# ---------------------------------------------------------------- jobs
+class Job:
+    """one motion to write: body (Yuya) or tico (Highway Star)"""
+
+    def __init__(self, **kw):
+        self.hs = None              # the paired Highway Star clip (pieces, entry) for a body motion
+        self.hold = None
+        self.slots = []
+        self.__dict__.update(kw)
+
+    def name(self):
+        return (TICO_PREFIX if self.kind == 'tico' else BODY_PREFIX) + self.key
+
+    def spec(self):
+        return (tuple(self.pieces), self.entry, self.hold)
+
+
+def _pieces(sg):
+    return [(p['raw'], int(p.get('first', 0)), int(p.get('last', max(0, int(p['frames']) - 1)))) for p in sg['pieces']]
+
+
+def _hs_part(sg):
+    """the suggestion's Highway Star clip: ([(anm, first, last)], entry) or None (none, or borrowed)"""
+    for pt in sg.get('parts') or []:
+        if pt.get('pieces'):
+            return [(x['source'], int(x['first']), int(x['last'])) for x in pt['pieces']], pt.get('rates_from')
+    return None
+
+
+def _entry(sg):
+    if sg.get('entry'):
+        return sg['entry']
+    es = sg['pieces'][0].get('entries') or [] if sg['pieces'] else []
+    return es[0] if es else ''
+
+
+def make_jobs(sugs, base, only=None):
+    """(body jobs {folder: {key: Job}}, Highway Star jobs {key: Job}, skipped notes) from the two sets' suggestions"""
+    body = {f: {} for f in FOLDERS}
+    tico = {}
+    notes = []
+    luma = {n[len(TICO_PREFIX):-4] for n, _d in (base.get('tico') or {}).get('main.pac', [])}
+    main, on = sugs['main'], sugs['stand_on']
+    for sid in sorted(set(main) | set(on)):
+        folder, key = sid.split('/', 1)
+        if only and not re.search(only, key):
+            continue
+        m, o = main.get(sid), on.get(sid)
+        mj = None
+        if m and m['use'] == 'source':
+            mj = Job(kind='body', folder=folder, key=key, base_key=key, pieces=_pieces(m), entry=_entry(m),
+                     hold=m.get('hold'), why=m['why'], level=m['level'], slots=['Stand off ' + sid])
+            body[folder][key] = mj
+            hs = _hs_part(m)
+            inherited = o is not None and (o.get('inherit') or (o['use'] == 'source' and _pieces(o) == mj.pieces and
+                                                                   _entry(o) == mj.entry and o.get('hold') == mj.hold
+                                                                   and _hs_part(o) == hs))
+            if hs:      # Highway Star in a Stand-off move (a special): Luma's name when Stand on is the same move
+                tkey = key if inherited and key in luma else stand_key(key, 'Hs' if inherited else 'HsOff')
+                mj.hs = hs
+                mj.hs_key = tkey
+                tico[tkey] = Job(kind='tico', folder='tico', key=tkey, base_key=key, pieces=hs[0], entry=hs[1] or '',
+                                 why='with Yuya\'s ' + mj.name(), level=m['level'], yuya=[mj.name()])
+        if not o or o['use'] != 'source' or o.get('inherit'):
+            if o and o['use'] == 'base' and o['level'] == 'choose':
+                notes.append('Stand on %s: yours to choose (%s)' % (sid, o['why'][:120]))
+            if mj is not None and o is not None:
+                mj.slots.append('Stand on ' + sid)
+            continue
+        hs = _hs_part(o)
+        if mj is not None and _pieces(o) == mj.pieces and _entry(o) == mj.entry and o.get('hold') == mj.hold:
+            oj = mj                 # the same Yuya clip: one body motion; Highway Star's pairing on it
+            oj.slots.append('Stand on ' + sid)
+        else:
+            okey = stand_key(key)
+            oj = Job(kind='body', folder=folder, key=okey, base_key=key, pieces=_pieces(o), entry=_entry(o),
+                     hold=o.get('hold'), why=o['why'], level=o['level'], slots=['Stand on ' + sid], new=True)
+            body[folder][okey] = oj
+        if any(pt.get('borrow') for pt in o.get('parts') or []):
+            notes.append('Stand on %s: Highway Star borrows %s (not converted: his idle meanwhile)' % (
+                sid, ', '.join('%s from %s' % (pt['borrow']['script'], pt['borrow']['hint'])
+                               for pt in o['parts'] if pt.get('borrow'))))
+        if hs and oj.hs is None:
+            tkey = key if key in luma else stand_key(key, 'Hs')
+            oj.hs, oj.hs_key = hs, tkey
+            if tkey in tico:
+                tico[tkey].yuya.append(oj.name())
+            else:
+                tico[tkey] = Job(kind='tico', folder='tico', key=tkey, base_key=key, pieces=hs[0], entry=hs[1] or '',
+                                 why='with Yuya\'s ' + oj.name(), level=o['level'], yuya=[oj.name()])
+    for k in sorted(luma):
+        if k in tico:
+            continue
+        clip = next((c for rx, c in LUMA_FALLBACK if re.search(rx, k)), 'bas_s_nut')
+        tico[k] = Job(kind='tico', folder='tico', key=k, base_key=k, pieces=[('%s_%s' % (HS, clip), 0, -1)], entry='',
+                      why='Luma\'s %s: Highway Star\'s %s' % (k, clip), level='fallback', yuya=[])
+    return body, tico, notes
+
+
+# ---------------------------------------------------------------- conversion
+def base_travel(data, n):
+    """the base motion's TransN travel per frame (its own curve when the lengths match, else its travel per frame
+    carried linearly: ue4_fighter.base_root)"""
+    o = omo.Omo(data)
+    pos = [np.array((o.sample(TRANSN, f) or ((0.0, 0.0, 0.0),))[0], np.float64) for f in range(o.frames)]
+    pos = [p - pos[0] for p in pos]
+    if o.frames == n:
+        return np.array(pos)
+    per = pos[-1] / max(o.frames - 1, 1)
+    return np.array([per * i for i in range(n)])
+
+
+def _fill_last(pieces, rig):
+    out = []
+    for a, f, last in pieces:
+        if last < 0:
+            frames, _l = rig.length(a)
+            last = int(math.floor(frames + 1e-6))
+        out.append((a, f, last))
+    return out
+
+
+def proxy_bake(tgt, hrig, hs_clip, offset=(0.0, 0.0, 0.0)):
+    """overrides for Yuya's HS_* joints from a converted Highway Star clip's source worlds: each joint's world is his
+    trall / neck / spine's [A R_hs C_p | scale A t_hs] (C_p: the joint's bind frame at his rest), frame k of Yuya's
+    motion taking his frame min(k, last)"""
+    pre = hrig.prefix
+    out = {}
+    W = hs_clip.W
+    for jn, src in PROXIES.items():
+        i = tgt.index.get(jn)
+        s = hrig.sk.index.get(pre + src if src != 'trall' else pre + 'trall')
+        if i is None or s is None:
+            continue
+        rest = C.ortho(hrig.sk.world[s][:3, :3])
+        cp = (C.A3 @ rest).T @ tgt.bind_R[i]
+        rot = np.array([C.A3 @ C.ortho(m) @ cp for m in W[:, s, :3, :3]])
+        pos = tgt.scale * np.einsum('ij,nj->ni', C.A3, W[:, s, :3, 3]) + np.asarray(offset)
+        out[i] = (rot, pos)
+    return out
+
+
+def run_job(job, rig, tgt, flags, base_omo, hrig=None, htgt=None, hs_cache=None):
+    """convert one job; returns (omo bytes, info dict)"""
+    pieces = _fill_last(job.pieces, rig)
+    fl = flags.get(anim_hash(BODY_PREFIX + job.base_key) if job.kind == 'body' else job.name(), 0)
+    loop = bool(fl & 2)
+    move = bool(fl & 4) and job.kind == 'body'
+    rates = rig.rates(pieces[0][0], job.entry or None) if not loop else []
+    held = hold = None
+    if job.hold is not None and job.hold >= 0:
+        held = job.hold
+        hold = omo.Omo(base_omo).frames if base_omo else 30
+    n, _p = C.joined(rig, pieces)
+    times = C.timeline(n, rates, loop, 'source', hold or 0, held)
+    travel = base_travel(base_omo, len(times)) if move and base_omo else None
+    overrides = None
+    if job.kind == 'body' and job.hs and hrig is not None:
+        hc = hs_cache.get(job.hs_key)
+        if hc is not None:
+            ov = proxy_bake(tgt, hrig, hc)
+            m = hc.W.shape[0]
+            idx = [min(k, m - 1) for k in range(len(times))]
+            overrides = lambda _t: {i: (r[idx], p[idx]) for i, (r, p) in ov.items()}  # noqa: E731
+    clip = C.convert(rig, tgt, pieces, rates, loop, 'source', hold or 0, held, root='base' if move else 'keep',
+                     base_travel=travel, overrides=overrides)
+    head = omo.Omo(base_omo).head if base_omo else C.OMO_HEAD
+    info = {'motion': job.name(), 'kind': job.kind, 'folder': job.folder, 'slots': job.slots,
+            'clips': ['%s[%d-%d]' % p for p in pieces], 'entry': job.entry or '', 'rates': rates,
+            'frames': clip.frames, 'loop': loop, 'root': 'base travel' if move else 'in place', 'level': job.level,
+            'why': job.why, 'new': bool(getattr(job, 'new', False))}
+    if held is not None:
+        info['held'] = held
+    if job.kind == 'body' and job.hs:
+        info['highway_star'] = TICO_PREFIX + job.hs_key
+    if job.kind == 'tico':
+        info['yuya'] = job.yuya
+    return C.omo_bytes(tgt, clip.lp, clip.lq, clip.ls, head), info, clip
+
+
+def _hand_dummy(data, ours):
+    """a hand-layer entry emptied: one constant node on a base bone the target doesn't have"""
+    o = omo.Omo(data)
+    h = next((n[1] for n in o.nodes if n[1] not in ours), None)
+    if h is None:
+        h = 0x0DEAD0FF
+    o.nodes = [[omo.ROT | (7 << 12), h, struct.pack('>3f', 0, 0, 0), [b''] * o.frames]]
+    return o.encode()
+
+
+def build(a, log=print):
+    base = read_base(a.base)
+    yrig = C.SourceRig(a.src, YUYA)
+    hrig = C.SourceRig(a.src, HS)
+    btgt = C.Target.load(a.skeleton, yrig, C.STANDARD, None, a.vbn)
+    ttgt = C.Target.load(a.tico_skeleton, hrig, C.STANDARD_TICO, None, a.tico_vbn)
+    for t in (btgt, ttgt):
+        log('target %s: %d bones, scale %g%s' % (t.origin, len(t.bones), t.scale, '; vbn agrees within %.2g rad, %.2g'
+                                                 % (t.c_error, t.fit_error) if getattr(t, 'vbn', None) else ''))
+    bflags, tico_tab = table_flags(a.exe)
+    tflags = {}
+    tidx = {}
+    for i, (h, f) in enumerate(tico_tab):
+        if h:
+            tflags.setdefault(h, f)
+            tidx.setdefault(h, []).append(i)
+    rules = AM.load_resolved(a.rules)
+    fx = facts(rules, [yrig, hrig])
+    sugs = plan(rules, fx, base)
+    body, tico, notes = make_jobs(sugs, base, a.only)
+    # Highway Star first (the proxies in Yuya's motions come from his clips)
+    tflag_by_name = {}
+    for k, j in tico.items():
+        h = anim_hash(j.name())
+        tflag_by_name[j.name()] = tflags.get(h, 0)
+    for k, j in tico.items():       # a new Highway Star motion loops when its Yuya motion's slot does
+        if anim_hash(j.name()) not in tflags:
+            tflag_by_name[j.name()] = bflags.get(anim_hash(BODY_PREFIX + j.base_key), 0) & 2
+    report = {'body': [], 'tico': [], 'kept': [], 'notes': notes}
+    hs_cache, tico_out = {}, {}
+    luma = dict((base.get('tico') or {}).get('main.pac', []))
+    for k, j in sorted(tico.items()):
+        data, info, clip = run_job(j, hrig, ttgt, tflag_by_name, luma.get(j.name() + '.omo'))
+        h = anim_hash(j.name())
+        info.update(hash='0x%08X' % h, table_index=tidx.get(h, 'new'), script=mm.script_name(k))
+        hs_cache[k] = clip
+        tico_out[j.name() + '.omo'] = data
+        report['tico'].append(info)
+    out_root = os.path.join(a.out, 'fighter', 'yuya', 'motion')
+    ours = {b['hash'] for b in btgt.bones}
+    for folder in FOLDERS:
+        pacs = base.get(folder)
+        if not pacs:
+            continue
+        mainpac = pacs['main.pac']
+        have = dict(mainpac)
+        done = {}
+        for key, j in sorted(body[folder].items()):
+            bo = have.get(BODY_PREFIX + j.base_key + '.omo')
+            data, info, _clip = run_job(j, yrig, btgt, bflags, bo, hrig, ttgt, hs_cache)
+            info.update(hash='0x%08X' % anim_hash(j.name()), script=mm.script_name(key))
+            done[j.name() + '.omo'] = data
+            report['body'].append(info)
+        entries = [(n, done.get(n, d)) for n, d in mainpac] + sorted((n, d) for n, d in done.items() if n not in have)
+        for n, _d in mainpac:
+            if n not in done:
+                report['kept'].append('%s/%s' % (folder, n[:-4]))
+        d = os.path.join(out_root, folder)
+        os.makedirs(d, exist_ok=True)
+        omo.pac_write(os.path.join(d, 'main.pac'), entries)
+        for p, ents in pacs.items():
+            if p == 'main.pac':
+                continue
+            if p in ('lhand.pac', 'rhand.pac'):
+                ents = [(n, _hand_dummy(dd, ours) if n in done else dd) for n, dd in ents]
+            omo.pac_write(os.path.join(d, p), ents)
+        log('%s: %d motions, %d converted (%d new), %d Rosalina\'s' % (
+            folder, len(entries), len(done), len([n for n in done if n not in have]), len(mainpac) - len(
+                [n for n in done if n in have])))
+    d = os.path.join(out_root, 'tico')
+    os.makedirs(d, exist_ok=True)
+    order = [n for n, _d in (base.get('tico') or {}).get('main.pac', [])]
+    omo.pac_write(os.path.join(d, 'main.pac'), [(n, tico_out[n]) for n in order if n in tico_out] +
+                  sorted((n, v) for n, v in tico_out.items() if n not in order))
+    log('tico: %d motions (%d of Luma\'s names, %d new)' % (len(tico_out), len([n for n in tico_out if n in order]),
+                                                          len([n for n in tico_out if n not in order])))
+    report['skeleton'] = {'body': btgt.origin, 'tico': ttgt.origin}
+    report['motion_table_proposal'] = [
+        {'anim': i['motion'], 'hash': i['hash'], 'flags': '0x%X' % ((2 if i['loop'] else 0) | (4 if i['root'] != 'in place' else 0)),
+         'script': i['script'], 'for': i['slots']} for i in report['body'] if i['new']]
+    report['tico_new'] = [{'anim': i['motion'], 'hash': i['hash'], 'loop': i['loop'], 'yuya': i['yuya']}
+                          for i in report['tico'] if i['table_index'] == 'new' and i['yuya']]
+    write_report(a.out, report)
+    return report
+
+
+def hs_table_example():
+    """a small example of the Highway Star table's shape (tests / docs)"""
+    return [{'motion': TICO_PREFIX + 'C00Attack11', 'hash': '0x%08X' % anim_hash(TICO_PREFIX + 'C00Attack11'),
+             'table_index': [8], 'yuya': [BODY_PREFIX + 'C00StandOnAttack11']},
+            {'motion': TICO_PREFIX + stand_key('C01AttackS3S', 'Hs'), 'table_index': 'new',
+             'yuya': [BODY_PREFIX + stand_key('C01AttackS3S')]}]
+
+
+def modanim_lines(report):
+    """the ModAnimNames section: every new Yuya slot's script, Highway Star's new scripts with their animation"""
+    out = ['// ---- Yuya (yuya: Rosalina 0x4A; Highway Star = her Luma article tico)',
+           '// Phase 3 motions (tools/yuya_motions.py; fighters/yuya/README.md "Phase 3: motions"). Stand-on body motions',
+           '// whose Yuya clip differs from Stand off: <group>StandOn<name> in motion/body (motion-table slots: phase 4/5).']
+    for i in sorted(report['body'], key=lambda x: x['motion']):
+        if i['new']:
+            out.append(i['script'])
+    out.append('// Highway Star (motion/tico): new animations beside Luma\'s names (Luma\'s keep their scripts). Played by')
+    out.append('// the MSC with Yuya\'s motions (yuya_motions.json "tico"): Hs<name> Stand on, HsOff<name> a Stand-off move')
+    for i in sorted(report['tico'], key=lambda x: x['motion']):
+        if i['table_index'] == 'new' and i['yuya']:
+            out.append('%s -> tico/%s.omo' % (i['script'], i['motion']))
+    return out
+
+
+def write_report(out, report):
+    with open(os.path.join(out, 'yuya_motions.json'), 'w') as f:
+        json.dump(report, f, indent=1)
+    lines = ['Yuya motions: %d body (%d new Stand-on), %d Highway Star, %d slots keep Rosalina\'s' % (
+        len(report['body']), sum(1 for i in report['body'] if i['new']), len(report['tico']), len(report['kept']))]
+    lines.append('\n== Yuya (motion/body*): motion <- clips (entry) frames loop/root [slots]')
+    for i in sorted(report['body'], key=lambda x: x['motion']):
+        lines.append('%s%s <- %s%s, %d frames%s%s, %s [%s]%s' % (
+            i['motion'], ' (new)' if i['new'] else '', ' + '.join(i['clips']), ' as ' + i['entry'] if i['entry'] else '',
+            i['frames'], ', loop' if i['loop'] else '', ', held %d' % i['held'] if 'held' in i else '', i['root'],
+            '; '.join(i['slots']), ' + Highway Star ' + i['highway_star'] if i.get('highway_star') else ''))
+    lines.append('\n== Highway Star (motion/tico): motion [table index] <- clip, frames, with Yuya\'s')
+    for i in sorted(report['tico'], key=lambda x: x['motion']):
+        lines.append('%s [%s] <- %s%s, %d frames%s; %s' % (
+            i['motion'], ','.join(map(str, i['table_index'])) if isinstance(i['table_index'], list) else 'new',
+            ' + '.join(i['clips']), ' as ' + i['entry'] if i['entry'] else '', i['frames'],
+            ', loop' if i['loop'] else '', ', '.join(i['yuya']) or i['why']))
+    lines.append('\n== Still Rosalina\'s (%d)' % len(report['kept']))
+    lines += report['kept']
+    lines.append('\n== Notes')
+    lines += report['notes']
+    with open(os.path.join(out, 'yuya_motions.txt'), 'w') as f:
+        f.write('\n'.join(lines) + '\n')
+    with open(os.path.join(out, 'modanimnames.txt'), 'w') as f:
+        f.write('\n'.join(modanim_lines(report)) + '\n')
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('--src', required=True)
+    ap.add_argument('--base', required=True, help="phase 1's data/fighter/yuya")
+    ap.add_argument('--exe', required=True, help='a vanilla cross_f.rpx (the motion tables\' flags)')
+    ap.add_argument('--skeleton')
+    ap.add_argument('--vbn')
+    ap.add_argument('--tico-skeleton')
+    ap.add_argument('--tico-vbn')
+    ap.add_argument('--rules', default=RULES)
+    ap.add_argument('--only')
+    ap.add_argument('--out', required=True)
+    a = ap.parse_args()
+    os.makedirs(a.out, exist_ok=True)
+    build(a)
+
+
+if __name__ == '__main__':
+    main()
