@@ -524,7 +524,7 @@ while Yuya holds one of his Stand-on aerial poses (`hold`, `choose`: his only St
 he has no Stand-mode air idle); the dash attack is "Attack by following their scent!" (`spa_05` as `PL_ANM_SPA_S_15`, with
 Highway Star's `spa_09`; on hit its follow-up `PL_ANM_SPA_S_16`, `spa_09_hit`, in the notes); the side specials are
 "Highway Star!" (`spa_05` as `PL_ANM_SPA_S_10`, Highway Star's `spa_05`, Stand Rush anm frames 11-26); the neutral specials
-"Shut up already, you idiot!" read as the command throw, to confirm (`spa_08_str`, `PL_ANM_SPA_S_13`, a grab on anm frame
+"Shut up already, you idiot!", the command throw (`spa_08_str`, `PL_ANM_SPA_S_13`, a grab on anm frame
 16; on a grab `spa_08_hit`, `PL_ANM_SPA_S_14`); the down specials "Sniff sniff sniff!" (`spa_07`, `PL_ANM_SPA_S_12`, Stand
 Rush 11-22); the up specials "It still remembers your scent!" (`spa_06`, `PL_ANM_SPA_S_11`, Highway Star hits on anm frames
 15-24; an angleable recovery in MSC later):
