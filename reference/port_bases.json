@@ -94,6 +94,7 @@
   "pzenigame": {"kind": "0x46", "base": "0x40C60000", "articles": []},
   "master": {"kind": "0x47", "base": "0x40C70000", "articles": ["whip"]},
   "cementoss": {"kind": "0x48", "base": "0x40C80000", "articles": ["cemball", "cempillar", "cemwall", "cemslab"]},
-  "gigamac": {"kind": "0x49", "base": "0x40C90000", "articles": ["platinum"]}
+  "gigamac": {"kind": "0x49", "base": "0x40C90000", "articles": ["platinum"]},
+  "yuya": {"kind": "0x4A", "base": "0x40CA0000", "articles": ["tico"]}
  }
 }
