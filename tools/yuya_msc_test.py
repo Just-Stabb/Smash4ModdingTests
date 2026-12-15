@@ -1074,6 +1074,7 @@ class YuyaSp(Yuya):
         if sid == 0x24 and op == 0x9:                         # DamageModule(9, %): adds
             self.calls.append((sid, tuple(a)))
             self.damage_added.append(i2f(a[1]))
+            self.own += i2f(a[1])                             # his % follows (the gray's recovery lowers it)
             return 0
         return Yuya.sys(self, sid, a)
 
@@ -1621,6 +1622,11 @@ DR_EVERY = 20                                      # yuya.c yy_dr_every
 # yy_dr_tick / yy_dr_heal_tick: 4fgm01_constParam AbsorbLifeDamage / AbsorbLifeRecover 0.2 health a tick (1/30 s),
 # x 0.4 (DMG_K) a Smash %, x DR_EVERY / 2 ticks: 0.8 % a tick of 20 frames; no time limit (yy_dr_frames 0)
 DR_TICK = DR_HEAL = 0.2 * 0.4 * DR_EVERY / 2.0
+# gray health (yy_gr_*): 4fgm01_constParam AbsorbRecoverDelay 90 ticks = 180 frames after the last tick, then 2.3.3's
+# common rate (0cmn01_constParam cureLifeRecoverValue 1 health a tick) x 0.4 / 2 = 0.2 % a frame
+GR_DELAY, GR_RATE = 180, 1.0 * 0.4 / 2.0
+HUD = 0x0F000310                                   # VAR_16 - VAR_19: effect frame, victim slot + 1, tick 0.1 %, gray
+DH_LEN = 50                                        # yy_dh_len: btl_absorption_hhg_01's 25 anm frames x 2
 HIO_HOLD, HIO_MIN = 24.0, 23.5                     # yy_hio_*
 FD_SPEED, FD_TRAIL = 1.5, 6                        # tico.c yy_fd_*: 4fgm_skl_spa01_bullet Velocity 30 cm / tick
 FD_LEAP_X, FD_LEAP_V, FD_LEAP_N = 15.0, 1.25, 14   # CLOSE_TO_TARGET_HORIZONAL 150, action 1 Velocity 25, 7 ticks
@@ -1629,6 +1635,115 @@ FD_SPINE, FD_AIM_UP = 8.0, 2.0                     # the aim: spine stand-in + I
 FP_TILT, FP_UP_AIM = 25.0, 46.0                    # tico.c yy_fp_tilt / yy_fp_up_aim (yuya_fx.py FOOT_TILT)
 FS_LIFE = 30.0                                     # tico.c yy_fs_life: spa02's 5 + 5 x 2 ticks
 SLOTIN = 0x0F000100                                # slot input / state vars: + 0x20 (slot + 3) + quantity
+
+
+def i2f_g(v):
+    """an MSC float global (the VM keeps its bits)"""
+    return i2f(v) if isinstance(v, int) else v
+
+
+def gray_checks(path, cpath, drain):
+    """U gray health (yy_gray_frame) and the HUD's values (yy_hud_frame, VAR_16 - VAR_19)"""
+    def close(a, b):
+        return abs(a - b) < 1e-3
+
+    def frames(y, k, hit_at=None, own_add=None):
+        """k more frames with the drain over (mode 0); a list of (his %, gray, VAR_16 - 19) after each"""
+        out = []
+        for f in range(k):
+            if own_add is not None and f == own_add[0]:
+                y.own += own_add[1]
+            if hit_at is not None and f == hit_at:
+                y.gset('global4', 0x45)
+            y.calls = []
+            y.run('func_82')
+            out.append((y.own, gr(y), tuple(y.floats.get(HUD + i, 0.0) for i in range(4))))
+        return out
+
+    def gr(y):
+        return i2f_g(y.G('yy_gr'))
+
+    def ended(n_ticks, own=10.0):
+        y, _d, _f = drain(n_ticks * DR_EVERY, own=own)
+        y.floats[VAR + 7], y.floats[VAR + 6] = 0.0, 0.0           # the drain over (e.g. Highway Star cleared)
+        return y
+    # gray accrues a tick at a time, his % unchanged
+    y, _d, _f = drain(3 * DR_EVERY)
+    check('U gray: +%.2g a tick (3 ticks: %.2g), his %% still 10, no DamageModule' % (DR_HEAL, 3 * DR_HEAL),
+          close(gr(y), 3 * DR_HEAL) and close(y.own, 10.0) and y.damage_added == [], str((gr(y), y.own)))
+    # nothing before the delay, then the rate
+    y = ended(3)
+    tr = frames(y, GR_DELAY + 20)
+    before = tr[GR_DELAY - 1]                               # drain() ends on a tick frame
+    first = next(i for i, t in enumerate(tr) if t[0] < 10.0 - 1e-6)
+    steps = [round(tr[i][0] - tr[i + 1][0], 4) for i in range(first, first + 5)]
+    check('U gray: nothing back for %d frames after the last tick (frame %d of the wait: %% 10, gray %.2g), then %.2g %% '
+          'a frame (2.3.3: the common cureLifeRecoverValue 1 a tick x 0.4 / 2) into his %%' % (
+              GR_DELAY, GR_DELAY, 3 * DR_HEAL, GR_RATE),
+          close(before[0], 10.0) and close(before[1], 3 * DR_HEAL) and first == GR_DELAY and
+          all(close(d, GR_RATE) for d in steps), str((before, first, steps)))
+    check('U gray: all of it back (10 - %.2g = %.2g), gray 0, VAR_19 0' % (3 * DR_HEAL, 10 - 3 * DR_HEAL),
+          close(tr[-1][0], 10.0 - 3 * DR_HEAL) and tr[-1][1] == 0 and tr[-1][2][3] == 0.0, str(tr[-1]))
+    # a hit loses it: his % rising, or a hit status
+    y = ended(3)
+    tr = frames(y, GR_DELAY + 20, own_add=(30, 5.0))
+    check('U gray: lost when he is hit (his % up by 5 on wait frame 30): gray 0, VAR_19 0, his % 15, nothing back',
+          tr[30][1] == 0 and tr[30][2][3] == 0.0 and close(tr[-1][0], 15.0), str((tr[29], tr[30], tr[-1])))
+    y = ended(3)
+    tr = frames(y, 40, hit_at=10)
+    check('U gray: lost in a hit status (flinch 0x45, no damage change)', tr[10][1] == 0 and tr[9][1] > 0,
+          str((tr[9], tr[10])))
+    y = ended(3)
+    y.shift(0xB1)
+    tr = frames(y, 2)
+    check('U gray: lost on his KO (Dead 0xB1)', tr[-1][1] == 0 and tr[-1][2][3] == 0.0, str(tr[-1]))
+    y = ended(3)
+    y.own = 1.0
+    tr = frames(y, 1)
+    check('U gray: never more than his % (1 % left: gray 1)', close(tr[0][1], 1.0), str(tr[0]))
+    y = ended(3, own=1.0)
+    check('U gray at a low %: capped at it (1 %: gray 1, not 2.4)', close(gr(y), 1.0), str(gr(y)))
+    # a recovery past the delay while the drain still ticks: each tick restarts the delay
+    y, _d, _f = drain(GR_DELAY + 3 * DR_EVERY)
+    check('U gray: each tick restarts the delay: nothing back while the drain runs', y.damage_added == [] and
+          close(gr(y), (GR_DELAY + 3 * DR_EVERY) // DR_EVERY * DR_HEAL), str((y.damage_added[:3], gr(y))))
+    # the HUD values on each tick
+    y, _d, _f = drain(DR_EVERY)
+    v = tuple(y.floats.get(HUD + i, 0.0) for i in range(4))
+    check('U HUD on a tick (slot 2 drained): VAR_16 1 (the effect\'s first frame), VAR_17 3 (slot + 1), VAR_18 8 '
+          '(+0.8 %), VAR_19 8 (his -0.8 % gray)', v == (1.0, 3.0, 8.0, 8.0), str(v))
+    seq = []
+    y = spec_yuya(path, cpath, on=0.0)
+    y.own = 10.0
+    s = 2
+    y.floats[POS + 4 * s + 3] = 1.0
+    y.floats[SLOTIN + 0x20 * (s + 3) + 0x17] = 50.0
+    y.floats[VAR + 7], y.floats[VAR + 6] = 13.0, float(s)
+    for f in range(1, 4 * DR_EVERY + 1):
+        y.run('func_82')
+        seq.append(y.floats.get(HUD, 0.0))
+    st = [i + 1 for i in range(len(seq)) if seq[i] == 1.0]
+    check('U HUD: the effect starts on the first tick (frame %d), plays %d frames, then again at once while ticks '
+          'landed meanwhile (VAR_16 1 on frames %s)' % (DR_EVERY, DH_LEN, [DR_EVERY, DR_EVERY + DH_LEN]),
+          st[:1] == [DR_EVERY] and seq[DR_EVERY - 1:DR_EVERY + DH_LEN - 1] == [float(k) for k in range(1, DH_LEN + 1)],
+          str(st))
+    y.floats[VAR + 7] = 0.0                                 # the drain over: the effect plays out, not again
+    seq = []
+    for f in range(2 * DH_LEN):
+        y.run('func_82')
+        seq.append((y.floats.get(HUD, 0.0), y.floats.get(HUD + 1, 0.0), y.floats.get(HUD + 2, 0.0)))
+    last = max(i for i, t in enumerate(seq) if t[0] > 0)
+    check('U HUD: the drain over: the effect plays out its %d frames once, then VAR_16 / 17 / 18 0' % DH_LEN,
+          seq[last][0] == float(DH_LEN) and all(t == (0.0, 0.0, 0.0) for t in seq[last + 1:]) and last < DH_LEN,
+          str((last, seq[last], seq[-1])))
+    # writes only on a change (the Stand-on frames write nothing new: W)
+    y = spec_yuya(path, cpath, on=1.0)
+    y.calls = []
+    for _ in range(5):
+        y.run('func_82')
+    w = [c for c in y.calls if c[0] == 0x16 and c[1][:1] == (0,) and HUD <= c[1][2] < HUD + 4]
+    check('U HUD: nothing written while there is nothing to show (VAR_16 - 19 written only on a change)', w == [],
+          str(w))
 
 
 def standoff_checks(path, cpath):
@@ -1811,15 +1926,14 @@ def standoff_checks(path, cpath):
     def close(a, b):
         return abs(a - b) < 1e-3
 
-    def heals(got, n):
-        return len(got) == n and all(close(h, -DR_HEAL) for h in got)
     y, dmg, fx = drain(180)
     n = 180 // DR_EVERY
     check('U drain: %.2g%% every %d frames (ASBR 0.2 health a tick x 0.4), %d ticks in 180 frames (50 -> %g), Yuya '
-          'heals each (-%.2g x %d), a print on the victim each tick, the mode on' % (DR_TICK, DR_EVERY, n,
-                                                                                    50 + n * DR_TICK, DR_HEAL, n),
-          close(dmg, 50 + n * DR_TICK) and heals(y.damage_added, n) and fx == n and y.var(7) == 13.0,
-          str((dmg, y.damage_added, fx, y.var(7))))
+          'gains %.2g gray a tick (%.2g in all, his %% not lowered yet: the delay runs from the last tick), a print on '
+          'the victim each tick, the mode on' % (DR_TICK, DR_EVERY, n, 50 + n * DR_TICK, DR_HEAL, n * DR_HEAL),
+          close(dmg, 50 + n * DR_TICK) and y.damage_added == [] and close(i2f_g(y.G('yy_gr')), n * DR_HEAL) and
+          close(y.own, 10.0) and fx == n and y.var(7) == 13.0,
+          str((dmg, y.damage_added, i2f_g(y.G('yy_gr')), fx, y.var(7))))
     y, dmg, fx = drain(1200)
     n = 1200 // DR_EVERY
     check('U drain: no time limit (ASBR\'s ailment has none): 1200 frames, %d ticks, still on' % n,
@@ -1832,8 +1946,9 @@ def standoff_checks(path, cpath):
                                                                        else pr[0][1] - 0.3) < 1e-3 and pr[0][3:] ==
           want[3:], str((pr, y.var(5))))
     y, dmg, fx = drain(180, own=0.0)
-    check('U drain at 0%: nothing to heal (no negative damage)', y.damage_added == [] and
-          close(dmg, 50 + 9 * DR_TICK), str(y.damage_added))
+    check('U drain at 0%: nothing to heal (no gray, no negative damage)', y.damage_added == [] and
+          i2f_g(y.G('yy_gr')) == 0 and close(dmg, 50 + 9 * DR_TICK), str((y.damage_added, y.G('yy_gr'))))
+    gray_checks(path, cpath, drain)
     y, dmg, fx = drain(60, inv=True)
     check('U drain: the victim intangible: no tick lands', dmg == 50.0 and y.damage_added == [], str(dmg))
     y, dmg, fx = drain(45, ko_at=30)

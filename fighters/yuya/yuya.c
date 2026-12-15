@@ -38622,6 +38622,13 @@ int yy_hi_off;              // the up special is the Stand-off one (yy_hio_main)
 int yy_dr_on;               // the down special's drain running
 int yy_dr_t;                // ... its frames
 int yy_fn_m;                // ... the release's motion
+float yy_gr;                // the drain's gray (recoverable) health, Smash %: what he still gets back (ASBR's white
+                            // health: yy_gray_frame)
+int yy_gr_t;                // ... frames since gray was last added (its delay)
+float yy_gr_dmg;            // his damage at the end of last frame (a rise: he was hit, the gray is lost)
+int yy_dh_f;                // the absorb HUD effect's frame (0 none, 1 - yy_dh_len(): yy_hud_frame)
+int yy_dh_more;             // ... a tick landed while it played: it plays again at its end
+int yy_dh_v;                // ... the victim's slot + 1 (0 none)
 
 // ---- the open decisions / stand-ins (README "Stand-off specials": where each comes from)
 // neutral: the start's frame held while charging (ASBR SPA_03: the footprints leave on anm 5 = game 30 of the clip,
@@ -38717,7 +38724,7 @@ float yy_fl_spawn()
 // down: the drain (4fgm01_constParam, ASBR health: 1000 a bar, x 0.4 = Smash % as every converted hit,
 // tools/yuya_acmd.py DMG_K). ASBR takes AbsorbLifeDamage 0.2 health from the victim every tick (1/30 s: 2 frames) and
 // gives Yuya AbsorbLifeRecover 0.2 (as white health, healed at AbsorbRecoverRate 0.1 a tick after AbsorbRecoverDelay
-// 90 ticks, lost if he is hit: Smash has none, so he heals it at once). Smash %: 0.2 x 0.4 / 2 = 0.04 % a frame
+// 90 ticks, lost if he is hit: here his gray health, yy_gr / yy_gray_frame). Smash %: 0.2 x 0.4 / 2 = 0.04 % a frame
 // (2.4 % a second), dealt in ticks of yy_dr_every() frames (a Smash pace: one number on the counter): 0.8 % a tick
 float yy_dr_absorb()
 {
@@ -38748,6 +38755,47 @@ float yy_dr_tick()
 float yy_dr_heal_tick()
 {
     return yy_dr_recover() * yy_dr_k() * (float)yy_dr_every() / 2.0f;
+}
+
+// The drain's amounts above are patch 2.2.0's (the decrypted 4fgm01_constParam). Patch 2.3.3 (Bandai Namco's notes,
+// bandainamcoent.com/news/jojos-bizarre-adventure-all-star-battle-r-patch-v2-3-3: "Increased rate of Health drain from
+// the activation of "Drain Nutrients" as a result of this skill hitting") raised them without a number, and no later
+// patch's data or notes give one (README "Stand-off specials"): they stay 2.2.0's until a later constParam is read.
+
+// gray (recoverable) health: what a tick heals Yuya is first gray (ASBR: white health, AbsorbLifeRecover), his % not
+// lowered yet; yy_gr_delay() frames after the last tick it starts coming back at yy_gr_rate() % a frame into his real
+// % (never below 0); a hit on him (or his KO) loses what is left (ASBR: white health is lost when hit).
+// 4fgm01_constParam AbsorbRecoverDelay 90 (ticks of 1/30 s, as 0cmn01's cureLifeDelayTime 90: x 2 Smash frames)
+int yy_gr_delay()
+{
+    return 180;
+}
+
+// AbsorbRecoverRate 0.1 (patch 2.2.0: health a tick, ten times slower than everyone's white health). Patch 2.3.3:
+// "Fixed White Damage regeneration rate being slower than other characters. (Applies common rules that other
+// characters follow.)": Yuya's white health now comes back at the common rate, 0cmn01_constParam cureLifeRecoverValue
+// 1 (health a tick, the same file family's pair to cureLifeDelayTime 90 / AbsorbRecoverDelay 90)
+float yy_gr_recover_220()
+{
+    return 0.1f;            // AbsorbRecoverRate (2.2.0)
+}
+
+float yy_gr_recover_cmn()
+{
+    return 1.0f;            // 0cmn01_constParam cureLifeRecoverValue (2.3.3 on: "common rules")
+}
+
+// % a frame: health a tick x 0.4 (yy_dr_k) / 2 frames a tick: 2.3.3's 1.0 -> 0.2 % a frame (2.2.0's 0.1: 0.02)
+float yy_gr_rate()
+{
+    return yy_gr_recover_cmn() * yy_dr_k() / 2.0f;
+}
+
+// the absorb HUD effect (tools/yuya_drain_hud.py: ASBR's btl_absorption_hhg_01, 25 anm frames of 1/30 s): its length
+// in Smash frames; it starts on a tick (again at its end if more ticks landed meanwhile)
+int yy_dh_len()
+{
+    return 50;
 }
 
 // frames it lasts at most; 0 = no limit (ASBR's drain ailment, hlthId 78, has none: it ends on Yuya hit, his Stand, a skill, his
@@ -39082,15 +39130,22 @@ void yy_drain()
     WorkModule(0, yy_slot_q(s, 0x17) + yy_dr_tick(), 0x0f000100 + 0x20 * (s + 0x3) + 0x17);
     if (yy_dr_heal())
     {
-        h = yy_dr_heal_tick();
+        h = yy_gr + yy_dr_heal_tick();      // gray first (ASBR's white health): his % comes back after the delay
         if (h > DamageModuleF(0))
         {
-            h = DamageModuleF(0);
+            h = DamageModuleF(0);           // no more gray than his damage (it can't heal past 0 %)
         }
-        if (h > 0)
-        {
-            DamageModule(0x9, -h);
-        }
+        yy_gr = h;
+        yy_gr_t = 0;
+    }
+    yy_dh_v = s + 0x1;                      // the absorb effect on the victim's % (and his): yy_hud_frame
+    if (yy_dh_f == 0)
+    {
+        yy_dh_f = 0x1;
+    }
+    else
+    {
+        yy_dh_more = 0x1;
     }
     sc = yy_size();
     lr = PostureModuleF(0);
@@ -39113,8 +39168,113 @@ void yy_fp_stand_on()
     yy_dr_on = 0;
 }
 
+// gray health, every frame before the drain (yy_fp_frame): lost when he is hit (his % rose, or a hit / KO status:
+// yy_hide_status, the drain's own "Yuya hit"), never more than his %; yy_gr_delay() frames after the last tick it comes
+// back at yy_gr_rate() a frame (DamageModule 9: his % goes down)
+void yy_gray_frame()
+{
+    float d;
+    float r;
+    d = DamageModuleF(0);
+    if (d > yy_gr_dmg + 0.0001f || yy_hide_status(global4))
+    {
+        yy_gr = 0;
+    }
+    if (yy_gr > d)
+    {
+        yy_gr = d;
+    }
+    if (yy_gr > 0)
+    {
+        yy_gr_t += 0x1;
+        if (yy_gr_t > yy_gr_delay())
+        {
+            r = yy_gr_rate();
+            if (r > yy_gr)
+            {
+                r = yy_gr;
+            }
+            DamageModule(0x9, -r);
+            yy_gr = yy_gr - r;
+            d = d - r;
+            if (yy_gr < 0.0001f)
+            {
+                yy_gr = 0;
+            }
+        }
+    }
+    else
+    {
+        yy_gr_t = 0;
+    }
+    yy_gr_dmg = d;
+}
+
+// a HUD value: written only when it changes (VAR_16 - VAR_19, 0x0F000310 + k: Yuya's own variables, free in his
+// scripts), so frames with nothing to show write nothing
+void yy_hud_set(int k, float v)
+{
+    if (WorkModuleF(0, 0x0f000310 + k) != v)
+    {
+        WorkModule(0, v + 0, 0x0f000310 + k);
+    }
+}
+
+// the HUD's values, every frame after the drain (yy_fp_frame); the damage panel's cave (tools/yuya_drain_hud_cave.c)
+// only reads them, so a rollback replays it from these (MSC state: yy_dh_*, yy_gr):
+//   VAR_16 the absorb effect's frame (0 none, 1 - yy_dh_len()), on the victim's % and Yuya's
+//   VAR_17 the victim's slot + 1 (0 none)
+//   VAR_18 a tick's drain in 0.1 % (the victim's "+0.8%" while the effect plays)
+//   VAR_19 his gray health in 0.1 % (his "-2.4%"; 0 none)
+// the effect's next frame (before the drain: a tick this frame starts it on frame 1)
+void yy_hud_step()
+{
+    if (yy_dh_f > 0)
+    {
+        yy_dh_f += 0x1;
+        if (yy_dh_f > yy_dh_len())
+        {
+            yy_dh_f = 0;
+            if (yy_dh_more && yy_dr_on)
+            {
+                yy_dh_f = 0x1;              // ticks landed meanwhile: again
+            }
+            yy_dh_more = 0;
+        }
+    }
+}
+
+void yy_hud_frame()
+{
+    int g;
+    if (yy_dh_f == 0)
+    {
+        yy_dh_v = 0;
+    }
+    g = (int)(yy_gr * 10.0f + 0.95f);
+    yy_hud_set(0, (float)yy_dh_f);
+    yy_hud_set(0x1, (float)yy_dh_v);
+    if (yy_dh_f > 0)
+    {
+        yy_hud_set(0x2, (float)(int)(yy_dr_tick() * 10.0f + 0.5f));
+    }
+    else
+    {
+        yy_hud_set(0x2, 0);
+    }
+    yy_hud_set(0x3, (float)g);
+}
+
 // every frame (yy_specials_frame): the footprint modes' ends Yuya acts on, the drain
 void yy_fp_frame()
+{
+    yy_gray_frame();
+    yy_hud_step();
+    yy_fp_modes();
+    yy_hud_frame();
+}
+
+void yy_fp_modes()
 {
     float md;
     md = yy_var(7);
