@@ -69,12 +69,22 @@ the air Yuya has one clip, `atk_s_8l`, for all three, and Highway Star has his o
 | Up air | Zero Suit Samus's up air, done by Highway Star (not Yuya): her animation retargeted onto his skeleton |
 | Dash attack | "Attack by following their scent!" (the user's 236S): `PL_ANM_SPA_S_15` (Yuya `spa_05`, Highway Star `spa_09`, his hit on anm frames 8 - 14), and on a hit its follow-up `PL_ANM_SPA_S_16` (Yuya and Highway Star `spa_09_hit`) |
 | Side special | "Highway Star!" (forward punch barrage; `PL_ANM_SPA_S_10`, Yuya and Highway Star `spa_05`; Stand Rush in its window, anm frames 11 - 26) |
+| Neutral special | "Shut up already, you idiot!" (read as the command throw: `PL_ANM_SPA_S_13`, Yuya and Highway Star `spa_08_str`, his grab on anm frame 16, then `PL_ANM_SPA_S_14` `spa_08_hit`; to confirm) |
+| Down special | "Sniff sniff sniff!" (rising / downward chop; `PL_ANM_SPA_S_12`, `spa_07`; hits from anm frame 11; Stand Rush in its window, anm frames 11 - 22) |
+| Up special | "It still remembers your scent!" (`PL_ANM_SPA_S_11`, `spa_06`; Highway Star hits from anm frame 15 to 24), reworked as a recovery: see below |
 
 - Up air: Yuya holds one of his existing Stand-on aerial poses meanwhile; the hitboxes start as Zero Suit Samus's own
   up air hitboxes placed on Highway Star's bones, tuned later.
 - The dash attack has no Stand Rush (ASBR's move doesn't allow it).
 - The dash attack's follow-up (`PL_ANM_SPA_S_16`) plays only when the lunge connects (a hit; MSC switches to it on the
   hit), as in ASBR.
+- **Up special ("It still remembers your scent!")**: angleable. Highway Star travels in the chosen direction; angled
+  at the ground, once he touches it he keeps sliding along it. He can grab a ledge during the attack, which moves Yuya
+  towards him at the ledge. Built as Highway Star's own movement (his object), a ground-contact check that turns his
+  travel into a slide, and a ledge check on him that pulls Yuya. Open: the angle range and steps; his speed and
+  distance; what Yuya does while Highway Star travels (stays, or drifts / falls); whether Yuya ends on the ledge
+  (grabbing it) when pulled; what happens after a miss (special fall?); a hit on an opponent (stops him, or passes
+  through); whether it works from the ground too.
 - Open (Stand on): the rest of Stand
   on (up tilt, up smash, back air, specials, grab).
 - **Cancel chain (like ASBR's L > M > H > special):** jab > tilt > smash attack (no charge) > specials.
