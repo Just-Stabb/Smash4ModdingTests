@@ -69,8 +69,10 @@ the air Yuya has one clip, `atk_s_8l`, for all three, and Highway Star has his o
 | Up air | Zero Suit Samus's up air, done by Highway Star (not Yuya): her animation retargeted onto his skeleton |
 | Dash attack | his 236S: read as the Stand-mode 236 special, "Highway Star!" (`PL_ANM_SPA_S_10`, anm `spa_05`; to confirm) |
 
-- Open (Stand on): what Yuya does during the up air (a jump / fall pose, or a clip); the hitboxes of the up air (ZSS's
-  own as a start, placed on Highway Star's bones?); the rest of Stand on (up tilt, up smash, back air, specials, grab).
+- Up air: Yuya holds one of his existing Stand-on aerial poses meanwhile; the hitboxes start as Zero Suit Samus's own
+  up air hitboxes placed on Highway Star's bones, tuned later.
+- Open (Stand on): whether 236S is "Highway Star!" and whether the dash attack keeps its Stand Rush; the rest of Stand
+  on (up tilt, up smash, back air, specials, grab).
 - **Cancel chain (like ASBR's L > M > H > special):** jab > tilt > smash attack (no charge) > specials.
   - Only on hit or on shield (not on whiff), from the moment the hit connects; any direction; steps can be skipped
     (jab > smash, tilt > special...); the chain only goes forward (assumed: no step twice).
