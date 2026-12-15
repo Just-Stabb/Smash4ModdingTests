@@ -869,7 +869,8 @@ the live STAND_MODE offset, as ASBR's placement (docs/asbr-stand-code.md "Placem
   with him;
 - the second value (50, sideways = ASBR's depth) is **dropped**: Smash 4's hit tests are 3D (sphere / capsule
   distances with z) and every fighter stands at z 0, so a depth offset would make Highway Star's hits miss; MSC has
-  no separate drawn offset, so the drawn place is the hit place;
+  no separate drawn offset, so the drawn place is the hit place (**phase 4 fix:** no longer dropped but turned into
+  forward distance, and each move's ME_FWDVELOCITY travel added: "Phase 4 fix" below);
 - the fourth value (1.1) is not used (its meaning is open in ASBR);
 - each move's ME_STAND_OFFSET_SET / RESET (PRM opcodes 0x9C / 0x9D, read with `tools/asbr_prm.py`) at its anm
   frames, converted to the slot's game frames through its baked rates (yuya_motions.json; game frame = the sum of
@@ -1009,7 +1010,7 @@ grab.**
   4.64, x 1.15 as every body radius), capture 0x3F. Its place is Highway Star's there: 13 forward, 1 up + his WaistN
   at that frame (-0.88 forward, 10.69 up) + the ATKHIT offset (65 forward, -15 up).
 - A catch on game 28 - 31 (`CatchModule(0x2712)`, or a fighter in the capture status 0x3F within 40 x his size)
-  asks CatchPull. The game moves only Catch / CatchDash / CatchTurn there by itself. CatchWait then asks the throw
+  asks CatchPull (**phase 4 fix:** this never caught; the move now changes to Catch on frame 27: "Phase 4 fix"). The game moves only Catch / CatchDash / CatchTurn there by itself. CatchWait then asks the throw
   at once, and its exit picks ThrowF (0x78: ASBR's atk_6nage_hit) as the stand-in for spa_08_hit's own throw, which
   has no animation slot. No catch: the move ends.
 - In the air there is no grab box (Smash's catch is a ground one; the air script is its own copy without it).
@@ -1023,7 +1024,8 @@ grab.**
     between its two ledges (CLIFF_00_Floor01L at x -69.051, CLIFF_00_Floor01R at x 70.246), measured with
     `sm4shclonetool`'s LVD reader.
   - The Omega form (`Z_XVillage_00.lvd`) is wider, -86.9 to 86.9.
-- Highway Star flies at 4 units a frame with his up-special pair (D02SpecialHi / HsSpecialAirHi from its hit frame
+- Highway Star flies at 4 units a frame (**phase 4 fix:** 1 - 2 x Yuya's size, ASBR's; the ledge test below is now a
+  box: "Phase 4 fix") with his up-special pair (D02SpecialHi / HsSpecialAirHi from its hit frame
   27, its 17 frames stretched over the flight: its 26% hit, game 27 - 44), with a hurtbox (`yy_travel`). He finds
   the stage with the stage line test (`LINE_*`, `tools/line_test_cave.py`):
   - aimed at the ground: he lands and slides along it with the distance left;
@@ -1055,10 +1057,10 @@ grab.**
 | command grab grabs invincible fighters | no (CanGrabInvincible 0) | `yuya_specials_acmd.py` |
 | command grab's throw | ThrowF 0x78 (stand-in for spa_08_hit) | `yy_cmd_throw_pick` |
 | up special charge / distance | 60 frames; 33 - 139.297 | `yy_hi_charge_max`, `yy_hi_dist_min / _max` |
-| up special travel speed | 4 a frame (max 120 frames) | tico `yy_tv_speed`, `yy_tv_max` |
+| up special travel speed | 1.0 (33 away) - 2.0 (139.297 away) a frame x his size, ASBR's L / H (phase 4 fix; was 4); max 120 frames | tico `yy_tv_speed_l / _h`, `yy_tv_max` |
 | up special neutral stick | up; straight down slides along his facing | `yy_hi_launch`, tico `yy_fly` |
 | ledge pull from a ground start | no | `yy_hi_ledge_ground()` |
-| ledge reach over a wall | 25 x his size | tico `yy_tv_reach` |
+| ledge box (phase 4 fix; was a point and 25 over a wall) | 15 in front, 9 behind, 4 under to 23 over his feet, a probe every 2.5, x his size | tico `yy_tv_box_front / _back / _low / _high / _step` |
 | ledge pull speed / hang place / grace | 6 a frame; 3 out, 12 under; 6 frames | `yy_hi_pull_speed`, `yy_hi_hang_x / _y`, `yy_hi_pull_grace` |
 | slow fall | gravity 0.015, fall 0.45, once an airtime | `yy_hi_slow_grav / _fall` |
 
@@ -1192,3 +1194,126 @@ Two globals (yy_fx_vis, yy_fx_t; 49 of 128).
 
 BASE: phase 4's build (`yuya_specials_acmd.py`'s output). The package holds the bank (ptcl, efc,
 model/EffYuyaStandAura), body/effect.bin, weapon/tico/effect.bin and tico.mscsb; it goes on after phase 4.
+
+## Phase 4 fix
+
+The phase 4 in-game report, item by item. Package: after the effects package (its tico.mscsb is built from both
+passes' `tico.c`).
+
+**1. "Yuya looks slightly pixelated by comparison to Marth": no mipmaps.** Every texture of his model.nut (body
+c00 - c07, l00 - l07, Highway Star's) was one level: `ultimate_fighter.Textures.nut` wrote them with
+`nut.write_ntwu`'s single-mip layout (made for UI sheets), so the game sampled the 1024 x 1024 maps at full size
+however small he was drawn: aliasing, speckles. Every vanilla fighter body texture of 512 px or more has its full
+chain (Mario, Bowser, Rosalina: 0 of 192 without). Now `nut.write_ntwu(mips=True)` writes a box-filtered chain to
+1 x 1 in the game's GX2 layout (`nut.mip_layout`: levels macro-tiled while 32 x 16 elements or more, then 1D-tiled;
+mipOffset[0] the image size; the header's (image size, mip size) list; checked against the 532 vanilla fighter
+textures by `tools/nut_mip_test.py`), and `Textures.nut` uses it for every texture except the lighting ramps (one
+level, as Rosalina's skin ramp 0x40220015). His model.nut grows from 1.63 to 2.20 MB a costume; level 0 is the same
+pixels as before. Preview: `yuya_mips_before_after.png` (him ~150 px tall: level 0 only / the mip each mesh
+samples / 4x supersampled). Every port built with `Textures` has the same trap: `port_check` M19 nut-mips (ERROR for a
+body texture of 512 px or more with one level).
+
+**2. Charge shake, both Stands (`yuya.c` yy_charge_shake).** The shake is the hold's expression script's
+`START_CHARGE` (MSC `PhysicsModule(7, 6 floats, target)`, ACMD handler 0x02BD8454; `PhysicsModule(8)` in the holds'
+exits stops it). Stand on, the hold plays the StandOn attack (0x257 / 0x258), whose expression scripts have none, so
+yy_smash_hold now calls it every hold frame in both Stands with Yuya's own hold scripts' values (AttackS4Hold:
+-1 x 6; AttackLw4Hold: 0.9, 0.7, -1, 0.8, 0.8, -1). Highway Star (an article: no expression script, no PhysicsModule)
+shakes in his MSC while Yuya's frame stands still: +-0.3 x Yuya's size along x, alternating each frame
+(`tico.c` yy_charge_shake, `yy_shake_amp()`: an approximation by eye of the body's shake).
+
+**3. Shield size.** fighter_param 45 (shield size) 10.957: drawn x 1.15 = 12.60, the Guard pose's farthest body point
+from the bubble's centre (ThrowN, 10.56 x 1.15 up) is 12.29 (his feet), + 0.3. Rosalina for reference: 11.1 against
+her farthest 11.31. Preview `yuya_shield_full.png`. One command over the phase 2 fixes' file:
+
+    python3 -I tools/fighter_param.py set fighter_param.bin OUT.bin 74 44=1.15 45=10.957 49=1.035 185=11.04
+
+**4. Up special (SPA_S_11): the charge, the speed.** The charge read the button's press (`ControlModule(0x2710)`, one
+frame) instead of its hold (`yy_hi_loop` now reads 0x2712, as the smash holds). The speed: ASBR's ME_FWDVELOCITY L / M / H
+is 20 / 30 / 40 cm per 1/30 s, integrated in real time (v / 2 cm a 60 fps frame, x 0.1): 1.0 / 1.5 / 2.0 units a
+game frame, x Yuya's size; phase 4 flew at 4. Now the speed goes with the distance, 1.0 at 33 (uncharged) to 2.0 at
+139.297 (full charge) x his size (`yy_tv_speed_l / _h`).
+
+**5. Neutral special (SPA_S_13) never caught anyone.** The game's catch event (exe 0x02E31A90, event 8 at 0x02E31F68)
+moves only a fighter in Catch / CatchDash / CatchTurn (0x35 / 0x37 / 0x39) to CatchPull; the grab box was out in the
+special's own status 0x152. Now on frame 27 (the box is out on 28 - 29) on the ground the special changes to Catch
+(`yy_n_catch`, `yy_n_grab_f()`), whose main plays StandOnSpecialN (0x25E) from that frame (`yy_n_grab_main`: same
+script, same box). A catch: CatchPull -> CatchWait -> the command throw, as phase 4 planned (`yy_n_cmd`); none: Wait at
+the motion's end (Fall in the air). A plain grab is unchanged (its own motion 0x72). Guide row + `port_check` C9.
+
+**6. Side special (SPA_S_10): the charge, Highway Star's travel.** Yuya's pose holds on game 6 while special is held,
+up to 60 frames (`yy_s_hold_f()`, `yy_s_charge_max()`, `yy_s_charge`). The charge (0 - 1) picks ASBR's strength L - H:
+Highway Star's ME_FWDVELOCITY 5 (L) / 20 (M) / 35 (H) from anm 4 (game 6.4) to his GOBACK 6 at anm 32 (game 51.43):
+112.6 ASBR units uncharged up to 788 at full charge, then back over 12 frames. The charge is published in VAR_27's
+fraction (as the smashes').
+
+**7. Every Stand-on attack: Highway Star not far enough in front.** Checked against ASBR frame by frame: the offsets
+(preset (40, 50, 10) and the moves' ME_STAND_OFFSET_SET) were applied right (x 0.1 x his size, mirrored by his facing,
+no root motion in ASBR's clips). Two things were missing:
+- the depth (ASBR's second value, 50 in the preset) was dropped (phase 4's open decision): his place is now at
+  ASBR's distance from Yuya, sqrt(forward^2 + depth^2): the preset 64.0 instead of 40 (`yy_flatten_depth()` 1);
+- the moves where ASBR lets him go (ME_STAND_FOLLOW_OFF) and pushes him with ME_FWDVELOCITY_SET (cm per 1/30 s, held
+  until the next set: v / 2 a game frame), then brings him back with ME_STAND_GOBACK n (2n frames, eased: (frames
+  left / 2n) ^ 3.32 of the way; here ^ 3.25, MSC has no pow):
+
+| Yuya motion | ASBR (4hws01prm) | Travel (ASBR units) | Back |
+|---|---|---|---|
+| 0x255 StandOnAttackS3S | ATK_S_5M: v 30 anm 2 - 6 (game 3 - 9) | 90 | GOBACK 6 at anm 12 (game 14.33) |
+| 0x257 StandOnAttackS4S | ATK_S_5H: v 25 anm 4 - 8 (game 5.33 - 11.33) | 75 | GOBACK 7 at anm 18 (game 26) |
+| 0x254 StandOnAttackDash | SPA_S_15: v 15 / 70 / 40 / 10 / 0 at anm 6 / 8 / 10 / 15 / 20 (game 13.33 / 17.78 / 21.11 / 27.78 / 37.11) | 330 | none (FOLLOW_ON at its end) |
+| 0x25F / 0x260 StandOnSpecial(Air)S | SPA_S_10: L 5 / M 20 / H 35 from anm 4 (game 6.4) | 112.6 - 788 | GOBACK 6 at anm 32 (game 51.43) |
+| 0x263 / 0x264 StandOnSpecial(Air)Lw | SPA_S_12 (M): v 5 / 10 / 12 / 0 at game 5 / 10 / 12.5 / 24.5 | 97 | GOBACK 6 at anm 22 (game 50.89) |
+| 0x25D / 0x25E StandOnSpecial(Air)N | SPA_S_13 (phase 4's, kept) | 90 | (phase 4's) |
+
+  The other attacks (jabs, up / down tilts, up / down smashes, aerials) have no FWDVELOCITY in ASBR: only the
+  offset. `tico.c` yy_trav_out / yy_trav / yy_place_fwd. In a Stand Rush split the travel goes on on his own frame
+  from where he was (`yy_sp_trav`). Preview: `yuya_hs_placement_before_after.png` (jab, forward tilt, forward / down
+  smash, dash attack 20 / 32, forward air, down special; phase 4 left, now right).
+
+**8. Dash attack: Yuya stops, both Stands.** At the status's start and on its first 3 frames (`yy_dash_stop_frames()`)
+his stop and dash energies' X go to 0 (`yy_dash_stop`), and its kinetic type is 0x6 (ground stop) instead of 0xF
+(motion), so the root travel phase 3 gave StandOnAttackDash (Rosalina's AttackDash TransN, `yuya_motions.py`
+base_travel) no longer carries him. ASBR's Stand-on dash attack is SPA_S_15: Yuya's own entry (4fgm01prm) has no
+movement; Highway Star's (4hws01prm) goes to (50, 30, -10) over anm 2 - 6 and lunges 330 (table above), which is now
+his travel. Stand off: ASBR has no Stand-off dash attack (4fgm01's ATK entries: 5L / 5M / 5H, 2L / 2M / 2H, 8L / 8M /
+8H ...), so phase 2's stand-in (Rosalina's AttackDash script and motion) stays, without the slide. Preview:
+`yuya_dash_attack.png` (frames 1, 13, 20 (the hit), 32).
+
+**9. Up special: Highway Star's ledge catch.** Phase 4 caught with a point (his feet): a wall line with a floor
+within 25 x his size over it, or a floor edge crossed within 4 below. The ledges of Smashville and Battlefield sit
+on short walls (2.5 / 1.25 units) over sloped undersides, which the line test reports as ceilings: aimed at them he
+stopped. Now a box like a fighter's ledge box: Yuya's own vanilla one (Rosalina's vl group 7, (0, 9, 15, 14), the
+falling mode's 0.6 x width behind: 15 in front, 9 behind, 9 to 23 over the feet) with its bottom taken down to 4
+under his feet (he flies at ledge height, a fighter hangs under it), x his size (`yy_tv_box_front / _back / _low /
+_high`). Every frame of the flight (and from just before a line he meets) the stage is probed down through the box
+every 2.5 (`yy_tv_box_step`, then bisected): a probe on open air next to one on a floor is a ledge; the nearest is
+caught if the way to it (along, then up) crosses no line. None is caught over the stage (a floor under his own x), so
+it never catches through the stage, from under its middle or from far below. Checks: `yuya_msc_test.py` R, 7 catches
+(Smashville / Battlefield diagonals, the sloped underside, a wall, straight up beside a ledge, flying just over it)
+and 4 refusals. Preview `yuya_ledge_box.png`: Smashville's right ledge and Battlefield's left one, the lvd outlines
+(`XVillage00.lvd`, `BattleField_f00.lvd`), five aims each, phase 4 left, the box (drawn where it caught) right.
+
+**Approximations (phase 4 fix).**
+- The travel is measured from Yuya's place, not from where Highway Star was when ASBR let him go (the same while Yuya
+  stands; the moves that travel stop him or barely move him).
+- A FWDVELOCITY speed holds until the next set (ASBR's Stand is airborne, no brake: read so, not traced frame by
+  frame); the GOBACK ease ^ 3.25 for ^ 3.32.
+- The depth is folded into forward distance (`yy_flatten_depth()`); ASBR's 1.1 draw scale for Highway Star is still
+  not applied.
+- Highway Star's charge shake (+-0.3 x size) is ours; the command grab's travel is phase 4's 90.
+- Stand-off dash attack: the stand-in (no ASBR move).
+- Not checked in game: whether the Catch status changes anything else for the command grab (its own grab box only).
+
+**Checks.**
+- `tools/yuya_msc_test.py`: 238 checks, 0 failed (P offsets / travel / shake, Q side special charge, dash stop,
+  command grab via Catch, up-special charge, R speed, ledge box).
+- `tools/msc_stack_check.py`: yuya.mscsb 0 of 2382 scripts, tico.mscsb 0 of 353 (globals 90 / 59 of 128).
+- `tools/yuya_fx_test.py --msc`, `tools/yuya_specials_acmd_test.py`, `tools/yuya_motions_test.py`: 0 failed.
+- `tools/nut_mip_test.py` with the vanilla fighter folders: 0 failed (532 textures).
+- No game.bin / motion change: the effect scripts are the effects package's.
+
+**Build.**
+
+    python3 -I tools/asbr_model.py fighters/yuya/model.json ASBR_DIR VANILLA/fighter/rosetta/model OUT   (model.nut with mips)
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o yuya.mscsb
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb
+    python3 -I tools/fighter_param.py set fighter_param.bin OUT.bin 74 44=1.15 45=10.957 49=1.035 185=11.04
