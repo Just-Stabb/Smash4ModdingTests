@@ -3299,6 +3299,33 @@ def check_loop_spin(inst, name, rep):
                 'a hang): %s' % ', '.join(bad))
 
 
+def check_jump_missing(inst, name, base, vanilla, rep):
+    """S40 jump-missing: a body script whose JUMP names a script its own file doesn't have, where the base's same
+    script doesn't do the same (vanilla files have a few: Rosalina's specialairs JUMPs to "specials", which her game.bin
+    lacks, so how the game resolves such a JUMP is not known: the script may run nothing). Yuya phase 4: his
+    StandOnSpecialAirS game script JUMPed to "specials" (phase 2's copy of Rosalina's), so the Stand Rush's cue there
+    was rewritten as the script's own blocks [WARN in game.bin, INFO elsewhere]"""
+    bdir = base_body_dir(vanilla, base.get('base', '')) if base else None
+    for fn in ('game', 'effect', 'sound', 'expression'):
+        sc = scripts(inst, 'fighter/%s/script/animcmd/body/%s.bin' % (name, fn))
+        if not sc:
+            continue
+        known = set()
+        if bdir and os.path.exists(os.path.join(bdir, fn + '.bin')):
+            for h, cmds in acmd.ACMDFile.load(os.path.join(bdir, fn + '.bin')).scripts.items():
+                known |= {(h, int(c.params[0]) & 0xFFFFFFFF) for c in cmds if c.name == 'JUMP' and c.params}
+        bad = []
+        for h, cmds in sc.items():
+            for c in cmds:
+                t = int(c.params[0]) & 0xFFFFFFFF if c.name == 'JUMP' and c.params else None
+                if t is not None and t not in sc and (h, t) not in known:
+                    bad.append('%08X -> %08X' % (h, t))
+        if bad:
+            rep.add('WARN' if fn == 'game' else 'INFO', 'S40 jump-missing',
+                    'body/%s.bin: scripts jumping to a script the file does not have, unlike the base\'s (they may run '
+                    'nothing: give them their own commands): %s' % (fn, ', '.join(sorted(bad))))
+
+
 def check_assets(inst, name, base, rep):
     ui = (base.get('ui') or {}).get('name') or base.get('cap') or name.capitalize()
     # an Ultimate port (fighters/NAME/port.json) whose packages ship none of a set: the game shows tools/add_fighter.py's
@@ -5751,6 +5778,7 @@ def main():
     check_smash_holds(inst, a.name, base, vanilla, rep)
     check_charge_joints(inst, a.name, joints, rep)
     check_loop_spin(inst, a.name, rep)
+    check_jump_missing(inst, a.name, base, vanilla, rep)
     check_sound_tables(inst, a.name, kind, rep)
     check_sound_ids(inst, a.name, rep)
     check_sound_bank_ids(inst, a.name, kind, vanilla, rep)

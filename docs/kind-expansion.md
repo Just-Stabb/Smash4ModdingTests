@@ -163,8 +163,13 @@ then ordered steps (`series`: Minecraft 0x2A, Dragon Quest 0x2B, My Hero Academi
 original word changed; then `yuya_motions` (`tools/yuya_motion_cave.py`, Yuya's hitboxes phase): kind 0x4A's motion
 table 0x253 -> 0x265 and Highway Star's (tico 0x1AB) 121 -> 148 from extra_kinds.json "motions_new" /
 "weapon_motions_new" -> 3b7c9f9c (Cemu RPXHash e94203ce), five words in kind_expand's / weapon_expand_append's own
-copies (0x04BAC3A8 / AC / B0, 0x04C2C008 / 0C), the tables in region `yuya_motions` 0x04C2E000 - 0x04C34000; the step
-list is exe_chain.py's docstring), each
+copies (0x04BAC3A8 / AC / B0, 0x04C2C008 / 0C), the tables in region `yuya_motions` 0x04C2E000 - 0x04C34000; then
+`world_stop` (`tools/world_stop_cave.py`, Yuya's Stand-on specials: the ACMD command World_Stop, docs/stand-rush-pause.md)
+-> d88cfdda, region 0x04C2D000 - 0x04C2E000, trampolines 0x037EE4E0 - 0x037EE4F4, chained in front of Supamario's
+ws_* hooks; then `yuya_stats` (`tools/yuya_stats_cave.py`: Yuya's Stand-on movement stats from his vl file's special_n
+while his Stand is on, the fighters' get_float head 0x02F1DBE4 -> `b 0x04C34004`) -> d376fd4c, region `yuya_stats`
+0x04C34000 - 0x04C35000, the text section grown to it (rpx header words at 0x10470D00); the step list is
+exe_chain.py's docstring), each
 in its own `tools/exe_layout.py` region (the series steps in the series cave 0x04B8B000 - 0x04B8C000), each run through `rpx_patch.py` and its test, so a later step (another
 fix) is stacked on the same base and the final executable rebuilt byte for byte.
 
