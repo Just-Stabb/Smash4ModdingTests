@@ -70,7 +70,7 @@ the air Yuya has one clip, `atk_s_8l`, for all three, and Highway Star has his o
 | Dash attack | "Attack by following their scent!" (the user's 236S): `PL_ANM_SPA_S_15` (Yuya `spa_05`, Highway Star `spa_09`, his hit on anm frames 8 - 14), and on a hit its follow-up `PL_ANM_SPA_S_16` (Yuya and Highway Star `spa_09_hit`) |
 | Side special | "Highway Star!" (forward punch barrage; `PL_ANM_SPA_S_10`, Yuya and Highway Star `spa_05`; Stand Rush in its window, anm frames 11 - 26) |
 | Neutral special | "Shut up already, you idiot!" (read as the command throw: `PL_ANM_SPA_S_13`, Yuya and Highway Star `spa_08_str`, his grab on anm frame 16, then `PL_ANM_SPA_S_14` `spa_08_hit`; to confirm) |
-| Down special | "Sniff sniff sniff!" (rising / downward chop; `PL_ANM_SPA_S_12`, `spa_07`; hits from anm frame 11; Stand Rush in its window, anm frames 11 - 22) |
+| Down special | "Sniff sniff sniff!" (`PL_ANM_SPA_S_12`, `spa_07`; Highway Star hits on anm frames 11 - 13, COLLAPSE; Stand Rush in its window, anm frames 11 - 22) |
 | Up special | "It still remembers your scent!" (`PL_ANM_SPA_S_11`, `spa_06`; Highway Star hits from anm frame 15 to 24), reworked as a recovery: see below |
 
 - Up air: Yuya holds one of his existing Stand-on aerial poses meanwhile; the hitboxes start as Zero Suit Samus's own
