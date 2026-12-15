@@ -5017,6 +5017,14 @@ def check_css_grid(inst, src, rep):
     import chara_layout as CL
     db = inst.get('param/ui/ui_character_db.bin')
     lm_data = inst.get('ui/lumen/chara/chara.lm')
+    if db is not None and lm_data is None:
+        # Yuya phase 1 (user: "The icons are spread and not matching the previous format"): the package grew the
+        # select list by one and shipped no chara.lm, so the user's installed file showed its old num_<count> frame
+        # (the spread 0x251 layout). Whatever the vanilla file says, the user's own chara.lm decides the grid.
+        rep.add('ERROR', 'R6 css-grid', 'ui_character_db.bin ships without ui/lumen/chara/chara.lm: the select screen '
+                'shows the INSTALLED chara.lm\'s num_%03d, which may be another style (spread icons); ship the user\'s '
+                'chara.lm with that frame rewritten (tools/chara_layout.py USER.lm OUT.lm --first N --last N --style '
+                'user5c)' % len(CL.css_entries(db)))
     for rel, have in (('param/ui/ui_character_db.bin', db), ('ui/lumen/chara/chara.lm', lm_data)):
         if have is None and src.get('vanilla') and os.path.exists(os.path.join(src['vanilla'], rel)):
             if rel.endswith('.bin'):
