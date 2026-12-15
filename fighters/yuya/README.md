@@ -1097,3 +1097,98 @@ grab.**
     python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb
     python3 tools/exe_chain.py BASE.rpx OUT.rpx --work DIR
     python3 tools/fighter_param.py set fighter_param.bin OUT.bin 74 44=1.15 45=9.652 49=1.035 185=11.04   (the phase 2 fixes' row; this phase adds none)
+
+## Effects (first build)
+
+His effects: ASBR's common Stand effects (`launch_eff/ecmn.xfbin`) in his own bank (0x34A), Smash 4's common attack
+effects on every attack, and Rosalina's / Luma's effects taken off him and Highway Star. No exe change: the bank
+(base_effects, kind 0x4A) and the effect models already load by name; the new entries are appended.
+
+### What's built (`tools/yuya_fx.py`, `weapons/tico.c` "Effects")
+
+| ASBR (ecmn.xfbin) | Smash 4 | Played from |
+|---|---|---|
+| `ecmn_stand_start00` (Stand on): ring `bd_hitsimblering20f_00`, sparks `bd_add_particle00`, shock, flame billboard, distortion, black lines | `0x34A002A` PtcYuyaStandOn: ring, glow, shock, flame, 40 black lines | `tico.c` yy_vis: Highway Star shown |
+| `ecmn_stand_end00` (Stand off) | `0x34A002B` PtcYuyaStandOff: the ring shrinking, yellow-white glow, shock, flame, lines | yy_vis: Highway Star hidden (Stand off, a hit, a KO) |
+| `ecmn_stand_rush00` (Stand Rush) | `0x34A002C` PtcYuyaStandRush: 8 streaks, shock, wave ring, ring | body effect.bin, the Stand-on side / down specials (phase 4's placeholder 0x1000010 on joint 12) |
+| `ecmn_stand_loop_aura00` (the two `ecmn_stand_aura00` shells, `aura04` gold scrolled, `aura01` mask) | `0x34A002D` the effect model `EffYuyaStandAura` (model-only entry, flags 0x200 as Luma's FlyrollAura) | yy_vis: following RotN (bone 2002) while Highway Star is shown |
+| Rosalina's 42 entries `0x34A0000` - `0x34A0029` | each on `PtcYuyaNone` (one emitter that draws nothing) | whatever still asks for one (Luma's native twinkles / attack glow) gets nothing |
+| (Smash 4's own) | AttackLine `0x100008D` the frame before each hit window, AttackImpact `0x100008F` on the hit | 30 body attack scripts (65 commands), 28 Highway Star scripts (81) |
+
+Textures: every piece's texture is ASBR's, baked into the template emitter's BC4 shape (grey in R = G = B):
+`ecmn_hitring00` (ring), `ecmn_wave01` (wave), `ecmn_shock00` (shock), `ecmn_stand_aura01` x `aura04` (flame),
+`ecmn_particle01` mirrored (glow), `ecmn_line00` (lines), `ecmn_particle00` mirrored (streaks). Colours: ASBR's three
+RGBA colour keys per record (+0x8C / +0x9C / +0xAC) as the emitter's colour keys, and the records' scale keys
+(+0x50) and lives (u16 +0x28, 30 fps frames x 2). The aura: ASBR's meshes (A matrix Z-up -> Y-up, x 0.06 = 0.1 x the
+loop's 0.6, then the loop's (0, 0, -50) cm drop), `aura04` (DXT5 gold) on UV0 scrolled U 1 / V 6 (inner) and V 7
+(outer) per 400 game frames (ASBR's 200), `aura01`'s mask (UV1) baked into the vertex alpha x ASBR's own vertex alpha.
+No emitter brings a shader: every new one is a copy of one already in the bank (TicoImpactLight/flare1,
+TicoDead2/DeadLine1).
+
+Scripts (`yuya_fx.py scripts`, over `yuya_specials_acmd.py`'s output; only body/effect.bin and
+weapon/tico/effect.bin change):
+- body: every bank-0x34A effect under 0x34A002A dropped (19, with the LAST_EFFECT_* after them); the smash-hold
+  flashes, dust and the other common effects kept. Rush placeholder -> 0x34A002C on bone 0 at his spine's (joint 12)
+  place that frame, Y 90 (the streaks lie in the call's XY plane).
+- Highway Star: every effect command dropped (78: Luma's own and her common ones, placed for her size), then the
+  attack effects made for him. The pink-white glow and stars on his moves in the user's video were these, Luma's
+  native twinkles (now empty entries) and two hard-coded calls in `tico.c` (0x3270012 Luma's KO effect, 0x3270013
+  her flyroll aura: taken out).
+- The attack effects: per hit window (a window starts where a hitbox is made while none is live; windows under 4
+  frames apart share one), the strongest hitbox's centre by forward kinematics of the slot's own animation; the line
+  from his chest (0, 9.5, 0) toward it, ending on it (XRot = -atan2(dy, dz), size |d| / 14 in 0.6 - 1.2); the impact
+  on it, size 0.8 + 0.03 x damage (max 1.3). Scripts with loops / conditions (body 0x23F, tico 0x5C) get none.
+- Commands dropped inside loops / If-Else blocks shorten the block lengths and the loop's Goto (port_check S41).
+
+`tico.c` (new functions before `yy_pin`, the visibility sites in yy_pin / yy_split / yy_travel calling `yy_vis(on)`
+instead of `VisibilityModule(0x2710, on)`): on shown, the on flash world-placed at Highway Star (x, y + 10.25 x
+yy_scale(), z; world-placed so it isn't hidden with him) and the aura (`0x2723` kill at once, then `0x2712` on RotN,
+size yy_scale()), renewed every 400 frames (its model's 401); on hidden, the off flash and the aura killed at once.
+Two globals (yy_fx_vis, yy_fx_t; 49 of 128).
+
+### Approximations
+
+- The flashes' piece sizes: ASBR's scale keys x a base per piece chosen against the Stand (ring 11, glow 5, shock 10,
+  flame 18, lines 8 x 10, streaks 20 x 30 units at ratio 1): ASBR's billboards' own base sizes aren't decoded.
+- The keys' times: drawn at 0 / 50 / 100 % of the life (not decoded). An added fade (alpha held to 70 % of the life,
+  then to 0) where ASBR's keys hold: ASBR cuts the piece at its life end.
+- The flame: ASBR's orange flame texture as a grey shape (`aura01` around a ring x `aura04`'s brightness) with
+  ASBR's orange colour key; its upward / downward UV scroll left out.
+- The distortion (refraction) piece left out. The black lines: alpha blend, black; their count (40), speed and
+  spread by eye.
+- The aura: one texture layer (`aura04`) where ASBR has the `falloff05` ramp too; the mask in the vertex alpha (it
+  doesn't scroll, ASBR's mask scrolls U -4 / +4); NU_effColorGain 2.0 rgb (a stand-in for ASBR's glare / bloom),
+  alpha 0.5 (the loop's opacity); the -5 drop unscaled; the effect size yy_scale(); the scroll direction (sign) not
+  checked against ASBR in motion. The renewal every 400 frames restarts the model at frame 0, the same picture as
+  frame 400 (every scroll a whole number of periods).
+- The flashes' height (10.25 x his scale, the Stand's middle) and the rush flash's place (his spine) are ours;
+  ASBR plays them on `spine1`.
+- The off flash also plays when a hit hides Highway Star (and the on flash when he comes back after it): ASBR's
+  behaviour on a hit isn't traced.
+- Attack lines from his chest, not along the swing (a hitbox's offset is valid on its first frame only).
+- Not done yet: the throws' stand_end flash, his own move effects from `4fgm01eff1.xfbin` (Highway Star's blue move
+  aura `4hws01_eff_aura01`, the foot flames, leg lines, bullets), the Final Smash bank 0x44A. Native Luma code may
+  still call Rosalina's real bank (0x327) ids for the article; those draw only when Rosalina's bank is loaded (a
+  Rosalina in the match).
+
+### Checks
+
+- `tools/yuya_fx_test.py --bank --scripts --msc`: 44 checks, 0 failed (textures, clean with blocks / loops, the
+  attack effects' geometry, the rush call, the bank's ids, the scripts, yy_vis in the MSC interpreter).
+- `tools/yuya_msc_test.py`: 0 failed (331 tico scripts with no stack problem, globals 49 of 128).
+- Sm4shCommand round trip (each script decompiled and compiled back): body effect.bin 184 scripts, Highway Star's
+  54, 0 differ.
+- `tools/effect_ref_check.py yuya ... --kind 0x4A=yuya --ids 0x34A002A 0x34A002B 0x34A002D` (new options): no ERROR
+  of ours; R11 reports 0x15122004 in Rosalina's EffRosettaTicoDead2 / FlyrollAura, as vanilla Rosalina's bank has it
+  (no entry uses those models now).
+- ptcl validate: no error; 102 shaders, none added.
+
+### Build
+
+    python3 -I tools/yuya_fx.py bank PHASE1/fighter/yuya/effect/yuya ASBR/launch_eff/ecmn.xfbin OUT/fighter/yuya/effect/yuya
+    python3 -I tools/yuya_fx.py scripts --base BASE/fighter/yuya/script/animcmd --out OUT/animcmd --rpx PHASE4.rpx \
+        --model MODEL --motion MOTION --skeleton body_skeleton.json --tico-skeleton tico_skeleton.json
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb
+
+BASE: phase 4's build (`yuya_specials_acmd.py`'s output). The package holds the bank (ptcl, efc,
+model/EffYuyaStandAura), body/effect.bin, weapon/tico/effect.bin and tico.mscsb; it goes on after phase 4.

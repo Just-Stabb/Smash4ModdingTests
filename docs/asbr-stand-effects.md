@@ -527,6 +527,15 @@ moves (GHA, throws, specials). Build them when those moves are ported:
 - the flame as an effect model (Option B);
 - the small ones as ptcl or effect models.
 
+### Built: Yuya's effects, first build
+
+`tools/yuya_fx.py` (fighters/yuya/README.md "Effects (first build)") builds the on / off / rush flashes as ptcl sets
+and the loop aura as an effect model (Option B), played from Highway Star's MSC. The Particle records it reads
+(`nuccChunkParticle`, 0xD0-byte records from +0x2C, a u32 index from 1 at +0): the piece type at +0xC, the count at
++0x1C (2 floats), the life at +0x28 (u16, 30 fps frames), the scale block at +0x50 (15 floats: the three scale keys
+among them), the three RGBA colour keys at +0x8C / +0x9C / +0xAC. Still open: the keys' times, the billboards' base
+sizes, speeds and emission shapes (the build sizes and spreads them by eye, README "Approximations").
+
 ## The helper: `tools/asbr_eff_info.py`
 
 Usage:

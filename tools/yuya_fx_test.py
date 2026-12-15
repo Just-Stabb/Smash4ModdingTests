@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""Checks of tools/yuya_fx.py (Yuya's effects, fighters/yuya/README.md "Effects (first build)") and of Highway Star's
+Stand flashes / aura in tico.c (yy_vis).
+
+  python3 -I tools/yuya_fx_test.py [--bank OUT_EFFECT_DIR] [--scripts OUT_ANIMCMD] [--msc TICO.mscsb]
+
+With no option: the pure parts (the texture bakes, the script cleaning with its blocks / loops, the attack effects'
+geometry, the Stand Rush call). --bank: yuya_fx.py bank's output (ids, sets, the old entries emptied, no new shader,
+the aura model). --scripts: yuya_fx.py scripts' output (no Rosalina / Luma effect left, Highway Star's effect
+commands only Smash's common attack effects). --msc: tico.c compiled (the flashes and the aura through yy_vis, run in
+yuya_msc_test.py's interpreter with the game's modules mocked).
+"""
+import argparse
+import math
+import os
+import sys
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import acmd  # noqa: E402
+import yuya_fx as FX  # noqa: E402
+
+FAILS = []
+
+
+def check(what, good, detail=''):
+    print('%s %s%s' % ('ok  ' if good else 'FAIL', what, (': ' + detail) if detail else ''))
+    if not good:
+        FAILS.append(what)
+
+
+def C(name, *p):
+    return FX.C(name, *p)
+
+
+def ge2(g, size=1.0):
+    return C('Graphic_Effect2', g, 0, 0.0, 1.0, 2.0, 0.0, 0.0, 0.0, size, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)
+
+
+def words(cmds):
+    return sum(FX.words(c) for c in cmds)
+
+
+def pure():
+    # textures
+    strip = np.tile(np.linspace(1.0, 0.0, 16)[:, None], (1, 32))          # bright at V 0 (the outer rim)
+    ring = FX.polar(strip, 0.5, 1.0, size=64)
+    c = 31.5
+    check('polar: 0 outside the ring and in its hole', ring[0, 0] == 0.0 and ring[32, 32] == 0.0)
+    check('polar: bright at the outer rim, dark at the inner', ring[32, 63 - 1] > 0.8 and ring[32, 32 + 17] < 0.3,
+          '%.2f %.2f' % (ring[32, 62], ring[32, 49]))
+    soft = FX.polar(strip, 0.5, 1.0, size=64, soft=0.25)
+    check('polar soft: the outer rim faded', soft[32, 63] < 0.2 < ring[32, 62], '%.2f' % soft[32, 63])
+    q = np.zeros((8, 8))
+    q[7, 7] = 1.0
+    m = FX.mirror_quarter(q)
+    check('mirror_quarter: 2x the size, the bright corner in the middle, symmetric',
+          m.shape == (16, 16) and m[7, 7] == 1.0 and m[8, 8] == 1.0 and (m == m[::-1, ::-1]).all())
+    del c
+
+    # clean: flat
+    old = [ge2(0x34A0004), C('LAST_EFFECT_SET_COLOR', 1.0, 0.5, 0.5), C('FRAME', 3.0), ge2(0x100008F),
+           C('LAST_EFFECT_SET_RATE', 2.0)]
+    new = FX.clean(old, FX.own_old)
+    check('clean: an old bank id and its LAST_EFFECT_* dropped, a common effect and its own kept',
+          [c.name for c in new] == ['FRAME', 'Graphic_Effect2', 'LAST_EFFECT_SET_RATE'])
+    check('own_old: 0x34A0000 - 0x34A0029 only', FX.own_old(ge2(0x34A0000)) and FX.own_old(ge2(0x34A0029)) and
+          not FX.own_old(ge2(0x34A002A)) and not FX.own_old(ge2(0x1000010)))
+    # clean: a loop (Luma's 022F7B09: Set_Loop / WAIT / Graphic_Effect2 / Goto -19)
+    loop = [C('FRAME', 2.0), C('Set_Loop', 0xFFFFFFFF), C('WAIT', 5.0), ge2(0x1000010)]
+    loop.append(C('Goto', (-(words(loop[2:]))) & 0xFFFFFFFF))
+    check('the loop as Luma has it: Goto -19', loop[-1].params[0] == (-19) & 0xFFFFFFFF)
+    new = FX.clean(loop, FX.is_effect)
+    check('clean in a loop: the Goto shortened by the words dropped (-2: WAIT only)',
+          [c.name for c in new] == ['FRAME', 'Set_Loop', 'WAIT', 'Goto'] and new[-1].params[0] == (-2) & 0xFFFFFFFF,
+          str(new[-1].params))
+    # clean: True / Else blocks (Luma's BC19E90F), and a Goto round them
+    t_body = [C('External_Graphic', 0x34A001A, 0, -0.7, 3.5, 0.0, 0.0, 0.0, 0.0, 1.0, 1), C('WAIT', 1.0)]
+    e_body = [C('External_Graphic', 0x34A001A, 0, -0.7, 3.5, 0.0, 0.0, 0.0, 0.0, 1.5, 1), C('WAIT', 1.0)]
+    cmp_ = C('IS_FLAG', 0x2000000A)
+    tr = C('True', 0)
+    el = acmd.Command(0x895B9275, [0])        # Else(Offset) (SALT's; acmd.py's 'Else' name is another command)
+    blk = [C('Set_Loop', 0xFFFFFFFF), cmp_, tr] + t_body + [el] + e_body
+    tr.params[0] = words([tr] + t_body + [el])
+    el.params[0] = words([el] + e_body)
+    blk.append(C('Goto', (-words(blk[1:])) & 0xFFFFFFFF))
+    new = FX.clean(blk, FX.is_effect)
+    nt = [c for c in new if c.name == 'True'][0]
+    ne = [c for c in new if c.ident == 0x895B9275][0]
+    ng = new[-1]
+    check('clean in True / Else: each block shortened by its dropped words',
+          nt.params[0] == words([tr, t_body[1], el]) and ne.params[0] == words([el, e_body[1]]),
+          '%d %d' % (nt.params[0], ne.params[0]))
+    check('clean in True / Else: the loop\'s Goto too', ng.params[0] == (-words(new[1:-1])) & 0xFFFFFFFF,
+          hex(ng.params[0]))
+    check('clean: no effect left, the rest in order', [c.name for c in new] ==
+          ['Set_Loop', 'IS_FLAG', 'True', 'WAIT', 'Else', 'WAIT', 'Goto'])
+
+    import port_check as PC
+    naive = [c for c in blk if not FX.is_effect(c)]
+    check('port_check S41 acmd-blocks: the effects dropped as a plain filter (blocks / Goto as they were) flagged',
+          len(PC.acmd_block_errors(naive)) == 3, str(PC.acmd_block_errors(naive)))
+    check('port_check S41: clean\'s output and the original pass', not PC.acmd_block_errors(new) and
+          not PC.acmd_block_errors(blk) and not PC.acmd_block_errors(FX.clean(loop, FX.is_effect)))
+
+    # timeline
+    sc = [C('FRAME', 4.0), ge2(1), C('WAIT', 3.0), ge2(2), C('FRAME', 6.0), ge2(3), acmd.Command(acmd.END)]
+    tl = FX.timeline(sc)
+    check('timeline: FRAME / WAIT frames', [f for f, _c in tl] == [4.0, 7.0, 7.0], str([f for f, _c in tl]))
+    check('timeline: a loop is left alone', FX.timeline(loop) is None)
+    back = FX.from_timeline(tl + [(5.0, ge2(9))])
+    check('from_timeline: sorted, FRAMEs between', [(c.name, c.params[0]) for c in back] ==
+          [('FRAME', 4.0), ('Graphic_Effect2', 1), ('FRAME', 5.0), ('Graphic_Effect2', 9), ('FRAME', 7.0),
+           ('Graphic_Effect2', 2), ('Graphic_Effect2', 3)])
+
+    # attack effects
+    class FakeFk:
+        def __init__(self, p):
+            self.p = np.array(p)
+            self.by_joint = {}
+
+        def centre(self, slot, f, h):
+            return self.p
+    hit = C('Hitbox', 0, 0, 0, 12.0, 361, 50, 0, 30, 5.0, 0.0, 6.0, 15.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0)
+    fx = FX.attack_effects(FakeFk((0.0, 5.5, 16.0)), 0, [(10.0, [hit])])
+    line = [c for f, c in fx if c.params[0] == FX.LINE]
+    imp = [(f, c) for f, c in fx if c.params[0] == FX.IMPACT]
+    check('attack effects: a line the frame before, the impact on the hit frame',
+          len(line) == 1 and [f for f, c in fx] == [9.0, 10.0])
+    lc = line[0].params
+    xr = math.radians(lc[5])
+    end = np.array([lc[3], lc[4]]) + np.array([-math.sin(xr), math.cos(xr)]) * 14.0 * lc[8]
+    check('attack effects: AttackLine (along +Z, XRot = -atan2) ends at the hit centre', np.allclose(end, (5.5, 16.0),
+          atol=0.05), str(end))
+    check('attack effects: the impact at the centre, sized by damage (0.8 + 0.03 x 12)',
+          imp[0][1].params[3:5] == [5.5, 16.0] and abs(imp[0][1].params[8] - 1.16) < 1e-9, str(imp[0][1].params[3:9]))
+    fx = FX.attack_effects(FakeFk((0.0, 9.5 - 1e-4, 2.0)), 0, [(3.0, [hit])])
+    check('attack effects: a hit by his chest gets the impact only', [c.params[0] for f, c in fx] == [FX.IMPACT])
+    fx = FX.attack_effects(FakeFk((0.0, 9.5, -1e-4 + 14.0)), 0, [(3.0, [hit]), (5.0, [hit]), (9.0, [hit])])
+    check('attack effects: windows under 4 frames apart share one', sum(c.params[0] == FX.IMPACT for f, c in fx) == 2)
+    neg = [p for f, c in FX.attack_effects(FakeFk((0.0, 9.5, -0.004)), 0, [(1.0, [hit])]) for p in c.params
+           if isinstance(p, float) and math.copysign(1.0, p) < 0 and p == 0.0]
+    check('attack effects: no -0.0 (Sm4shCommand compiles its "-0" back to +0)', not neg)
+
+    # the Stand Rush call
+    class Rig:
+        def world(self, anim, f):
+            m = np.eye(4)
+            m[:3, 3] = (0.5, 11.32, -2.4)
+            return {'SpineN': m}
+    fk = FakeFk((0, 0, 0))
+    fk.rig, fk.by_joint, fk.slot_anims = Rig(), {FX.RUSH_BONE: 'SpineN'}, {7: 'anim'}
+    ph = C('Graphic_Effect2', FX.RUSH_FLASH, FX.RUSH_BONE, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0,
+           0.0, 0.0, 0)
+    r = FX.rush_call(ph, fk, 7, 3.0)
+    check('rush: the placeholder -> 0x34A002C on bone 0 at his spine, Y 90 (the streaks on the screen)',
+          r.params[:7] == [FX.ID_RUSH, 0, 0.0, 11.32, -2.4, 0.0, 90.0] and words([r]) == words([ph]), str(r.params[:7]))
+    r = FX.rush_call(ph, fk, None, 3.0)
+    check('rush: no animation: on joint 12 as it was, the id changed', r.params[:2] == [FX.ID_RUSH, FX.RUSH_BONE])
+
+
+def bank(d):
+    import efc as EFC
+    import ptcl as P
+    stem = os.path.join(d, 'yuya.010d0000')
+    p = P.Ptcl(open(stem + '.ptcl', 'rb').read())
+    e = EFC.Efc(open(stem + '.efc', 'rb').read())
+    check('bank: ptcl validates', p.validate() == [], str(p.validate()[:3]))
+    check('bank: 46 entries (42 + 4)', len(e.entries) == FX.OLD_ENTRIES + 4, str(len(e.entries)))
+    none = p.find_set('PtcYuyaNone')
+    old = e.entries[:FX.OLD_ENTRIES]
+    check('bank: every old entry (0x34A0000 - 0x34A0029) on PtcYuyaNone, no model',
+          all(x[1] == none + 1 and x[2] == 0 for x in old))
+    want = {FX.ID_ON: 'PtcYuyaStandOn', FX.ID_OFF: 'PtcYuyaStandOff', FX.ID_RUSH: 'PtcYuyaStandRush'}
+    for g, name in want.items():
+        x = e.entries[g & 0xFFFF]
+        check('bank: 0x%X -> %s' % (g, name), x[1] == p.find_set(name) + 1 and x[2] == 0)
+    x = e.entries[FX.ID_AURA & 0xFFFF]
+    check('bank: 0x%X -> the model EffYuyaStandAura (no set)' % FX.ID_AURA,
+          x[1] == 0 and x[2] and e.models[x[2] - 1] == 'EffYuyaStandAura', str(x))
+    ems = p.sets[none]['emitters']
+    check('bank: PtcYuyaNone emits nothing', len(ems) == 1)
+    md = os.path.join(d, 'model', 'EffYuyaStandAura')
+    check('bank: the aura model\'s files', all(os.path.exists(os.path.join(md, 'model.' + k))
+                                              for k in ('nud', 'nut', 'vbn', 'omo', 'mta', 'xmb')))
+
+
+def scripts(d):
+    left, tico_ids = [], set()
+    for sub in ('body', os.path.join('weapon', 'tico')):
+        f = acmd.ACMDFile.load(os.path.join(d, sub, 'effect.bin'))
+        for h, sc in f.scripts.items():
+            for c in sc:
+                if FX.own_old(c):
+                    left.append((sub, '%08X' % h, hex(c.params[0])))
+                if 'tico' in sub and FX.is_effect(c):
+                    tico_ids.add(c.params[0])
+            check_end = sc and sc[-1].ident == acmd.END
+            if not check_end:
+                left.append((sub, '%08X' % h, 'no Script_End'))
+    check('scripts: no Rosalina / Luma bank effect left (0x34A0000 - 0x34A0029), every script ends', not left,
+          str(left[:5]))
+    check('scripts: Highway Star\'s effects only AttackLine / AttackImpact', tico_ids <= {FX.LINE, FX.IMPACT},
+          str(sorted(hex(i) for i in tico_ids)))
+
+
+def msc(path):
+    import yuya_msc_test as T
+    cpath = os.path.join(os.path.dirname(HERE), 'fighters', 'yuya', 'weapons', 'tico.c')
+    L = T.Luma(path, cpath)
+    L.run('func_43')
+
+    def fx():
+        return [c[1] for c in L.calls if c[0] == 0x1C]
+    L.slot(2, x=30.0, y=10.0, on=1.0, claim=1.0)
+    L.frame()
+    f = fx()
+    on = [a for a in f if a[0] == 0x3]
+    check('MSC Stand on: shown, the on flash (0x34A002A) at his place, 10.25 up',
+          L.vis == 1 and len(on) == 1 and on[0][1] == FX.ID_ON and
+          abs(T.i2f(on[0][2]) - L.pos[0]) < 1e-4 and abs(T.i2f(on[0][3]) - (L.pos[1] + 10.25)) < 1e-4,
+          str([hex(a[1]) for a in on]))
+    check('MSC Stand on: the aura (0x34A002D) killed (1, 1) then made on RotN (2002)',
+          [a[:2] for a in f if a[1] == FX.ID_AURA] == [(0x2723, FX.ID_AURA), (0x2712, FX.ID_AURA)] and
+          [a for a in f if a[0] == 0x2712][0][2] == 2002)
+    L.frame()
+    check('MSC held on: nothing new', fx() == [])
+    n = 0
+    for _ in range(398):
+        L.frame()
+        n += len(fx())
+    L.frame()
+    check('MSC the aura renewed 400 frames after it was made (its model\'s 401 frames), nothing before',
+          n == 0 and [a[0] for a in fx()] == [0x2723, 0x2712])
+    L.slot(2, x=30.0, y=10.0, on=1.0, hide=1.0, claim=2.0)
+    L.frame()
+    f = fx()
+    check('MSC hidden (a hit): the off flash (0x34A002B, world-placed) and the aura killed at once',
+          L.vis == 0 and [(a[0], a[1]) for a in f] == [(0x3, FX.ID_OFF), (0x2723, FX.ID_AURA)] and f[1][2:4] == (1, 1))
+    L.frame()
+    check('MSC held hidden: nothing new', fx() == [])
+    L.slot(2, x=30.0, y=10.0, on=1.0, claim=2.0)
+    L.frame()
+    check('MSC shown again: the on flash and the aura', [(a[0], a[1]) for a in fx()] ==
+          [(0x3, FX.ID_ON), (0x2723, FX.ID_AURA), (0x2712, FX.ID_AURA)])
+    L.slot(2, x=30.0, y=10.0, on=0.0, claim=2.0)
+    L.frame()
+    check('MSC Stand off: the off flash, the aura killed', [(a[0], a[1]) for a in fx()] ==
+          [(0x3, FX.ID_OFF), (0x2723, FX.ID_AURA)])
+    src = open(cpath).read()
+    code = '\n'.join(l.split('//')[0] for l in src.splitlines())
+    check('MSC tico.c: no EffectModule call on 0x327xxxx (Luma\'s KO effect, its attack effect: gone)',
+          'EffectModule(0x3, 0x327' not in code and 'EffectModule(0xb, 0x327' not in code)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('--bank')
+    ap.add_argument('--scripts')
+    ap.add_argument('--msc')
+    a = ap.parse_args()
+    pure()
+    if a.bank:
+        bank(a.bank)
+    if a.scripts:
+        scripts(a.scripts)
+    if a.msc:
+        msc(a.msc)
+    print('%d failed' % len(FAILS))
+    sys.exit(1 if FAILS else 0)
+
+
+if __name__ == '__main__':
+    main()

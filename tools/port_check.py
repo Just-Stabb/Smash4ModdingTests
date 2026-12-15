@@ -3326,6 +3326,50 @@ def check_jump_missing(inst, name, base, vanilla, rep):
                     'nothing: give them their own commands): %s' % (fn, ', '.join(sorted(bad))))
 
 
+ACMD_BLOCKS = (0x4C0DBE48, 0x895B9275, 0xC31DF569, 0x47810508, 0x870CF021, 0xA5BD4F32)  # thread, Else, Is_Not_Bool,
+# Is_Bool, False, True: params[0] the block's length in words from its own first word (SALT's ACMDScript)
+ACMD_GOTO = 0x38A3EC78                                                                    # a loop's Goto: words back
+
+
+def acmd_block_errors(cmds):
+    """[text]: blocks / loop jumps that don't end on a command boundary inside the script"""
+    pos, at = [], 0
+    for c in cmds:
+        pos.append(at)
+        at += len(c.encode()) // 4
+    edges = set(pos) | {at}
+    bad = []
+    for i, (c, w) in enumerate(zip(cmds, pos)):
+        if not c.params:
+            continue
+        v = int(c.params[0]) & 0xFFFFFFFF
+        if c.ident in ACMD_BLOCKS:
+            if w + v not in edges or v < len(c.encode()) // 4:
+                bad.append('%s at command %d: length %d words ends inside a command or past the script' % (c.name, i, v))
+        elif c.ident == ACMD_GOTO:
+            o = v - (1 << 32) if v >= 1 << 31 else v
+            if w + o not in edges or w + o < 0:
+                bad.append('Goto at command %d: jumps %d words, not to a command' % (i, o))
+    return bad
+
+
+def check_acmd_blocks(inst, name, rep):
+    """S41 acmd-blocks: an If / Else / thread block's length or a loop's Goto (both counted in words) that doesn't
+    land on a command of its script: the game reads from the middle of a command (Sm4shCommand throws on the script).
+    Yuya's effects' first build: dropping Luma's effects from inside her loops / Else blocks without shortening them
+    left a Goto 17 words too far back (tools/yuya_fx.py clean now shortens them) [ERROR]"""
+    bad = []
+    for rel in sorted(inst.files):
+        if not (rel.startswith('fighter/%s/script/animcmd/' % name) and rel.endswith('.bin')):
+            continue
+        for h, cmds in (scripts(inst, rel) or {}).items():
+            for b in acmd_block_errors(cmds):
+                bad.append('%s %08X %s' % (rel.split('/animcmd/')[1], h, b))
+    if bad:
+        rep.add('ERROR', 'S41 acmd-blocks', 'ACMD blocks / loops not ending on a command: %s' % '; '.join(bad[:12]) +
+                (' (+%d)' % (len(bad) - 12) if len(bad) > 12 else ''))
+
+
 def check_assets(inst, name, base, rep):
     ui = (base.get('ui') or {}).get('name') or base.get('cap') or name.capitalize()
     # an Ultimate port (fighters/NAME/port.json) whose packages ship none of a set: the game shows tools/add_fighter.py's
@@ -5779,6 +5823,7 @@ def main():
     check_charge_joints(inst, a.name, joints, rep)
     check_loop_spin(inst, a.name, rep)
     check_jump_missing(inst, a.name, base, vanilla, rep)
+    check_acmd_blocks(inst, a.name, rep)
     check_sound_tables(inst, a.name, kind, rep)
     check_sound_ids(inst, a.name, rep)
     check_sound_bank_ids(inst, a.name, kind, vanilla, rep)
