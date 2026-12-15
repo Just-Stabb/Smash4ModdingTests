@@ -22,13 +22,20 @@ Each entry is a 0x9C header followed by its commands:
     - +0x08 a name (a bone, model or effect; often empty);
     - +0x30 u16 the anm frame it fires on (0x270E = Start, 0x270F = End);
     - +0x34 u16 the opcode;
-    - ME_ANM_SPEED_SET (0x48) has its speed as a float at +0x4C.
+    - ME_ANM_SPEED_SET (0x48) has its speed as a float at +0x4C;
+    - ME_CANCEL_OP_ADD / SUB / SET (0x8B / 0x8C / 0x8D) have their cancel mask as a u32 at +0x00.
   - A command that deals damage carries a 0x1F0 damage block right after it, not counted in the command count. These
     are ME_ATKHIT[2-5]_ON, ME_DAMAGE_SET_DIRECT and ME_GENERIC_TIMING (0xC1). The block holds the DAMAGE_ID_* name
     at +0x18 when it has one.
 
 Every motion PRM chunk of 4fgm01 / 4hws01 (patch220) parses to its exact end with these sizes. The opcode names
 are the Love Deluxe toolbox's PRM analyser's names; only the few used here are listed.
+
+Stand Rush (`stand_rush`, see stand_rush()): a Stand-mode attack (`PL_ANM_ATK_S_*`, `PL_ANM_SPA_S_*`) allows it
+while its cancel mask holds bit 0x4000 (STAND_BUTTON). In 4fgm01prm that bit is open on exactly the two Stand moves
+ASBR's movelist calls Stand Rush skills (SPA_S_10 "Highway Star!", SPA_S_12 "Sniff sniff sniff!") and on no other
+Stand-mode attack; on the Stand-off normals it is the Stand-button cancel. A Stand's own PRM (4hws01) has no cancel
+masks, so its entries take the user's entry of the same event (link_stand_rush()).
 
 The speed is the anm's playback rate from that anm frame on. 1 means one anm frame (1/30 s) per two 60 fps game
 frames (docs/xfbin-conversion.md, "Why 30 fps"), so it is the Moveset Mapper's rate for a 30 fps clip.
@@ -57,6 +64,17 @@ TAIL_OPS = (0x20, 0x22, 0x24, 0x26, 0x28, 0x30, 0xC1)
 HIT_ON = {0x20: 1, 0x22: 2, 0x24: 3, 0x26: 4, 0x28: 5}
 HIT_OFF = {0x21: 1, 0x23: 2, 0x25: 3, 0x27: 4, 0x29: 5}
 CANCEL = {0x8B: 'add', 0x8C: 'sub', 0x8D: 'set'}
+STAND_BUTTON = 0x4000           # the cancel mask bit read as the Stand (style) button: see stand_rush()
+FULL_MASK = 0xFFFFFFFF          # a SET of every bit (resets: BAS_CANCEL_ED, GRD_*, STY_S_OUT): not move-specific
+STAND_MODE_ATTACKS = ('PL_ANM_ATK_S_', 'PL_ANM_SPA_S_')
+STAND_RUSH_NOTE = ('cancel mask bit 0x4000 (the Stand button) open in a Stand-mode attack. In 4fgm01prm it is open on '
+                   'exactly SPA_S_10 and SPA_S_12, the two moves ASBR\'s movelist calls Stand Rush skills ("Highway '
+                   'Star!", "Sniff sniff sniff!"), and on no other Stand-mode attack')
+STAND_RUSH_UNSURE = ['the bit\'s meaning is inferred from one character (Yuya): it matches the movelist on all 16 of '
+                     'his Stand-mode attacks; other characters are unchecked',
+                     'windows are anm frames; whether the closing frame itself still allows it is unknown']
+STAND_RUSH_NONE = ('no entry of this chunk has a cancel mask (a Stand\'s PRM): the user\'s entry of the same event '
+                   'decides; give the user\'s PRM too')
 
 
 class PrmError(ValueError):
@@ -95,6 +113,8 @@ def parse_chunk(data, source=''):
                      name=_cstr(data[o + 0x08:o + 0x28]))
             if op == SPEED:
                 c['speed'] = struct.unpack_from('<f', data, o + 0x4C)[0]
+            if op in CANCEL:
+                c['mask'] = struct.unpack_from('<I', data, o)[0]
             if op in HIT_ON:
                 c['box'] = struct.unpack_from('<5i', data, o + 0x38) + struct.unpack_from('<f', data, o + 0x4C)
             o += COMMAND
@@ -107,6 +127,10 @@ def parse_chunk(data, source=''):
         out.append(summarise(e))
     if o != len(data):
         raise PrmError('%s: %d entries end at 0x%X, the chunk at 0x%X' % (source, count, o, len(data)))
+    if not any(c.get('mask') for e in out for c in e['commands']):       # a Stand's PRM: no cancel masks at all
+        for e in out:
+            if e['stand_rush']:
+                e['stand_rush'].update(allowed=None, windows=[], note=STAND_RUSH_NONE)
     return out
 
 
@@ -116,7 +140,7 @@ def _order(f):
 
 def summarise(e):
     """adds speeds [(frame, speed)], rates [{from, rate}], hits [{hitbox, from, to}], hitboxes (see hitboxes()),
-    cancels [{frame, op}]"""
+    cancels [{frame, op, mask}], stand_rush (see stand_rush())"""
     cmds = e['commands']
     e['speeds'] = [(c['frame'], c['speed']) for c in cmds if 'speed' in c]
     e['rates'] = rates(e['speeds'])
@@ -130,8 +154,68 @@ def summarise(e):
             open_.pop(HIT_OFF[c['opcode']])['to'] = c['frame']
     e['hits'] = hits
     e['hitboxes'] = hitboxes(cmds)
-    e['cancels'] = [dict(frame=c['frame'], op=CANCEL[c['opcode']]) for c in cmds if c['opcode'] in CANCEL]
+    e['cancels'] = [dict(frame=c['frame'], op=CANCEL[c['opcode']], mask='0x%06X' % c['mask'])
+                    for c in cmds if c['opcode'] in CANCEL]
+    e['stand_rush'] = stand_rush(e)
     return e
+
+
+def mask_windows(cmds, bit):
+    """[{from, to}] where the cancel mask holds bit: the cancel commands in frame order (the file order within a
+    frame) on a mask starting at 0; set replaces it, add ors, sub clears. to: the frame that clears it, else 'End'.
+    A SET of every bit (FULL_MASK) is not counted."""
+    mask, out = 0, []
+    for c in sorted((c for c in cmds if c['opcode'] in CANCEL), key=lambda c: _order(c['frame'])):
+        op, v = CANCEL[c['opcode']], c['mask']
+        if op == 'set':
+            mask = 0 if v == FULL_MASK else v
+        elif op == 'add':
+            mask |= v
+        else:
+            mask &= ~v
+        on = bool(mask & bit)
+        if on and (not out or out[-1]['to'] is not None):
+            out.append({'from': c['frame'], 'to': None})
+        elif not on and out and out[-1]['to'] is None:
+            out[-1]['to'] = c['frame']
+    for w in out:
+        if w['to'] is None:
+            w['to'] = 'End'
+    return out
+
+
+def stand_rush(e):
+    """None unless the entry is a Stand-mode attack (PL_ANM_ATK_S_* / PL_ANM_SPA_S_*); else {allowed, windows
+    [{from, to}] (anm frames), source, note, unsure}. parse_chunk() sets allowed None when no entry of the chunk has a
+    cancel mask (a Stand's own PRM): link_stand_rush() then takes the user's entry of the same event."""
+    if not e['event'].startswith(STAND_MODE_ATTACKS):
+        return None
+    w = mask_windows(e['commands'], STAND_BUTTON)
+    return {'allowed': bool(w), 'windows': w, 'source': None, 'note': STAND_RUSH_NOTE,
+            'unsure': list(STAND_RUSH_UNSURE)}
+
+
+def link_stand_rush(entries):
+    """fills each entry's stand_rush 'source' (file@chunk offset of the entry it was read from), and gives the
+    entries with allowed None the stand_rush of an entry of the same event in another file that has cancel masks
+    (Highway Star's SPA_S_10 takes Yuya's). Returns entries."""
+    owner = {}
+    for e in entries:
+        sr = e.get('stand_rush')
+        if sr and sr['allowed'] is not None:
+            sr['source'] = _source(e)
+            owner.setdefault(e['event'], sr)
+    for e in entries:
+        sr = e.get('stand_rush')
+        if sr and sr['allowed'] is None and e['event'] in owner:
+            o = owner[e['event']]
+            e['stand_rush'] = dict(o, windows=[dict(w) for w in o['windows']], unsure=o['unsure'] + [
+                'taken from the user\'s entry of the same event: the windows are frames of its anm'])
+    return entries
+
+
+def _source(e):
+    return '%s@%s 0x%06X' % (e.get('file', ''), e.get('chunk', ''), e['offset'])
 
 
 HITBOX_UNSURE = [
@@ -204,21 +288,20 @@ def load(path):
 
 
 def by_anm(paths):
-    """{anm name: [entry]} over the PRM files given, in file order"""
+    """{anm name: [entry]} over the PRM files given, in file order (stand_rush linked across them)"""
     out = {}
-    for p in paths:
-        for e in load(p):
-            if e['anm']:
-                out.setdefault(e['anm'], []).append(e)
+    for e in link_stand_rush([e for p in paths for e in load(p)]):
+        if e['anm']:
+            out.setdefault(e['anm'], []).append(e)
     return out
 
 
 def rate_set(e):
     """an entry as a sidecar's rate set (docs/xfbin-conversion.md)"""
     return {'entry': e['event'] or '(entry %d)' % e['index'],
-            'source': '%s@%s 0x%06X' % (e['file'], e['chunk'], e['offset']),
+            'source': _source(e),
             'rates': e['rates'], 'hits': e['hits'], 'hitboxes': [dict(h) for h in e['hitboxes']],
-            'cancels': e['cancels']}
+            'cancels': e['cancels'], 'stand_rush': e['stand_rush']}
 
 
 def _text(entries, show_all):
@@ -234,7 +317,11 @@ def _text(entries, show_all):
             dmg = '  ' + h['damage'] if h['damage'] else ''
             L.append('    hit %d  %s - %s%s' % (h['hitbox'], h['from'], h['to'], dmg))
         if e['cancels']:
-            L.append('    cancel %s' % ', '.join('%s %s' % (c['op'], c['frame']) for c in e['cancels']))
+            L.append('    cancel %s' % ', '.join('%s %s %s' % (c['op'], c['frame'], c['mask']) for c in e['cancels']))
+        sr = e['stand_rush']
+        if sr:
+            L.append('    stand rush %s%s' % ({True: 'yes', False: 'no', None: 'unknown'}[sr['allowed']], ''.join(
+                ' %s-%s' % (w['from'], w['to']) for w in sr['windows'])))
     return '\n'.join(L)
 
 
@@ -246,7 +333,7 @@ def main():
     ap.add_argument('--all', action='store_true', help='text: also the entries with no commands')
     ap.add_argument('--commands', action='store_true', help='JSON: keep every command')
     a = ap.parse_args()
-    entries = [e for p in a.files for e in load(p)]
+    entries = link_stand_rush([e for p in a.files for e in load(p)])
     if a.anm:
         entries = [e for e in entries if e['anm'] in a.anm or e['event'] in a.anm]
     if a.json:
