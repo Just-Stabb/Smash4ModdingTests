@@ -46,18 +46,20 @@ the user sets) **and different idles, rolls, spot dodge, falling and jump animat
   with them (the same entries).
 - **Spot dodge:** Yuya's Flash Cancel, ASBR's `PL_ANM_BAS_CANCEL` (`bas_jojo_01_lp`, 50 anm frames) then
   `PL_ANM_BAS_CANCEL_ED` (`bas_jojo_01_ed`, 5). Far longer than a spot dodge: trimmed or sped up when mapped.
-- **What ASBR has for the rest:** Yuya's own body has one set of basic animations (idle, walk, dash, jump, fall,
-  crouch, land) for both modes; only Highway Star has Stand-mode ones (`4hws01_bas_s_nut`, `_jump`, `_jump_lp`,
-  `_jump_front`, `_jump_back`, `_land`, `_walk_front`, `_dash_front`, `_air_recovery`, ...). So in ASBR the Stand-on
-  idle / jump / fall differ by Highway Star being out. For Smash the user picks Yuya's clip per form (any of his clips,
-  e.g. a JoJo pose for the Stand-on idle), and Highway Star's `bas_s_*` play with the Stand-on ones. Only his idle and
-  axis steps carry a PRM entry; the rest are paired by name (`bas_X` with `bas_s_X`).
+- **Idle, jump and fall in Stand on: ASBR's own** (the user). ASBR's Stand mode plays Highway Star's
+  `PL_ANM_BAS_S_*` (`4hws01_bas_s_nut`, `_nut_jump`, `_jump`, `_jump_front / back`, `_jump_lp` as `BAS_S_FALL`,
+  `_jump_front_lp / back_lp`, `_land`, `_walk_*`, `_dash_front`, `_air_recovery`, `_crouch*`, `_step_*`; shield
+  `GRD_S_*`). Yuya's own PRM has no Stand-mode body basics (no `BAS_S_` entries, no `bas_s_` clips), so his body plays
+  the same `bas_*` clips as in Stand off (read from the PRM: the game falling back to them is inferred, not seen).
+  Stand-on idle / jump / fall are therefore Yuya's `bas_*` with Highway Star's `BAS_S_*` beside him, paired by entry
+  (`PL_ANM_BAS_X` with `PL_ANM_BAS_S_X`).
+- **Stand summon / dismiss (the toggle's animations):** `PL_ANM_STY_S_IN` (Yuya `atk_s_5h`, Highway Star
+  `sty_s_in`) and `PL_ANM_STY_S_OUT` (Yuya `atk_s_5m`, Highway Star `sty_s_out`).
 - **Built as:** the Stand state picks the motion (the fighter's MSC replaces the motion the common statuses play:
   Wait / Escape / Jump / Fall with the Stand-on slot when Stand is on) and the stats (to research: Shulk's Monado
   Arts are Smash 4's own precedent for changing a fighter's speeds, jumps and weight mid-match; else an exe hook that
   reads a second fighter_param row while a flag is set, rollback-safe, i.e. the flag in the snapshotted state).
-- Open: which clip Yuya uses for each Stand-on idle / jump / fall (the user's choice), and the Stand-on stats (the
-  user's).
+- Open: the Stand-on and Stand-off stats (the user's).
 
 ## Moves
 
