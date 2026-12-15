@@ -1,0 +1,38 @@
+# Yuya Fungami (ASBR) in Smash 4: the moveset plan
+
+The user's design for Yuya, written down as they describe it, before anything is built. Converted model and animations come
+from ASBR (docs/xfbin-conversion.md); the moves are mapped with the Moveset Mapper (docs/moveset-mapper.md). Trait:
+Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirby MSC rebuild).
+
+## Decisions
+
+- **Base fighter: Rosalina & Luma** (`rosetta`, Luma = `tico`), **in a new character slot** (docs/new-fighter-slot.md),
+  not replacing Rosalina. Luma is already a separate object with its own model, motion and hitboxes that can act away
+  from its owner: it becomes **Highway Star**. Rosalina's own moves are replaced or retuned.
+- **Stats:** the user sets Yuya's fighter_param themselves.
+- Rosalina / Luma is not yet in reference/port_bases.json: its traps as a base for a new slot (Luma's own files, its
+  article / fighter kind ids, its sound and effect banks, the slot's ids) are to be found and recorded there first.
+
+## Mechanics
+
+1. **Stand on / off (toggle).** Shield + special switches Highway Star on and off; the same input does both.
+   - On the ground: from shield (+ special).
+   - In the air: shield starts an air dodge; special in its first few frames cancels it into the switch.
+   - Open: the exact air dodge window; whether the cancel uses up the air dodge / keeps its invincibility; whether the
+     ground input also works when both are pressed at once from standing / walking / dashing; the switch's animation
+     (ASBR's summon / dismiss) and whether he can act during it; cooldowns or anything forcing the Stand off; whether
+     the state carries over a lost stock.
+2. **Stand Rush.** Pressing shield during a move that allows Stand Rush in ASBR splits them: Highway Star finishes
+   that attack on his own while Yuya moves separately, as in ASBR. When Highway Star's attack finishes, Yuya is in
+   Stand off.
+   - Open: which moves (ASBR's own list, perhaps readable from the .prm files, or the user's list); what Yuya can do
+     meanwhile (move only, or anything, Stand-off moves included); whether hits on Highway Star during the rush hurt
+     Yuya (as in ASBR).
+
+## How it is built (outline, to be detailed once every move is described)
+
+- One shared system: the Stand state (on / off) and Highway Star as Luma's object. Each move is either "Yuya alone"
+  or "Highway Star attacking" (the converted clips' `@` companion files are Highway Star's side of a move).
+- MSC for the state, the switch status, the shield / air dodge checks, Stand Rush's split and its end; ACMD and the
+  Mapper's mapping for the moves themselves.
+- Rollback: everything in the fighter's own state and the game's heap (deterministic), as every mod here.
