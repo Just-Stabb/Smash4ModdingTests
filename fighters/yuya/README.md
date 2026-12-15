@@ -1348,15 +1348,33 @@ asbr_4fgm01.json` picks; `tools/yuya_acmd.py` STANDOFF_N empties their scripts: 
 Stand-off special's cancel frame is its motion's length (vl group 1 byte 2: SpecialN / AirN 64, the releases 55 / 69
 / 59, SpecialS / AirS 61, SpecialHi 74, SpecialLw / AirLw 65).
 
-**Neutral** (`yy_fn_*`). SpecialN runs to frame `yy_fn_hold_f()` 29 (ASBR SPA_03: the footprints leave on anm 5 =
-game 30) and is held there while special is held, up to `yy_fn_charge_max()` 60 frames; let go (or full) it releases
-at once: it can't be stored. The stick picks the release (up / down past `yy_fn_stick()` 0.5, else forward), on the
-ground or in the air. The charge (0 - 1) goes to Highway Star in VAR_27's fraction; he is put at Yuya + charge x
-`yy_fn_dist()` 40 x his size along the aim (up: (0.695, 0.719), the line of SPA_05's boxes, 35 cm a box each way;
-forward / low: straight ahead) and plays the carrier on Yuya's frame. Hits (`tools/yuya_specials_acmd.py --asbr`,
-the usual conversion): each ATKHIT box live from its anm frame, offsets and radii from the PRM box; up 3% at 66
-(the last 68), 23 boxes over five windows (21 - 38); forward / low 3% at 361 four times, the last 3% at 34 / 45
-BKB 60 (forward 29 - 46, low 21 - 38).
+**Neutral** (`yy_fn_*`). The first hit lands on ASBR's startup: up 18, forward 24, low 18 (`yy_fn_first_hit`; ASBR's
+command list, jojowiki "Come on, haggle with me a little more.": L 18, M 24, H 18). ASBR's own data gives the release
+clips' first hit on game 21 / 29 / 21 (4fgm01prm PL_ANM_SPA_05 / 06 / 07 ATKHIT1 on anm 8 / 10 / 8 after their slow
+wind-up: 0.5 / 0.34 / 0.5 speed to anm 2), and the start (spa_03, SPA_03) leaves the footprints on game 30 of the clip
+(anm 5 at its slowest speed set, H's 0.35), so start + release would be ~50; neither alone fits, so:
+- The release goes **as soon as special is up** (on the status's first frame for a tap): no wait for the start. The
+  release clip is **entered past the start of its wind-up**, on its frame clip hit - 1 - first hit + t (t the status
+  frame, `yy_fn_clip_hit`): a tap enters up / low on 3 - 4, forward on 5 - 6, and its first hit is on 18 / 24 / 18
+  whenever special is let go by status frame `yy_fn_tap_f()` 11. Cutting into the release (rather than playing it
+  faster) keeps the release's hits and footprints on their own clip frames (the carrier's game / effect scripts are the
+  clip's) and only drops part of its slow wind-up (ASBR's own 0.34 - 0.5 speed stretch).
+- Held, the start clip plays **faster**, x 2.64 (`yy_fn_hold_f() / yy_fn_tap_f()`), to its frame 29 by status frame 12
+  (about ASBR's speed 1.0 over anm 0 - 5: the clip carries H's 0.35), and is held there while special is held, up to
+  `yy_fn_charge_max()` 60 frames; let go (or full) it releases at once: it can't be stored. From the hold the release
+  is entered on frame clip hit - first hit + 11, so its first hit is 6 (up / low) or 12 (forward) frames after the
+  let-go (as a let-go on frame 12 would give: the timing is continuous).
+- First hit (status frames), from `yuya_msc_test.py` U: uncharged 18 / 24 / 18 (up / forward / low); held 25 frames
+  32 / 38 / 32; full charge (released by itself after 60 frames of charge, status frame 72) 78 / 84 / 78. Highway
+  Star's carrier plays on Yuya's published frame: in game the same frame or one later. Preview `neutral_timing.png`.
+
+The stick at the release picks it (up / down past `yy_fn_stick()` 0.5, else forward), on the ground or in the air.
+The charge (0 - 1) goes to Highway Star in VAR_27's fraction; he is put at Yuya + charge x `yy_fn_dist()` 40 x his
+size along the aim (up: (0.695, 0.719), the line of SPA_05's boxes, 35 cm a box each way; forward / low: straight
+ahead) and plays the carrier on Yuya's frame. Hits (`tools/yuya_specials_acmd.py --asbr`, the usual conversion):
+each ATKHIT box live from its anm frame, offsets and radii from the PRM box; up 3% at 66 (the last 68), 23 boxes over
+five windows (clip frames 21 - 38); forward / low 3% at 361 four times, the last 3% at 34 / 45 BKB 60 (forward 29 -
+46, low 21 - 38). The cancel frames stay the motions' lengths (the releases end with their clips).
 
 **Side** (`yy_fs_*`). SpecialS runs to `yy_fs_hold_f()` 22, held while special is held (60 frames at most); on frame
 `yy_fs_spawn_f()` 23 (ASBR SPA_02's spawn, anm 6) the footprints are sent `yy_fs_dmin()` 13 (ASBR's L place, 130 cm)
@@ -1409,8 +1427,9 @@ stomps a sole pair on the ground plus a footmark and the impact; the drain draws
 the runner a sole pair every `yy_fd_trail()` frames.
 
 **Approximations / stand-ins (ASBR's skill objects are encrypted: `data/skill/4fgm01_x.xfbin`).**
-- Neutral: the charge's distance (40 x size at full) and its 60 frames; the uncharged release comes ~50 frames in
-  (the hold on 29, then the release's own startup): ASBR's Medium is 24.
+- Neutral: the charge's distance (40 x size at full) and its 60 frames; the startups are the command list's (ASBR's
+  PRM gives 21 / 29 / 21 from the release clips alone); the cut from the start (or its hold pose) into the release
+  clip past its first frames is a pose jump the motion blend has to cover (not seen in game yet).
 - Side: the stomps' timing (every 8 frames), their hits (Highway Star's SPA_S_10 RUSH hit for the first four, his
   SPA_04 SMASH_UP finisher for the last), the stomp box (SPA_04's half sizes, geometric mean).
 - Down: every runner and drain value above (nothing in the readable data).

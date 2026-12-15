@@ -190,9 +190,10 @@ leaves `PL_ANM_SPA_01` (footprints, `4FGM_SLOT_01` then `4FGM_SLOT_10`) for "I g
 - **Neutral special ("Come on, haggle with me a little more.")**: Highway Star's footprints kick from near Yuya.
   Charged for more distance; the charge is released when the button is let go and can't be stored. Aimed at ASBR's
   three set angles: up (ASBR's Light, anti-air), forward (Medium) and low with Yuya crouching (Heavy). Not a projectile
-  (it can't be reflected or absorbed). Which clip is which angle: `spa_03_02` is forward (its slower startup matches
-  Medium's 24 frames against 18); `spa_03_01` up and `spa_03_03` low are read from the order and are to be checked by
-  looking at the clips.
+  (it can't be reflected or absorbed). Startup (ASBR's command list): L 18, M 24, H 18, which the Smash version keeps
+  for an uncharged release. Which clip is which angle: `spa_03_02` is forward (its slower startup matches Medium's 24
+  frames against 18); `spa_03_01` up and `spa_03_03` low are read from the order and are to be checked by looking at
+  the clips.
 - **Side special ("It can appear and disappear freely...")**: footprints appear in the air ahead and stomp down 5
   times. Charged for more distance, up to half of Smashville (ASBR's buttons set the distance, L < M < H).
 - **Down special ("I got you!")**: in ASBR, footprints run along the ground at high speed, homing in on the opponent
