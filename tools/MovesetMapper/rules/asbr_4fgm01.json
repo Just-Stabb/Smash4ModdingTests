@@ -12,6 +12,11 @@
     {"slots": "AttackAirN", "clip": "atk_8l", "why": "his neutral air is his JL (the user's plan)"},
     {"slots": "AttackAirF", "clip": "atk_8h", "why": "his forward air is his JH (the user's plan)"},
     {"slots": "AttackAirLw", "clip": "atk_8m", "why": "his down air is his JM (the user's plan)"},
+    {"slots": "Catch", "clip": "atk_nage_str", "entry": "PL_ANM_ATK_6NAGE_STR", "why": "his grab is his ASBR grab (atk_nage_str; the user's plan)"},
+    {"slots": "CatchDash", "clip": "atk_nage_str", "entry": "PL_ANM_ATK_6NAGE_STR", "why": "his dash grab is his ASBR grab (atk_nage_str; the user's plan)"},
+    {"slots": "CatchTurn", "clip": "atk_nage_str", "entry": "PL_ANM_ATK_6NAGE_STR", "why": "his pivot grab is his ASBR grab (atk_nage_str; the user's plan)"},
+    {"slots": "ThrowF", "clip": "atk_6nage_hit", "entry": "PL_ANM_ATK_6NAGE_HIT", "why": "his forward throw is his ASBR forward throw (the user's plan)"},
+    {"slots": "ThrowB", "clip": "atk_4nage_hit", "entry": "PL_ANM_ATK_4NAGE_HIT", "why": "his back throw is his ASBR back throw (the user's plan)"},
     {"slots": "EscapeF", "clip": "bas_axis_front", "entry": "PL_ANM_BAS_AXIS_FRONT", "why": "his forward roll is his rotate (ASBR's axis step, bas_axis_front; the user's plan)", "notes": "Read as forward: axis_front against axis_back for the back roll; swap them if they look the wrong way round."},
     {"slots": "EscapeB", "clip": "bas_axis_back", "entry": "PL_ANM_BAS_AXIS_BACK", "why": "his back roll is his rotate (ASBR's axis step, bas_axis_back; the user's plan)", "notes": "Read as back: axis_back against axis_front for the forward roll; swap them if they look the wrong way round."},
     {"slots": "EscapeN", "clip": "bas_jojo_01_lp", "entry": "PL_ANM_BAS_CANCEL", "join": ["bas_jojo_01_ed"], "why": "his spot dodge is his Flash Cancel (ASBR's PL_ANM_BAS_CANCEL: bas_jojo_01_lp, then PL_ANM_BAS_CANCEL_ED bas_jojo_01_ed; the user's plan)", "notes": "The Flash Cancel loop is 50 anm frames, far longer than a spot dodge: trim or speed it up in the review."},
@@ -42,7 +47,7 @@
   ],
   "choose": [
     {"slots": "^(AttackS3.*|AttackHi4.*|AttackAirHi|AttackAirB|LandingAirHi|LandingAirB)$",
-     "why": "not chosen yet (the user's plan: forward tilt, up smash, up air and back air are the user's to decide)"}
+     "why": "not chosen yet (the user's plan: forward tilt, up smash, up air, back air, up and down throws are the user's to decide)"}
   ],
   "_comment_sets": "Stand on is its own move set (docs/yuya-moveset-plan.md). A Stand-mode clip is one whose PRM entry is PL_ANM_ATK_S_* or PL_ANM_SPA_S_* (atk_s_5l ..., and the Stand specials spa_05 - spa_09_hit, whose file names don't say so); spa_09 has no PRM entry of its own (its hit, spa_09_hit, is PL_ANM_SPA_S_16), so it is named. 2L is unused so far.",
   "_comment_parts": "Highway Star is a part of Yuya's Stand-on moves (and of the Stand-off up special, a pick's own parts): his own clips (4hws01_*, in the converter's 4hws01/anims folder next to Yuya's) play with Yuya's, the one the same PRM entry plays (his sidecars carry the same entries, and the hitboxes). His Stand-mode basics are entries of their own, PL_ANM_BAS_S_X / PL_ANM_GRD_S_X against Yuya's PL_ANM_BAS_X / PL_ANM_GRD_X (pair_entry: Yuya's bas_jump_lp, PL_ANM_BAS_FALL, plays with Highway Star's bas_s_jump_lp, PL_ANM_BAS_S_FALL); the few with no entry (grd_s_nut_lp, the guard loop) are paired by name (pair: bas_X / grd_X with bas_s_X / grd_s_X).",

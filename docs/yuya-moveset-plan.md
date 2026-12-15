@@ -35,6 +35,22 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
      meanwhile (move only, or anything, Stand-off moves included); whether hits on Highway Star during the rush hurt
      Yuya (as in ASBR).
 
+## The user's answers (build questions)
+
+- **Name:** "Yuya Fungami", subtitle "Speed King".
+- **Grab and throws:** his ASBR grab (`atk_nage_str`) for grab / dash grab / pivot grab, ASBR's forward throw
+  (`atk_6nage_hit`) and back throw (`atk_4nage_hit`), in both forms. Still open: pummel, up and down throws.
+- **Stand toggle:** no cooldown; it has its own startup and end lag (ASBR's `STY_S_IN` / `STY_S_OUT`); the Stand
+  state does not carry over a lost stock (he respawns in Stand off).
+- **Highway Star's hurtbox, as in ASBR:** only during his attacks (on the attacking limb), including Stand Rush and
+  his traveling specials while he's away from Yuya; a hit there hurts Yuya.
+- **When Yuya is hit:** Highway Star stays out on an ordinary hit and **vanishes when Yuya is put into tumble**, as in
+  ASBR (Yuya's animations that start with `STAND_DISAPPEARANCE` are only the launches, knockdowns, bounces, grabs,
+  dizzy and KO ones, never his light flinches). He comes back when Yuya can act again, Stand still on.
+- **Facial animation:** wanted for Yuya and Highway Star (so the bone budget needs solving, not dropping the face).
+- **Costumes:** ASBR's four colours now; more later.
+- **Sounds:** ASBR's voice files.
+
 ## How ASBR does its Stand (read from the game's files)
 
 Source: Yuya's and Highway Star's move data (`4fgm01prm` / `4hws01prm`, patch220), with the command names from
