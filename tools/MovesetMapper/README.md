@@ -5,7 +5,7 @@ animations (FBX), map the source rig's bones to the base's, and say which clip (
 slot. It saves a mapping file that Claude builds the port from. The design, the stages and the mapping file's fields are in
 `docs/moveset-mapper.md`.
 
-**Version:** 0.5.0 (stage 1: the FBX reader, the project, the skeleton map, the slot list with trimming, save / load; a 3D
+**Version:** 0.5.1 (stage 1: the FBX reader, the project, the skeleton map, the slot list with trimming, save / load; a 3D
 preview of the source model and the base fighter's model, skinned and textured; 0.3.0: playback in Smash game frames at
 1/8x - 2x, motion rate changes partway through a slot, filled from a clip's rate data, and that data's hitboxes in the
 preview; 0.3.1: the base fighter's own hitboxes from its game script, the clip and the base fighter on their own speeds,
@@ -13,7 +13,10 @@ a streamlined moveset page, and play that loops for good; 0.4.0: real frames cou
 boxes to type either number), the base fighter's effects, and Sm4shCommand's pieces: its script list, the Hitbox
 Viewer's lists and the base's scripts, read only; 0.5.0: a friendly window, with a step-by-step start, a gallery of
 playing clip previews, suggested moves from rules files with a reason and how sure each is, a review screen, undo for
-every change and "Export mapping for Claude"; the 0.4 pages behind "Advanced editing"). The retargeted model (stage 2) and the specials / stats / effects
+every change and "Export mapping for Claude"; the 0.4 pages behind "Advanced editing"; 0.5.1: slot parts, a Stand's
+side of a move played with your character's (its clip of the same PRM entry, its rates and hitboxes) or a move borrowed from
+another Smash 4 fighter onto the Stand's skeleton with that fighter's hitboxes, set up from the review and the skeleton
+map's "Map for:", clips used whole, held or looped, Stand Rush windows on the strip). The retargeted model (stage 2) and the specials / stats / effects
 pickers (stage 3) aren't in yet. It stays a planning tool: it never writes a script; the mapping file is what it saves.
 
 It is its own app with its own package. It is built on Sm4shCommand's code (`tools/Sm4shCommand`: SALT and SM4SHCommand, by
@@ -221,7 +224,7 @@ This builds on a copy in `WORK` (with Sm4shCommand's two case links) and leaves 
 
 To package it:
 
-    python3 tools/MovesetMapper/package.py BIN_DIR MovesetMapper-0.5.0.zip
+    python3 tools/MovesetMapper/package.py BIN_DIR MovesetMapper-0.5.1.zip
 
 The zip holds MovesetMapper.exe and its config; SM4SHCommand.exe, SALT.dll and FastColoredTextBox.dll (the Sm4shCommand
 code it uses); AnimNames.txt and ModAnimNames.txt; Events.cfg (Sm4shCommand's command definitions, for the base's
@@ -246,6 +249,10 @@ this README. It doesn't include Sm4shCommand's other editor files.
     throws, specials, damage, a face to skip ...) with sidecars whose hit frames and hitbox heights tell some apart, and
     the model; `expected.json`'s `automap` holds the suggestions the rules must give for the base fighter's slots and
     for the usual Smash slots;
+  - (v0.5.1) `stand_like/`: a character with a Stand: its clips (`9abc01_atk_s_5l`, `atk_s_8l` with two PRM entries,
+    `spa_05` with a Stand Rush window), the Stand's own clips with hitboxes (`stand/anims/9xyz01_*`, the skinned model
+    beside it) and `rules/` (asbr.json and an override with a "Stand on" set carrying the part, picks by entry, a held
+    pose with a move borrowed from testbase);
   - `expected.json`, which holds the generator's own values.
 - `mapper_test.cs` holds the C# tests. Build it next to the exe:
 
@@ -287,7 +294,13 @@ this README. It doesn't include Sm4shCommand's other editor files.
     them, the summary, loaded on top of the file it extends, never alone); move sets: added, named, each with its own
     slots and counts, saved as `sets` and read back, the checker's problems prefixed with the set's name, undo keeping
     the set, the main set not removable, the rules' sets (a set drawing only its own clips, by name or by PRM entry,
-    `choose_rest`, the main set's `except`), the summary per set;
+    `choose_rest`, the main set's `except`), the summary per set; (v0.5.1) slot parts: the part's folder loaded once,
+    its model, its clips' own gallery kind, Stand Rush windows, picks by PRM entry with the Stand's clip of that entry,
+    a held pose with a borrowed move left to the user, part clips never suggested alone, Accept (the entry's rates, the
+    part kept; a held pose as long as the part), borrowing (refused for a non-fighter folder, the motion by script name,
+    bones suggested), the borrowed move's hitboxes on the part's mapped bone (to 0.001), none off its hit frames, a clip
+    part's model / purple skeleton / hitbox / note, the summary, the file saved and read back the same, the gallery's
+    held / looped clip keeping the part, Keep clearing it, the skeleton map's choices;
   - the play clock: four loops of a slot of two trimmed clips with rates and a hold, at every speed, a tick a game frame
     and on the Windows timer's 15.6 ms ticks with late ones, started mid-slot, an hour in, without loop.
 
@@ -312,13 +325,21 @@ this README. It doesn't include Sm4shCommand's other editor files.
   a card dropped on a move and undone, the moves list's order, undo / redo back to the start and forward again, the
   progress page, "Export mapping for Claude" (the mapping, its bone map and the summary, and the checker reading it),
   "Edit in detail", every big button on screen at 1280x720, a "You choose" row, the move-set box (a set added, its own
-  progress and review, switching back, undone), and New. `only=friendly` (with `gui=`) runs just those.
+  progress and review, switching back, undone), and New; (v0.5.1) with a Stand: its clips loaded with the character's,
+  the review drawing both (caption, purple skeleton, hitbox, loop length), the Stand Rush band, the borrow flow ("Use this
+  for now", Borrow..., one undo step, the borrowed move's hitboxes, the held pose's length), the skeleton map for the part
+  ("Map for:", its bones, a choice going to the part's map, back to the bone map), Accept keeping the part's bones, the
+  gallery's "Use as" (held at the shown frame, not offered without parts), the buttons at 1280x720. `only=friendly` (with
+  `gui=`) runs just those (`only=parts`: the slot parts' checks alone).
 
   `mono MapperTest.exe automap CLIPS [base=FIGHTER] [rules=FILE] [set=ID] [slots=A,B,...]` prints every suggestion with its
   confidence and reason (as `tools/moveset_automap.py`); `friendly NAME,NAME...` the plain names of script names;
-  `friendlyshots CLIPS FIGHTER OUT [size=WxH] [slot=FOLDER/SLOT] [frame=N] [clip=CLIP] [prefix=P] [bones=1]` (under Xvfb) screenshots of
+  `friendlyshots CLIPS FIGHTER OUT [size=WxH] [slot=FOLDER/SLOT] [frame=N] [clip=CLIP] [prefix=P] [bones=1]
+  [set_slots=SCRIPT@FRAME,...] [borrow=FIGHTER[@FRAME]]` (under Xvfb) screenshots of
   the wizard, gallery, review and progress with your own clips and fighter, 12 gallery frames 0.1 s apart (for a strip
-  or GIF), and how long the clips, the base, the auto-map and the gallery's pictures took.
+  or GIF), and how long the clips, the base, the auto-map and the gallery's pictures took; for every other move set its
+  review and progress, the `set_slots` moves' reviews (a Stand-on move with both characters), and with `borrow` the move
+  with a borrowed part borrowing from that fighter (the review before and after, its skeleton map).
 
   `mono MapperTest.exe dump FILE.fbx` prints the reader's view of a file; `skin MODEL.fbx [ANIM.fbx FRAME]` the skinned
   points; `render OUT.png MODEL.fbx [ANIM.fbx] [frames=..] [yaw=..] [extra=..]` a contact sheet drawn by the preview's code;
@@ -336,7 +357,10 @@ this README. It doesn't include Sm4shCommand's other editor files.
   expected suggestions and reasons, broken rules files, override files and rules' move sets (`--rules`, `--set`), the
   checker's `auto` key (warnings only) and `sets` (errors); with the bin, that the C# and Python engines give the same
   suggestions, word for word (with an override file, and for a move set), and the same plain names, and that the
-  checker reads the C# tests' mapping with move sets.
+  checker reads the C# tests' mapping with move sets. (v0.5.1) Slot parts: the fixture override's parts, the part's
+  clips and their kind, the Stand-on lines (by entry, held, borrowed), part clips never suggested alone, broken parts in
+  a rules file, the checker on a slot's `parts` and the `auto` keys `entry` / `hold_frame` / `parts` / `notes` (errors,
+  warnings and questions); with the bin, C# = Python with a Stand (both sets) and the C# mapping with parts checked.
 
 ## Code
 
@@ -350,6 +374,7 @@ this README. It doesn't include Sm4shCommand's other editor files.
 | `Core/Retarget.cs` | the mapped view: a clip's bone rotations on the base skeleton through the bone map |
 | `Core/` (others) | the mapping (with its move sets) and bone map files (`Mapping.cs`, `Json.cs`), the base fighter (`BaseFighter.cs`, through Sm4shCommand's `Viewer.Skeleton` / `Pac` / `Omo` / `FighterAssets` parts and `ScriptFileSet`; its hitboxes through `ViewerScripts` / `HitboxRunner` and `Viewport`'s colours), the slot groups, the bone matcher, the project (models, companion files, sidecars) |
 | `Core/AutoMap.cs` | (v0.5.0) the auto-map: rules files (`MapRules`, override files on top, move sets), each clip's facts (`ClipFacts`), the suggestions (`AutoMap.Suggest`, `Suggestion`), accepting / picking / keeping / skipping one, and `MappingSummary` (the summary text exported for Claude) |
+| `Core/Parts.cs` | (v0.5.1) slot parts: the part's clips loaded from its folder, its model, a clip part's timing, held poses, a borrowed fighter (read once), its motion, the part's bone map suggested, the borrowed move posed on the part's skeleton (`BorrowPose`) with the fighter's hitboxes on the mapped bones, and `AddParts` (a part in a view) |
 | `Core/History.cs` | (v0.5.0) undo / redo: snapshots of the mapping and bone map after each change |
 | `rules/` | (v0.5.0) the auto-map's rules files (`asbr.json`; `asbr_4fgm01.json`, Yuya's override), copied next to the exe |
 | `Gui/Friendly.cs` | (v0.5.0) the friendly pages' look (`Ui`: fonts, colours, big buttons, tooltips), the gallery's picture cache (`ThumbCache`), the frame strip and the clip player |

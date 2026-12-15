@@ -673,23 +673,28 @@ namespace MovesetMapper.Core
         /// names, Skeleton.ScriptBone, its world matrix in the motion at the frame's AnimFrame without its scale, the offset
         /// through it; an extended hitbox's second end the same way: a capsule), in the viewer's colours (Viewport's by id,
         /// a grab box purple, a windbox white) and its translucency.</summary>
-        public List<RHitbox> Hitboxes(SlotInfo slot, int game)
+        public List<RHitbox> Hitboxes(SlotInfo slot, int game) { return Hitboxes(slot, game, null, 1); }
+
+        /// <summary>(v0.5.1) The same on other bones: `pose` (the bones' world matrices by this skeleton's index, e.g. put
+        /// on a part that borrows the move; null: the motion's own) with the offsets and sizes times `scale`.</summary>
+        public List<RHitbox> Hitboxes(SlotInfo slot, int game, Mat4[] pose, double scale)
         {
             var o = new List<RHitbox>();
             var st = ScriptFrame(slot, game);
             if (st == null || st.Hitboxes.Count == 0) return o;
-            var w = World(slot, AnimFrame(slot, game));
+            var w = pose ?? World(slot, AnimFrame(slot, game));
+            float k = (float)scale;
             foreach (var hb in st.Hitboxes)
             {
                 int bi = Skeleton.ScriptBone(hb.Bone);
                 if (bi < 0 || bi >= w.Length) continue;
                 var m = w[bi].ClearScale();
-                var a = m.Transform(hb.X, hb.Y, hb.Z);
-                var b = hb.Extended ? m.Transform(hb.X2, hb.Y2, hb.Z2) : a;
+                var a = m.Transform(hb.X * k, hb.Y * k, hb.Z * k);
+                var b = hb.Extended ? m.Transform(hb.X2 * k, hb.Y2 * k, hb.Z2 * k) : a;
                 var col = ViewerColor(hb);
                 o.Add(new RHitbox
                 {
-                    Shape = hb.Extended ? "capsule" : "sphere", A = new Vec3(a[0], a[1], a[2]), B = new Vec3(b[0], b[1], b[2]), Radius = hb.Size,
+                    Shape = hb.Extended ? "capsule" : "sphere", A = new Vec3(a[0], a[1], a[2]), B = new Vec3(b[0], b[1], b[2]), Radius = hb.Size * scale,
                     Color = col, FillAlpha = 95, Outline = Color.FromArgb(170, col.R * 6 / 10, col.G * 6 / 10, col.B * 6 / 10), OutlineWidth = 1,
                     Label = (hb.Grab ? "grab " : hb.Windbox ? "wind " : "") + hb.Id,
                     Angle = hb.Grab ? (int?)null : hb.Angle, Id = hb.Grab ? 100000 + hb.Id : hb.Id,

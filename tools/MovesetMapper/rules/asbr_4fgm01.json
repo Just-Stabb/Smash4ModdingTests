@@ -18,9 +18,55 @@
      "why": "not chosen yet (the user's plan: forward tilt, up smash, up air and back air are the user's to decide)"}
   ],
   "_comment_sets": "Stand on is its own move set (docs/yuya-moveset-plan.md). A Stand-mode clip is one whose PRM entry is PL_ANM_ATK_S_* or PL_ANM_SPA_S_* (atk_s_5l ..., and the Stand specials spa_05 - spa_09_hit, whose file names don't say so); spa_09 has no PRM entry of its own (its hit, spa_09_hit, is PL_ANM_SPA_S_16), so it is named. 2L is unused so far.",
+  "_comment_parts": "Highway Star is a part of Yuya's Stand-on moves: his own clips (4hws01_*, in the converter's 4hws01/anims folder next to Yuya's) play with Yuya's, the one the same PRM entry plays (his sidecars carry the same entries, and the hitboxes).",
+  "parts": [
+    {"id": "stand", "label": "Highway Star", "clips": "^4hws01_", "folder": "../../4hws01/anims"}
+  ],
   "sets": [
     {"id": "main", "label": "Stand off", "except": "^(atk_2l|spa_09)$", "except_prm": "^PL_ANM_(ATK|SPA)_S_"},
     {"id": "stand_on", "label": "Stand on", "only": "^spa_09$", "only_prm": "^PL_ANM_(ATK|SPA)_S_", "choose_rest": true,
-     "choose_why": "Stand on has its own moves, which the user gives later (no Stand-mode clip fits it)"}
+     "choose_why": "not chosen yet (the user's plan: the rest of Stand on is the user's to decide)",
+     "parts": ["stand"],
+     "pick": [
+       {"slots": "Attack11", "clip": "atk_s_5l", "entry": "PL_ANM_ATK_S_5L", "why": "his Stand-on jab is Stand 5L (the user's plan)"},
+       {"slots": "AttackS3S", "clip": "atk_s_5m", "entry": "PL_ANM_ATK_S_5M", "why": "his Stand-on forward tilt is Stand 5M (the user's plan)"},
+       {"slots": "AttackLw3", "clip": "atk_s_2m", "entry": "PL_ANM_ATK_S_2M", "why": "his Stand-on down tilt is Stand 2M (the user's plan)"},
+       {"slots": "AttackS4S", "clip": "atk_s_5h", "entry": "PL_ANM_ATK_S_5H", "why": "his Stand-on forward smash is Stand 5H (the user's plan)"},
+       {"slots": "AttackLw4", "clip": "atk_s_2h", "entry": "PL_ANM_ATK_S_2H", "why": "his Stand-on down smash is Stand 2H (the user's plan)"},
+       {"slots": "AttackAirN", "clip": "atk_s_8l", "entry": "PL_ANM_ATK_S_8L", "why": "his Stand-on neutral air is Stand JL (the user's plan; Yuya's one jumping clip, played as 8L)"},
+       {"slots": "AttackAirF", "clip": "atk_s_8l", "entry": "PL_ANM_ATK_S_8M", "why": "his Stand-on forward air is Stand JM (the user's plan; Yuya's one jumping clip, played as 8M)"},
+       {"slots": "AttackAirLw", "clip": "atk_s_8l", "entry": "PL_ANM_ATK_S_8H", "why": "his Stand-on down air is Stand JH (the user's plan; Yuya's one jumping clip, played as 8H)"},
+       {"slots": "AttackAirHi", "clip": "atk_s_8l", "hold": true, "borrow": {"part": "stand", "fighter": "szerosuit", "motion": "AttackAirHi"},
+        "choose": "Yuya holds one of his Stand-on aerial poses meanwhile (pick it in the gallery: a held frame, or a looping air idle)",
+        "why": "his Stand-on up air is Zero Suit Samus's up air done by Highway Star, her hitboxes on his bones (the user's plan)"},
+       {"slots": "AttackDash", "clip": "spa_05", "entry": "PL_ANM_SPA_S_15",
+        "why": "his Stand-on dash attack is \"Attack by following their scent!\" (PL_ANM_SPA_S_15, a hit on anm frames 8-14; the user's plan), on hit: spa_09_hit",
+        "notes": "On hit it goes on into its follow-up, PL_ANM_SPA_S_16: Yuya's 4fgm01_spa_09_hit with Highway Star's 4hws01_spa_09_hit. No Stand Rush on it."},
+       {"slots": "SpecialS", "clip": "spa_05", "entry": "PL_ANM_SPA_S_10",
+        "why": "his Stand-on side special is \"Highway Star!\" (PL_ANM_SPA_S_10; the user's plan)",
+        "notes": "Stand Rush window: anm frames 11-26 (stand_rush in the clip's sidecar)."},
+       {"slots": "SpecialAirS", "clip": "spa_05", "entry": "PL_ANM_SPA_S_10",
+        "why": "his Stand-on side special in the air is \"Highway Star!\" too (PL_ANM_SPA_S_10; the user's plan)",
+        "notes": "Stand Rush window: anm frames 11-26 (stand_rush in the clip's sidecar)."},
+       {"slots": "SpecialN", "clip": "spa_08_str", "entry": "PL_ANM_SPA_S_13",
+        "why": "his Stand-on neutral special is \"Shut up already, you idiot!\", read as the command throw (to confirm; PL_ANM_SPA_S_13, a grab on anm frame 16; the user's plan), on grab: spa_08_hit",
+        "notes": "On a grab it goes on into its follow-up, PL_ANM_SPA_S_14: Yuya's 4fgm01_spa_08_hit with Highway Star's 4hws01_spa_08_hit. Reading it as the command throw is still to be confirmed by the user."},
+       {"slots": "SpecialAirN", "clip": "spa_08_str", "entry": "PL_ANM_SPA_S_13",
+        "why": "his Stand-on neutral special in the air is \"Shut up already, you idiot!\", read as the command throw (to confirm; PL_ANM_SPA_S_13, a grab on anm frame 16; the user's plan), on grab: spa_08_hit",
+        "notes": "On a grab it goes on into its follow-up, PL_ANM_SPA_S_14: Yuya's 4fgm01_spa_08_hit with Highway Star's 4hws01_spa_08_hit. Reading it as the command throw is still to be confirmed by the user."},
+       {"slots": "SpecialLw", "clip": "spa_07", "entry": "PL_ANM_SPA_S_12",
+        "why": "his Stand-on down special is \"Sniff sniff sniff!\" (PL_ANM_SPA_S_12; the user's plan)",
+        "notes": "Stand Rush window: anm frames 11-22 (stand_rush in the clip's sidecar)."},
+       {"slots": "SpecialAirLw", "clip": "spa_07", "entry": "PL_ANM_SPA_S_12",
+        "why": "his Stand-on down special in the air is \"Sniff sniff sniff!\" (PL_ANM_SPA_S_12; the user's plan)",
+        "notes": "Stand Rush window: anm frames 11-22 (stand_rush in the clip's sidecar)."},
+       {"slots": "SpecialHi", "clip": "spa_06", "entry": "PL_ANM_SPA_S_11",
+        "why": "his Stand-on up special is \"It still remembers your scent!\" (PL_ANM_SPA_S_11, Highway Star hits on anm frames 15-24; the user's plan)",
+        "notes": "In Smash it becomes an angleable recovery, built in MSC later: the Mapper only puts in the clips."},
+       {"slots": "SpecialAirHi", "clip": "spa_06", "entry": "PL_ANM_SPA_S_11",
+        "why": "his Stand-on up special in the air is \"It still remembers your scent!\" (PL_ANM_SPA_S_11, Highway Star hits on anm frames 15-24; the user's plan)",
+        "notes": "In Smash it becomes an angleable recovery, built in MSC later: the Mapper only puts in the clips."}
+     ],
+     "choose": [{"slots": ".", "why": "not chosen yet (the user's plan: the rest of Stand on, e.g. up tilt, up smash, back air and the grab, is the user's to decide)"}]}
   ]
 }

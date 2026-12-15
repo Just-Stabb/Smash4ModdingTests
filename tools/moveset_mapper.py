@@ -471,6 +471,7 @@ def check(path):
         slots = {}
     used_clips = set()
     autos = {}
+    n_parts = [0]
     timing_lines = []
     notes = []
     folders = binfo['folders'] if binfo else {}
@@ -511,6 +512,8 @@ def check(path):
                     notes.append((where, str(s['notes'])))
                 if s.get('auto') is not None:
                     _check_auto(r, where, s['auto'], autos)
+                if s.get('parts') is not None:
+                    n_parts[0] += _check_parts(r, where, s['parts'], src, infos, used_clips, here, False)
                 if use == 'source':
                     total = _check_pieces(r, where, s.get('pieces'), src, infos, used_clips)
                     ln = s.get('length', 'source')
@@ -610,6 +613,8 @@ def check(path):
                 sid, label, n_s, n_b, total - n_s - n_b))
             if total - n_s - n_b:
                 r.questions.append('move set %s: %d of the base\'s %d slots are undecided' % (label, total - n_s - n_b, total))
+    if n_parts[0]:
+        r.summary.append('slot parts (a Stand\'s clips / borrowed moves, shown with their slot; the build makes the slot\'s own clips): %d' % n_parts[0])
     if autos:
         r.summary.append('auto-map suggestions: ' + ', '.join('%d %s' % (autos[k], k) for k in AUTO_STATUS if k in autos))
     r.summary.extend(timing_lines)
@@ -652,9 +657,91 @@ def _check_auto(r, where, a, counts):
     if clips is not None and (not isinstance(clips, list) or
                               any(not isinstance(p, dict) or not p.get('clip') for p in clips)):
         r.warnings.append('%s: auto.clips is not a list of pieces ({"source", "clip", ...})' % where)
-    for k in ('rules', 'why'):
+    for k in ('rules', 'why', 'entry', 'notes'):
         if a.get(k) is not None and not isinstance(a[k], str):
             r.warnings.append('%s: auto.%s %r is not text' % (where, k, a[k]))
+    hf = a.get('hold_frame')
+    if hf is not None and (not _is_int(hf) or hf < 0):
+        r.warnings.append('%s: auto.hold_frame %r (a source frame, 0 or more)' % (where, hf))
+    if a.get('parts') is not None:
+        _check_parts(r, where + ' auto', a['parts'], None, None, None, None, True)
+
+
+def _check_parts(r, where, parts, src, infos, used, here, warn_only):
+    """(v0.5.1) a slot's "parts": the other characters shown with it (a Stand's clips, picked by the same PRM
+    entry, or a move borrowed from another Smash 4 fighter). A list of {id, label, pieces[, rates_from]} or
+    {id, label, borrow: {fighter, hint, script, motion, model, bones}}. The count of good parts."""
+    bad = r.warnings if warn_only else r.errors
+    if not isinstance(parts, list):
+        bad.append('%s: parts %r is not a list' % (where, parts))
+        return 0
+    good = 0
+    for k, pt in enumerate(parts):
+        w = '%s part %d' % (where, k + 1)
+        if not isinstance(pt, dict):
+            bad.append('%s: not an object' % w)
+            continue
+        if not isinstance(pt.get('id'), str) or not pt['id']:
+            bad.append('%s: no id' % w)
+            continue
+        w = '%s part %s' % (where, pt['id'])
+        if pt.get('label') is not None and not isinstance(pt['label'], str):
+            bad.append('%s: label %r is not text' % (w, pt['label']))
+        b = pt.get('borrow')
+        if b is None:
+            pieces = pt.get('pieces')
+            if warn_only or infos is None:
+                if not isinstance(pieces, list) or any(not isinstance(p, dict) or not p.get('clip') for p in pieces):
+                    bad.append('%s: pieces is not a list of pieces ({"source", "clip", ...})' % w)
+                    continue
+            elif _check_pieces(r, w, pieces, src, infos, used) is None:
+                continue
+            rf = pt.get('rates_from')
+            if rf is not None and not isinstance(rf, str):
+                bad.append('%s: rates_from %r (the rate data set\'s entry, "" or null)' % (w, rf))
+            good += 1
+            continue
+        if not isinstance(b, dict):
+            bad.append('%s: borrow %r is not an object' % (w, b))
+            continue
+        ok = True
+        for key in ('hint', 'script', 'motion'):
+            if b.get(key) is not None and not isinstance(b[key], str):
+                bad.append('%s: borrow.%s %r is not text' % (w, key, b[key]))
+                ok = False
+        mo = b.get('motion')
+        if isinstance(mo, str) and '/' not in mo:
+            bad.append('%s: borrow.motion %r (FOLDER/KEY, e.g. body/AttackAirHi)' % (w, mo))
+            ok = False
+        bones = b.get('bones') or {}
+        if not isinstance(bones, dict):
+            bad.append('%s: borrow.bones is not an object (part bone -> {"action", "to"})' % w)
+            ok = False
+            bones = {}
+        for bn, e in sorted(bones.items()):
+            act = (e or {}).get('action') if isinstance(e, dict) else None
+            if act not in ('map', 'extra', 'drop'):
+                bad.append('%s: borrow.bones %s: action %r (map, extra or drop)' % (w, bn, act))
+                ok = False
+            elif act == 'map' and not e.get('to'):
+                bad.append('%s: borrow.bones %s: mapped to no bone' % (w, bn))
+                ok = False
+        fighter = b.get('fighter')
+        if not warn_only:
+            if not fighter:
+                r.questions.append('%s: borrows %s from %s, but no fighter folder is chosen yet (point it at that '
+                                   'fighter\'s folder: its model / motion / script)' % (w, b.get('script') or mo, b.get('hint') or '?'))
+            elif not isinstance(fighter, str) or (here is not None and not os.path.isdir(_path(here, fighter))):
+                r.warnings.append('%s: borrow.fighter: no folder %s' % (w, fighter))
+            model = b.get('model')
+            if model and (not isinstance(model, str) or (here is not None and not os.path.isfile(_path(here, model)))):
+                r.warnings.append('%s: borrow.model: no file %s (the preview leaves that part out)' % (w, model))
+            if fighter and not any((e or {}).get('action') == 'map' for e in bones.values() if isinstance(e, dict)):
+                r.questions.append('%s: no part bone is mapped to %s\'s bones yet (the skeleton map, "Map for: %s")' % (
+                    w, b.get('hint') or 'the fighter', pt.get('label') or pt['id']))
+        if ok:
+            good += 1
+    return good
 
 
 def _g(x):

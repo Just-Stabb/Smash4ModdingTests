@@ -42,7 +42,7 @@ namespace MovesetMapper.Gui
         readonly Timer clock = new Timer { Interval = 40 };
         readonly System.Diagnostics.Stopwatch since = System.Diagnostics.Stopwatch.StartNew();
 
-        public const string AppVersion = "0.5.0";
+        public const string AppVersion = "0.5.1";
 
         public MainForm()
         {
@@ -438,11 +438,15 @@ namespace MovesetMapper.Gui
             return true;
         }
 
+        /// <summary>(tests, pictures) Stops the views playing by themselves (the frame shown stays).</summary>
+        public bool Frozen;
+
         void Animate()
         {
             double t = since.Elapsed.TotalSeconds;
             var c = CurrentPage;
-            if (c == ClipsPage) ClipsPage.Tick(t);
+            if (Frozen) { }
+            else if (c == ClipsPage) ClipsPage.Tick(t);
             else if (c == ReviewPage) ReviewPage.Tick(t);
             Thumbs.Pump(22);
         }
@@ -503,6 +507,13 @@ namespace MovesetMapper.Gui
         {
             ShowPage(ClipsPage);
             ClipsPage.StartPick(s, after);
+        }
+
+        /// <summary>(v0.5.1) The skeleton map for a slot part's borrowed move (its model's bones -> that fighter's).</summary>
+        public void ShowBoneMapFor(SlotPart pt)
+        {
+            ShowPage(SkeletonPage);
+            SkeletonPage.ShowFor(pt);
         }
 
         /// <summary>A move in the detailed Moveset tab (Advanced editing on).</summary>

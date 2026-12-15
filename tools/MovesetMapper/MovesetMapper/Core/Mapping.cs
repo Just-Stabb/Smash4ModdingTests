@@ -49,6 +49,45 @@ namespace MovesetMapper.Core
         public Piece Clone() { return (Piece)MemberwiseClone(); }
     }
 
+    /// <summary>(v0.5.1) A Smash 4 move borrowed for a part: another fighter's motion (its folder, the motion), played on
+    /// the part's own skeleton through a bone map (the part's model bones -> that fighter's bones, as the main bone map's
+    /// format), with that fighter's hitboxes (its game script) on the mapped bones.</summary>
+    public class BorrowRef
+    {
+        public string Fighter;               // the fighter/NAME folder (a full path in memory; null until the user points at it)
+        public string Hint = "";             // which fighter the rules mean (e.g. szerosuit), shown until Fighter is set
+        public string Script = "";           // the motion's script name (AttackAirHi)
+        public string Motion;                // FOLDER/KEY in that fighter (body/C05AttackAirHi), filled once it is found
+        public string Model;                 // the part's model FBX (its skeleton is what the move is put on); full path
+        public readonly SortedDictionary<string, BoneEntry> Bones = new SortedDictionary<string, BoneEntry>(StringComparer.Ordinal);
+        public BorrowRef Clone()
+        {
+            var o = new BorrowRef { Fighter = Fighter, Hint = Hint, Script = Script, Motion = Motion, Model = Model };
+            foreach (var kv in Bones) o.Bones[kv.Key] = kv.Value.Clone();
+            return o;
+        }
+    }
+
+    /// <summary>(v0.5.1) A part of a slot played with its own pieces, on the same game clock from its first frame: a second
+    /// character in the move (a Stand: Highway Star's side of Yuya's Stand attack), from the project's clips (`Pieces`,
+    /// timed by its own rate data `RatesFrom`), or a move borrowed from another Smash 4 fighter (`Borrow`).</summary>
+    public class SlotPart
+    {
+        public string Id = "", Label = "";   // the rules' part id ("stand") and what it is ("Highway Star")
+        public readonly List<Piece> Pieces = new List<Piece>();
+        public string RatesFrom;             // the sidecar entry (PL_ANM_ATK_S_8M) its rates and hitboxes come from; null: its first
+        public BorrowRef Borrow;
+        public readonly Dictionary<string, object> Extra = new Dictionary<string, object>(StringComparer.Ordinal);
+        public SlotPart Clone()
+        {
+            var o = new SlotPart { Id = Id, Label = Label, RatesFrom = RatesFrom, Borrow = Borrow == null ? null : Borrow.Clone() };
+            o.Pieces.AddRange(Pieces.Select(x => x.Clone()));
+            foreach (var kv in Extra) o.Extra[kv.Key] = kv.Value;
+            return o;
+        }
+        public string Text { get { return Label + ": " + (Borrow != null ? "borrowed " + (Borrow.Script ?? "") + " from " + (Borrow.Fighter != null ? Path.GetFileName(Borrow.Fighter.TrimEnd('/', '\\')) : Borrow.Hint + " (not chosen yet)") : string.Join(" + ", Pieces.Select(x => x.Clip))); } }
+    }
+
     /// <summary>A slot's entry: what goes in one motion of the base fighter (or a new one).</summary>
     public class SlotEntry
     {
@@ -71,10 +110,12 @@ namespace MovesetMapper.Core
         public object Marks;                 // stage 2 (hits, projectiles, cancel, effects, sounds, invincible): kept as read
         /// <summary>(v0.5.0) The auto-map's suggestion for the slot and what the user did with it (Core/AutoMap.cs); null: none.</summary>
         public AutoPick Auto;
+        /// <summary>(v0.5.1) Parts played with the slot's own pieces (a Stand's side of the move); with use "source".</summary>
+        public readonly List<SlotPart> Parts = new List<SlotPart>();
         public readonly Dictionary<string, object> Extra = new Dictionary<string, object>(StringComparer.Ordinal);
 
         /// <summary>Nothing to save (an undecided, untouched slot).</summary>
-        public bool IsEmpty { get { return Use == null && !New && string.IsNullOrEmpty(Notes) && MarksEmpty && Extra.Count == 0 && Auto == null; } }
+        public bool IsEmpty { get { return Use == null && !New && string.IsNullOrEmpty(Notes) && MarksEmpty && Extra.Count == 0 && Auto == null && Parts.Count == 0; } }
 
         public bool MarksEmpty
         {
@@ -212,7 +253,8 @@ namespace MovesetMapper.Core
 
         static readonly string[] TopKeys = { "format", "version", "_comment", "name", "base", "bonemap", "defaults", "sources", "models", "slots", "sets" };
         static readonly string[] SetKeys = { "id", "label", "slots" };
-        static readonly string[] SlotKeys = { "name", "use", "new", "pieces", "length", "yaw", "height", "hold", "rates", "rates_from", "notes", "marks", "auto" };
+        static readonly string[] SlotKeys = { "name", "use", "new", "pieces", "length", "yaw", "height", "hold", "rates", "rates_from", "notes", "marks", "auto", "parts" };
+        static readonly string[] PartKeys = { "id", "label", "pieces", "rates_from", "borrow" };
 
         // ------------------------------------------------------------ writing
         public string ToJson(string path)
@@ -251,7 +293,7 @@ namespace MovesetMapper.Core
             }
             o.Add("sources", src);
             if (Models.Count > 0) o.Add("models", Models.Select(x => (object)Paths.Relative(dir, x)).ToList());
-            o.Add("slots", SlotsJson(Sets[0].Slots));
+            o.Add("slots", SlotsJson(Sets[0].Slots, dir));
             if (Sets.Count > 1 || Sets[0].Label.Length > 0 || Sets[0].Extra.Count > 0)
             {
                 // (v0.5.0) the sets: the main one's id and label (its slots are "slots" above), then each other set
@@ -261,7 +303,7 @@ namespace MovesetMapper.Core
                     var so = new JObj();
                     so.Add("id", ms.Id);
                     so.Add("label", ms.Label);
-                    if (ms != Sets[0]) so.Add("slots", SlotsJson(ms.Slots));
+                    if (ms != Sets[0]) so.Add("slots", SlotsJson(ms.Slots, dir));
                     foreach (var k in ms.Extra.Keys.Where(k => !SetKeys.Contains(k)).OrderBy(k => k, StringComparer.Ordinal)) so.Add(k, ms.Extra[k]);
                     sets.Add(so);
                 }
@@ -272,20 +314,109 @@ namespace MovesetMapper.Core
             return Json.Write(o);
         }
 
-        static JObj SlotsJson(SortedDictionary<string, SortedDictionary<string, SlotEntry>> all)
+        static JObj SlotsJson(SortedDictionary<string, SortedDictionary<string, SlotEntry>> all, string dir)
         {
             var slots = new JObj();
             foreach (var f in all)
             {
                 var fo = new JObj();
                 foreach (var kv in f.Value)
-                    if (!kv.Value.IsEmpty) fo.Add(kv.Key, SlotJson(kv.Value));
+                    if (!kv.Value.IsEmpty) fo.Add(kv.Key, SlotJson(kv.Value, dir));
                 if (fo.Count > 0) slots.Add(f.Key, fo);
             }
             return slots;
         }
 
-        static JObj SlotJson(SlotEntry e)
+        static object PiecesJson(IEnumerable<Piece> pieces)
+        {
+            return pieces.Select(p =>
+            {
+                var po = new JObj();
+                po.Add("source", p.Source); po.Add("clip", p.Clip); po.Add("first", p.First); po.Add("last", p.Last);
+                return (object)po;
+            }).ToList();
+        }
+
+        static List<Piece> ReadPieces(object x)
+        {
+            return (Json.List(x) ?? new List<object>()).Select(Json.Obj).Where(po => po != null).Select(po => new Piece
+            {
+                Source = Json.GetString(po, "source"), Clip = Json.GetString(po, "clip"),
+                First = (int)(Json.GetInt(po, "first") ?? 0), Last = (int)(Json.GetInt(po, "last") ?? 0),
+            }).ToList();
+        }
+
+        /// <summary>(v0.5.1) A slot's parts as the file keeps them (paths relative to the mapping's folder).</summary>
+        public static List<object> PartsJson(IEnumerable<SlotPart> parts, string dir)
+        {
+            return parts.Select(pt =>
+            {
+                var o = new JObj();
+                o.Add("id", pt.Id);
+                o.Add("label", pt.Label);
+                if (pt.Borrow == null)
+                {
+                    o.Add("pieces", PiecesJson(pt.Pieces));
+                    o.Add("rates_from", pt.RatesFrom);
+                }
+                else
+                {
+                    var b = new JObj();
+                    b.Add("fighter", pt.Borrow.Fighter == null ? null : Paths.Relative(dir, pt.Borrow.Fighter));
+                    b.Add("hint", pt.Borrow.Hint);
+                    b.Add("script", pt.Borrow.Script);
+                    b.Add("motion", pt.Borrow.Motion);
+                    b.Add("model", pt.Borrow.Model == null ? null : Paths.Relative(dir, pt.Borrow.Model));
+                    var bones = new JObj();
+                    foreach (var kv in pt.Borrow.Bones)
+                    {
+                        var be = new JObj();
+                        be.Add("action", kv.Value.Action);
+                        if (kv.Value.Action == "map") be.Add("to", kv.Value.To);
+                        if (!string.IsNullOrEmpty(kv.Value.By)) be.Add("by", kv.Value.By);
+                        bones.Add(kv.Key, be);
+                    }
+                    b.Add("bones", bones);
+                    o.Add("borrow", b);
+                }
+                foreach (var k in pt.Extra.Keys.Where(k => !PartKeys.Contains(k)).OrderBy(k => k, StringComparer.Ordinal)) o.Add(k, pt.Extra[k]);
+                return (object)o;
+            }).ToList();
+        }
+
+        public static List<SlotPart> ReadParts(object x, string dir)
+        {
+            var o = new List<SlotPart>();
+            foreach (var po in (Json.List(x) ?? new List<object>()).Select(Json.Obj).Where(v => v != null))
+            {
+                var pt = new SlotPart { Id = Json.GetString(po, "id") ?? "", Label = Json.GetString(po, "label") ?? "", RatesFrom = Json.GetString(po, "rates_from") };
+                pt.Pieces.AddRange(ReadPieces(Json.Get(po, "pieces")));
+                var b = Json.Obj(Json.Get(po, "borrow"));
+                if (b != null)
+                {
+                    pt.Borrow = new BorrowRef
+                    {
+                        Fighter = Paths.Resolve(dir, Json.GetString(b, "fighter")), Hint = Json.GetString(b, "hint") ?? "", Script = Json.GetString(b, "script") ?? "",
+                        Motion = Json.GetString(b, "motion"), Model = Paths.Resolve(dir, Json.GetString(b, "model")),
+                    };
+                    var bones = Json.Obj(Json.Get(b, "bones"));
+                    if (bones != null)
+                        foreach (var kv in bones)
+                        {
+                            var be = Json.Obj(kv.Value);
+                            if (be == null) continue;
+                            string act = Json.GetString(be, "action");
+                            if (act != "map" && act != "extra" && act != "drop") continue;
+                            pt.Borrow.Bones[kv.Key] = new BoneEntry { Action = act, To = Json.GetString(be, "to"), By = Json.GetString(be, "by") };
+                        }
+                }
+                foreach (var kv in po.Where(v => !PartKeys.Contains(v.Key))) pt.Extra[kv.Key] = kv.Value;
+                o.Add(pt);
+            }
+            return o;
+        }
+
+        static JObj SlotJson(SlotEntry e, string dir)
         {
             var o = new JObj();
             o.Add("name", e.Name ?? "");
@@ -312,16 +443,17 @@ namespace MovesetMapper.Core
                         return (object)ro;
                     }).ToList());
                 if (e.RatesFrom != null) o.Add("rates_from", e.RatesFrom);
+                if (e.Parts.Count > 0) o.Add("parts", PartsJson(e.Parts, dir));
             }
             if (!string.IsNullOrEmpty(e.Notes)) o.Add("notes", e.Notes);
             if (!e.MarksEmpty) o.Add("marks", e.Marks);
-            if (e.Auto != null) o.Add("auto", AutoJson(e.Auto));
+            if (e.Auto != null) o.Add("auto", AutoJson(e.Auto, dir));
             foreach (var k in e.Extra.Keys.Where(k => !SlotKeys.Contains(k)).OrderBy(k => k, StringComparer.Ordinal))
                 o.Add(k, e.Extra[k]);
             return o;
         }
 
-        static JObj AutoJson(AutoPick a)
+        static JObj AutoJson(AutoPick a, string dir)
         {
             var o = new JObj();
             o.Add("rules", a.Rules);
@@ -333,6 +465,10 @@ namespace MovesetMapper.Core
                     po.Add("source", p.Source); po.Add("clip", p.Clip); po.Add("first", p.First); po.Add("last", p.Last);
                     return (object)po;
                 }).ToList());
+            if (a.Entry != null) o.Add("entry", a.Entry);
+            if (a.Hold.HasValue) o.Add("hold_frame", a.Hold.Value);
+            if (a.Parts.Count > 0) o.Add("parts", PartsJson(a.Parts, dir));
+            if (!string.IsNullOrEmpty(a.Notes)) o.Add("notes", a.Notes);
             o.Add("confidence", a.Confidence);
             o.Add("level", a.Level);
             o.Add("why", a.Why);
@@ -340,7 +476,7 @@ namespace MovesetMapper.Core
             return o;
         }
 
-        static AutoPick ReadAuto(object x)
+        static AutoPick ReadAuto(object x, string dir)
         {
             var o = Json.Obj(x);
             if (o == null) return null;
@@ -353,6 +489,11 @@ namespace MovesetMapper.Core
             foreach (var po in (Json.List(Json.Get(o, "clips")) ?? new List<object>()).Select(Json.Obj).Where(c => c != null))
                 a.Clips.Add(new Piece { Source = Json.GetString(po, "source"), Clip = Json.GetString(po, "clip"),
                                         First = (int)(Json.GetInt(po, "first") ?? 0), Last = (int)(Json.GetInt(po, "last") ?? 0) });
+            a.Entry = Json.GetString(o, "entry");
+            var hf = Json.GetInt(o, "hold_frame");
+            a.Hold = hf.HasValue ? (int?)hf.Value : null;
+            a.Parts.AddRange(ReadParts(Json.Get(o, "parts"), dir));
+            a.Notes = Json.GetString(o, "notes") ?? "";
             return a;
         }
 
@@ -399,7 +540,7 @@ namespace MovesetMapper.Core
             }
             foreach (var x in Json.List(Json.Get(d, "models")) ?? new List<object>())
                 if (x is string && ((string)x).Length > 0) m.Models.Add(Paths.Resolve(dir, (string)x));
-            ReadSlots(Json.Obj(Json.Get(d, "slots")), m.Sets[0].Slots);
+            ReadSlots(Json.Obj(Json.Get(d, "slots")), m.Sets[0].Slots, dir);
             foreach (var so in (Json.List(Json.Get(d, "sets")) ?? new List<object>()).Select(Json.Obj).Where(x => x != null))
             {
                 string id = Json.GetString(so, "id");
@@ -408,14 +549,14 @@ namespace MovesetMapper.Core
                 else if (string.IsNullOrEmpty(id) || m.Set(id) != null) continue;      // (the checker says why)
                 else m.Sets.Add(ms = new MoveSet { Id = id });
                 ms.Label = Json.GetString(so, "label") ?? "";
-                if (ms != m.Sets[0]) ReadSlots(Json.Obj(Json.Get(so, "slots")), ms.Slots);
+                if (ms != m.Sets[0]) ReadSlots(Json.Obj(Json.Get(so, "slots")), ms.Slots, dir);
                 foreach (var x in so.Where(x => !SetKeys.Contains(x.Key))) ms.Extra[x.Key] = x.Value;
             }
             foreach (var x in d.Where(x => !TopKeys.Contains(x.Key))) m.Extra[x.Key] = x.Value;
             return m;
         }
 
-        static void ReadSlots(Dictionary<string, object> slots, SortedDictionary<string, SortedDictionary<string, SlotEntry>> into)
+        static void ReadSlots(Dictionary<string, object> slots, SortedDictionary<string, SortedDictionary<string, SlotEntry>> into, string dir)
         {
             if (slots != null)
                 foreach (var f in slots)
@@ -453,7 +594,8 @@ namespace MovesetMapper.Core
                         e.RatesFrom = Json.GetString(so, "rates_from");
                         e.Notes = Json.GetString(so, "notes") ?? "";
                         e.Marks = Json.Get(so, "marks");
-                        e.Auto = ReadAuto(Json.Get(so, "auto"));
+                        e.Auto = ReadAuto(Json.Get(so, "auto"), dir);
+                        e.Parts.AddRange(ReadParts(Json.Get(so, "parts"), dir));
                         foreach (var x in so.Where(x => !SlotKeys.Contains(x.Key))) e.Extra[x.Key] = x.Value;
                     }
                 }
