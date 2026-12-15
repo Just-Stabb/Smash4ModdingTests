@@ -96,6 +96,36 @@ def _hitbox(cmd='Hitbox', **kw):
 
 
 # --- the groups' own help (shown when a group is picked) ----------------------------------------------------------
+# the team variables (tools/team_vars_cave.py, exe_chain.py step team_vars): the group text and Float_Var_Compare's
+_TEAM_VARS_HELP = [
+    '## Team variables (exe step team_vars)',
+    'Read-only floats: the team of a fighter (tools/team_vars_cave.py; Float_Var_Compare, SUB_FLOAT_2 and SET_FLOAT '
+    'are unchanged, they just accept these IDs). TEAM_OF + target, the targets of the other position variables: '
+    'SELF_TEAM (0x0F000510), OPP_TEAM (511: the nearest other fighter, whatever its team), LASTHIT_TEAM (512), '
+    'SLOT1_TEAM - SLOT8_TEAM (513 - 51A: the fighter in player slot 1 - 8), ATKHIT_TEAM (51C: the fighter this '
+    'attack hit, target 12). The value is the fighter\'s TeamModule team id (the word TEAM 0x0F000334 reads for an '
+    'object itself): in a team battle teammates read the same number (red 0, blue 1, green 2), in free-for-all every '
+    'fighter\'s differs, so two fighters are teammates when their numbers are equal. -1 when there is no fighter '
+    'there: an empty slot, a player out of the match, no opponent, nobody hit. A KO\'d fighter still in the match '
+    '(respawning) keeps its team. An article\'s (projectile\'s) scripts read the SLOTn ones; its SELF / OPP / LASTHIT '
+    '/ ATKHIT read -1 (TEAM is its own team, its owner\'s). Writes are ignored. An executable without the step '
+    'reads something else for these IDs: ship the executable with a script that uses them.',
+    'Float_Var_Compare compares a variable with a number, so to compare two teams, take one from the other into a '
+    'VAR (SUB_FLOAT_2 subtracts its SourceVariable) and compare that with 0. Example, the nearest opponent pulled '
+    '12 in front of this fighter only when it isn\'t a teammate:',
+    '  SET_FLOAT(Value=0, Variable=VAR_0)',
+    '  SUB_FLOAT_2(Variable=VAR_0, SourceVariable=SELF_TEAM)',
+    '  SET_FLOAT(Value=0, Variable=VAR_1)',
+    '  SUB_FLOAT_2(Variable=VAR_1, SourceVariable=OPP_TEAM)',
+    '  SUB_FLOAT_2(Variable=VAR_0, SourceVariable=VAR_1)',
+    '  Float_Var_Compare(Variable=VAR_0, Method=1, Value=0)',
+    '  True(Offset=0){',
+    '    SET_FLOAT(Value=12, Variable=POS_OPP_OFFSET_X)',
+    '  }',
+    'VAR_0 = OPP_TEAM - SELF_TEAM: 0 for a teammate. MSC reads them as any position variable: '
+    '(int)WorkModuleF(0, 0x0F000513 + slot) is slot (0 - 7)\'s team (Yuya\'s Highway Star skips Yuya\'s teammates so).',
+]
+
 GROUP_HELP = {
     NEW_GROUP: [
         'Commands this mod adds to ACMD. They work in game, effect, sound and expression scripts, in fighters\' and '
@@ -169,6 +199,8 @@ GROUP_HELP = {
         '  }',
         'A per-costume value: Float_Var_Compare(Variable=COSTUME, Method=0, Value=3) is true for c03 only; '
         'Float_Var_Compare(Variable=COSTUME, Method=3, Value=4) for c04 and up.',
+        '',
+    ] + _TEAM_VARS_HELP + [
         '',
         '## More',
         'ACMD-new-commands.md next to Sm4shCommand.exe (the repository\'s docs/acmd-extra-commands.md) has the '
@@ -5870,6 +5902,39 @@ EXAMPLES['World_Stop'] = [
     'World_Stop(Frames=180, Keep=1)',
     'FRAME(Frames=70)',
     'World_Stop(Frames=0, Keep=0)',
+]
+
+# team_vars (tools/team_vars_cave.py): Float_Var_Compare / SUB_FLOAT_2 accept the team variables
+VANILLA_HELP['Float_Var_Compare'] = VANILLA_HELP['Float_Var_Compare'] + [''] + [
+    l.replace('## Team variables (exe step team_vars)', '## Team variables (new: exe step team_vars)').replace(
+        ' Example, the nearest opponent pulled 12 in front of this fighter only when it isn\'t a teammate:',
+        ' The first team example below pulls the nearest opponent 12 in front only when it isn\'t a teammate.')
+    for l in _TEAM_VARS_HELP if not l.startswith('  ')] + [
+    'Changed: Variable may be one of the team variables (SELF_TEAM ... ATKHIT_TEAM, 0x0F000510 - 51C); see the '
+    'examples.']
+VANILLA_EXAMPLES['Float_Var_Compare'] = VANILLA_EXAMPLES['Float_Var_Compare'] + [
+    '',
+    '// (team_vars) the nearest opponent pulled 12 in front of this fighter only when it isn\'t a teammate:',
+    '// VAR_0 = OPP_TEAM - SELF_TEAM (0 for a teammate; SUB_FLOAT_2 subtracts its source variable)',
+    'SET_FLOAT(Value=0, Variable=VAR_0)',
+    'SUB_FLOAT_2(Variable=VAR_0, SourceVariable=SELF_TEAM)',
+    'SET_FLOAT(Value=0, Variable=VAR_1)',
+    'SUB_FLOAT_2(Variable=VAR_1, SourceVariable=OPP_TEAM)',
+    'SUB_FLOAT_2(Variable=VAR_0, SourceVariable=VAR_1)',
+    'Float_Var_Compare(Variable=VAR_0, Method=1, Value=0)',
+    'True(Offset=0){',
+    '    SET_FLOAT(Value=12, Variable=POS_OPP_OFFSET_X)',
+    '}',
+    '',
+    '// (team_vars) a Highway Star-style article: player slot 2 empty (SLOT2_TEAM -1), or on team red (0)',
+    'Float_Var_Compare(Variable=SLOT2_TEAM, Method=0, Value=-1)',
+    'True(Offset=0){',
+    '    SET_FLOAT(Value=1, Variable=VAR_2)',
+    '}',
+    'Float_Var_Compare(Variable=SLOT2_TEAM, Method=0, Value=0)',
+    'True(Offset=0){',
+    '    SET_FLOAT(Value=2, Variable=VAR_2)',
+    '}',
 ]
 
 _acmd_vars()

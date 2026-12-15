@@ -349,3 +349,50 @@ with `WorkModuleF(0, id)` (MSC).
 
 Example (a flash only on Byleth's odd, female costumes): `Float_Var_Compare(Variable=COSTUME_PARITY, Method=0,
 Value=1)` then `True(Offset=0){ Graphic_Effect2(...) }`.
+
+## Team variables (exe step team_vars)
+
+Read-only floats (`tools/team_vars_cave.py`, `tools/exe_chain.py` step `team_vars` after `yuya_stats`; chained in
+front of the costume variables on these position variables' other-ID path): the team of a target, the targets above.
+
+| ID | name | read |
+|---|---|---|
+| `0x0F000510` | SELF_TEAM | this fighter's team |
+| `0x0F000511` | OPP_TEAM | the nearest other fighter's (whatever its team) |
+| `0x0F000512` | LASTHIT_TEAM | the last fighter hit's (target 2) |
+| `0x0F000513`-`51A` | SLOT1_TEAM ... SLOT8_TEAM | the fighter in player slot 1 - 8 (fighter table entry 0 - 7) |
+| `0x0F00051C` | ATKHIT_TEAM | the fighter this attack hit (target 12) |
+
+`0x0F00051B` (target 11) is not one of them. The value is the target's TeamModule team id (accessor `+0x6C`, `+8`:
+the word `TEAM` 0x0F000334 reads for an object itself). In a team battle teammates read the same number (the team
+colour: red 0, blue 1, green 2); in free-for-all every fighter's differs (the player colour), so two fighters are on
+the same team exactly when their numbers are equal. -1 when there is no fighter: an empty slot, an entry no longer in
+the match, no opponent, nobody hit. A KO'd fighter that is still in the match (respawning) keeps its team. From an
+article's scripts the SLOTn ones work (SELF / OPP / LASTHIT / ATKHIT read -1 there: TEAM is the article's own, its
+owner's). Writes are ignored. Nothing is stored: every read looks the team up (a pure read, rollback-safe). An
+executable without the step reads something else for these IDs (its category-F table): ship it with scripts that use
+them. Where the team id comes from: `docs/native-notes.md` "Teams".
+
+MSC (Yuya's Highway Star skips Yuya's teammates this way, `fighters/yuya/weapons/tico.c` `yy_fd_target`):
+
+    int team = (int)WorkModuleF(0, 0x0F000513 + slot);     // slot 0 - 7; -1 no fighter there
+    if (team >= 0 && team == (int)WorkModuleF(0, 0x0F000513 + my_slot)) { /* a teammate */ }
+
+ACMD (Float_Var_Compare compares with a number, so the difference goes through a VAR; SUB_FLOAT_2 subtracts its
+source): the nearest opponent pulled 12 in front only when it isn't a teammate:
+
+    SET_FLOAT(Value=0, Variable=VAR_0)
+    SUB_FLOAT_2(Variable=VAR_0, SourceVariable=SELF_TEAM)
+    SET_FLOAT(Value=0, Variable=VAR_1)
+    SUB_FLOAT_2(Variable=VAR_1, SourceVariable=OPP_TEAM)
+    SUB_FLOAT_2(Variable=VAR_0, SourceVariable=VAR_1)
+    Float_Var_Compare(Variable=VAR_0, Method=1, Value=0)
+    True(Offset=0){
+        SET_FLOAT(Value=12, Variable=POS_OPP_OFFSET_X)
+    }
+
+Code: `tv_get` at `0x04C35004` (region `team_vars` 0x04C35000 - 0x04C36000), hooked on position_vars' get exit for
+IDs of 0x400 and more (`0x037EDC94`, before costume_group's `0x04BADAF0`); it reads the target's accessor through
+position_vars' own ACC variable (0x0F0002BC + target, 0x0F0002FB for target 12), so the targets are exactly the other
+position variables'. Writes: `tv_set` at `0x04C350C8` on the set exit (`0x037EDCB4`) drops them. Tested by
+`tools/team_vars_test.py` (unicorn).

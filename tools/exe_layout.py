@@ -141,6 +141,10 @@ REGIONS = [
      'Yuya\'s Stand-on stats (exe_chain.py step yuya_stats, after world_stop): the fighters\' get_float head 0x02F1DBE4 '
      'answers his movement stats from his vl special_n (m12) while his VAR_24 (Stand) is on; code only (no writable '
      'data); the text grows to here'),
+    ('team_vars', 0x04C35000, 0x04C36000, 'tools/team_vars_cave.py',
+     'TEAM_OF (exe_chain.py step team_vars, after yuya_stats): the read-only variables 0x0F000510 + target, another '
+     'fighter\'s TeamModule team id, on position_vars\' get_float path for IDs past 0x400 (in front of costume_group); '
+     'their writes dropped on the set_float path; code only (no writable data); the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)

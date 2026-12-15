@@ -47,6 +47,10 @@ The chain (docs/kind-expansion.md "The series symbol"):
 - yuya_stats: tools/yuya_stats_cave.py (Yuya phase 4: his Stand-on movement stats from his vl special_n while his
   Stand is on, through the fighters' get_float head 0x02F1DBE4; region yuya_stats 0x04C34000 - 0x04C35000, the text
   grown to it; test tools/yuya_stats_test.py OUT IN)
+- team_vars: tools/team_vars_cave.py (Yuya's Stand-off down special skips teammates: TEAM_OF, the read-only variables
+  0x0F000510 + target (0 - 10, 12), another fighter's TeamModule team id, -1 for no fighter, on position_vars' get_float
+  exit for IDs past 0x400 (0x037EDC94, in front of costume_group's) and their writes dropped on its set_float exit
+  (0x037EDCB4); region team_vars 0x04C35000 - 0x04C36000, the text grown to it; test tools/team_vars_test.py OUT IN)
 - (next steps go here, each in its own region: tools/exe_layout.py)
 """
 import argparse
@@ -73,6 +77,7 @@ STEPS = [
     ('yuya_motions', ['yuya_motion_cave.py', '--rpx', '{rpx}'], ['yuya_motion_test.py', '{out}', '{rpx}']),
     ('world_stop', ['world_stop_cave.py', '--rpx', '{rpx}'], ['world_stop_test.py', '{out}', '{rpx}']),
     ('yuya_stats', ['yuya_stats_cave.py', '--rpx', '{rpx}'], ['yuya_stats_test.py', '{out}', '{rpx}']),
+    ('team_vars', ['team_vars_cave.py', '--rpx', '{rpx}'], ['team_vars_test.py', '{out}', '{rpx}']),
 ]
 
 
