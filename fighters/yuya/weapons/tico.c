@@ -4590,9 +4590,10 @@ int yy_motion;               // the idle he plays: FitRosettaTicoMainA00FreeWait
 // Phase 4: Highway Star's place is ASBR's (docs/asbr-stand-code.md "Placement", "STAND_OFFSET_SET"): every frame he
 // snaps to Yuya's position + the live STAND_MODE offset: its first value along Yuya's facing, its third up (ASBR
 // units: x 0.1 as the model, x Yuya's size: yy_scale(), VAR_29 = SLOTn_SHARED_5, fighter_param 44 x his posture
-// scale). The offset's second value (sideways, ASBR's
-// depth) is dropped: Smash 4's hit tests run in 3D (sphere / capsule distances with z) and every fighter is at z 0,
-// so a depth offset would make his hits miss; the drawn place follows the same position (no separate draw offset).
+// scale). The offset's second value (sideways, ASBR's depth) can't be a depth here: Smash 4's hit tests run in 3D
+// (sphere / capsule distances with z) and every fighter is at z 0, so a depth offset would make his hits miss. Phase 4
+// dropped it; the phase 4 fix turns it into distance in front (yy_flatten_depth: sqrt(forward^2 + sideways^2), his
+// distance from Yuya as in ASBR) and adds ASBR's own travel (FOLLOW_OFF + FWDVELOCITY + GOBACK: yy_trav).
 // The fourth value (1.1, probably his scale in ASBR) is not used (open).
 // The live offset: Highway Star's preset (40, 50, 10) (constructor 0xDD828), each move's ME_STAND_OFFSET_SET /
 // ME_STAND_OFFSET_RESET (tools/asbr_prm.py 0x9C / 0x9D) at its frames, blended linearly over its frames (the blend's
@@ -4630,20 +4631,34 @@ float yy_lerp(float a, float b, float t)
     return a + (b - a) * t;
 }
 
-// component c (0 forward, 1 up) of the live STAND_MODE offset for Yuya's motion ym at his frame yf, ASBR units
+float yy_pick3(int c, float f, float u, float d)
+{
+    if (c == 0)
+    {
+        return f;
+    }
+    if (c == 0x1)
+    {
+        return u;
+    }
+    return d;
+}
+
+// component c (0 forward, 1 up, 2 sideways: ASBR's depth) of the live STAND_MODE offset for Yuya's motion ym at his
+// frame yf, ASBR units
 float yy_live(int ym, float yf, int c)
 {
     float base;
     float t;
-    base = yy_pick(c, 40.0f, 10.0f);
+    base = yy_pick3(c, 40.0f, 10.0f, 50.0f);
     if (ym == 0x254)
     {
-        t = yy_pick(c, 50.0f, -10.0f);
+        t = yy_pick3(c, 50.0f, -10.0f, 30.0f);
         return yy_lerp(base, t, (yf - 4.44f) / 8.89f);
     }
     if (ym == 0x258)
     {
-        t = yy_pick(c, 80.0f, 10.0f);
+        t = yy_pick3(c, 80.0f, 10.0f, 50.0f);
         if (yf < 9.33f)
         {
             return base;
@@ -4656,15 +4671,15 @@ float yy_live(int ym, float yf, int c)
     }
     if (ym == 0x259)
     {
-        t = yy_pick(c, 50.0f, -40.0f);
+        t = yy_pick3(c, 50.0f, -40.0f, 50.0f);
         return yy_lerp(base, t, yf / 10.0f);
     }
     if (ym == 0x25d || ym == 0x25e)
     {
         // phase 4: the command grab (4hws01 SPA_S_13 = spa_08_str): ME_FWDVELOCITY (15, 5) M from anm 10 to 16 = 90
-        // forward (the 5 is sideways: dropped as the offset's), GOBACK at anm 35 over 5 anm frames; game frames
-        // through the slot's rates (0-15 x1.15, 16-18 x1.0, 19+ x1.25): 17.39 - 27.83 out, 53.83 - 60.08 back
-        if (c == 0x1)
+        // forward (anm frames x 15; the 5 is its duration), GOBACK at anm 35 over 5 anm frames; game frames through
+        // the slot's rates (0-15 x1.15, 16-18 x1.0, 19+ x1.25): 17.39 - 27.83 out, 53.83 - 60.08 back
+        if (c != 0)
         {
             return base;
         }
@@ -4676,7 +4691,7 @@ float yy_live(int ym, float yf, int c)
     }
     if (ym == 0x261 || ym == 0x262)
     {
-        t = yy_pick(c, 50.0f, 20.0f);
+        t = yy_pick3(c, 50.0f, 20.0f, 0);
         if (yf < 52.73f)
         {
             return yy_lerp(base, t, (yf - 10.08f) / 6.73f);
@@ -4686,9 +4701,128 @@ float yy_live(int ym, float yf, int c)
     return base;
 }
 
+// Phase 4 fix: the moves where ASBR sends Highway Star off on his own (ME_STAND_FOLLOW_OFF, then ME_FWDVELOCITY_SET:
+// op 6, handler 0x301AF8: +0x38 the speed, cm per 1/30 s, +0x3C the anm frames it is re-forced; integrated in real
+// time, 0x4194C: v / 2 cm a 60 fps frame; the Stand is airborne, no brake, so a speed holds until the next set),
+// then ME_STAND_FOLLOW_ON + ME_STAND_GOBACK n (back to his place over 2n frames, eased: (frames left / 2n) ^ 3.32 of
+// the way still to go). Here as extra forward distance (ASBR units) on Yuya's frame yf (his game frames through
+// Highway Star's baked rates, yuya_motions.json); q: the side special's charge (0 - 1: ASBR's L - H strengths).
+// Yuya's own moves don't carry him far in these, so the distance is kept from Yuya's place (ASBR's is from where Highway
+// Star was when he let go of him: the same while Yuya stands, the dash attack stops him).
+float yy_v(float yf, float f0, float f1, float v)
+{
+    if (yf <= f0)
+    {
+        return 0;
+    }
+    if (yf >= f1)
+    {
+        return v * 0.5f * (f1 - f0);
+    }
+    return v * 0.5f * (yf - f0);
+}
+
+// the way still to go of a GOBACK that started at g0 and lasts n frames
+float yy_goback(float yf, float g0, float n)
+{
+    float r;
+    if (yf <= g0)
+    {
+        return 1.0f;
+    }
+    if (yf >= g0 + n)
+    {
+        return 0;
+    }
+    r = (g0 + n - yf) / n;
+    return r * r * r * MathF(0, MathF(0, r));  // r ^ 3.25 (ASBR's 3.32: no pow in MSC)
+}
+
+// the distance out (no GOBACK)
+float yy_trav_out(int ym, float yf, float q)
+{
+    if (ym == 0x255)
+    {
+        // StandOnAttackS3S: ATK_S_5M, follow off anm 0, v 30 anm 2 - 6 (game 3 - 9): 90
+        return yy_v(yf, 3.0f, 9.0f, 30.0f);
+    }
+    if (ym == 0x257)
+    {
+        // StandOnAttackS4S: ATK_S_5H, v 25 anm 4 - 8 (game 5.33 - 11.33): 75
+        return yy_v(yf, 5.333f, 11.333f, 25.0f);
+    }
+    if (ym == 0x254)
+    {
+        // StandOnAttackDash: SPA_S_15, follow off anm 5, v 15 / 70 / 40 / 10 / 0 at anm 6 / 8 / 10 / 15 / 20 (game
+        // 13.33 / 17.78 / 21.11 / 27.78 / 37.11): 330
+        return yy_v(yf, 13.333f, 17.778f, 15.0f) + yy_v(yf, 17.778f, 21.111f, 70.0f) + yy_v(yf, 21.111f, 27.778f, 40.0f)
+               + yy_v(yf, 27.778f, 37.111f, 10.0f);
+    }
+    if (ym == 0x25f || ym == 0x260)
+    {
+        // StandOnSpecial(Air)S: SPA_S_10, follow off anm 1, v L 5 / M 20 / H 35 from anm 4 (game 6.4) up to its GOBACK
+        // (anm 32, game 51.43): L 112.6, H 788 (the charge picks the speed: L - H)
+        return yy_v(yf, 6.4f, 51.429f, 5.0f + 30.0f * q);
+    }
+    if (ym == 0x263 || ym == 0x264)
+    {
+        // StandOnSpecial(Air)Lw: SPA_S_12 (M), v 5 / 10 / 12 / 0 at anm 2 / 4 / 5 / 10 (game 5 / 10 / 12.5 / 24.5): 97
+        return yy_v(yf, 5.0f, 10.0f, 5.0f) + yy_v(yf, 10.0f, 12.5f, 10.0f) + yy_v(yf, 12.5f, 24.5f, 12.0f);
+    }
+    return 0;
+}
+
+// the GOBACKs: ATK_S_5M 6 at anm 12 (game 14.33), ATK_S_5H 7 at anm 18 (game 26), SPA_S_10 6 at anm 32 (game 51.43),
+// SPA_S_12 6 at anm 22 (game 50.89); SPA_S_15 has none (FOLLOW_ON at its end: back at once)
+float yy_trav(int ym, float yf, float q)
+{
+    float d;
+    d = yy_trav_out(ym, yf, q);
+    if (ym == 0x255)
+    {
+        return d * yy_goback(yf, 14.333f, 12.0f);
+    }
+    if (ym == 0x257)
+    {
+        return d * yy_goback(yf, 26.0f, 14.0f);
+    }
+    if (ym == 0x25f || ym == 0x260)
+    {
+        return d * yy_goback(yf, 51.429f, 12.0f);
+    }
+    if (ym == 0x263 || ym == 0x264)
+    {
+        return d * yy_goback(yf, 50.89f, 12.0f);
+    }
+    return d;
+}
+
+// open decision: 1 ASBR's sideways (depth) offset is turned into distance in front (his place at the same distance
+// from Yuya as in ASBR: (40, 50) -> 64); 0 dropped (phase 4: 40)
+int yy_flatten_depth()
+{
+    return 0x1;
+}
+
+// his distance in front of Yuya (ASBR units) for Yuya's motion ym (the charge in its fraction) at his frame yf
+float yy_place_fwd(float ymq, float yf)
+{
+    int ym;
+    float f;
+    float d;
+    ym = (int)ymq;
+    f = yy_live(ym, yf, 0);
+    if (yy_flatten_depth())
+    {
+        d = yy_live(ym, yf, 0x2);
+        f = MathF(0, f * f + d * d);
+    }
+    return f + yy_trav(ym, yf, ymq - (float)ym);
+}
+
 float yy_offset_fwd()
 {
-    return yy_live((int)yy_shared(yy_slot, 3), yy_shared(yy_slot, 4), 0) * 0.1f * yy_scale();
+    return yy_place_fwd(yy_shared(yy_slot, 3), yy_shared(yy_slot, 4)) * 0.1f * yy_scale();
 }
 
 float yy_offset_up()
@@ -4896,6 +5030,33 @@ void yy_pin()
     }
 }
 
+// phase 4 fix: the smash charge's shake on Highway Star (Luma's weapon has no expression script, and a weapon's
+// PhysicsModule isn't a fighter's): while Yuya's Stand-on smash (0x257 / 0x258) stands still (its charge hold, hitlag)
+// he is put yy_shake_amp() x Yuya's size to one side, then the other, every frame (an approximation of the fighter's
+// shake: its size is ours)
+int yy_shake_t;
+
+float yy_shake_amp()
+{
+    return 0.3f;
+}
+
+void yy_charge_shake(int ym)
+{
+    float j;
+    if (ym != 0x257 && ym != 0x258)
+    {
+        return;
+    }
+    yy_shake_t += 0x1;
+    j = yy_shake_amp() * yy_scale();
+    if (yy_shake_t % 0x2)
+    {
+        j = -j;
+    }
+    PostureModule(0x2714, PostureModuleF(0x1) + j, PostureModuleF(0x2), yy_slot_pos(yy_slot, 2));
+}
+
 // Hitboxes phase: Yuya's motion (SLOTn_SHARED_3, after his Stand-on map) and frame (SLOTn_SHARED_4) pick and time his
 // own. A paired motion starts on Yuya's frame and runs at rate 1 beside his; it is put back on Yuya's frame when the
 // two drift more than a frame apart (hitlag on one side). A motion with no pair: the idle.
@@ -4908,6 +5069,10 @@ void yy_follow()
     ym = (int)yy_shared(yy_slot, 3);
     yf = yy_shared(yy_slot, 4);
     yr = yy_shared(yy_slot, 3) - (float)ym;  // phase 4: Yuya's smash charge (his AttackModule power - 1) in the fraction
+    if (ym != 0x257 && ym != 0x258)
+    {
+        yr = 0;                             // (the side special's fraction is its charge: his travel, yy_trav)
+    }
     AttackModule(0x2728, 1.0f + yr);        // his hits take Yuya's charge (Luma's come natively; HS's statuses are MSC)
     hm = yy_hs_motion(ym);
     if (hm < 0)
@@ -4928,6 +5093,7 @@ void yy_follow()
     // phase 4: Yuya's frame standing still (a smash attack's charge hold, hitlag): Highway Star holds that frame too
     if (yf - yy_last_yf < 0.01f && yy_last_yf - yf < 0.01f)
     {
+        yy_charge_shake(ym);
         MotionModule(0x4, 0);
         if (MotionModuleF(0x1) - yf > 0.5f || yf - MotionModuleF(0x1) > 0.5f)
         {
@@ -5233,6 +5399,9 @@ void yy_register()
 // ---------------------------------------------------------------------------------------------------------------
 
 int yy_sp_on;               // a split (mode 1 / 2) running
+float yy_sp_ym;             // Yuya's motion (+ charge) at its start: his own travel goes on (yy_trav_out)
+float yy_sp_f0;             // his frame at its start
+float yy_sp_lr;
 int yy_sp_st;               // his status at its start (a change = a hit)
 int yy_sp_m;                // his motion at its start (another = his attack ended)
 float yy_sp_x;              // where he stays
@@ -5261,11 +5430,40 @@ float yy_n_travel()
     return 90.0f;
 }
 
-// travel speed (units a frame; at most the distance left): open (ASBR's spa_06 is 30 cm an anm frame over its own
-// window; the charge's distance is ours)
+// up special: his travel speed (units a frame, x Yuya's size), ASBR's SPA_S_11 ME_FWDVELOCITY_SET L 20 / M 30 / H 40 cm
+// per 1/30 s (v / 2 cm = v / 20 units a 60 fps frame: L 1, M 1.5, H 2), by the charge: the distance's place between
+// yuya.c's yy_hi_dist_min() and yy_hi_dist_max() (the same values here) picks it from L (uncharged) to H (full).
+// Phase 4 had 4 (open then): too fast (the user).
+float yy_tv_sp;             // this travel's speed (yy_launch)
+
+float yy_tv_dmin()
+{
+    return 33.0f;
+}
+
+float yy_tv_dmax()
+{
+    return 139.297f;
+}
+
+float yy_tv_speed_l()
+{
+    return 1.0f;
+}
+
+float yy_tv_speed_h()
+{
+    return 2.0f;
+}
+
+float yy_tv_speed_of(float l)
+{
+    return yy_lerp(yy_tv_speed_l(), yy_tv_speed_h(), (l - yy_tv_dmin()) / (yy_tv_dmax() - yy_tv_dmin())) * yy_scale();
+}
+
 float yy_tv_speed()
 {
-    return 4.0f;
+    return yy_tv_sp;
 }
 
 // up special: Highway Star's ledge box (x his size, yy_scale()), from his position (feet): forward along his way (his
@@ -5388,6 +5586,20 @@ int yy_hit(int st, float dmg)
     return 0;
 }
 
+// his travel since the split started (world units)
+float yy_sp_trav(float f)
+{
+    int ym;
+    float q;
+    ym = (int)yy_sp_ym;
+    q = yy_sp_ym - (float)ym;
+    if (f < yy_sp_f0)
+    {
+        f = yy_sp_f0;
+    }
+    return (yy_trav_out(ym, f, q) - yy_trav_out(ym, yy_sp_f0, q)) * 0.1f * yy_scale();
+}
+
 void yy_split(float md)
 {
     if (yy_sp_on == 0)
@@ -5399,8 +5611,12 @@ void yy_split(float md)
         yy_sp_st = StatusModule(0);
         yy_sp_m = MotionModule(0x7);
         yy_sp_dmg = DamageModuleF(0);
+        yy_sp_ym = yy_shared(yy_slot, 3);
+        yy_sp_f0 = MotionModuleF(0x1);
+        yy_sp_lr = PostureModuleF(0);
     }
-    PostureModule(0x2714, yy_sp_x, yy_sp_y, yy_sp_z);
+    // phase 4 fix: his ASBR travel goes on alone on his own frame (side special: on at its speed to its GOBACK frame)
+    PostureModule(0x2714, yy_sp_x + yy_sp_lr * yy_sp_trav(MotionModuleF(0x1)), yy_sp_y, yy_sp_z);
     yy_vis(0x1);
     if (md > 1.5f)
     {
@@ -5443,6 +5659,7 @@ void yy_launch()
     yy_tv_dx = dx / l;
     yy_tv_dy = dy / l;
     yy_tv_left = l;
+    yy_tv_sp = yy_tv_speed_of(l);
     yy_tv_x = PostureModuleF(0x1);
     yy_tv_y = PostureModuleF(0x2);
     yy_tv_z = yy_slot_pos(yy_slot, 2);
