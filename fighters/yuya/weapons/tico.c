@@ -5563,8 +5563,17 @@ int yy_modes()
     yy_tv_on = 0;
     if (md > 10.5f)
     {
+        if (yy_shared(yy_slot, 0) > 0.5f)
+        {
+            yy_fp_clean();                  // the Stand on (Yuya's VAR_31 not yet 0): the footprints over at once
+            return 0;
+        }
         yy_fp(md);                          // Stand off: the side / down special's footprints
         return 0x1;
+    }
+    if (yy_fp_md != 0 && yy_shared(yy_slot, 0) > 0.5f)
+    {
+        yy_fp_clean();                      // the Stand on with footprints out (a mode, the neutral's carrier)
     }
     yy_fp_md = 0;
     if (md > 8.5f)
@@ -6003,89 +6012,118 @@ void yy_travel(float md)
 // plays one of Luma's attack slots no Highway Star move uses, its game script the footprints' hits on his bone 0
 // (tools/yuya_specials_acmd.py: not reflectable / absorbable, shield damage 0), its effect script their prints
 // (tools/yuya_fx.py; one-shot effects show while he is hidden: docs/native-notes.md "Effects follow the model's
-// visibility"). No hurtbox (the pin's HitModule 3).
+// visibility"; flat, tilted toward the camera: yy_fp_turn). No hurtbox (the pin's HitModule 3).
 // - neutral (Yuya's release motions 0x215 up / 0x21D forward / 0x225 low): attack12 / attack13 / attack100 (motions
 //   9 / 10 / 11) on Yuya's frame, at Yuya's place + the charge (VAR_27's fraction) x yy_fn_dist() along the aim.
 // - side (mode 11, VAR_28 / VAR_30 the place): on the ground under it (else there), Yuya's facing, attackairb (motion
-//   16: five stomps) from its frame 0; at yy_fs_life() -> mode 19.
-// - down (mode 12, VAR_28 / VAR_30 the start): the runner, below; caught -> mode 13 (VAR_30 the slot): he sits on
-//   the victim (Yuya drains: yuya.c yy_drain); the lifetime / range out, blocked by a shield, fallen off -> mode 19.
+//   16: five hits, 4fgm_skl_spa02_bullet) from its frame 0; at yy_fs_life() -> mode 19.
+// - down (mode 12, VAR_28 / VAR_30 the start): the runner, below (4fgm_skl_spa01_bullet); caught -> mode 13 (VAR_30
+//   the slot): he sits on the victim (Yuya drains: yuya.c yy_drain); fallen off -> mode 19 (no lifetime, range or
+//   shield end: yy_fd_life / yy_fd_range / yy_fd_guard).
 // - up special, Stand off (Yuya's 0x23D - 0x240 before the launch): shown, his rising chop (HsOffSpecialHi) on
 //   Yuya's frame (yy_follow); the flight is the Stand-on one's (yy_travel) with SPA_04's speeds and hit frames.
 // ---------------------------------------------------------------------------------------------------------------
-float yy_fp_md;             // the footprint mode he set up (a new value from Yuya: a new one)
+float yy_fp_md;             // the footprint mode he set up (a new value from Yuya: a new one); 1 the neutral carrier
 float yy_fp_x;
 float yy_fp_y;
 float yy_fp_lr;
 int yy_fd_t;                // the runner: frames
 int yy_fd_air;              // ... 1 in the air (falling or leaping)
-int yy_fd_leap;             // ... frames into a leap (0: none)
+int yy_fd_leap;             // ... the leap's next frame (1 - yy_fd_leap_max(); 0: none)
 int yy_fd_tr;               // ... frames since the last print
 float yy_fd_vx;
 float yy_fd_vy;
 float yy_fd_dist;           // ... distance run
 float yy_fd_y0;             // ... its start's height (fallen this far under it: gone)
 
-// ---- the stand-ins (ASBR's skill objects are encrypted: data/skill/4fgm01_x.xfbin; README "Stand-off specials")
-// neutral: how much farther the footprints kick at full charge (units x his size; yuya.c yy_fn_dist, the same)
+// ---- the values (README "Stand-off specials": each from ASBR's decrypted skill objects, data/spc 4fgm_skl_*.xml, the
+// field named; or flagged a stand-in). Units: an ASBR skill object steps once per 1/30 s (a "tick": 2 Smash frames;
+// its anm frames are 1/30 s too), its Velocity is cm a tick (README: why not a second), FRAME_ELAPSED n moves on
+// after n + 1 ticks; cm x 0.1 = units, x his size (yy_scale()). So v cm a tick = v / 20 units a frame x his size.
+// neutral: how much farther the footprints kick at full charge (units x his size; yuya.c yy_fn_dist, the same). A
+// stand-in: ASBR's L / M / H (4fgm_skl_spa03_bullet_l / _m / _h) are three buttons, not a charge
 float yy_fn_dist()
 {
     return 40.0f;
 }
 
-// side: the stomps' motion runs this many frames (its five stomps on 8 - 40, yuya_specials_acmd.py STOMP_FRAMES)
+// side: the stomps' motion runs this many frames: 4fgm_skl_spa02_bullet action 0 (appear) FRAME_ELAPSED 4 (5 ticks),
+// actions 1 - 5 (the five hits) FRAME_ELAPSED 1 each (2 ticks): 15 ticks = 30 frames (yuya_specials_acmd.py
+// SPA02_HITS on 10 / 14 / 18 / 22 / 26)
 float yy_fs_life()
 {
-    return 48.0f;
+    return 30.0f;
 }
 
-// down: the runner's speed (units a frame), how fast it turns toward its target (speed change a frame), its
-// lifetime (frames) and range (units run), x his size
+// down (4fgm_skl_spa01_bullet): its run, action 0 (SHA_S search) Velocity 30 cm a tick: 30 / 20 = 1.5 units a frame
+// (x his size)
 float yy_fd_speed()
 {
-    return 2.4f;
+    return 1.5f;
 }
 
+// down: how fast it turns toward its target (x speed change a frame, x his size). A STAND-IN: action 0's
+// Inductivity 2 (InductiveType 1, ViewingAngle 360) has no unit we could pin (the set's only other value is 0.8)
 float yy_fd_turn()
 {
     return 0.2f;
 }
 
+// down: its lifetime (frames) and range (units run, x his size); 0 = none. Action 0 has no FRAME_ELAPSED or
+// ANIMATION_END event (it runs until it reaches someone, a floor sends it back to it; jojowiki: "an indefinite amount of
+// time"): it ends only on the catch, Yuya hit (OWNER_DAMAGED) or his next special / Stand (yuya.c)
 int yy_fd_life()
 {
-    return 100;
+    return 0;
 }
 
 float yy_fd_range()
 {
-    return 160.0f;
+    return 0;
 }
 
-// down: it leaps at an airborne target within this far ahead / above (units x his size), at this speed, homing, for
-// at most this many frames; then falls (gravity, fall speed)
+// down: the leap: CLOSE_TO_TARGET_HORIZONAL 150 (cm, any target: on the ground or in the air) -> action 1 (SHA_A):
+// within this far sideways (units x his size)
 float yy_fd_leap_x()
 {
-    return 35.0f;
+    return 15.0f;
 }
 
-float yy_fd_leap_h()
-{
-    return 45.0f;
-}
-
+// ... action 1 Velocity 25 cm a tick: 1.25 units a frame (x his size), aimed once at its start (InductiveNoUpdate) at
+// the target's spine (TargetCoordName spine: yy_fd_spine(), a stand-in for the body's middle) + InductiveOffset_Z 20 cm
+// (yy_fd_aim_up: 2 units)
 float yy_fd_leap_speed()
 {
-    return 3.0f;
+    return 1.25f;
 }
 
+float yy_fd_spine()
+{
+    return 8.0f;
+}
+
+float yy_fd_aim_up()
+{
+    return 2.0f;
+}
+
+// ... for action 1's FRAME_ELAPSED 6: 7 ticks = 14 frames; then action 2 (ARROW): on along its way at Velocity 15 cm
+// a tick (0.75 units a frame) with Gravity 2 cm a tick a tick (2 / 4 x 0.1 = 0.05 units a frame a frame, x his size;
+// the runner's fall when sent in the air too), down to yy_fd_fall() (a STAND-IN: the skill gives no cap); a floor
+// -> action 0 (it runs again)
 int yy_fd_leap_max()
 {
-    return 30;
+    return 14;
+}
+
+float yy_fd_drop()
+{
+    return 0.75f;
 }
 
 float yy_fd_grav()
 {
-    return 0.15f;
+    return 0.05f;
 }
 
 float yy_fd_fall()
@@ -6093,7 +6131,8 @@ float yy_fd_fall()
     return 2.5f;
 }
 
-// down: it catches a fighter it reaches within this far sideways, from his feet to this high (x his size)
+// down: it catches a fighter it reaches within this far sideways, from his feet to this high (x his size): the
+// skill's hitRadius 20 cm (2 units) around a STAND-IN body (3 sideways, 14 high: Smash has no ASBR capsule to test)
 float yy_fd_reach()
 {
     return 5.0f;
@@ -6104,7 +6143,16 @@ float yy_fd_height()
     return 16.0f;
 }
 
-// down: a print every this many frames on the ground; fallen this far under its start: gone
+// down: a shield ends it (1) or not (0). Action 1's SkillAttack GuardImp true (and jojowiki: "Unblockable"): 0. (The
+// GUARD events -> action 5 never fire on a GuardImp hit)
+int yy_fd_guard()
+{
+    return 0;
+}
+
+// down: a print every this many frames on the ground (the effect's own pace: 4hws01_eff_footprints01 loops 15 anm
+// frames over its 6 prints, about 5 frames a print; 6); fallen this far under its start: gone (off the stage; ASBR
+// has no pit). Both STAND-INS
 int yy_fd_trail()
 {
     return 6;
@@ -6113,6 +6161,36 @@ int yy_fd_trail()
 float yy_fd_lost()
 {
     return 80.0f;
+}
+
+// every Stand-off print lies flat, the ground plane turned yy_fp_tilt() degrees about the screen's X toward the camera
+// (tools/yuya_fx.py FOOT_TILT: the same; the user's 20 - 30). His own effect scripts turn theirs by his VAR_0 - VAR_2
+// (acmd_vars: YRot = VAR_0, ZRot = VAR_1 flat / VAR_2 the up kicks'), which need his facing: written here. The
+// prints' mesh lies flat (toes +Z, sole +Y): XRot 90, YRot -tilt x lr, ZRot (90 + aim) x lr (R = Rz Ry Rx; flag 0
+// adds 90 x lr to Y); world (MSC EffectModule 3, radians): (90, (90 - tilt) x lr, 90 x lr) degrees
+float yy_fp_tilt()
+{
+    return 25.0f;
+}
+
+// the up kicks' prints (attack12) along their way: 46 degrees up (yuya_fx.py FOOT_AIM)
+float yy_fp_up_aim()
+{
+    return 46.0f;
+}
+
+void yy_fp_turn(float lr)
+{
+    WorkModule(0, -yy_fp_tilt() * lr, 0x0f000300);
+    WorkModule(0, 90.0f * lr, 0x0f000301);
+    WorkModule(0, (90.0f + yy_fp_up_aim()) * lr, 0x0f000302);
+}
+
+// a flat print at (x, y, z) in the world, toes along lr (the runner's trail; yuya.c's drain print the same)
+void yy_fp_print(int id, float x, float y, float z, float lr)
+{
+    EffectModule(0x3, id, x, y, z, 1.5708f, (90.0f - yy_fp_tilt()) * 0.0174533f * lr, 1.5708f * lr, yy_scale(), 0,
+                 0xffffffff);
 }
 
 float yy_slot_q(int s, int q)
@@ -6191,6 +6269,8 @@ int yy_fp_neutral()
     {
         lr = 1.0f;
     }
+    yy_fp_turn(lr);
+    yy_fp_md = 1.0f;                        // carrying (yy_modes: the Stand on cleans up after it)
     PostureModule(0x2714, yy_slot_pos(yy_slot, 0) + lr * ux * d, yy_slot_pos(yy_slot, 1) + uy * d,
                   yy_slot_pos(yy_slot, 2));
     yy_vis(0);
@@ -6226,6 +6306,16 @@ int yy_off_up()
 float yy_tvo_speed_of(float l)
 {
     return yy_lerp(0.5f, 1.5f, (l - 23.5f) / (yy_tv_dmax() - 23.5f)) * yy_scale();
+}
+
+// the Stand turned on with footprints out (any mode, the neutral's carrier: yy_fp_md not 0): their hits and every
+// print of his (EffYuyaFootmark / EffYuyaFootSole, ACMD or MSC) gone at once; then his Stand-on self (yy_follow)
+void yy_fp_clean()
+{
+    AttackModule(0x2719);
+    EffectModule(0x2723, 0x34a002e, 0x1, 0x1);
+    EffectModule(0x2723, 0x34a002f, 0x1, 0x1);
+    yy_fp_md = 0;
 }
 
 // hold: hidden, no hits
@@ -6280,6 +6370,7 @@ void yy_fp(float md)
             PostureModule(0x1);
             PostureModule(0x2);
         }
+        yy_fp_turn(yy_fp_lr);
         if (md < 11.5f)
         {
             if (yy_fp_ground(yy_fp_x, yy_fp_y, 40.0f))
@@ -6362,7 +6453,8 @@ int yy_fd_target()
     return best;
 }
 
-// reached s: 1 caught (mode 13), 2 blocked by a shield (gone), 0 not (out of reach, intangible / invincible)
+// reached s: 1 caught (mode 13), 2 blocked by a shield (gone: only if yy_fd_guard()), 0 not (out of reach,
+// intangible / invincible)
 int yy_fd_contact(int s)
 {
     float sc;
@@ -6377,7 +6469,7 @@ int yy_fd_contact(int s)
         return 0;
     }
     st = yy_slot_status(s);
-    if (st >= 0x1b && st <= 0x1e)
+    if (yy_fd_guard() && st >= 0x1b && st <= 0x1e)
     {
         return 0x2;
     }
@@ -6461,8 +6553,7 @@ void yy_fd_run()
         if (yy_fd_tr >= yy_fd_trail())
         {
             yy_fd_tr = 0;
-            EffectModule(0x3, 0x34a002f, yy_fp_x, yy_fp_y + 0.3f, yy_slot_pos(yy_slot, 2), 0,
-                         1.5708f * yy_sgn(yy_fd_vx), 0, yy_scale(), 0, 0xffffffff);
+            yy_fp_print(0x34a002f, yy_fp_x, yy_fp_y + 0.3f, yy_slot_pos(yy_slot, 2), yy_sgn(yy_fd_vx));
         }
     }
 }
@@ -6479,7 +6570,8 @@ void yy_fd_step()
     float l;
     sc = yy_scale();
     yy_fd_t += 0x1;
-    if (yy_fd_t > yy_fd_life() || yy_fd_dist > yy_fd_range() * sc || yy_fp_y < yy_fd_y0 - yy_fd_lost())
+    if (yy_fd_life() > 0 && yy_fd_t > yy_fd_life() || yy_fd_range() > 0 && yy_fd_dist > yy_fd_range() * sc
+        || yy_fp_y < yy_fd_y0 - yy_fd_lost())
     {
         yy_fp_done();
         return;
@@ -6504,34 +6596,30 @@ void yy_fd_step()
         {
             yy_fd_home(tx);
             dx = tx - yy_fp_x;
-            if (yy_slot_q(s, 0x16) > 1.5f && dx < yy_fd_leap_x() * sc && dx > -yy_fd_leap_x() * sc
-                && ty - yy_fp_y > 2.0f * sc && ty - yy_fp_y < yy_fd_leap_h() * sc)
+            if (dx < yy_fd_leap_x() * sc && dx > -yy_fd_leap_x() * sc)
             {
-                yy_fd_air = 0x1;            // an airborne target in reach: the leap
+                yy_fd_air = 0x1;            // a target this close sideways: the leap, aimed once at its start
                 yy_fd_leap = 0x1;
-            }
-        }
-        if (yy_fd_leap > 0)
-        {
-            yy_fd_leap += 0x1;
-            dx = tx - yy_fp_x;
-            dy = ty + 8.0f * sc - yy_fp_y;
-            l = MathF(0, dx * dx + dy * dy);
-            if (l < 0.01f)
-            {
-                l = 0.01f;
-            }
-            yy_fd_vx = dx / l * yy_fd_leap_speed() * sc;
-            yy_fd_vy = dy / l * yy_fd_leap_speed() * sc;
-            if (yy_fd_leap > yy_fd_leap_max())
-            {
-                yy_fd_leap = 0;             // the leap is over: it falls
+                dy = ty + (yy_fd_spine() + yy_fd_aim_up()) * sc - yy_fp_y;
+                l = MathF(0, dx * dx + dy * dy);
+                if (l < 0.01f)
+                {
+                    l = 0.01f;
+                }
+                yy_fd_vx = dx / l * yy_fd_leap_speed() * sc;
+                yy_fd_vy = dy / l * yy_fd_leap_speed() * sc;
             }
         }
     }
-    else
+    if (yy_fd_leap > yy_fd_leap_max())
     {
-        yy_fd_leap = 0;
+        yy_fd_leap = 0;                     // the leap is over: on its way at the drop's speed, falling
+        yy_fd_vx = yy_fd_vx * yy_fd_drop() / yy_fd_leap_speed();
+        yy_fd_vy = yy_fd_vy * yy_fd_drop() / yy_fd_leap_speed();
+    }
+    else if (yy_fd_leap > 0)
+    {
+        yy_fd_leap += 0x1;                  // its frames 1 - yy_fd_leap_max() at the leap's speed
     }
     if (yy_fd_air)
     {
@@ -6583,6 +6671,6 @@ void yy_fp_cling()
         return;
     }
     yy_fp_x = yy_slot_pos(s, 0);
-    yy_fp_y = yy_slot_pos(s, 1) + 8.0f * yy_scale();
+    yy_fp_y = yy_slot_pos(s, 1) + yy_fd_spine() * yy_scale();
     PostureModule(0x2714, yy_fp_x, yy_fp_y, yy_slot_pos(s, 2));
 }

@@ -56,14 +56,18 @@ The Stand-off specials (README "Stand-off specials"):
      held on its frame 29 while special is held (60 at most), released by the stick (up 0x215, forward 0x21D, down
      0x225), its charge in VAR_27's fraction; the side held on 22, its footprints sent on 23 (mode 11) 13 - 69.6 ahead;
      the down's runner sent 14 x his size ahead (mode 12); modes alternate their fraction; a footprint mode outlives
-     his status changes, ends at Highway Star's 19, a hit, the Stand turned on, a KO; the drain (mode 13): its ticks,
-     his heal (never past 0), none while the victim is intangible, over at its length / the victim's KO / his hit;
-     the up special's Stand-off hold (24) and shortest travel (23.5), the Stand-on one's kept
+     his status changes, ends at Highway Star's 19, a hit, the Stand turned on, a KO; the drain (mode 13): its ticks
+     (ASBR's 0.2 a tick x 0.4), his heal (never past 0), its print, no time limit, none while the victim is
+     intangible, over on the victim's KO / his hit (no tick on the hit's frame, clinging) / his throw; the Stand
+     turned on (ground / air switch) ends modes 11 / 12 / 13 on the flip frame, no drain tick on it or after; the up
+     special's Stand-off hold (24) and shortest travel (23.5), the Stand-on one's kept
   V  Highway Star: the neutral's carriers (attack12 / 13 / 100) hidden, on Yuya's frame, at his place + the charge
      along the aim, hits live; the Stand-off up special shown with HsOffSpecialHi, its flight at SPA_04's speeds from
-     frame 34; the side's stomps on the ground under their place (in the air off the stage), their end (19); the
-     down's runner along the floor, homing, its prints, the catch (13), a shield (19), an intangible target, the leap,
-     a floor's end, its lifetime, sent in the air; the cling on the victim; done (19)
+     frame 34; the prints' turn (VAR_0 - VAR_2 by his facing); the side's hits on the ground under their place (in
+     the air off the stage), their end (19, frame 30); the down's runner along the floor (1.5), homing, its flat
+     prints, the leap (within 15, aimed once, 14 frames at 1.25, then 0.75 falling), the catch (13), a shield (caught:
+     unblockable), an intangible target, a floor's end (no lifetime), sent in the air; the cling on the victim; the
+     Stand turned on in every mode and the neutral's carrier (hits cleared, prints killed, shown); done (19)
   W  (with --base, the previous build) Stand on unchanged: the same Stand-on scenarios (every special: charges, Stand
      Rush, the command grab, the travel and ledge pull; the publish, the shifts; Highway Star's follow, split,
      travel, hit, hidden) run in both builds give the same calls (all but the reads), requests, motions, VARs, places
@@ -1613,9 +1617,17 @@ FN_FIRST = {0x215: 18, 0x21D: 24, 0x225: 18}       # yy_fn_first_hit: ASBR's com
 FN_CLIP_HIT = {0x215: 21.0, 0x21D: 29.0, 0x225: 21.0}   # yy_fn_clip_hit: the release clips' own first hit
 FS_HOLD, FS_SPAWN, FS_MIN, FS_MAX = 22.0, 23.0, 13.0, 69.6   # yy_fs_*
 FL_SPAWN = 14.0                                    # yy_fl_spawn
-DR_TICK, DR_EVERY, DR_FRAMES = 1.0, 20, 180        # yy_dr_*
+DR_EVERY = 20                                      # yuya.c yy_dr_every
+# yy_dr_tick / yy_dr_heal_tick: 4fgm01_constParam AbsorbLifeDamage / AbsorbLifeRecover 0.2 health a tick (1/30 s),
+# x 0.4 (DMG_K) a Smash %, x DR_EVERY / 2 ticks: 0.8 % a tick of 20 frames; no time limit (yy_dr_frames 0)
+DR_TICK = DR_HEAL = 0.2 * 0.4 * DR_EVERY / 2.0
 HIO_HOLD, HIO_MIN = 24.0, 23.5                     # yy_hio_*
-FD_SPEED, FD_LIFE, FD_TRAIL = 2.4, 100, 6          # tico.c yy_fd_*
+FD_SPEED, FD_TRAIL = 1.5, 6                        # tico.c yy_fd_*: 4fgm_skl_spa01_bullet Velocity 30 cm / tick
+FD_LEAP_X, FD_LEAP_V, FD_LEAP_N = 15.0, 1.25, 14   # CLOSE_TO_TARGET_HORIZONAL 150, action 1 Velocity 25, 7 ticks
+FD_DROP, FD_GRAV = 0.75, 0.05                      # action 2 Velocity 15, Gravity 2
+FD_SPINE, FD_AIM_UP = 8.0, 2.0                     # the aim: spine stand-in + InductiveOffset_Z 20 cm
+FP_TILT, FP_UP_AIM = 25.0, 46.0                    # tico.c yy_fp_tilt / yy_fp_up_aim (yuya_fx.py FOOT_TILT)
+FS_LIFE = 30.0                                     # tico.c yy_fs_life: spa02's 5 + 5 x 2 ticks
 SLOTIN = 0x0F000100                                # slot input / state vars: + 0x20 (slot + 3) + quantity
 
 
@@ -1796,25 +1808,119 @@ def standoff_checks(path, cpath):
             y.run('func_82')
             fx += y.count(0x1C, (0x3, 0x34A002E))
         return y, y.floats[SLOTIN + 0x20 * (s + 3) + 0x17], fx
-    y, dmg, fx = drain(DR_FRAMES)
-    n = DR_FRAMES // DR_EVERY
-    check('U drain: %g%% every %d frames for %d frames (%d ticks: 50 -> %g), Yuya heals each (-%g x %d), a print on '
-          'the victim each tick, the mode on' % (DR_TICK, DR_EVERY, DR_FRAMES, n, 50 + n * DR_TICK, DR_TICK, n),
-          dmg == 50 + n * DR_TICK and y.damage_added == [-DR_TICK] * n and fx == n and y.var(7) == 13.0,
+    def close(a, b):
+        return abs(a - b) < 1e-3
+
+    def heals(got, n):
+        return len(got) == n and all(close(h, -DR_HEAL) for h in got)
+    y, dmg, fx = drain(180)
+    n = 180 // DR_EVERY
+    check('U drain: %.2g%% every %d frames (ASBR 0.2 health a tick x 0.4), %d ticks in 180 frames (50 -> %g), Yuya '
+          'heals each (-%.2g x %d), a print on the victim each tick, the mode on' % (DR_TICK, DR_EVERY, n,
+                                                                                    50 + n * DR_TICK, DR_HEAL, n),
+          close(dmg, 50 + n * DR_TICK) and heals(y.damage_added, n) and fx == n and y.var(7) == 13.0,
           str((dmg, y.damage_added, fx, y.var(7))))
-    y.run('func_82')
-    check('U drain over after %d frames: mode 0 (Highway Star back)' % DR_FRAMES, y.var(7) == 0.0, str(y.var(7)))
-    y, dmg, fx = drain(DR_FRAMES, own=0.0)
-    check('U drain at 0%: nothing to heal (no negative damage)', y.damage_added == [] and dmg == 50 + n * DR_TICK,
-          str(y.damage_added))
+    y, dmg, fx = drain(1200)
+    n = 1200 // DR_EVERY
+    check('U drain: no time limit (ASBR\'s ailment has none): 1200 frames, %d ticks, still on' % n,
+          close(dmg, 50 + n * DR_TICK) and fx == n and y.var(7) == 13.0, str((dmg, fx, y.var(7))))
+    y, dmg, fx = drain(DR_EVERY)
+    pr = [tuple(round(i2f(w), 4) for w in c[1][2:9]) for c in y.calls if c[0] == 0x1C and c[1][:2] == (0x3, 0x34A002E)]
+    want = (30.0, 0.0, 0.0, 1.5708, round((90.0 - FP_TILT) * 0.0174533, 4), 1.5708, 1.0)
+    check('U drain: its print flat at the victim\'s feet (30, 0 + 0.3 x his size), turned (90, %g, 90) as the runner\'s'
+          % (90 - FP_TILT), len(pr) == 1 and pr[0][0] == want[0] and abs(pr[0][1] - 0.3 * y.var(5) if y.var(5) > 0.3
+                                                                       else pr[0][1] - 0.3) < 1e-3 and pr[0][3:] ==
+          want[3:], str((pr, y.var(5))))
+    y, dmg, fx = drain(180, own=0.0)
+    check('U drain at 0%: nothing to heal (no negative damage)', y.damage_added == [] and
+          close(dmg, 50 + 9 * DR_TICK), str(y.damage_added))
     y, dmg, fx = drain(60, inv=True)
     check('U drain: the victim intangible: no tick lands', dmg == 50.0 and y.damage_added == [], str(dmg))
     y, dmg, fx = drain(45, ko_at=30)
-    check('U drain: the victim KO\'d: over (mode 0) after the tick before (1)', dmg == 51.0 and y.var(7) == 0.0,
-          str((dmg, y.var(7))))
+    check('U drain: the victim KO\'d: over (mode 0) after the tick before (1)', close(dmg, 50 + DR_TICK) and
+          y.var(7) == 0.0, str((dmg, y.var(7))))
     y, dmg, fx = drain(25)
     y.shift(0x45)
     check('U drain: Yuya hit: over (mode 0)', y.var(7) == 0.0)
+    # Yuya hit while the footprints cling (mode 13): no tick on the hit's frame or after, whichever way the hit
+    # arrives: its status change first (func_80: the mode ended), or the frame's func_82 already in the hit status
+    got = []
+    for way in ('shift', 'status'):
+        y, dmg0, fx = drain(2 * DR_EVERY - 1)          # the next tick is due on the next frame
+        heal0 = list(y.damage_added)
+        if way == 'shift':
+            y.shift(0x45)
+        else:
+            y.gset('global4', 0x45)
+        s = 2
+        fx = 0
+        for _ in range(3 * DR_EVERY):
+            y.calls = []
+            y.run('func_82')
+            fx += y.count(0x1C, (0x3, 0x34A002E))
+        dmg = y.floats[SLOTIN + 0x20 * (s + 3) + 0x17]
+        got.append((way, close(dmg0, 50 + DR_TICK), dmg == dmg0, y.damage_added == heal0, fx, y.var(7)))
+    check('U drain: Yuya hit while clinging (mode 13): the drain stops on that frame (the tick due then and every one '
+          'after never lands, no heal, no print, mode 0), by the status change or a hit status at the tick',
+          all(g[1] and g[2] and g[3] and g[4] == 0 and g[5] == 0.0 for g in got), str(got))
+    y, dmg, fx = drain(25)
+    y.shift(0x3E)
+    check('U drain: Yuya\'s throw (Throw 0x3E) ends it (jojowiki: the ailment ends on his throw)', y.var(7) == 0.0)
+    y, dmg, fx = drain(25)
+    for st in (0x0, 0x2B, 0x34, 0x3A):
+        y.shift(st)
+    check('U drain: his normal attacks / grab (not a throw) don\'t end it', y.var(7) == 13.0, str(y.var(7)))
+
+    # U the Stand turned on (the user: it stops every Stand-off footprint at once): the switch's flip frame
+    # (yy_toggle_startup, the ground switch's yy_toggle_step or the air one's yy_air_step) ends mode 11 / 12 / 13 there
+    # (VAR_31 0), kills his drain prints, and no drain tick lands on that frame (its func_82 runs before the status loop
+    # that flips: func_13) or after
+    TOG = 6                                         # yuya.c yy_toggle_startup
+
+    def stand_on(md, air=False, tick_due=False):
+        if md == 13:
+            y, _d, _f = drain(2 * DR_EVERY - (1 if tick_due else 6))
+        else:
+            y = spec_yuya(path, cpath, on=0.0, air=air)
+            y.floats[VAR + 7] = float(md)
+        s = 2
+        dmg0, heal0 = y.floats.get(SLOTIN + 0x20 * (s + 3) + 0x17, 0.0), list(y.damage_added)
+        y.gset('yy_tog_t', TOG - 1)
+        if air:
+            y.gset('yy_tog_air', 1)
+            y.gset('global18', 2)
+        y.calls = []
+        y.run('func_82')                            # the flip frame's per-frame hook first (a tick due on it)
+        fx = y.count(0x1C, (0x3, 0x34A002E))
+        y.run('yy_air_step' if air else 'yy_toggle_step')
+        kill = y.count(0x1C, (0x2723, 0x34A002E, 1, 1))
+        flip = (y.var(0), y.var(7))
+        for _ in range(3 * DR_EVERY):
+            y.calls = []
+            y.run('func_82')
+            fx += y.count(0x1C, (0x3, 0x34A002E))
+        dmg = y.floats.get(SLOTIN + 0x20 * (s + 3) + 0x17, 0.0)
+        return flip, kill, dmg == dmg0, y.damage_added == heal0, fx, y.var(7)
+    got = [(md, air, tick) + stand_on(md, air, tick) for md, air, tick in (
+        (11, False, False), (11.25, True, False), (12, False, False), (12.25, True, False), (13, False, False),
+        (13, True, False), (13, False, True), (13, True, True))]
+    check('U the Stand turned on (ground / air switch): stomps (11), runner (12), cling (13) over on the flip frame '
+          '(VAR_24 1, VAR_31 0, his drain prints killed), no drain tick, heal or print on that frame (a tick due then '
+          'too) or after', all(g[3] == (1.0, 0.0) and (g[4] == 1) and g[5] and g[6] and g[7] == 0 and g[8] == 0.0
+                               for g in got), str(got))
+    # in hitstun the Stand can't come on (a hit cuts the switch: yy_status_shift; the hit already ended the
+    # footprints); should VAR_24 be 1 in a hit status with the cling still set, func_82 ends it, no tick
+    y, _d, _f = drain(2 * DR_EVERY - 1)
+    y.gset('yy_tog_t', TOG - 1)
+    y.shift(0x45)
+    cut = (y.G('yy_tog_t'), y.var(7))
+    y.floats[VAR + 7], y.floats[VAR] = 13.0, 1.0
+    dmg0 = y.floats[SLOTIN + 0x20 * 5 + 0x17]
+    for _ in range(2 * DR_EVERY):
+        y.run('func_82')
+    check('U hitstun: the hit cuts the switch and ends the footprints; the Stand on in a hit status with a cling left: '
+          'over, no tick', cut == (0, 0.0) and y.var(7) == 0.0 and y.floats[SLOTIN + 0x20 * 5 + 0x17] == dmg0,
+          str((cut, y.var(7))))
 
     # U up special, Stand off
     def charge_off(held, stick=(0.0, 0.0), on=0.0):
@@ -1872,6 +1978,14 @@ def standoff_hs_checks(path, cpath):
           'charge x %g x his size along the aim (up (0.695, 0.719), forward, low), facing his way, hits live, no hurtbox'
           % FN_DIST, all(g[2] and g[3] == 0 and g[4] and g[5] == 21.0 and g[6] == 1.0 and g[7] == 0 and g[8] == 3
                          for g in got), str(got))
+    got = []
+    for lr in (1.0, -1.0):
+        L = hs(10.0, 20.0, 0x21D, 21.0, lr=lr)
+        L.frame()
+        got.append(tuple(round(L.floats.get(0x0F000300 + k, 0.0), 3) for k in range(3)))
+    want = [(-FP_TILT * lr, 90.0 * lr, (90.0 + FP_UP_AIM) * lr) for lr in (1.0, -1.0)]
+    check('V the prints\' turn for his effect scripts (VAR_0 - VAR_2: YRot -%g x lr, ZRot 90 / %g x lr): facing right '
+          'and left' % (FP_TILT, 90 + FP_UP_AIM), got == want, str(got))
     L = hs(10.0, 20.0, 0x21D, 21.0)
     L.frame()
     L.slot(1, x=10.0, y=20.0, on=0.0, claim=2.0, motion=0x21D, frame=22.0, scale=1.0)
@@ -1925,10 +2039,15 @@ def standoff_hs_checks(path, cpath):
     L.mframe = 20.0
     L.frame()
     check('V side: it stays there (Yuya gone elsewhere), its motion not restarted', L.pos == p0 and L.mframe == 20.0)
-    L.mframe = 48.0
+    L.mframe = FS_LIFE - 1.0
     L.frame()
-    check('V side: at its frame 48 done (mode 19), hits cleared', L.shared(1, 7) == 19.0 and
-          L.count(0x2E, (0x2719,)) == 1, str(L.shared(1, 7)))
+    m29 = L.shared(1, 7)
+    L.mframe = FS_LIFE
+    L.frame()
+    check('V side: at its frame %g done (mode 19: spa02\'s 15 ticks), hits cleared; on before' % FS_LIFE,
+          m29 == 11.0 and L.shared(1, 7) == 19.0 and L.count(0x2E, (0x2719,)) == 1, str((m29, L.shared(1, 7))))
+    check('V side: the prints\' turn set for its effect script (VAR_0 / VAR_1)', (L.floats.get(0x0F000300),
+          L.floats.get(0x0F000301)) == (-FP_TILT, 90.0), str((L.floats.get(0x0F000300), L.floats.get(0x0F000301))))
     L = hs(0.0, 0.0, 0x231, 30.0, mode=11.25)
     L.floats[SHARED + 8 + 4], L.floats[SHARED + 8 + 6] = 100.0, 20.0
     L.frame()
@@ -1952,36 +2071,118 @@ def standoff_hs_checks(path, cpath):
             if L.shared(1, 7) > 12.5:
                 break
         return L, tr, fx
-    L, tr, fx = runner(40.0, 0.0, 60)
+    def prints(L):
+        return [c[1] for c in L.calls if c[0] == 0x1C and c[1][:2] == (0x3, 0x34A002F)]
+
+    def runner_fx(tx, frames):
+        L = hs(-60.0, 0.0, 0x249, 2.0, mode=12.0)
+        L.floats[SHARED + 8 + 4], L.floats[SHARED + 8 + 6] = 0.0, 0.0
+        s = 2
+        L.floats[POS + 4 * s], L.floats[POS + 4 * s + 1], L.floats[POS + 4 * s + 3] = tx, 0.0, 1.0
+        L.floats[KIND + 8 * (s + 3) + 5] = 3.0
+        out = []
+        for _ in range(frames):
+            L.frame()
+            out += prints(L)
+        return out
+    L, tr, fx = runner(60.0, 0.0, 60)
     xs = [round(p[0], 3) for p, _m in tr]
-    check('V down: along the floor at %g a frame toward its target, a sole print every %d frames, hidden, no hits' %
-          (FD_SPEED, FD_TRAIL), xs[:3] == [2.4, 4.8, 7.2] and fx >= 2 and L.vis == 0, str((xs[:4], fx)))
-    check('V down: reaches the fighter (40, 0) -> mode 13, VAR_30 his slot (2)', tr[-1][1] == 13.0 and
-          L.shared(1, 6) == 2.0 and len(tr) <= 17, str((len(tr), tr[-1], L.shared(1, 6))))
+    check('V down: along the floor at %g a frame (spa01 action 0 Velocity 30 cm a tick) toward its target, a sole print '
+          'every %d frames, hidden, no hits' % (FD_SPEED, FD_TRAIL), xs[:3] == [1.5, 3.0, 4.5] and fx >= 2 and
+          L.vis == 0, str((xs[:4], fx)))
+    got = []
+    for tx in (60.0, -60.0):
+        pr = runner_fx(tx, 40)                  # the last print: going the target's way (behind: turned round)
+        lr = 1.0 if tx > 0 else -1.0
+        got.append((tuple(round(i2f(w), 4) for w in pr[-1][3:9]),
+                    (0.3, 0.0, 1.5708, round((90.0 - FP_TILT) * 0.0174533 * lr, 4), round(1.5708 * lr, 4), 1.0)))
+    check('V down: its prints flat on the floor (0.3 up), turned (90, %g x lr, 90 x lr) degrees in the world (the '
+          'ground tilted %g toward the camera), toes its way (right, left)' % (90 - FP_TILT, FP_TILT),
+          all(g[0] == g[1] for g in got), str(got))
+    # the leap: a target within 15 sideways; aimed once (its spine + 2), 14 frames at 1.25, then 0.75 and gravity
+    L, tr, fx = runner(40.0, 0.0, 120, inv=3.0)
+    k = next(i for i, (p, _m) in enumerate(tr) if p[1] > 0.0)
+    p0 = tr[k - 1][0]
+    dx, dy = 40.0 - p0[0], FD_SPINE + FD_AIM_UP - p0[1]
+    ln = math.hypot(dx, dy)
+    steps = [(tr[i][0][0] - tr[i - 1][0][0], tr[i][0][1] - tr[i - 1][0][1]) for i in range(k, k + FD_LEAP_N + 1)]
+    lead = [round(math.hypot(*st), 4) for st in steps[:FD_LEAP_N]]
+    v0 = (dx / ln * FD_LEAP_V, dy / ln * FD_LEAP_V)
+    drop = (v0[0] * FD_DROP / FD_LEAP_V, v0[1] * FD_DROP / FD_LEAP_V - FD_GRAV)
+    check('V down: the leap starts within %g sideways (from %.2f: the frame before %.2f), aimed once at the target\'s '
+          'spine + %g (%g + %g up), %d frames at %g a frame, then on at %g with gravity %g' % (
+              FD_LEAP_X, 40.0 - p0[0], 40.0 - tr[k - 2][0][0], FD_SPINE + FD_AIM_UP, FD_SPINE, FD_AIM_UP, FD_LEAP_N,
+              FD_LEAP_V, FD_DROP, FD_GRAV),
+          40.0 - p0[0] <= FD_LEAP_X and 40.0 - tr[k - 2][0][0] > FD_LEAP_X and lead == [FD_LEAP_V] * FD_LEAP_N and
+          all(abs(st[0] - v0[0]) < 1e-3 and abs(st[1] - v0[1]) < 1e-3 for st in steps[:FD_LEAP_N]) and
+          abs(steps[FD_LEAP_N][0] - drop[0]) < 1e-3 and abs(steps[FD_LEAP_N][1] - drop[1]) < 1e-3,
+          str((k, p0, lead, steps[FD_LEAP_N], drop)))
+    check('V down: an intangible target: through him, no catch (it lands past him, turns, leaps again)',
+          all(m < 12.5 for _p, m in tr) and max(p[0] for p, _m in tr) > 45.0, str(tr[-1]))
+    L, tr, fx = runner(40.0, 0.0, 60)
+    check('V down: a fighter on the ground (40, 0): the leap catches him -> mode 13, VAR_30 his slot (2)',
+          tr[-1][1] == 13.0 and L.shared(1, 6) == 2.0 and tr[-1][0][1] > 0.0 and len(tr) <= 30,
+          str((len(tr), tr[-1], L.shared(1, 6))))
     L.frame()
-    check('V cling (mode 13): on the victim (+8 up), hidden, no hits', near(L.pos, (40.0, 8.0, 0.0)) and L.vis == 0 and
-          L.count(0x2E, (0x2719,)) == 1, str(L.pos))
+    check('V cling (mode 13): on the victim (+%g up), hidden, no hits' % FD_SPINE, near(L.pos, (40.0, FD_SPINE, 0.0))
+          and L.vis == 0 and L.count(0x2E, (0x2719,)) == 1, str(L.pos))
     L, tr, fx = runner(-40.0, 0.0, 80)
     xs = [round(p[0], 2) for p, _m in tr[:12]]
-    check('V down: a target behind: it turns (its speed changes by 0.2 a frame) and goes back for it, caught',
-          xs[0] == 2.2 and tr[-1][1] == 13.0 and min(p[0] for p, _m in tr) <= -35.0, str((xs, tr[-1])))
+    check('V down: a target behind: it turns (its speed changes by 0.2 a frame: a stand-in) and goes back for it, '
+          'caught', xs[0] == 1.3 and tr[-1][1] == 13.0 and min(p[0] for p, _m in tr) <= -25.0, str((xs, tr[-1])))
     L, tr, fx = runner(40.0, 0.0, 60, status=0x1C)
-    check('V down: a shielding target: blocked, gone (mode 19)', tr[-1][1] == 19.0 and tr[-1][0][0] < 41.0,
-          str(tr[-1]))
-    L, tr, fx = runner(40.0, 0.0, 30, inv=3.0)
-    check('V down: an intangible target: through him, no catch', all(m < 12.5 for _p, m in tr) and tr[-1][0][0] > 45.0,
+    check('V down: a shielding target: caught all the same (spa01\'s GuardImp: unblockable)', tr[-1][1] == 13.0,
           str(tr[-1]))
     L, tr, fx = runner(30.0, 18.0, 60, sit=2)
     check('V down: an airborne target in reach: the leap, caught in the air', tr[-1][1] == 13.0 and
           max(p[1] for p, _m in tr) > 5.0, str(tr[-1]))
-    L, tr, fx = runner(200.0, 0.0, 200)
-    check('V down: a target off the floor\'s end: held at the edge (70), gone at its lifetime (%d frames: mode 19)'
-          % FD_LIFE, tr[-1][1] == 19.0 and len(tr) == FD_LIFE + 1 and max(p[0] for p, _m in tr) <= 70.0,
-          str((len(tr), tr[-1])))
-    L, tr, fx = runner(40.0, 0.0, 60, y0=25.0, x0=-40.0)
+    L, tr, fx = runner(200.0, 0.0, 300)
+    check('V down: a target off the floor\'s end: held at the edge (70), still running after 300 frames (no '
+          'lifetime or range: spa01 has none)', tr[-1][1] == 12.0 and len(tr) == 300 and
+          max(p[0] for p, _m in tr) <= 70.0, str((len(tr), tr[-1])))
+    L, tr, fx = runner(40.0, 0.0, 120, y0=25.0, x0=-40.0)
     ys = [round(p[1], 3) for p, _m in tr[:3]]
-    check('V down sent in the air: it falls to the floor (gravity), then runs; caught', ys[0] < 25.0 and
+    check('V down sent in the air: it falls to the floor (gravity %g), then runs; caught' % FD_GRAV,
+          ys == [round(25.0 - FD_GRAV, 3), round(25.0 - 3 * FD_GRAV, 3), round(25.0 - 6 * FD_GRAV, 3)] and
           tr[-1][1] == 13.0, str((ys, tr[-1])))
+    # V the Stand turned on: Highway Star's footprints over on the first frame he sees it (Yuya's VAR_31 still the mode,
+    # or already 0): hits cleared, every print of his killed, then shown on Yuya's frame; nothing on the next frames
+    def on_after(L, mode):
+        L.slot(1, x=-60.0, y=0.0, on=1.0, claim=2.0, motion=0x0, frame=0.0, scale=1.0, mode=mode)
+        L.frame()
+        first = (L.count(0x2E, (0x2719,)) >= 1, L.count(0x1C, (0x2723, 0x34A002E, 1, 1)),
+                 L.count(0x1C, (0x2723, 0x34A002F, 1, 1)), L.vis, L.motion not in (0x9, 0xA, 0xB, 0x10))
+        later = 0
+        for _ in range(20):
+            L.slot(1, x=-60.0, y=0.0, on=1.0, claim=2.0, motion=0x0, frame=0.0, scale=1.0, mode=0.0)
+            L.frame()
+            later += (L.count(0x1C, (0x2723,)) + L.count(0x1C, (0x3, 0x34A002F)) +
+                      (L.motion in (0x9, 0xA, 0xB, 0x10)) + (L.vis != 1))
+        return first, later
+    got = []
+    for mode in (11.0, 0.0):
+        L = hs(0.0, 0.0, 0x231, 30.0, mode=11.0)
+        L.floats[SHARED + 8 + 4], L.floats[SHARED + 8 + 6] = 30.0, 0.0
+        L.frame()
+        L.mframe = 10.0
+        L.frame()
+        got.append(('stomps', mode) + on_after(L, mode))
+        L, tr, fx = runner(60.0, 0.0, 10)
+        got.append(('run', mode) + on_after(L, mode))
+        L, tr, fx = runner(40.0, 0.0, 20)
+        got.append(('leap', mode, tr[-1][0][1] > 0.0) + on_after(L, mode))
+        L, tr, fx = runner(40.0, 0.0, 60)
+        L.slot(1, x=-60.0, y=0.0, on=0.0, claim=2.0, motion=0x0, frame=0.0, scale=1.0, mode=13.0)
+        L.floats[SHARED + 8 + 6] = 2.0
+        L.frame()
+        got.append(('cling', mode) + on_after(L, 13.0 if mode else 0.0))
+    L = hs(10.0, 20.0, 0x21D, 21.0)
+    L.frame()
+    got.append(('neutral', 0.0) + on_after(L, 0.0))
+    check('V the Stand turned on (Yuya\'s mode still on, or already 0): stomps, runner, leap, cling, the neutral\'s '
+          'carrier: hits cleared, his footmark / sole prints killed, shown on his Stand-on self that frame; no print, '
+          'carrier motion or clean-up after', all(g[-2] == (True, 1, 1, 1, True) and g[-1] == 0 for g in got) and
+          got[2][2], str(got))
     L, tr, fx = runner(40.0, 0.0, 5)
     L.slot(1, x=-60.0, y=0.0, on=0.0, claim=2.0, motion=0x0, frame=0.0, scale=1.0, mode=19.0)
     L.frame()

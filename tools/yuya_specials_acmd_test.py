@@ -11,7 +11,9 @@ command grab's box on the ground only, FRAME(28) - FRAME(30), its radius x --sca
 With ASBR's data folder and yuya_motions.json (the Stand-off footprints): the body files the same bytes as without them
 (Stand on unchanged); Highway Star's game.bin changed in the four carrier scripts only, his other files untouched; every
 footprint hit on his bone 0, shield damage 0, not reflectable / absorbable, kick type and sound; the neutral's carrier
-hits on the frames of ASBR's ATKHITs (the table) and inside Yuya's release motion; the five stomps on STOMP_FRAMES.
+hits on the frames of ASBR's ATKHITs (the table) and inside Yuya's release motion; the neutral's hits never reflectable /
+absorbable (the user); the side special's five hits as 4fgm_skl_spa02_bullet gives them (SPA02_HITS: frames, damage,
+knockback, the OBBs' sphere / capsule turned by RotPitch).
 """
 import filecmp
 import os
@@ -79,18 +81,44 @@ def standoff(base, a, tmp, asbr, motions):
                             h.params[23] == Y.KICK_REGION and h.params[20] == Y.KICK_SFX for h in hits)
         check('%s: %d footprint hits on bone 0, shield 0, not reflectable / absorbable, kick' % (name, len(hits)),
               bool(good))
+        check('%s: the neutral stays unreflectable and unabsorbable (the user): Reflectable 0, Absorbable 0 on all %d '
+              'hits, Highway Star\'s article attacks (no projectile)' % (name, len(hits)),
+              bool(hits) and all(h.params[29] == 0 and h.params[30] == 0 for h in hits))
         bl = blocks(sc)
         want = sorted({float(int(r['frames'].split('-')[0]) - 1) for r in rows if r['script'] == name})
         on = sorted(f for f, cs in bl.items() if any('Hitbox' in c.name and 'Remove' not in c.name for c in cs))
         check('%s: hits come on at the frames of ASBR\'s ATKHITs (%s)' % (name, ' '.join('%g' % (f + 1) for f in on)),
               on == want and max(bl) < body[rec]['frames'])
-    st = blocks(new.scripts[acmd.crc(Y.FOOT_S)])
-    on = sorted(f + 1 for f, cs in st.items() if any(c.name == 'Special_Hitbox' for c in cs))
-    hits = [c for c in new.scripts[acmd.crc(Y.FOOT_S)] if c.name == 'Special_Hitbox']
-    check('%s: five stomps on %s, the last the finisher, shield 0, not reflectable / absorbable' % (
-        Y.FOOT_S, list(Y.STOMP_FRAMES)), on == [float(f) for f in Y.STOMP_FRAMES] and len(hits) == 5 and
-        all(h.params[18] == 0 and h.params[29] == 0 and h.params[30] == 0 for h in hits) and
-        hits[-1].params[3] == Y.STOMP_LAST['dmg'] and hits[0].params[3] == Y.STOMP_HIT['dmg'])
+    sc = new.scripts[acmd.crc(Y.FOOT_S)]
+    st = blocks(sc)
+    kinds = ('Special_Hitbox', 'Extended_Special_Hitbox')
+    on = sorted(f + 1 for f, cs in st.items() if any(c.name in kinds for c in cs))
+    off = sorted(f + 1 for f, cs in st.items() if any(c.name == 'Remove_All_Hitboxes' for c in cs))
+    hits = [c for c in sc if c.name in kinds]
+    frames = Y.spa02_frames()
+    check('%s: five hits on %s (spa02: 5 ticks to appear, 2 a hit, a tick 2 frames), each live %d frames (to %g), '
+          'lasting %d (tico.c yy_fs_life 30)' % (Y.FOOT_S, frames, Y.spa02_live(), off[-1] - 1 if off else -1,
+                                                  Y.spa02_life()),
+          frames == [10, 14, 18, 22, 26] and on == [float(f) for f in frames] and
+          off == [float(f + Y.spa02_live()) for f in frames] and Y.spa02_life() == 30, str((on, off)))
+    v = [(h.params[3], h.params[4], h.params[5], h.params[6], h.params[7], h.params[19]) for h in hits]
+    check('%s: Amount 8 x 0.4 = 3%% each; RUSH 361 KBG 100 set 25 four times, SMASH (1.2, 1.5) 51 deg BKB 55 KBG 105 '
+          'last (Strength High: KBG 105, sound level 2)' % Y.FOOT_S,
+          v == [(3.0, 361, 100, 25, 0, 2)] * 4 + [(3.0, 51, 105, 0, 55, 2)], str(v))
+    g = [(h.name, h.params[8], tuple(h.params[9:12]), tuple(h.params[40:43]) if len(h.params) > 41 else None)
+         for h in hits]
+    want = [('Special_Hitbox', 3.68, (0.0, 14.1, -5.13), None)] + \
+        [('Extended_Special_Hitbox', 3.16, (0.0, 2.97, -1.08), (0.0, 15.82, -5.76))] * 4
+    check('%s: hit 1 a sphere r 3.68 (OBB half 40 / 25 / 50 at Z 150), 14.1 up 5.13 back; 2 - 5 a capsule r 3.16 '
+          '(half 40 / 25 / 100 at Z 100) from 2.97 up to 15.82 up, leaning back 20 (RotPitch -20)' % Y.FOOT_S,
+          len(g) == 5 and all(a[0] == b[0] and abs(a[1] - b[1]) < 1e-3 and
+                              all(abs(x - y) < 1e-3 for x, y in zip(a[2], b[2])) and
+                              (a[3] is None) == (b[3] is None) and
+                              (a[3] is None or all(abs(x - y) < 1e-3 for x, y in zip(a[3], b[3])))
+                              for a, b in zip(g, want)), str(g))
+    check('%s: bone 0, shield 0, not reflectable / absorbable, kick' % Y.FOOT_S,
+          all(h.params[2] == 0 and h.params[18] == 0 and h.params[29] == 0 and h.params[30] == 0 and
+              h.params[23] == Y.KICK_REGION for h in hits))
 
 
 def main():

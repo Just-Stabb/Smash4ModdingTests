@@ -38,15 +38,19 @@ attack slots no Highway Star move uses (never played otherwise), whose game scri
   on trall (forward / up offsets x 0.1 -> Z / Y on his bone 0, Yuya's place at no charge), timed on Yuya's release
   motion (his frame, yuya_motions.json's rates: the carrier follows it), converted by tools/yuya_acmd.py's rule
   (convert(), sizes and capsules as hitbox_cmds); kick type and sound.
-- attackairb (tico motion 16): the side special's five stomps, its own timeline from the footprint's spawn (mode 11).
-  ASBR's skill object (4fgm_skl_spa02_bullet) is encrypted (data/skill/4fgm01_x.xfbin): STAND-IN values, every one
-  flagged: stomps on STOMP_FRAMES, the first four Highway Star's converted SPA_S_10 RUSH hit (1.5 %%, 361, KBG 100,
-  set knockback 25), the fifth his converted SPA_04 rising chop finisher (8 %%, 86, KBG 105, BKB 70); a sphere of his
-  SPA_04 box's size (half 45 / 55 / 40 cm: 4.63) sitting on the ground.
+- attackairb (tico motion 16): the side special's five hits, its own timeline from the footprint's spawn (mode 11):
+  ASBR's skill object 4fgm_skl_spa02_bullet (decrypted, data/spc; SPA02_HITS): action 0 (the prints appear) 5 ticks,
+  actions 1 - 5 one hit each, 2 ticks (a tick 1/30 s: 2 frames), so hits on 10 / 14 / 18 / 22 / 26, each live its 4
+  frames. Amount 8 each (x 0.4: 3 %%); 1 - 4 DAMAGE_ID_RUSH (361, the multi-hit's set knockback), 5 DAMAGE_ID_SMASH
+  (ReacXY 1.2, ReacZ 1.5: 51 deg, BKB 55), Strength High (KBG 105), all converted by yuya_acmd.convert. Their OBBs
+  (half X 40, Y 25, Z 50 at Z 150 for hit 1; half Z 100 at Z 100 for 2 - 5), turned RotPitch -20 about X (the skill's
+  frame: X side, Y back, Z up): hit 1 a sphere (the half sizes' geometric mean) 14 up, 5 back; 2 - 5 a capsule
+  (radius sqrt(40 x 25)) from the ground up, leaning back 20 deg.
 
 Every changed script is printed; tools/yuya_specials_acmd_test.py checks them and their Sm4shCommand round trip.
 """
 import argparse
+import math
 import os
 import shutil
 import sys
@@ -70,11 +74,19 @@ GRAB_Z = round(13.0 - 0.88 + 6.5, 2)    # 18.62
 FOOT_N = (('attack12', 'SpecialNChargeStart', 'up'), ('attack13', 'SpecialNReturn', 'forward'),
           ('attack100', 'SpecialAirNChargeStart', 'low'))
 FOOT_S = 'attackairb'
-STOMP_FRAMES = (8, 16, 24, 32, 40)      # the stomps' game frames from the spawn (stand-in: the skill is encrypted)
-STOMP_LIVE = 2                          # frames each stomp is live
-STOMP_R = 4.63                          # Highway Star's SPA_04 box half sizes (45, 55, 40) cm: geometric mean x 0.1
-STOMP_HIT = dict(dmg=1.5, angle=361, kbg=100, fkb=25, bkb=0, sfxl=1)    # his SPA_S_10 RUSH hit, converted
-STOMP_LAST = dict(dmg=8.0, angle=86, kbg=105, fkb=0, bkb=70, sfxl=2)    # his SPA_04 SMASH_UP finisher, converted
+# 4fgm_skl_spa02_bullet (README "Stand-off specials"): a tick = 1/30 s = 2 game frames; FRAME_ELAPSED n moves on
+# after n + 1 ticks
+SPA02_TICK = 2
+SPA02_APPEAR = 4 + 1                    # action 0 FRAME_ELAPSED 4: 5 ticks
+SPA02_HIT_TICKS = 1 + 1                 # actions 1 - 5 FRAME_ELAPSED 1: 2 ticks each, the hit live through it
+SPA02_PITCH = -20.0                     # every action's RotPitch (degrees about the skill's X)
+# action: (SkillAttack dmgId, ReacXY, ReacZ, Amount, Strength), OBB half X / Y / Z, HitOffsetZ (cm)
+SPA02_HITS = (('DAMAGE_ID_RUSH', 0.8, 0.2, 8, 'High', (40, 25, 50), 150),
+              ('DAMAGE_ID_RUSH', 0.8, 0.2, 8, 'High', (40, 25, 100), 100),
+              ('DAMAGE_ID_RUSH', 0.8, 0.2, 8, 'High', (40, 25, 100), 100),
+              ('DAMAGE_ID_RUSH', 0.8, 0.2, 8, 'High', (40, 25, 100), 100),
+              ('DAMAGE_ID_SMASH', 1.2, 1.5, 8, 'High', (40, 25, 100), 100))
+STRENGTH_LEVEL = {'Low': 14, 'Middle': 17, 'High': 20}     # -> yuya_acmd.level_of: L / M / H
 KICK_REGION, KICK_SFX = 6, 2            # kick hit type / sound (yuya_acmd.region_of on a leg)
 
 
@@ -170,11 +182,50 @@ class _Carrier:
         return {'TransN': np.eye(4)}
 
 
-def stomp_hit(hid, v):
-    common = [hid, 0, 0, float(v['dmg']), v['angle'], v['kbg'], v['fkb'], v['bkb'], STOMP_R, 0.0, STOMP_R, 0.0,
-              0, 0.0, 1.0, 1.0, 1, 1, 0, v['sfxl'], KICK_SFX, 3, 1, KICK_REGION, 0x3F, 0, 0xF, 0, 1, 0, 0, 0, 0, 0, 3,
+def spa02_frames():
+    """the five hits' first game frames from the spawn (1-based, as FRAME): 10 / 14 / 18 / 22 / 26"""
+    return [SPA02_TICK * (SPA02_APPEAR + k * SPA02_HIT_TICKS) for k in range(len(SPA02_HITS))]
+
+
+def spa02_live():
+    return SPA02_TICK * SPA02_HIT_TICKS
+
+
+def spa02_life():
+    """frames from the spawn to the last action's end (tico.c yy_fs_life)"""
+    return SPA02_TICK * (SPA02_APPEAR + len(SPA02_HITS) * SPA02_HIT_TICKS)
+
+
+def spa02_shape(half, off):
+    """(radius, end 1, end 2 or None) on Highway Star's bone 0 (Y up, Z forward; units = cm x 0.1): the OBB at
+    (0, 0, off) in the skill's frame (X side, Y back, Z up) turned by RotPitch about X (y' = y cos - z sin,
+    z' = y sin + z cos): a capsule along its Z when that half is 1.6 x the others (yuya_acmd's rule), else a sphere"""
+    import yuya_acmd as YA
+    hx, hy, hz = half
+    a = math.radians(SPA02_PITCH)
+
+    def at(z):
+        back, up = -z * math.sin(a), z * math.cos(a)
+        return (0.0, round(up * YA.SIZE_K, 2), round(-back * YA.SIZE_K, 2))
+    if hz >= YA.CAPSULE_RATIO * max(hx, hy):
+        r = math.sqrt(hx * hy)
+        return round(r * YA.SIZE_K, 2), at(off - (hz - r)), at(off + (hz - r))
+    return round((hx * hy * hz) ** (1 / 3.0) * YA.SIZE_K, 2), at(off), None
+
+
+def spa02_hit(hid, k):
+    """the Special_Hitbox / Extended_Special_Hitbox of spa02's hit k (0-4) and its converted values"""
+    import yuya_acmd as YA
+    dmg_id, h, v, amount, strength, half, off = SPA02_HITS[k]
+    c = YA.convert(dict(level_raw=STRENGTH_LEVEL[strength], reaction=dmg_id, dmg=float(amount), h=h, v=v), None)
+    r, p1, p2 = spa02_shape(half, off)
+    sfxl = {'L': 0, 'M': 1, 'H': 2}[c['level']]
+    common = [hid, 0, 0, float(c['dmg']), c['angle'], c['kbg'], c['fkb'], c['bkb'], r, p1[0], p1[1], p1[2],
+              0, 0.0, 1.0, 1.0, 1, 1, 0, sfxl, KICK_SFX, 3, 1, KICK_REGION, 0x3F, 0, 0xF, 0, 1, 0, 0, 0, 0, 0, 3,
               0, 0, 0, 0, 0]
-    return C("Special_Hitbox", *(common + [0]))
+    if p2 is None:
+        return C("Special_Hitbox", *(common + [0])), c, r, False
+    return C("Extended_Special_Hitbox", *(common + list(p2))), c, r, True
 
 
 def foot_scripts(asbr, motions):
@@ -205,14 +256,16 @@ def foot_scripts(asbr, motions):
                                      [r['h']['fields'][k] for k in ('i_0x38', 'i_0x3C', 'i_0x40', 'i_0x44', 'i_0x48')])))
         out[script] = YA.script_from(groups, nfr, 'move')
     ev = []
-    for k, f in enumerate(STOMP_FRAMES):
-        v = STOMP_LAST if k == len(STOMP_FRAMES) - 1 else STOMP_HIT
-        ev.append((f - 1, 1, [stomp_hit(0, v)]))
-        ev.append((f - 1 + STOMP_LIVE, 0, [C("Remove_All_Hitboxes")]))
-        rows.append(dict(script=FOOT_S, angle='stomp %d' % (k + 1), frames='%d-%d' % (f, f + STOMP_LIVE - 1),
-                         dmg=v['dmg'], deg=v['angle'], kbg=v['kbg'], fkb=v['fkb'], bkb=v['bkb'], size=STOMP_R,
-                         capsule=False, prm='STAND-IN (4fgm_skl_spa02_bullet is encrypted): %s' % (
-                             'his SPA_04 SMASH_UP finisher' if v is STOMP_LAST else 'his SPA_S_10 RUSH hit')))
+    for k, f in enumerate(spa02_frames()):
+        hit, v, r, cap = spa02_hit(0, k)
+        dmg_id, rh, rv, amount, strength, half, off = SPA02_HITS[k]
+        ev.append((f - 1, 1, [hit]))
+        ev.append((f - 1 + spa02_live(), 0, [C("Remove_All_Hitboxes")]))
+        rows.append(dict(script=FOOT_S, angle='hit %d' % (k + 1), frames='%d-%d' % (f, f + spa02_live() - 1),
+                         dmg=v['dmg'], deg=v['angle'], kbg=v['kbg'], fkb=v['fkb'], bkb=v['bkb'], size=r,
+                         capsule=cap, prm='4fgm_skl_spa02_bullet action %d: %s (%g, %g) Amount %d %s, OBB half %s at Z '
+                         '%d, RotPitch %g' % (k + 1, dmg_id[10:], rh, rv, amount, strength, list(half), off,
+                                              SPA02_PITCH)))
     out[FOOT_S] = YA.sequence(ev)
     return out, rows
 

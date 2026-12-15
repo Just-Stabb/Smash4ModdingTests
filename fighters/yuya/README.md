@@ -955,7 +955,8 @@ Tests: `tools/yuya_stats_test.py NEW.rpx PREV.rpx` (runs the cave's code on a fa
 | weight (`weight`, fighter_param 0x21) | 18 / 0x05000012 | 77 | 77 | not available: Stand on = Stand off |
 
 The ASBR source column: ASBR keeps a character's movement stats in duelPlayerParam (no record for Yuya) and
-constParam (encrypted in the files we have), so there are no ASBR numbers to take; the Stand-on values start equal to
+constParam (now decrypted: Yuya's `4fgm01_constParam` holds only the down special's drain values, no movement stats),
+so there are no ASBR numbers to take; the Stand-on values start equal to
 his Stand-off values (`yuya_stats.py same`) and are the user's to tune. The values are absolute (stage units per
 frame, weight), not sized against his model, so the size change (44 = 1.15, "Phase 2 fixes" above) does not need them changed.
 This phase makes no fighter_param changes of its own (kind 0x4A's row is the phase 2 fixes' one).
@@ -1339,8 +1340,8 @@ Highway Star's own globals: a rollback replays it like every other Stand state.
 | Neutral, up | SpecialN held, then SpecialNChargeStart 0x215 (spa_03_01) | attack12 (motion 9) | 4fgm01prm PL_ANM_SPA_05 ATKHIT1-5 |
 | Neutral, forward | SpecialN held, then SpecialNReturn 0x21D (spa_03_02) | attack13 (motion 10) | PL_ANM_SPA_06 ATKHIT1 |
 | Neutral, low (crouching) | SpecialN held, then SpecialAirNChargeStart 0x225 (spa_03_03) | attack100 (motion 11) | PL_ANM_SPA_07 ATKHIT1 |
-| Side | SpecialS (spa_02) | attackairb (motion 16): five stomps | stand-in (below) |
-| Down | SpecialLw (spa_01) | the runner: no motion, MSC contact | the drain (MSC) |
+| Side | SpecialS (spa_02) | attackairb (motion 16): five hits | `4fgm_skl_spa02_bullet` |
+| Down | SpecialLw (spa_01) | the runner: no motion, MSC contact | `4fgm_skl_spa01_bullet`, the drain `4fgm01_constParam` (MSC) |
 | Up | SpecialHi (spa_04) | HsOffSpecialHi 0x91 (4hws01_spa_04) | 4hws01 SPA_04 (phase 2's) |
 
 The three release slots are Rosalina's charge-start / return slots, repurposed (`tools/MovesetMapper/rules/
@@ -1376,40 +1377,90 @@ each ATKHIT box live from its anm frame, offsets and radii from the PRM box; up 
 five windows (clip frames 21 - 38); forward / low 3% at 361 four times, the last 3% at 34 / 45 BKB 60 (forward 29 -
 46, low 21 - 38). The cancel frames stay the motions' lengths (the releases end with their clips).
 
+**ASBR's skill objects** (the user's decrypted `data/spc` files, patch 2.2.0, read as XML: `4fgm_skl_spa01_bullet`
+down, `4fgm_skl_spa02_bullet` side, `4fgm_skl_spa03_bullet_l / _m / _h` neutral, `4fgm01_constParam` the drain) give
+the values below; each is a named constant whose comment names its field. **Units.** A skill object steps once per
+1/30 s (a *tick*, 2 Smash frames), the same 1/30 s as an anm frame and the PRM's ME_FWDVELOCITY (cm per 1/30 s); its
+`Velocity` is cm a tick and `FRAME_ELAPSED n` moves on after n + 1 ticks. Why a tick and not a second: the neutral
+bullets' appear phases (FRAME_ELAPSED 4 / 6 / 4) put their first hits a constant time after the PRM's spawn (anm 2)
+only at 1/30 s, and their hits' FRAME_ELAPSED 1 spacing is the PRM's 2-anm ATKHIT spacing; the down leap's Velocity 25
+for FRAME_ELAPSED 6 covers about the 150 cm that starts it (CLOSE_TO_TARGET_HORIZONAL 150), so speed and frame count
+share a clock; the side special's first hit comes on game 23 (SPA_02's spawn) + 5 ticks = 33 (jojowiki: startup 32);
+per second, 30 cm would be 0.25 cm a Smash frame, the footprints would crawl. So v cm a tick = v / 2 cm a frame = v / 20
+units a frame (cm x 0.1, x Yuya's size); damage: ASBR's x 0.4 (`tools/yuya_acmd.py` DMG_K, every converted hit).
+
+| What | Old (stand-in) | Now | ASBR field | Conversion |
+|---|---|---|---|---|
+| down: run speed `yy_fd_speed` | 2.4 | 1.5 | spa01 action 0 (SHA_S) Velocity 30 | 30 / 20 |
+| down: lifetime / range `yy_fd_life` / `yy_fd_range` | 100 / 160 | none (0) | action 0 has no FRAME_ELAPSED / ANIMATION_END | jojowiki: "an indefinite amount of time" |
+| down: the leap's start `yy_fd_leap_x` | a target in the air, 35 ahead / 45 above | any target within 15 sideways | CLOSE_TO_TARGET_HORIZONAL 150 | cm x 0.1 |
+| down: leap speed / length `yy_fd_leap_speed` / `_max` | 3.0 homing / 30 | 1.25 / 14 frames, aimed once | action 1 (SHA_A) Velocity 25, FRAME_ELAPSED 6, InductiveNoUpdate | 25 / 20; 7 ticks |
+| down: the leap's aim `yy_fd_spine` + `yy_fd_aim_up` | the target + 8 | the target + 8 + 2 | TargetCoordName spine, InductiveOffset_Z 20 | 20 cm = 2 |
+| down: after the leap `yy_fd_drop` / `yy_fd_grav` | 0.15 gravity | on at 0.75, gravity 0.05 | action 2 (ARROW) Velocity 15, Gravity 2 | 15 / 20; 2 / 4 x 0.1 |
+| down: a shield `yy_fd_guard` | blocks it (gone) | doesn't (0) | action 1 SkillAttack GuardImp true | jojowiki: "Unblockable" |
+| down: catch `yy_fd_reach` / `_height` | 5 / 16 | 5 / 16 | hitRadius 20 (+ a stand-in body 3 x 14) | 20 cm = 2 |
+| drain `yy_dr_tick` / `yy_dr_heal_tick` | 1% / 1% | 0.8% / 0.8% every 20 frames (2.4% a second) | constParam AbsorbLifeDamage / AbsorbLifeRecover 0.2 | 0.2 a tick x 0.4 x 10 ticks |
+| drain length `yy_dr_frames` | 180 | none (0) | (no time in the ailment, hlthId 78) | jojowiki "Drain Nutrients" |
+| drain ends | KO, Yuya hit, Stand on, a special | + his throw (Throw 0x3E) | jojowiki: ends when he "connects his Throw" | `yy_dr_end_on_throw` |
+| side: hits | 8 / 16 / 24 / 32 / 40, 2 frames each | 10 / 14 / 18 / 22 / 26, 4 frames each | spa02 action 0 FRAME_ELAPSED 4, actions 1 - 5 FRAME_ELAPSED 1 | 5 ticks, then 2 a hit |
+| side: damage | 1.5% x 4, 8% | 3% x 5 | Amount 8 each | x 0.4 |
+| side: knockback | 361 KBG 100 set 25; 86 KBG 105 BKB 70 | 361 KBG 100 set 25 x 4; 51 KBG 105 BKB 55 | DAMAGE_ID_RUSH x 4; DAMAGE_ID_SMASH (ReacXY 1.2, ReacZ 1.5), Strength High | `yuya_acmd.convert` |
+| side: boxes | a sphere r 4.63, 4.63 up | hit 1 sphere r 3.68 at 14.1 up / 5.13 back; 2 - 5 capsule r 3.16, 2.97 - 15.82 up leaning back 20 | OBB half 40 / 25 / 50 at Z 150, then 40 / 25 / 100 at Z 100; RotPitch -20 | x 0.1; the skill frame X side, Y back, Z up |
+| side: its length `yy_fs_life` | 48 | 30 | 5 + 5 x 2 ticks | x 2 |
+| neutral L / M / H | PRM | unchanged | spa03_l / _m / _h: 5 hits of Amount 8, reactions as the PRM's ATKHITs | (the PRM already matched) |
+
 **Side** (`yy_fs_*`). SpecialS runs to `yy_fs_hold_f()` 22, held while special is held (60 frames at most); on frame
 `yy_fs_spawn_f()` 23 (ASBR SPA_02's spawn, anm 6) the footprints are sent `yy_fs_dmin()` 13 (ASBR's L place, 130 cm)
 to `yy_fs_dmax()` 69.6 (half of Smashville: its ledges at -69.05 / 70.25) ahead by the charge (mode 11, VAR_28 /
 VAR_30 the place). Highway Star goes onto the ground under that place (in the air if there is none) and runs
-attackairb: five stomps on frames 8 / 16 / 24 / 32 / 40, two frames each; four 1.5% at 361 (KBG 100, set 25), the
-fifth 8% at 86 (KBG 105, BKB 70), r 4.63 at 4.63 up (`STOMP_*`). The stomps go on by themselves: Yuya can act once
-his motion ends.
+attackairb: `4fgm_skl_spa02_bullet`'s five hits on frames 10 / 14 / 18 / 22 / 26, 4 frames each (`SPA02_HITS`, the table
+above): the prints appear over the place, then come down at it, a column from the ground leaning back 20 degrees; done
+on frame 30 (`yy_fs_life`). They go on by themselves: Yuya can act once his motion ends.
 
-**Down** (`yy_fl_*`, `tico.c` `yy_fd_*`). On SpecialLw's first frame the footprints start `yy_fl_spawn()` 14 x his
-size ahead (ASBR SPA_01: 140 cm toward the enemy; mode 12). They fall to the floor if sent in the air, run along it
-toward the nearest other fighter (not KO'd), turning by changing speed, leave a sole print every few frames, leap at a
-target in the air within reach, and on contact cling (mode 13, VAR_30 the victim's slot): Highway Star sits on the
-victim and Yuya drains (`yy_drain`: the victim's damage up by a tick, Yuya's down by the same, every 20 frames for
-180). A shield blocks them (gone); intangible / invincible targets are passed through and miss a tick when clinging.
-Off the stage they stop at the edge; at their lifetime or range they are gone (mode 19). Defaults (named constants,
-`tico.c` / `yuya.c`):
+**Down** (`yy_fl_*`, `tico.c` `yy_fd_*`: `4fgm_skl_spa01_bullet`). On SpecialLw's first frame the footprints start
+`yy_fl_spawn()` 14 x his size ahead (ASBR SPA_01: 140 cm toward the enemy; mode 12). They fall to the floor if sent in
+the air (gravity 0.05), run along it at 1.5 a frame toward the nearest other fighter (not KO'd), turning by changing
+speed (0.2 a frame), leave a sole print every 6 frames, and with a target within 15 sideways (on the ground or in the
+air) leap at him: aimed once at his middle + 2, 14 frames at 1.25 a frame, then on at 0.75 a frame falling (gravity
+0.05) back to the floor and the run. On contact they cling (mode 13, VAR_30 the victim's slot): Highway Star sits on the
+victim and Yuya drains (`yy_drain`: every 20 frames the victim takes 0.8% and Yuya heals 0.8%, never below 0%; no time
+limit). A shield doesn't stop them (unblockable); intangible / invincible targets are passed through and miss a tick
+when clinging. Off the stage they stop at the edge and wait; fallen 80 under their start they are gone (mode 19). They
+have no lifetime or range: they end on the catch, Yuya hit (ASBR's OWNER_DAMAGED), his next Stand-off special, the
+Stand turned on, his KO; the drain also on his throw. Constants (`tico.c` / `yuya.c`):
 
-| Constant | Default | What |
+| Constant | Value | What |
 |---|---|---|
-| `yy_fd_speed()` | 2.4 | run speed (units a frame, x his size) |
-| `yy_fd_turn()` | 0.2 | speed change a frame when turning toward the target |
-| `yy_fd_life()` / `yy_fd_range()` | 100 / 160 | lifetime (frames) / distance run (x size) |
-| `yy_fd_leap_x()` / `yy_fd_leap_h()` | 35 / 45 | a target in the air this far ahead / above: the leap |
-| `yy_fd_leap_speed()` / `yy_fd_leap_max()` | 3.0 / 30 | leap speed (homing) / its longest (frames), then falls |
-| `yy_fd_grav()` / `yy_fd_fall()` | 0.15 / 2.5 | gravity / fall speed |
-| `yy_fd_reach()` / `yy_fd_height()` | 5 / 16 | the catch: sideways reach, height from the feet (x size) |
-| `yy_fd_trail()` | 6 | a sole print every 6 frames on the ground |
-| `yy_fd_lost()` | 80 | fallen this far under its start: gone |
+| `yy_fd_speed()` | 1.5 | run speed (units a frame, x his size): spa01 Velocity 30 |
+| `yy_fd_turn()` | 0.2 | speed change a frame when turning toward the target (stand-in) |
+| `yy_fd_life()` / `yy_fd_range()` | 0 / 0 | none |
+| `yy_fd_leap_x()` | 15 | a target this far sideways: the leap (CLOSE_TO_TARGET_HORIZONAL 150) |
+| `yy_fd_leap_speed()` / `yy_fd_leap_max()` | 1.25 / 14 | leap speed, aimed once / its frames (Velocity 25, FRAME_ELAPSED 6) |
+| `yy_fd_spine()` / `yy_fd_aim_up()` | 8 / 2 | the leap's aim over the target's feet (spine stand-in; InductiveOffset_Z 20); the cling's height |
+| `yy_fd_drop()` / `yy_fd_grav()` / `yy_fd_fall()` | 0.75 / 0.05 / 2.5 | after the leap (Velocity 15, Gravity 2) / the fall cap (stand-in) |
+| `yy_fd_reach()` / `yy_fd_height()` | 5 / 16 | the catch: sideways reach, height from the feet (x size): hitRadius 20 + a stand-in body |
+| `yy_fd_guard()` | 0 | a shield doesn't end it (GuardImp) |
+| `yy_fd_trail()` | 6 | a sole print every 6 frames on the ground (stand-in) |
+| `yy_fd_lost()` | 80 | fallen this far under its start: gone (stand-in) |
 | `yy_fl_spawn()` | 14 | where they start (x size ahead) |
-| `yy_dr_tick()` / `yy_dr_every()` / `yy_dr_frames()` | 1% / 20 / 180 | the drain: 9% over 3 seconds |
+| `yy_dr_absorb()` / `yy_dr_recover()` / `yy_dr_k()` / `yy_dr_every()` | 0.2 / 0.2 / 0.4 / 20 | the drain: AbsorbLifeDamage / AbsorbLifeRecover a tick, x 0.4, ticks of 20 frames: 0.8% each |
+| `yy_dr_frames()` | 0 | no time limit |
 | `yy_dr_heal()` | 1 | Yuya heals what he drains (never below 0%) |
 | `yy_fp_end_on_hit()` | 1 | a footprint move ends when Yuya is hit |
+| `yy_dr_end_on_throw()` | 1 | the drain ends on his throw |
 
-A footprint mode also ends when another Stand-off special starts, the Stand is turned on or Yuya is KO'd.
+**Yuya hit.** A footprint mode (11 stomps, 12 run, 13 cling) ends on the status change into any hit status
+(`yy_specials_shift`, `yy_hide_status`), and the drain also refuses to tick in a frame whose status is a hit status: the
+tick due on the frame he is hit never lands, clinging or not (`yuya_msc_test.py` U).
+
+**The Stand turned on.** Every footprint ends on the switch's flip frame (`yy_toggle_startup()`, frame 6 of the ground
+or air switch): `yy_fp_stand_on` puts VAR_31 to 0 and kills his drain prints there; that frame's drain tick (the
+per-frame hook runs before the status loop that flips, `func_13`) is skipped. Highway Star, on the first frame he sees
+the Stand on (the same game frame, or the next if he updates before Yuya), clears his hits and kills every print of his
+(`tico.c` `yy_fp_clean`: EffYuyaFootmark / EffYuyaFootSole), whatever VAR_31 still says, and is his Stand-on self
+(shown, on Yuya's frame): the stomps, the runner (running or leaping), the cling and the neutral's carrier alike. In
+hitstun the switch can't happen (a hit cuts it). A footprint mode also ends when another Stand-off special starts or
+Yuya is KO'd.
 
 **Up** (`yy_hio_*`). The Stand-on up special's code (`yy_hi_*`, `yy_hi_off` 1): held on `yy_hio_hold_f()` 24
 (SPA_04's wind-up, anm 0 - 3), charged, aimed any way with the stick, Highway Star shown with his rising chop
@@ -1421,30 +1472,56 @@ no helplessness (Fall, not FallSpecial).
 **Footprints** (`tools/yuya_fx.py bank IN ECMN OUT FOOT_XFBIN`). ASBR's footmark (Yuya's `4fgm01eff1.xfbin`: footmark00's
 three feet, texture `t_4hws01_eff_footmark00_d`) and sole (sole00's two prints, `4hws01_eff_sole00`) meshes built
 into his effect bank as model entries 0x34A002E EffYuyaFootmark and 0x34A002F EffYuyaFootSole (alpha blend, a pop
-from 0.6 and a fade: footmark 30 frames, sole 40), stood in the screen plane. The carriers' effect scripts are only
-the prints: a footmark at each hit centre when it comes on (turned to the aim), the impact at the strongest, the
-stomps a sole pair on the ground plus a footmark and the impact; the drain draws a footmark on the victim each tick,
-the runner a sole pair every `yy_fd_trail()` frames.
+from 0.6 and a fade: footmark 30 frames, sole 40), lying flat. **Every print lies on the ground plane tilted 25
+degrees about the screen's X toward the camera** (`FOOT_TILT` / `yy_fp_tilt`, the middle of the user's 20 - 30): XRot
+90, YRot -25 x lr, ZRot (90 + aim) x lr in the effect scripts (R = Rz Ry Rx, the facing adding 90 x lr to Y); no one
+set of angles does it facing both ways, so YRot / ZRot are Highway Star's VAR_0 / VAR_1 / VAR_2 (acmd_vars, a
+variable in a number field), which `tico.c` `yy_fp_turn` writes (-25 x lr, 90 x lr, 136 x lr); the MSC prints are
+turned (90, 65 x lr, 90 x lr) degrees in the world. The carriers' effect scripts are only the prints: a footmark at
+each hit centre when it comes on (along the up kicks' 46 degrees for attack12), the impact at the strongest; the side
+special's hits a sole pair on the ground under each plus a footmark at its top and the impact; the drain draws a
+footmark at the victim's feet each tick, the runner a sole pair every `yy_fd_trail()` frames.
 
-**Approximations / stand-ins (ASBR's skill objects are encrypted: `data/skill/4fgm01_x.xfbin`).**
-- Neutral: the charge's distance (40 x size at full) and its 60 frames; the startups are the command list's (ASBR's
-  PRM gives 21 / 29 / 21 from the release clips alone); the cut from the start (or its hold pose) into the release
-  clip past its first frames is a pose jump the motion blend has to cover (not seen in game yet).
-- Side: the stomps' timing (every 8 frames), their hits (Highway Star's SPA_S_10 RUSH hit for the first four, his
-  SPA_04 SMASH_UP finisher for the last), the stomp box (SPA_04's half sizes, geometric mean).
-- Down: every runner and drain value above (nothing in the readable data).
-- Footprint size (`FOOT_SCALE` 0.15, about 1.5 x life size, for readability) and their rotations (screen plane;
-  ASBR draws them on the ground).
-- The runner targets the nearest other fighter, teams not checked.
+**Approximations / stand-ins** (what ASBR's skill objects don't give, or what doesn't translate):
+- Neutral: the charge's distance (40 x size at full) and its 60 frames (ASBR's L / M / H are three buttons, no charge);
+  the startups are the command list's (ASBR's PRM gives 21 / 29 / 21 from the release clips alone); the cut from the
+  start (or its hold pose) into the release clip past its first frames is a pose jump the motion blend has to cover.
+  The skill objects' hits match the PRM's (5 x Amount 8, the same reactions), so the hits are unchanged.
+- Down, turning: action 0's Inductivity 2 (InductiveType 1) has no unit we could pin (the set's only other value is 0.8),
+  so the 0.2 speed change a frame stays. The leap's Inductivity is likewise read as "aimed at its start"
+  (InductiveNoUpdate). The spine (8 over the feet), the catch body (3 x 14 + hitRadius 2), the fall cap 2.5, the trail
+  every 6 frames and "gone 80 under its start" are stand-ins. ASBR's other ends (touching projectiles / traps) aren't
+  made.
+- Drain: Smash has no white health, so Yuya heals the AbsorbLifeRecover at once (ASBR: white health healed at
+  AbsorbRecoverRate 0.1 a tick after AbsorbRecoverDelay 90 ticks, lost if he is hit); AbsorbHHGDamage / HHGRecover
+  (the Heart Heat gauge) have no Smash meter; ticks every 20 frames (a Smash pace: the counter moves in steps of 0.8).
+  The drain amounts are patch 2.2.0's (jojowiki: 2.3.3 raised them).
+- Side: the OBBs are spheres / capsules (yuya_acmd's rule); hit 1's Place Middle (not blockable crouching) and "+8 on
+  block" have no Smash counterpart.
+- Footprint size (`FOOT_SCALE` 0.15, about 1.5 x life size, for readability); the 25 degree tilt is the user's.
+- **Teams (the user: the down special skips teammates) is NOT done.** No MSC (or exe variable) reads another fighter's
+  team: `TEAM` / `HURT_TEAM` / `ATTACK_TEAM` (0x0F000334 - 336) are the object's own, TeamModule's MSC ops 0 - 2 (handler
+  `0x030B5218` -> vt `+0x84`) only set them, and only `Track_Target` (ACMD) compares teams inside the executable. The
+  runner targets the nearest other fighter that isn't KO'd; skipping teammates needs an executable addition (e.g. a
+  per-slot hurt team in the slot state block), out of this MSC-only change.
+- In game: not seen yet (all of it is tested in the MSC interpreter with the game's modules mocked).
 
 **Checks.**
-- `tools/yuya_msc_test.py NEW_YUYA NEW_TICO --base OLD_YUYA OLD_TICO OLD_yuya.c OLD_tico.c`: 0 failed; U (Yuya's
-  side), V (Highway Star's), W (Stand on unchanged: 7 Yuya and 5 Highway Star scenarios give the same system calls,
-  requests, motions and VAR_24 - 31 with the previous build and this one).
-- `tools/yuya_specials_acmd_test.py ... P220DEC yuya_motions.json`, `tools/yuya_fx_test.py --bank --scripts --msc`,
-  `tools/yuya_motions_test.py`: 0 failed. `tools/msc_stack_check.py`: 0 problems (yuya 2418 scripts, tico 387).
-- Sm4shCommand round trip of the changed ACMD files: 961 / 961 scripts, 141 hitboxes, none with negative shield
-  damage.
+- `tools/yuya_msc_test.py NEW_YUYA NEW_TICO yuya.c tico.c --base OLD_YUYA OLD_TICO OLD_yuya.c OLD_tico.c` (OLD: the
+  first Stand-off build's): 0 failed, 314 ok; U (Yuya's side: the drain's amounts, no limit, its print, Yuya hit while
+  clinging, his throw, the Stand turned on in every mode, ground / air switch, a tick due on the flip frame), V
+  (Highway Star's: the runner's speed, leap, unblockable, no lifetime, the prints' turn and VAR_0 - VAR_2, the side
+  special's 30 frames, the Stand-on clean-up of every mode and the neutral's carrier), W (Stand on unchanged: 7 Yuya
+  and 5 Highway Star scenarios give the same system calls, requests, motions and VAR_24 - 31 as the previous build).
+- `tools/yuya_specials_acmd_test.py ... P220DEC yuya_motions.json` (46 ok: the neutral's hits never reflectable /
+  absorbable, spa02's frames, damage, knockback and boxes), `tools/yuya_fx_test.py --bank --scripts --msc` (58 ok: the
+  turn's geometry both facings, flat meshes, every print's XRot 90 / VAR_0 / VAR_1 or VAR_2): 0 failed.
+  `tools/msc_stack_check.py`: 0 problems (yuya 2428 scripts, globals 101 as before; tico 395, 71 as before: no new
+  state).
+- Sm4shCommand round trip of the changed ACMD files (the body files are the same bytes as before): 961 / 961 scripts,
+  141 hitboxes, none with negative shield damage.
+- `port_check yuya` over the six packages in order, `--vanilla` Rosalina, `--rpx` d376fd4c: 0 errors, 61 warnings, 19
+  notes (the same findings as before this package).
 
 **Build** (after the effects package's chain; P220DEC is ASBR's decrypted data):
 

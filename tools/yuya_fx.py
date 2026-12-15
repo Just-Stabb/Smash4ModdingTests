@@ -32,8 +32,11 @@ body/effect.bin and weapon/tico/effect.bin changed:
     from the hit's centre by forward kinematics of the slot's own animation (the hitbox's bone and offset);
   - Highway Star's footprint carriers (yuya_specials_acmd.py FOOT_N / FOOT_S: hidden, no body to draw a line from)
     get the footprints instead (foot_effects): EffYuyaFootmark at each footprint hit's centre (a capsule's two ends)
-    when it comes on (not again within FOOT_REDRAW frames at the same place), turned to the move's aim, and the
-    AttackImpact at the window's strongest; the side special's stomps EffYuyaFootSole on the ground and the impact.
+    when it comes on (not again within FOOT_REDRAW frames at the same place), along the move's aim, and the
+    AttackImpact at the window's strongest; the side special's hits EffYuyaFootSole on the ground, the footmark where
+    the hit starts high (the prints come down from there) and the impact. Every print lies flat, the ground plane
+    turned FOOT_TILT toward the camera: the turn needs his facing, so its YRot / ZRot are his VAR_0 - VAR_2
+    (acmd_vars: a variable in a number field), which tico.c yy_fp_turn writes.
 """
 import argparse
 import math
@@ -134,12 +137,24 @@ FOOT_EFC_FLAGS = 0x100   # one-shot model effect: gone when its animation ends
 FOOTMARK_LIFE, FOOTMARK_POP, FOOTMARK_FADE = 30, 3, 18
 FOOTSOLE_LIFE, FOOTSOLE_POP, FOOTSOLE_FADE = 40, 2, 24
 FOOTSOLE_ALPHA = 0.9
-# the meshes lie on the ground (Y up, toes +Z: footmark00's bones and sole00 after ASBR's Z up -> Y up). Smash
-# draws a fighter's model space with X toward the camera (his facing turns +Z to +-X): ground prints would be seen
-# edge on, so they are stood in the screen plane (Y -> X, toes still forward): the camera sees their soles
-SCREEN = np.array([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
-SOLE_Y = 1.8  # the sole prints' height: they stand in the screen plane, 1.72 high either side of the centre at size 1
-SOLE_STEP = (2.0, 13.0)  # EffYuyaFootSole: the right print this much (units at FOOT_SCALE: up, ahead) from the left
+# the meshes lie flat (Y up, toes +Z: footmark00's bones and sole00 after ASBR's Z up -> Y up), as on the ground. The
+# effect commands turn them to the ground plane tilted FOOT_TILT degrees about the screen's X toward the camera (the
+# user: flat on the ground, tilted 20 - 30 toward the camera, so the camera sees their soles): XRot 90, YRot
+# -FOOT_TILT x lr, ZRot (90 + aim) x lr (R = Rz Ry Rx, flag 0 adds 90 x lr to Y: docs/native-notes.md "EffectModule
+# requests"). No single (XRot, YRot, ZRot) gives that facing both ways (the left turn is the right one's mirror, a 180
+# turn about the tilted normal, which isn't one about an axis in the XY plane), so the per-facing numbers are his
+# VAR_0 / VAR_1 / VAR_2 (tico.c yy_fp_turn: -FOOT_TILT x lr, 90 x lr, (90 + FOOT_UP) x lr)
+FOOT_TILT = 25.0         # degrees (tico.c / yuya.c yy_fp_tilt)
+FOOT_UP = 46.0           # the up kicks' prints along their way (tico.c yy_fp_up_aim)
+FOOT_VAR_RY, FOOT_VAR_RZ, FOOT_VAR_RZ_UP = 0x0F000300, 0x0F000301, 0x0F000302    # his VAR_0 / VAR_1 / VAR_2
+SOLE_Y = 0.5  # the sole prints' height over the ground (flat: 0.08 thick, +-0.3 tilted, at size 1)
+SOLE_STEP = (-2.0, 13.0)  # EffYuyaFootSole: the right print this much (units at FOOT_SCALE: side (-X: his right), ahead)
+
+
+def var_word(ident):
+    """a variable in a float number field (acmd_vars: its ID's bits; docs/acmd-extra-commands.md "Variables in effect,
+    speed and other commands")"""
+    return struct.unpack('>f', struct.pack('>I', ident))[0]
 
 
 # ================================================================ textures
@@ -408,7 +423,7 @@ def _ry(deg):
 
 def foot_meshes(xfbin_path):
     """{clump: [(mesh name, pos [n, 3] model space, nrm, uv [n, 2], faces [m, 3])]}: footmark00's three meshes placed
-    by its bones (toe, leg: translation, the leg's Y turn), sole00's in ASBR's Z up turned Y up; FOOT_SCALE; SCREEN"""
+    by its bones (toe, leg: translation, the leg's Y turn), sole00's in ASBR's Z up turned Y up; FOOT_SCALE; flat"""
     import xfbin as X
     from xfbin_skeleton import A
     xf = X.load(xfbin_path)
@@ -432,8 +447,7 @@ def foot_meshes(xfbin_path):
                         nrm = nrm @ R.T
                     else:
                         pos, nrm = pos @ A.T, nrm @ A.T
-                    pos = (pos * FOOT_SCALE) @ SCREEN.T
-                    nrm = nrm @ SCREEN.T
+                    pos = pos * FOOT_SCALE
                     out.setdefault(cl['name'], []).append(dict(
                         name=m.name, pos=pos, nrm=nrm, uv=np.asarray(me['uv'][0], float),
                         faces=np.asarray(me['faces']).reshape(-1, 3)))
@@ -502,7 +516,7 @@ def write_feet(foot_xfbin, out_dir):
     tex = asbr_textures(foot_xfbin, FOOT_TEXTURES)
     mark = fm[FOOT_CLUMPS[0]]
     left, right = fm[FOOT_CLUMPS[1]][0], fm[FOOT_CLUMPS[2]][0]
-    right = dict(right, pos=right['pos'] + [0.0, SOLE_STEP[0], SOLE_STEP[1]])
+    right = dict(right, pos=right['pos'] + [SOLE_STEP[0], 0.0, SOLE_STEP[1]])
     toes_forward(mark + [left, right])
     a = write_foot_model('EffYuyaFootmark', mark, FOOT_TEX[0], np.asarray(tex[FOOT_TEXTURES[0]], np.uint8),
                          FOOTMARK_LIFE, FOOTMARK_POP, FOOTMARK_FADE, 1.0, out_dir)
@@ -724,10 +738,16 @@ def attack_effects(fk, slot, windows, min_gap=4.0):
     return out
 
 
-# the footprint carriers (yuya_specials_acmd.py FOOT_N / FOOT_S): script -> the footmarks' turn (degrees about his
-# X, the screen plane's normal: toes from forward toward up; R = Rz Ry Rx, docs/native-notes.md) or 'stomp'
-FOOT_AIM = {'attack12': -46.0,      # up: SPA_05's boxes rise (35, 35) cm a box: 45 deg (46: the release direction)
+# the footprint carriers (yuya_specials_acmd.py FOOT_N / FOOT_S): script -> the footmarks' aim (degrees: toes from
+# forward toward up, in the tilted plane) or 'stomp'
+FOOT_AIM = {'attack12': FOOT_UP,    # up: SPA_05's boxes rise (35, 35) cm a box: 45 deg (46: the release direction)
             'attack13': 0.0, 'attack100': 0.0, 'attackairb': 'stomp'}
+
+
+def foot_turn(aim):
+    """(XRot, YRot, ZRot) of a flat print: 90, his VAR_0, his VAR_1 (flat) / VAR_2 (FOOT_UP)"""
+    assert aim in (0.0, FOOT_UP), aim
+    return 90.0, var_word(FOOT_VAR_RY), var_word(FOOT_VAR_RZ_UP if aim else FOOT_VAR_RZ)
 FOOT_REDRAW = 8.0                   # a place's footmark is not drawn again within this many frames
 
 
@@ -751,19 +771,22 @@ def foot_effects(game_cmds, aim):
     for f, hits in hit_windows(game_cmds) or []:
         h = max(hits, key=lambda c: (float(c.params[3]), float(np.hypot(*hit_points(c)[-1][1:]))))   # ties: farthest
         if aim == 'stomp':
-            x, y, z = hit_points(h)[0]
-            out.append((f, C('Graphic_Effect2', ID_FOOTSOLE, 0, 0.0, SOLE_Y, r2(z), 0.0, 0.0, 0.0, 1.0,
+            rx, ry, rz = foot_turn(0.0)
+            x, y, z = hit_points(h)[0]                  # the hit's foot: the sole print on the ground under it
+            out.append((f, C('Graphic_Effect2', ID_FOOTSOLE, 0, 0.0, SOLE_Y, r2(z), rx, ry, rz, 1.0,
                              0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)))
-            out.append((f, C('Graphic_Effect2', ID_FOOTMARK, 0, 0.0, r2(y), r2(z), 0.0, 0.0, 0.0, 1.0,
+            x, y, z = hit_points(h)[-1]                 # its top: the footmark the prints come down from
+            out.append((f, C('Graphic_Effect2', ID_FOOTMARK, 0, 0.0, r2(y), r2(z), rx, ry, rz, 1.0,
                              0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)))
         else:
+            rx, ry, rz = foot_turn(aim)
             for c in hits:
                 for p in hit_points(c):
                     key = (round(p[1] * 2), round(p[2] * 2))
                     if f - drawn.get(key, -99.0) < FOOT_REDRAW:
                         continue
                     drawn[key] = f
-                    out.append((f, C('Graphic_Effect2', ID_FOOTMARK, 0, 0.0, r2(p[1]), r2(p[2]), aim, 0.0, 0.0, 1.0,
+                    out.append((f, C('Graphic_Effect2', ID_FOOTMARK, 0, 0.0, r2(p[1]), r2(p[2]), rx, ry, rz, 1.0,
                                      0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)))
         p = hit_points(h)[-1]
         size = r2(min(1.3, 0.8 + 0.03 * float(h.params[3])))
