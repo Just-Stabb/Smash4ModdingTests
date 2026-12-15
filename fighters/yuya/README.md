@@ -732,3 +732,59 @@ back to his idle. Now, Stand on:
 - Checked the other multi-status Stand-on moves: the dash attack is one motion (no gap). Aerials' landing lag plays
   the Stand-off landing motion (no StandOn landing slot; Highway Star idles through it); the jab has only jab 1 in
   Stand on.
+
+### Stand-on stats (`tools/yuya_stats_cave.py`, `tools/yuya_stats.py`, exe chain step `yuya_stats`)
+
+Yuya's Stand-on movement stats are in his vl file's special_n group (`fighter_param_vl_yuya.bin` m12, group 13); the
+executable answers them in place of his fighter_param stats while his Stand is on. No recompiling: edit the vl file,
+copy it to `data/param/fighter/`.
+
+```
+python3 tools/yuya_stats.py list                                  the stat names, vl slots and fighter_param indices
+python3 tools/yuya_stats.py get VL [NAME ...]                     the Stand-on values (every name without NAME)
+python3 tools/yuya_stats.py set VL OUT NAME=VALUE ...             set them (all four custom-slot entries alike)
+python3 tools/yuya_stats.py same VL OUT FIGHTER_PARAM [NAME ...]  Stand on = his Stand-off value (fighter_param kind 0x4A)
+python3 tools/yuya_stats.py table VL FIGHTER_PARAM                the table below
+```
+
+NAME is the fighter_param name (`tools/fighter_param.py`'s: `walk_speed_max`, `run_speed_max`, `jump_height`,
+`air_accel_y` (gravity), `dive_speed_y` (fast fall), `weight`, ...) or the vl ID (`0x05000008`). VALUE -1 (any
+negative) means "the same as Stand off" (the executable then answers the fighter_param value). For example
+`python3 tools/yuya_stats.py set fighter_param_vl_yuya.bin out.bin run_speed_max=2.0 weight=-1`. A Sm4sh param editor
+shows the same values as group 13 (special_n) entries 0 - 3, fields 0 - 18 (field 4, `0x05000004`, and field 15, a
+u32, are not stats: field 4 is the Stand-off neutral special's max charge, which his MSC reads).
+
+How it works: the fighters' WorkModule get_float head (0x02F1DBE4, on the chain `b 0x037EDC78`) is extended by the
+`yuya_stats` cave (0x04C34000 - 0x04C35000, no writable data): a fighter_param read (category 3) at one of the 17
+indices below, by the WorkModule of a live Yuya (fighter kind 0x4A) whose VAR_24 (Stand on) is set, answers his vl
+value instead when it is 0 or more. Stand off (or a negative vl value) answers the fighter_param value, so switching
+back is immediate and nothing is saved or restored. Other fighters (Rosalina included), Highway Star and Kirby are
+untouched (the cave checks the WorkModule against Yuya's fighter entry). The game reads these stats as it uses them,
+so a change shows from the frame the Stand comes on (a jump already started keeps the speed it started with).
+Tests: `tools/yuya_stats_test.py NEW.rpx PREV.rpx` (runs the cave's code on a faked fighter table).
+
+| Stat | vl group 13 (m12) field / ID | Stand off | Stand on | ASBR source |
+|---|---|---|---|---|
+| walk speed (`walk_speed_max`, fighter_param 0x03) | 0 / 0x05000000 | 1.0835 | 1.0835 | not available: Stand on = Stand off |
+| initial dash speed (`dash_speed`, fighter_param 0x08) | 1 / 0x05000001 | 1.5 | 1.5 | not available: Stand on = Stand off |
+| run acceleration (multiplier) (`run_accel_mul`, fighter_param 0x09) | 2 / 0x05000002 | 0.1181 | 0.1181 | not available: Stand on = Stand off |
+| run acceleration (added) (`run_accel_add`, fighter_param 0x0A) | 3 / 0x05000003 | 0.04 | 0.04 | not available: Stand on = Stand off |
+| run speed (`run_speed_max`, fighter_param 0x0B) | 5 / 0x05000005 | 1.632 | 1.632 | not available: Stand on = Stand off |
+| jump horizontal speed (`jump_speed_x`, fighter_param 0x0D) | 6 / 0x05000006 | 0.72 | 0.72 | not available: Stand on = Stand off |
+| jump horizontal speed max (`jump_speed_x_max`, fighter_param 0x0F) | 7 / 0x05000007 | 1.1 | 1.1 | not available: Stand on = Stand off |
+| jump height (`jump_height`, fighter_param 0x11) | 8 / 0x05000008 | 40 | 40 | not available: Stand on = Stand off |
+| short hop height (`mini_jump_height`, fighter_param 0x12) | 9 / 0x05000009 | 19.3706 | 19.3706 | not available: Stand on = Stand off |
+| double jump height (`jump_aerial_height`, fighter_param 0x13) | 10 / 0x0500000A | 40 | 40 | not available: Stand on = Stand off |
+| air acceleration (multiplier) (`air_accel_x_mul`, fighter_param 0x14) | 11 / 0x0500000B | 0.1 | 0.1 | not available: Stand on = Stand off |
+| air acceleration (added) (`air_accel_x_add`, fighter_param 0x15) | 12 / 0x0500000C | 0.01 | 0.01 | not available: Stand on = Stand off |
+| air speed (`air_speed_x_stable`, fighter_param 0x16) | 13 / 0x0500000D | 1 | 1 | not available: Stand on = Stand off |
+| gravity (`air_accel_y`, fighter_param 0x18) | 14 / 0x0500000E | 0.062 | 0.062 | not available: Stand on = Stand off |
+| fall speed (`air_speed_y_stable`, fighter_param 0x19) | 16 / 0x05000010 | 1.2 | 1.2 | not available: Stand on = Stand off |
+| fast fall speed (`dive_speed_y`, fighter_param 0x1B) | 17 / 0x05000011 | 1.92 | 1.92 | not available: Stand on = Stand off |
+| weight (`weight`, fighter_param 0x21) | 18 / 0x05000012 | 77 | 77 | not available: Stand on = Stand off |
+
+The ASBR source column: ASBR keeps a character's movement stats in duelPlayerParam (no record for Yuya) and
+constParam (encrypted in the files we have), so there are no ASBR numbers to take; the Stand-on values start equal to
+his Stand-off values (`yuya_stats.py same`) and are the user's to tune. The values are absolute (stage units per
+frame, weight), not sized against his model, so the other pass's `scale` change (about 1.1 - 1.2x) does not need them
+changed. This phase makes no fighter_param changes (kind 0x4A's row is the phase 2 one).
