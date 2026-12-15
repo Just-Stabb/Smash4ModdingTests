@@ -45,6 +45,25 @@ read once, cached in `--anim-cache`), then those with the fewest vertices; never
 the folded ones or `--joints`. The motions use every costume's kept bones (Sephiroth: 154 animated
 nodes; a costume ignores the ones it lacks, as Bowser Jr's motions do for the Koopalings).
 
+**What the bone limit is** (vanilla `cross_f_v288.rpx`, read for Yuya, 2026-12-15). 136 (Zelda's count) and 172
+(Sephiroth's) were only counts that had worked; the code has no limit by bone count:
+- The skinning is GPU stream-out (the four `GX2VertexShader`s at 0x10447130 / 0x10447264 / 0x10447398 / 0x104474CC,
+  programs from 0x10203500). Their one uniform block, `ForGPUSkinning` (location 13), declares only 0xC0 bytes
+  (a header and `mat4 PoseMatrix[2]`): the declaration is nominal. The disassembly fetches each matrix from that
+  buffer at vec4 index `bone * 4 + 4` (three rows), with no clamp, so the index is the vertex's bone byte (0 - 255).
+- The palette is **one per model**, not per mesh, and its length comes from the **NUD header**: the model loader
+  (`lhz r6, 0xE(r31)` at 0x036DD4EC) stores header 0x0E + 1 as the model's bone count (+0x1C), and the
+  `ActorObject` builder (0x0370E9FC) allocates (count + 1) x 64 bytes (slot 0 is the shader's header).
+- The upload (`NU::MatrixPaletteBufferConstantBuffer`, vtable 0x10202988, 0x036EB220 / 0x036EB434): `slwi r30, r29,
+  6; cmplwi r30, 0x3000`. Up to 0x3000 bytes (191 bones with the header slot) it copies through a locked 0x3000-byte
+  scratch buffer; past that it writes through the buffer's vt+0x34, a path no vanilla model takes (138 at most).
+  `MatrixPaletteElement` (vtable 0x102028BC, upload 0x036EAB34) only asserts count <= its own capacity.
+So the limits are: the highest bone index a vertex uses + 1 (bones after it, leaf joints like TicoN or the joint
+table's proxies, cost nothing), at most 256 (the byte), and up to 191 the path every vanilla model uses
+(port_check M16). Order the skinned bones first and the unskinned joints last; Yuya's model keeps his whole face this
+way (176 bones, palette 171: fighters/yuya/README.md "Phase 2: models"). Earlier crashes blamed on counts came with
+the 0 - N header and unflagged polygons below.
+
 **NUD header 0x0C / 0x0E** (`nud.write`): the first and last bone index the vertices use. Every vanilla
 fighter: 2 to N (Zelda 2-135, Bowser 2-78), no vertex on TransN / RotN. Ours were 0 to bone count - 1:
 Incineroar (0-142) drew as a stretched red pillar, Sephiroth (0-171) crashed on loading. Now: vertices

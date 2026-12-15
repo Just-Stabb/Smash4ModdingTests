@@ -75,7 +75,8 @@ def load(model_dir):
                 bi, bw = np.full((len(pos), 1), max(m.bone, 0)), np.ones((len(pos), 1))
             items.append(dict(name=m.name, pos=pos, nrm=nrm, bi=bi, bw=bw, tri=p.idx.reshape(-1, 3),
                               uv=p.uvs[0] if p.uvs else np.zeros((len(pos), 2)), img=images[t0['hash']],
-                              wrap=(t0['wrap_s'], t0['wrap_t']), cull=mat.cull))
+                              wrap=(t0['wrap_s'], t0['wrap_t']), cull=mat.cull,
+                              alpha_test=mat.alpha_func in (516, 518)))      # the material's alpha test (>= ref)
     return items, bones, bind
 
 

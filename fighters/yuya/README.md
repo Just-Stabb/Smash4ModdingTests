@@ -235,6 +235,69 @@ Tell me which of these differ, and for 2. which of the three you see.
 - The toggle's lag becomes the lengths of ASBR's `STY_S_IN` / `STY_S_OUT`; the offsets ASBR's `STAND_OFFSET_SET`.
 - `docs/yuya-build-plan.md` (the plan) and `docs/yuya-moveset-plan.md` (the moves).
 
+## Phase 2: models
+
+Yuya's and Highway Star's own models from ASBR in place of Rosalina's and Luma's (`docs/yuya-build-plan.md` phase 2).
+Moves and animations are still Rosalina's / Luma's until the motion converter (phase 3).
+
+    python3 -I tools/asbr_model.py fighters/yuya/model.json ASBR_DIR VANILLA/fighter/rosetta/model OUT
+
+`fighters/yuya/model.json` says what goes where; `tools/xfbin_skeleton.py` writes the skeletons (test:
+`tools/xfbin_skeleton_test.py`); each build writes `body_skeleton.json` / `tico_skeleton.json` (`--sidecar-dir`):
+every bone's source bone, bind position, frame change and ACMD joint id, and the dropped bones.
+
+**Sources.** Yuya: `4fgm01bod1.xfbin` (skeleton, the 11 meshes, normal map, iris), `4fgm01col0`-`col3` (each colour's
+`t_4fgm01_body01_d_#N` and `_s_#N`). Highway Star: `4hws01bod1.xfbin` (152 bones, 9 meshes), `4hws01col0` / `col1`.
+Base: Rosalina's vanilla `model/body/c00` (material templates, mesh slots, moi / mta / ik / xmb / flp / nhb, the
+material animation pacs, the metal material) and Luma's `model/tico/c00`.
+
+**Skeletons** (ASBR is Z up in cm facing -Y: x 0.1 and turned Y up; Yuya's HipN 10.28 against Rosalina's 10.18):
+- Yuya, **176 bones**: the 26 standard ones first (jtb table 0), named by the build plan's §6 table exactly (ThrowN
+  new, at Rosalina's place under RotN); then **145 of his own: every skinned bone, the whole face kept** (face01 /
+  face02 trees: brows, lids, cheeks, lips, jaw, tongue01-04, teeth, eye bones, tears), fingers, arm twist bones,
+  knots, skirts, pockets; `spine1` (between spine = WaistN and spine2 = BustN) hangs from WaistN. Last, leaves with
+  nothing skinned: Rosalina's TicoN / FaceN (her hashes; joints 1000 / 1001) and the Highway Star hurtbox proxies
+  `HS_TrallN` / `HS_NeckN` / `HS_SpineN` (joints 1002-1004, under TransN at his rest trall / neck / spine). Dropped (no
+  vertex, no child): the mesh nodes `tongue`, `eye_r`, `eye_l`, `face`, `body` and `l arm sub02`, `l arm sub1`,
+  `l arm sub004`. Own bones are named without the `4fgm01t0 ` prefix, spaces as `_` (`l cheek 03` -> `l_cheek_03`),
+  hash CRC32 of that name.
+- Highway Star, **140 bones**: Luma's 14 first, his jtb Luma's (one table, 14 entries): TransN trall, RotN 4hws01t0,
+  HipN pelvis, LLegJ / RLegJ thigh, LFootJ / RFootJ foot, WaistN **spine**, HeadN head, LArmJ / RArmJ **upperarm**,
+  LHandN / RHandN hand, EyeN new (a leaf at Luma's place: he has no such bone); then his 126 others (calves, forearms,
+  clavicles, spine1 / spine2 / neck, the face, fingers). Dropped: the mesh nodes, `l / r tears 01-03`, `l / r wep d`.
+  Luma's code asks for no more joints: his scripts use joints 2000-2012, his jtb has 14 entries.
+- **The bone limit** (docs/ultimate-fighter-port.md, "What the bone limit is"): not a bone count but the skinning
+  palette, one per model, NUD header 0x0E + 1 matrices, up to 191 on the vanilla upload path. Yuya's NUD uses bones
+  2-170 (palette 171), Highway Star's 2-139: no cut, no split meshes.
+- **Bind frames.** Rosalina's (Luma's) motions key every standard bone's rotation and position, so each standard
+  bone's bind frame is the base's, swung onto Yuya's own limb direction (`xfbin_skeleton.py`); his other bones keep
+  ASBR's frames. A converter of ASBR's animations must use the sidecar's `frame_change` C per bone:
+  world(t) = [A R_asbr(t) C | 0.1 A t_asbr(t)].
+
+**Meshes and materials.** All of Yuya's meshes go into Rosalina's `fullhand` slot, all of Highway Star's into Luma's
+`group1`; every other slot (the eye / mouth VIS meshes the material animations switch) holds one empty triangle, so
+Rosalina's blinks and mouths switch nothing: the face moves only by its bones (phase 3). Materials as the Ultimate
+pipeline's: Yuya's skin / teeth / tongue on Rosalina's skin material (her copy of the skin ramp), hair / cloth / metal /
+black cloth / eyes on her body material; Highway Star's three on Luma's body material. Colours are ASBR's textures as
+they are; the eyes' iris (`t_4fgm01_iris`, UV set 1) baked over the eye white (flat #ffffff in all four colours); the
+eyelash cards alpha-tested (518 / 128) as ASBR cuts them; specular white at each material's mean `_s` level.
+Costumes: c00-c03 ASBR's col0-col3, c04-c07 the same again (own texture ids 0x40CA0000 + 0x400 x NN); l00-l07 copies.
+Highway Star's two colours: Luma's one model folder takes its colour from its `model.mta` texture pattern (frame =
+the costume); ours has his materials' hash and col0 / col1 alternating (frames 0-6), ids 0x40CA4800+.
+
+**Approximations and open points.**
+- ASBR's toon look (hatching, outlines, the `_m` maps, the shared `haching*` textures) is not reproduced: Smash 4's
+  lighting draws them. Textures at most 1024 (ASBR's 2048 x 1024 halved), one mip; the normal map's green taken as
+  Smash 4's. Highway Star's flesh-red second layer (`body02`, NU_blendParam 0 at rest) left out.
+- Rosalina's motions key positions: Yuya takes her proportions and poses in them (previews: no explosions, no zero
+  scales). On Luma's motions Highway Star is squashed to Luma's size (Luma's joint positions) until his own motions.
+- **Highway Star needs his own `motion/tico/main.pac`** keying his skinned bones (port_check A1: 13591 vertices on bones
+  Luma's motions never key, drawn stretched to the origin). With a constant bind track for each added to Luma's 77
+  motions the check passes, but for vanilla Luma's own zero-scale faults.
+- Phase 1's `model.sbwl` (Rosalina's swing-bone wind list) should not be installed with these models (no swing bones:
+  model.sb is empty).
+- Whether Luma's pattern frame really follows the costume for our weapon kind is not checked in game.
+
 ## In-game results
 
 - Test 1 (the user, Dec 15): no Luma at the match start (by design: Stand off); shield + special spawned "a luma that
