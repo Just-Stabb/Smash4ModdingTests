@@ -38582,8 +38582,10 @@ void yy_specials_shift(int s)
 // reflectable / absorbable, shield damage 0: tools/yuya_specials_acmd.py), the footprint effects in its effect script
 // (tools/yuya_fx.py). Each special's status is Rosalina's own (the guard after the Stand-on one in her main / pre):
 // Stand on (yy_on) the Stand-on specials as before, Stand off (yy_off_ok) these, otherwise hers.
-//   neutral (0x152) "Come on, haggle with me a little more.": SpecialN (spa_03) held on its frame yy_fn_hold_f()
-//       while special is held (up to yy_fn_charge_max()); let go (or full): the release the stick picks, up
+//   neutral (0x152) "Come on, haggle with me a little more.": SpecialN (spa_03) at x 2.64 to its frame
+//       yy_fn_hold_f() (by status frame yy_fn_tap_f() + 1), held there while special is held (up to
+//       yy_fn_charge_max()); let go (at any time) or full: the release the stick picks, entered so that an uncharged
+//       one's first hit lands on ASBR's startup (yy_fn_first_hit: 18 / 24 / 18), up
 //       SpecialNChargeStart 0x215 (spa_03_01), forward / neutral SpecialNReturn 0x21D (spa_03_02), down
 //       SpecialAirNChargeStart 0x225 (spa_03_03, crouching), ground and air. Its charge (0 - 1) in VAR_27's fraction:
 //       Highway Star (motions 9 / 10 / 11) at Yuya's place + the charge x yy_fn_dist() along the aim, on Yuya's frame.
@@ -38602,6 +38604,7 @@ void yy_specials_shift(int s)
 // ---------------------------------------------------------------------------------------------------------------
 
 int yy_fn_ph;               // Stand-off neutral: 0 start, 1 charging, 2 released
+int yy_fn_t;                // ... status frames (the main's: 1)
 int yy_fn_c;                // ... the charge (frames held)
 float yy_fn_q;              // ... the charge, 0 - 1 (yy_publish: VAR_27's fraction)
 int yy_fs_ph;               // Stand-off side: 0 start, 1 charging, 2 on, 3 sent
@@ -38613,10 +38616,42 @@ int yy_dr_t;                // ... its frames
 int yy_fn_m;                // ... the release's motion
 
 // ---- the open decisions / stand-ins (README "Stand-off specials": where each comes from)
-// neutral: the start's frame held while charging (ASBR SPA_03: the footprints leave on anm 5 = game 30)
+// neutral: the start's frame held while charging (ASBR SPA_03: the footprints leave on anm 5 = game 30 of the clip,
+// which carries SPA_03's slowest speed set, H's 0.35)
 float yy_fn_hold_f()
 {
     return 29.0f;
+}
+
+// neutral: let go by this status frame (a tap), the first hit still lands on yy_fn_first_hit(); held past it, the
+// start clip is on its hold frame (it plays there at yy_fn_hold_f() / yy_fn_tap_f(): x 2.64, about ASBR's own speed
+// 1.0 for anm 0 - 5) and the release from it hits yy_fn_first_hit() - yy_fn_tap_f() - 1 frames after the let-go
+int yy_fn_tap_f()
+{
+    return 11;
+}
+
+// neutral: an uncharged release's first hit (status frame): ASBR's command list (jojowiki, Yuya Fungami: "Come on,
+// haggle with me a little more." startup L 18, M 24, H 18): up 18, forward 24, low 18
+float yy_fn_first_hit(int m)
+{
+    if (m == 0x21d)
+    {
+        return 24.0f;
+    }
+    return 18.0f;
+}
+
+// neutral: the release clips' own first hit (game frame: 4fgm01prm PL_ANM_SPA_05 / 06 / 07 ATKHIT1 on anm 8 / 10 / 8
+// with their speeds: 21 / 29 / 21): the release is entered past the start of its wind-up so that hit lands on
+// yy_fn_first_hit()
+float yy_fn_clip_hit(int m)
+{
+    if (m == 0x21d)
+    {
+        return 29.0f;
+    }
+    return 21.0f;
 }
 
 int yy_fn_charge_max()
@@ -38758,15 +38793,21 @@ int yy_fn_main()
     yy_fn_ph = 0;
     yy_fn_c = 0;
     yy_fn_q = 0;
+    yy_fn_t = 0;
     func_2250(0x1, 0x211, 0x221, 0x6, 0xa, 0x9);
+    MotionModule(0x4, yy_fn_hold_f() / (float)yy_fn_tap_f());
     func_78(yy_fn_loop);
     return 0x1;
 }
 
-// the release: the stick picks it (up / down past yy_fn_stick(), else forward), ground and air
+// the release: the stick picks it (up / down past yy_fn_stick(), else forward), ground and air. Entered on its frame
+// clip hit - 1 - first hit + t (t: this status frame, at most yy_fn_tap_f() + 1: from the hold pose), so the first hit
+// lands on yy_fn_first_hit() whenever it is let go by yy_fn_tap_f(), and that many frames less one after the let-go
+// from the hold
 void yy_fn_release()
 {
     int m;
+    int t;
     m = 0x21d;
     if (global32 > yy_fn_stick())
     {
@@ -38780,10 +38821,17 @@ void yy_fn_release()
     yy_fn_ph = 0x2;
     yy_fn_m = m;
     func_2250(0x1, m, m, 0x6, 0xa, 0x9);
+    t = yy_fn_t;
+    if (t > yy_fn_tap_f() + 0x1)
+    {
+        t = yy_fn_tap_f() + 0x1;
+    }
+    MotionModule(0x2713, yy_fn_clip_hit(m) - 1.0f - yy_fn_first_hit(m) + (float)t);
 }
 
 void yy_fn_loop()
 {
+    yy_fn_t += 0x1;
     if (yy_fn_ph == 0x2)
     {
         func_2250(StatusModule(0x6), yy_fn_m, yy_fn_m, 0x6, 0xa, 0x9);
@@ -38794,16 +38842,23 @@ void yy_fn_loop()
         return 0;
     }
     func_2250(StatusModule(0x6), 0x211, 0x221, 0x6, 0xa, 0x9);
+    // let go: it goes at once (a charge can't be stored)
+    if (ControlModule(0x2712, 0x1) == 0)
+    {
+        yy_fn_release();
+        return 0;
+    }
     if (yy_fn_ph == 0)
     {
         if (MotionModuleF(0x1) < yy_fn_hold_f())
         {
+            MotionModule(0x4, yy_fn_hold_f() / (float)yy_fn_tap_f());
             return 0;
         }
         yy_fn_ph = 0x1;
     }
-    // held on its frame: the charge while special is held (it can't be stored: let go, it goes)
-    if (ControlModule(0x2712, 0x1) && yy_fn_c < yy_fn_charge_max())
+    // held on its frame: the charge while special is held, up to the full one
+    if (yy_fn_c < yy_fn_charge_max())
     {
         yy_fn_c += 0x1;
         MotionModule(0x2713, yy_fn_hold_f());

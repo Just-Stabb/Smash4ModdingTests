@@ -1608,6 +1608,9 @@ def hs_special_checks(path, cpath):
 # ---------------------------------------------------------------------------------------------------------------
 # The Stand-off specials (fighters/yuya/README.md "Stand-off specials")
 FN_HOLD, FN_MAX, FN_DIST = 29.0, 60, 40.0          # yuya.c yy_fn_hold_f / yy_fn_charge_max / yy_fn_dist
+FN_TAP = 11                                        # yy_fn_tap_f
+FN_FIRST = {0x215: 18, 0x21D: 24, 0x225: 18}       # yy_fn_first_hit: ASBR's command list, startup L / M / H
+FN_CLIP_HIT = {0x215: 21.0, 0x21D: 29.0, 0x225: 21.0}   # yy_fn_clip_hit: the release clips' own first hit
 FS_HOLD, FS_SPAWN, FS_MIN, FS_MAX = 22.0, 23.0, 13.0, 69.6   # yy_fs_*
 FL_SPAWN = 14.0                                    # yy_fl_spawn
 DR_TICK, DR_EVERY, DR_FRAMES = 1.0, 20, 180        # yy_dr_*
@@ -1625,48 +1628,84 @@ def standoff_checks(path, cpath):
     r = y.run('func_2259')
     check('U neutral pre, Stand off: the footprints\' status setup (StatusModule 5 as the Stand-on one), not her '
           'Luma redirect', r == 0 and y.count(0x18, (0x5,)) == 1 and not y.requests, str((r, y.requests)))
+    y.held = {1}
     y.run('func_2260')
     check('U neutral, Stand off: SpecialN 0x211 (spa_03), a running footprint mode ended (VAR_31 0)',
           y.motion == 0x211 and y.var(7) == 0.0, str((hex(y.motion), y.var(7))))
 
-    def neutral(held, stick_y, air=False, early=False):
+    def neutral(held, stick_y, air=False, frames=200):
+        """the status frame by frame (status frame 1: the main, whose func_78 runs the loop once; then the motion
+        advanced by its rate before each loop); special held for HELD status frames. (y, first hit's status frame or
+        None, (release's status frame, entered frame), trace [(t, motion, frame, rate)])"""
         y = spec_yuya(path, cpath, on=0.0, air=air)
-        y.run('func_2260')
         y.gset('global32', f2i(stick_y))
-        y.held = set() if early else {1}
-        y.mframe, y.mrate = FN_HOLD - 3, 1.0
-        y.run('yy_fn_loop')
-        before = (y.G('yy_fn_ph'), y.motion)
-        y.mframe = FN_HOLD
-        frames = []
-        for _ in range(held):
-            y.run('yy_fn_loop')
-            frames.append((y.mframe, y.mrate, y.motion))
-        y.held = set()
-        y.run('yy_fn_loop')
-        return y, before, frames
+        y.held = {1} if held >= 1 else set()
+        trace, rel, hit = [], None, None
+        for t in range(1, frames + 1):
+            if t > held:
+                y.held = set()
+            if t == 1:
+                y.run('func_2260')
+            else:
+                y.mframe += y.mrate or 0.0
+                y.run('yy_fn_loop')
+            trace.append((t, y.motion, round(y.mframe, 3), y.mrate))
+            if y.motion in FN_CLIP_HIT:
+                if rel is None:
+                    rel = (t, y.mframe)
+                if y.mframe >= FN_CLIP_HIT[y.motion] - 1 - 1e-6:
+                    hit = t
+                    break
+        return y, hit, rel, trace
     got = []
     for sy, want in ((0.8, 0x215), (0.0, 0x21D), (0.3, 0x21D), (-0.8, 0x225)):
-        y, before, frames = neutral(20, sy)
-        got.append(y.motion == want and y.mframe == 0.0 and y.mrate == 1.0)
+        y, hit, rel, tr = neutral(20, sy)
+        got.append((hex(y.motion), y.motion == want, y.mrate))
     check('U neutral release by the stick: up 0x215 (spa_03_01), neutral / slight 0x21D (spa_03_02), down 0x225 '
-          '(spa_03_03, crouching)', all(got), str(got))
-    y, before, frames = neutral(20, 0.0)
-    check('U neutral: on until frame %g, then held there while special is held (charge %d frames)' % (FN_HOLD, 20),
-          before == (0, 0x211) and all(f == (FN_HOLD, 0.0, 0x211) for f in frames) and y.G('yy_fn_c') == 20,
-          str((before, frames[-1:], y.G('yy_fn_c'))))
+          '(spa_03_03, crouching), at rate 1', all(g[1] and g[2] == 1.0 for g in got), str(got))
+    got, ok = [], True
+    for m, sy in ((0x215, 0.8), (0x21D, 0.0), (0x225, -0.8)):
+        for held in (0, 1, 2, 5, FN_TAP):
+            for air in (False, True):
+                y, hit, rel, tr = neutral(held, sy, air=air)
+                got.append((hex(m), held, air, hit))
+                ok = ok and hit == FN_FIRST[m] and y.G('yy_fn_c') == 0
+    check('U neutral uncharged (special up on status frame 1 / 2 / 3 / 6 / %d, ground and air): the first hit on ASBR\'s '
+          'startup, up %d, forward %d, low %d (command list L / M / H)' % (FN_TAP, FN_FIRST[0x215], FN_FIRST[0x21D],
+                                                                           FN_FIRST[0x225]), ok, str(got))
+    got = [neutral(h, 0.0)[2] for h in (0, 1)]
+    check('U neutral tapped: released on the frame special is up (status frame 1 / 2: no wait for the start), entered '
+          'at its frame %g / %g (clip hit 29 - 1 - first hit 24 + the frame)' % (
+              FN_CLIP_HIT[0x21D] - FN_FIRST[0x21D], FN_CLIP_HIT[0x21D] - FN_FIRST[0x21D] + 1),
+          got == [(1, FN_CLIP_HIT[0x21D] - FN_FIRST[0x21D]), (2, FN_CLIP_HIT[0x21D] - FN_FIRST[0x21D] + 1)], str(got))
+    y, hit, rel, tr = neutral(40, 0.0)
+    start = [f for t, mo, f, r in tr if mo == 0x211]
+    held_fr = [(f, r) for t, mo, f, r in tr if mo == 0x211 and t > FN_TAP + 1]
+    check('U neutral held: the start (0x211) at x %.3f to its frame %g by status frame %d, then held there (rate 0) '
+          'while special is held' % (FN_HOLD / FN_TAP, FN_HOLD, FN_TAP + 1),
+          abs(start[FN_TAP] - FN_HOLD) < 1e-3 and all(fr == (FN_HOLD, 0.0) for fr in held_fr) and
+          y.G('yy_fn_c') == 40 - FN_TAP - 1 + 1, str((start[:3], start[FN_TAP - 1:FN_TAP + 2], y.G('yy_fn_c'))))
+    check('U neutral released from the hold: its first hit %d frames after the let-go (forward: first hit - tap - 1)'
+          % (FN_FIRST[0x21D] - FN_TAP - 1), rel[0] == 41 and hit == 41 + FN_FIRST[0x21D] - FN_TAP - 1,
+          str((rel, hit)))
     y.run('func_82')
-    check('U neutral: its charge in VAR_27\'s fraction (0x21D + 20 / 60)', abs(y.var(3) - (0x21D + 20 / 60.0)) < 1e-4,
-          str(y.var(3)))
-    y, before, frames = neutral(90, -1.0, air=True)
+    c = 40 - FN_TAP
+    check('U neutral: its charge in VAR_27\'s fraction (0x21D + %d / 60)' % c,
+          abs(y.var(3) - (0x21D + c / 60.0)) < 1e-4, str(y.var(3)))
+    got = []
+    for m, sy in ((0x215, 0.8), (0x21D, 0.0), (0x225, -0.8)):
+        y, hit, rel, tr = neutral(300, sy, air=True, frames=300)
+        y.run('func_82')
+        got.append((hex(m), y.G('yy_fn_c'), rel[0], hit, round(y.var(3) - m, 3)))
+    check('U neutral held past the full charge (in the air): released by itself after %d frames of charge, the first '
+          'hit (up / forward / low) %s, VAR_27 + 0.999' % (FN_MAX, [FN_TAP + 1 + FN_MAX + FN_FIRST[m] - FN_TAP - 1
+                                                                     for m in (0x215, 0x21D, 0x225)]),
+          [g[1:4] for g in got] == [(FN_MAX, FN_TAP + 1 + FN_MAX, FN_TAP + 1 + FN_MAX + FN_FIRST[m] - FN_TAP - 1)
+                                    for m in (0x215, 0x21D, 0x225)] and all(g[4] == 0.999 for g in got), str(got))
+    y, hit, rel, tr = neutral(3, 0.0)
     y.run('func_82')
-    check('U neutral held past the full charge (in the air): released at 60, low (0x225), VAR_27 0x225 + 0.999',
-          y.G('yy_fn_c') == FN_MAX and y.motion == 0x225 and abs(y.var(3) - (0x225 + 0.999)) < 1e-4,
-          str((y.G('yy_fn_c'), hex(y.motion), y.var(3))))
-    y, before, frames = neutral(0, 0.0, early=True)
-    y.run('func_82')
-    check('U neutral let go before frame %g: released there, uncharged (VAR_27 0x21D)' % FN_HOLD,
-          y.motion == 0x21D and y.G('yy_fn_c') == 0 and y.var(3) == float(0x21D), str((hex(y.motion), y.var(3))))
+    check('U neutral let go early: uncharged (VAR_27 0x21D)', y.motion == 0x21D and y.G('yy_fn_c') == 0 and
+          y.var(3) == float(0x21D), str((hex(y.motion), y.var(3))))
     y.requests = []
     y.mframe = 30.0
     y.run('yy_fn_loop')
