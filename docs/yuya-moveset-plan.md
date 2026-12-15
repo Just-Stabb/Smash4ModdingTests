@@ -91,9 +91,12 @@ the air Yuya has one clip, `atk_s_8l`, for all three, and Highway Star has his o
   - Built in MSC: Highway Star as his own moving object, the charge, a ground-contact check that turns his travel
     into a slide, a ledge check on him, Yuya's pull to the ledge into a cliff catch, and the once-per-airtime slow
     fall.
-  - Still open: how far it can be aimed (any direction, or a range around up); whether the charge can be held /
-    stored; what a hit on an opponent does (stops him or passes through); the slide's length and speed; Yuya's
-    pose (which clip or frame).
+  - **Aim:** any direction.
+  - **Charge:** released when the button is let go; it can't be stored.
+  - **Opponents:** Highway Star keeps going through anyone he hits.
+  - **Yuya's pose:** any Stand-on aerial attack pose (a held frame of `atk_s_8l` / `8m` / `8h`), picked in the Mapper.
+  - Still open: the slide's length and speed once he lands (assumed: it uses up what is left of the charge's
+    travel distance).
 - Open (Stand on): the rest of Stand
   on (up tilt, up smash, back air, specials, grab).
 - **Cancel chain (like ASBR's L > M > H > special):** jab > tilt > smash attack (no charge) > specials.
