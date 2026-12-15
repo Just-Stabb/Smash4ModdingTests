@@ -47,9 +47,35 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
 | Neutral air | JL |
 | Forward air | JH |
 | Down air | JM |
+| Neutral special | "Come on, haggle with me a little more." (ASBR 214 + L / M / H): `PL_ANM_SPA_03` `spa_03` (start), then one of three angles: `PL_ANM_SPA_05` `spa_03_01`, `PL_ANM_SPA_06` `spa_03_02`, `PL_ANM_SPA_07` `spa_03_03` (5 hits each) |
+| Side special | "It can appear and disappear freely..." (ASBR 22 + L / M / H): `PL_ANM_SPA_02` `spa_02` |
+| Down special | "I got you!" (ASBR 236 + L / M / H): `PL_ANM_SPA_01` `spa_01` |
+| Up special | "I figured out what kind of trap it is!" (ASBR 623 + L / M / H): `PL_ANM_SPA_04`, Yuya `spa_04` with Highway Star's `4hws01_spa_04` (his three-hit rising chop: hits on anm frames 8, 13, 18) |
+
+How the names were matched to entries (the PRM has no names): ASBR's command list (jojowiki, All-Star Battle R / Yuya
+Fungami) gives each skill's input and behaviour, and the PRM shows which entry fits. `PL_ANM_SPA_03` spawns three
+different skill objects (`4FGM_SLOT_03 / 04 / 05`), the three angles; `PL_ANM_SPA_02` spawns `4FGM_SLOT_02` three times
+(the three distances); `PL_ANM_SPA_04` is the only Stand-off special Highway Star appears in, with three hits; that
+leaves `PL_ANM_SPA_01` (footprints, `4FGM_SLOT_01` then `4FGM_SLOT_10`) for "I got you!".
+
+**Stand-off specials, from the user** (all built in MSC):
+- **Neutral special ("Come on, haggle with me a little more.")**: Highway Star's footprints kick from near Yuya.
+  Charged for more distance; the charge is released when the button is let go and can't be stored. Aimed at ASBR's
+  three set angles: up (ASBR's Light, anti-air), forward (Medium) and low with Yuya crouching (Heavy). Not a projectile
+  (it can't be reflected or absorbed). Which clip is which angle: `spa_03_02` is forward (its slower startup matches
+  Medium's 24 frames against 18); `spa_03_01` up and `spa_03_03` low are read from the order and are to be checked by
+  looking at the clips.
+- **Side special ("It can appear and disappear freely...")**: footprints appear in the air ahead and stomp down 5
+  times. Charged for more distance, up to half of Smashville (ASBR's buttons set the distance, L < M < H).
+- **Down special ("I got you!")**: in ASBR, footprints run along the ground at high speed, homing in on the opponent
+  (they can leap at an airborne one), and on contact cling to them and drain nutrients (health) over time. Details for
+  Smash are still to be given.
+- **Up special ("I figured out what kind of trap it is!")**: works very much like the Stand-on up special (charged,
+  aimed in any direction, Highway Star travels and can grab a ledge and pull Yuya to it, no helplessness), with this
+  move's animation and Highway Star's three-hit chop.
 
 - Not yet chosen: forward tilt, up smash, up air, back air (ASBR gives Yuya no up or back attacks; the user decides
-  later), the specials, grab and throws. Unused so far: 2L.
+  later), grab and throws. Unused so far: 2L.
 - The table above is **Stand off**. **Stand on has its own, different set of normals** (only a small overlap with
   Stand off). The Stand state picks which set a move uses.
 
