@@ -234,3 +234,9 @@ Tell me which of these differ, and for 2. which of the three you see.
   the Stand off and he doesn't come back.
 - The toggle's lag becomes the lengths of ASBR's `STY_S_IN` / `STY_S_OUT`; the offsets ASBR's `STAND_OFFSET_SET`.
 - `docs/yuya-build-plan.md` (the plan) and `docs/yuya-moveset-plan.md` (the moves).
+
+## In-game results
+
+- Test 1 (the user, Dec 15): no Luma at the match start (by design: Stand off); shield + special spawned "a luma that
+  followed Rosalina's position". The spawn, the toggle and the pin work in game. Still to report: glued (a), a frame
+  behind (b) or drifting (c) while moving; hiding on hits; KO; two Yuyas.
