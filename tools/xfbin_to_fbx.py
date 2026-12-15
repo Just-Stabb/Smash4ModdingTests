@@ -21,9 +21,10 @@ SRC_DIR holds the character's files (CODEbod1.xfbin, CODEcol0-3, CODEmot1 ...). 
                         their visible frames and nearest character bone, cameras / lights, and the Particle / Trail
                         chunks of the same name with the bones and effects they reference; with --prm, rate_sets:
                         each PRM entry that plays the animation, its playback rate changes (anm frames, Mapper
-                        rates), hitboxes (bone, offset, half sizes, live frames) and cancel frames
-                        (tools/asbr_prm.py; docs/xfbin-conversion.md, "Rate sets and hitboxes"); material_anims:
-                        the material curves that change (none on the eyes: they turn by bone);
+                        rates), hitboxes (bone, offset, half sizes, live frames), cancel frames and
+                        whether it allows Stand Rush (tools/asbr_prm.py; docs/xfbin-conversion.md, "Rate sets and
+                        hitboxes", "Stand Rush"); material_anims: the material curves that change (none on the
+                        eyes: they turn by bone);
   CODE_anims.csv        every animation: name, file, frames, keys, the clumps, rate sets, converted or why not.
 
 Conventions (docs/xfbin-conversion.md): the file is Y up (GlobalSettings UpAxis Y, FrontAxis +Z, CoordAxis +X, as
@@ -990,6 +991,8 @@ def convert(src, code, out, only=None, anims=True, models=True, anim_files=None,
                              rate_changes=sum(len(r['rates']) > 1 or r['rates'][0]['rate'] != 1
                                               for r in side['rate_sets']),
                              hitboxes=sum(len(r['hitboxes']) for r in side['rate_sets']),
+                             stand_rush=sum(bool((r['stand_rush'] or {}).get('allowed'))
+                                            for r in side['rate_sets']),
                              material_anims=len(side['material_anims']),
                              key_formats=' '.join(fmts),
                              status='converted' if main_ci is not None else

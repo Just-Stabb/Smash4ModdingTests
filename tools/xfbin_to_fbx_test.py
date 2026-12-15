@@ -17,7 +17,8 @@ read back and converted:
     xfbin_info;
   - a made-up PRM (9tst01prm.bin: a motion chunk with three entries, speed changes out of frame order, at Start /
     End and twice on one frame, a hitbox with its damage block, a 2-byte opcode; and a chunk that is not a motion
-    PRM) read back by asbr_prm.py, and its rate sets in the converted animation's sidecar and CSV;
+    PRM) read back by asbr_prm.py, and its rate sets in the converted animation's sidecar and CSV; Stand Rush from
+    the cancel masks (bit 0x4000 in a Stand-mode attack, windows, a Stand's PRM linked to the user's);
   - a made-up two-layer eye (9eye01: an eye white on UV set 0 from col0 / col1, an ARGB8 iris with its pupil at the
     corners on UV set 1, and an opaque NU_blendParam 0 layer that must not be baked): the baked PNG, the UV layers,
     each vertex's colour = the game's two layers there, fbx_preview reads it, an animated material curve in the
@@ -26,7 +27,8 @@ read back and converted:
 Real (--real DIR, or $ASBR_XFBIN_DIR; nothing from it is kept): each CODE with CODEbod1.xfbin in DIR (4fgm01, 4hws01
 ...) converted into a temporary folder: every anm converts, every FBX's bone count is its clump's, its frame count
 the anm header's, no NaN key anywhere; with every CODEprm*.xfbin in DIR given to --prm: every motion PRM chunk
-parses to its end, Yuya's 5L / 5M / 5H / 2L / 2M / 2H rates are the known ones, and they reach the sidecars; no
+parses to its end, Yuya's 5L / 5M / 5H / 2L / 2M / 2H rates are the known ones, and they reach the sidecars; Stand
+Rush on exactly Yuya's SPA_S_10 (11-26) and SPA_S_12 (11-22) of the Stand-mode attacks, for both characters; no
 animation changes an eye material; every model's second colour layer is baked (or a 0 blend, or its textures are
 not in the files), and Yuya's eyes show, at every vertex, the iris-over-white colour the game draws, the pupil at
 the front; the skin's alpha_cutout triangles are Yuya's eyelash cards (solid black texels near the eyes). The files
@@ -311,8 +313,10 @@ def build_mot():
 
 
 # ---------------------------------------------------------------- a made-up PRM
-def prm_command(frame, op, name='', speed=None, damage=None, box=None):
+def prm_command(frame, op, name='', speed=None, damage=None, box=None, mask=None):
     c = bytearray(asbr_prm.COMMAND)
+    if mask is not None:
+        struct.pack_into('<I', c, 0x00, mask)
     c[0x08:0x08 + len(name)] = name.encode()
     struct.pack_into('<HH', c, 0x30, frame, 0)
     struct.pack_into('<H', c, 0x34, op)
@@ -380,7 +384,8 @@ def prm_unit(tmp, src, model_out):
        'prm: rates in frame order, Start / End, last on a frame wins, unchanged rates dropped, from 0')
     ok(es[0]['hits'] == [{'hitbox': 1, 'from': 4, 'to': 6, 'damage': 'DAMAGE_ID_TEST'}] and
        es[1]['commands'][1]['damage'] is None, 'prm: hitbox on / off frames, damage blocks read and skipped')
-    ok(es[0]['cancels'] == [{'frame': 'Start', 'op': 'set'}, {'frame': 4, 'op': 'add'}] and
+    ok(es[0]['cancels'] == [{'frame': 'Start', 'op': 'set', 'mask': '0x000000'},
+                            {'frame': 4, 'op': 'add', 'mask': '0x000000'}] and
        es[0]['commands'][10]['opcode'] == 0x105, 'prm: cancel frames, a 2-byte opcode')
     ok(es[0]['offset'] == 0x2C and es[1]['offset'] == 0x2C + len(prm_entry(*PRM_ENTRIES[0])),
        'prm: entry offsets')
@@ -426,6 +431,68 @@ def prm_unit(tmp, src, model_out):
     ok(worst < 0.05, 'hitbox: fbx_preview.hitbox_world on the FBX = A x (hand position + root-turned (forward 50, '
        'up -25)) in game space, every frame, worst %.2g cm' % worst)
     ok(FP.live(hb, 4) and FP.live(hb, 6) and not FP.live(hb, 3) and not FP.live(hb, 7), 'hitbox: live on 4 - 6')
+    ok(rs[0]['stand_rush'] is None and rows[0]['stand_rush'] == '0', 'stand rush: none on a Stand-off move')
+    stand_rush_unit(tmp, src)
+
+
+# Stand Rush: the user's PRM (cancel masks) and a Stand's PRM (none) of the same events
+def _cancel(frame, op, mask):
+    return prm_command(frame, {'set': 0x8D, 'add': 0x8B, 'sub': 0x8C}[op], mask=mask)
+
+
+S, E = asbr_prm.START, asbr_prm.END
+RUSH_USER = [
+    ('PL_ANM_ATK_5L', CODE + '_u5l', [_cancel(S, 'set', 0), _cancel(4, 'add', 0x59E046), _cancel(7, 'sub', 0x4000)]),
+    ('PL_ANM_SPA_S_10', CODE + '_u10', [_cancel(S, 'set', 0), _cancel(26, 'sub', 0x09C000),     # out of frame order
+                                        _cancel(11, 'add', 0x094000), _cancel(23, 'add', 0x008000)]),
+    ('PL_ANM_SPA_S_11', CODE + '_u11', [_cancel(S, 'set', 0), _cancel(15, 'add', 0x090000),
+                                        _cancel(35, 'sub', 0x090000)]),
+    ('PL_ANM_SPA_S_12', CODE + '_u12', [_cancel(3, 'add', 0x4000), _cancel(5, 'sub', 0x4000),
+                                        _cancel(8, 'set', 0x4000)]),
+    ('PL_ANM_SPA_S_13', CODE + '_u13', [_cancel(S, 'set', 0)]),
+    ('PL_ANM_ATK_S_5L', CODE + '_u5ls', [_cancel(S, 'set', 0xFFFFFFFF), _cancel(E, 'set', 0)]),
+    ('PL_ANM_STY_S_OUT', CODE + '_uout', [_cancel(18, 'set', 0xFFFFFFFF)]),
+]
+RUSH_STAND = [('PL_ANM_SPA_S_10', CODE + '_atk', [_cancel(S, 'set', 0)]),
+              ('PL_ANM_SPA_S_11', CODE + '_s11', []),
+              ('PL_ANM_SPA_S_17', CODE + '_s17', [])]
+
+
+def stand_rush_unit(tmp, src):
+    paths = []
+    for name, entries in (('9tstruprm.bin.xfbin', RUSH_USER), ('9tstrsprm.bin.xfbin', RUSH_STAND)):
+        paths.append(os.path.join(tmp, name))
+        with open(paths[-1], 'wb') as f:
+            f.write(build_prm(entries)[0])
+    us = {e['event']: e for e in asbr_prm.load(paths[0])}
+    sr = {k: e['stand_rush'] for k, e in us.items()}
+    ok(us['PL_ANM_SPA_S_10']['cancels'][2] == {'frame': 11, 'op': 'add', 'mask': '0x094000'},
+       'stand rush: the cancel mask is the command\'s u32 at +0x00')
+    ok(sr['PL_ANM_ATK_5L'] is None and sr['PL_ANM_STY_S_OUT'] is None,
+       'stand rush: none on a Stand-off move or a Stand-mode non-attack, bit 0x4000 or not')
+    ok(sr['PL_ANM_SPA_S_10']['allowed'] is True and sr['PL_ANM_SPA_S_10']['windows'] == [{'from': 11, 'to': 26}],
+       'stand rush: bit 0x4000 added at 11 and cleared at 26 (commands out of frame order)')
+    ok(sr['PL_ANM_SPA_S_12']['windows'] == [{'from': 3, 'to': 5}, {'from': 8, 'to': 'End'}],
+       'stand rush: two windows, a SET opening one to the End')
+    ok([sr[k]['allowed'] for k in ('PL_ANM_SPA_S_11', 'PL_ANM_SPA_S_13', 'PL_ANM_ATK_S_5L')] == [False] * 3 and
+       sr['PL_ANM_SPA_S_11']['windows'] == [], 'stand rush: not on other bits, a 0 mask or a full-mask SET')
+    st = {e['event']: e['stand_rush'] for e in asbr_prm.load(paths[1])}
+    ok(st['PL_ANM_SPA_S_10']['allowed'] is None and st['PL_ANM_SPA_S_17']['allowed'] is None,
+       'stand rush: unknown in a PRM with no cancel mask (a Stand\'s)')
+    by = asbr_prm.by_anm(paths)
+    lk = by[CODE + '_atk'][0]['stand_rush']
+    ok(lk['allowed'] is True and lk['windows'] == [{'from': 11, 'to': 26}] and
+       lk['source'] == '9tstruprm.bin.xfbin@%sprm_mot 0x%06X' % (CODE, us['PL_ANM_SPA_S_10']['offset']) and
+       by[CODE + '_u10'][0]['stand_rush']['source'] == lk['source'] and len(lk['unsure']) == 3,
+       'stand rush: the Stand\'s entry takes the user\'s of the same event, with its source')
+    ok(by[CODE + '_s11'][0]['stand_rush']['allowed'] is False and
+       by[CODE + '_s17'][0]['stand_rush']['allowed'] is None, 'stand rush: linked no; unknown with no user entry')
+    out = os.path.join(tmp, 'out_rush')
+    XF.convert(src, CODE, out, models=False, log=lambda *_: None, prm=paths)
+    rs = json.load(open(os.path.join(out, 'anims', CODE + '_atk.json')))['rate_sets']
+    rows = list(csv.DictReader(open(os.path.join(out, CODE + '_anims.csv'))))
+    ok(len(rs) == 1 and rs[0]['stand_rush'] == lk and rows[0]['stand_rush'] == '1',
+       'sidecar / csv: the rate set\'s stand_rush')
 
 
 # ---------------------------------------------------------------- reading FBX back
@@ -865,6 +932,10 @@ KNOWN_RATES = {
 }
 
 
+KNOWN_RUSH = [('PL_ANM_SPA_S_10', '_spa_05', [{'from': 11, 'to': 26}]),        # "Highway Star!"
+              ('PL_ANM_SPA_S_12', '_spa_07', [{'from': 11, 'to': 22}])]        # "Sniff sniff sniff!"
+
+
 # ---------------------------------------------------------------- real files
 def real(src, codes, tmp):
     files = sorted(os.listdir(src))
@@ -882,6 +953,14 @@ def real(src, codes, tmp):
         if '4fgm01prm.bin.xfbin' in entries:
             got = [(r['from'], round(r['rate'], 4)) for r in by[anm][0]['rates']] if anm in by else None
             ok(got == want, 'prm: %s rates %s' % (anm, got))
+    if '4fgm01prm.bin.xfbin' in entries:
+        for code in ('4fgm01', '4hws01'):
+            got = sorted((e['event'], e['anm'], str(e['stand_rush']['windows'])) for es in by.values() for e in es
+                         if e['stand_rush'] and e['stand_rush']['allowed'] and e['anm'].startswith(code))
+            want = sorted((ev, code + anm, str(w)) for ev, anm, w in KNOWN_RUSH)
+            nall = sum(1 for es in by.values() for e in es if e['stand_rush'] and e['anm'].startswith(code))
+            ok(got == want and nall >= 15, '%s: Stand Rush on %s (of %d Stand-mode attacks)' % (
+                code, [g[0] for g in got], nall))
     for code in codes:
         out = os.path.join(tmp, code)
         sm = XF.convert(src, code, out, models=False, log=lambda *_: None, prm=prms)

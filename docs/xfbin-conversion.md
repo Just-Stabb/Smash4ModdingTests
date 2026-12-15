@@ -34,7 +34,8 @@ commit them, or anything converted from them, to this repository.
   contain one of those (every mesh is still drawn), and `--zoom F` moves the view F times closer (below 1: farther).
   Textures with alpha are alpha-tested as the Mapper does; `--no-alpha-test` draws every texel.
 - `tools/asbr_prm.py` reads the move parameter files (`CODEprm.bin.xfbin`, `CODEprm_gha.bin.xfbin`): each `PL_ANM_*`
-  entry's anm, playback speed changes, hitboxes and cancel frames (see "Rate sets and hitboxes").
+  entry's anm, playback speed changes, hitboxes, cancel frames and Stand Rush (see "Rate sets and hitboxes" and
+  "Stand Rush").
 
 ## Output (OUT_DIR)
 
@@ -108,7 +109,9 @@ Each sidecar's `rate_sets` is a list:
  "rates": [{"from": 0, "rate": 2.0}, {"from": 3, "rate": 1.0}, {"from": 5, "rate": 1.5}],
  "hits": [{"hitbox": 1, "from": 4, "to": 4, "damage": "DAMAGE_ID_SMALL_UC"}],      // summary of "hitboxes"
  "hitboxes": [ ...see below... ],
- "cancels": [{"frame": "Start", "op": "set"}, {"frame": 4, "op": "add"}, ...],      // ME_CANCEL_OP_SET / ADD / SUB
+ "cancels": [{"frame": "Start", "op": "set", "mask": "0x000000"},          // ME_CANCEL_OP_SET / ADD / SUB
+             {"frame": 4, "op": "add", "mask": "0x59E046"}, ...],             //   and its cancel mask
+ "stand_rush": null,                              // Stand-mode attacks only: see "Stand Rush"
  "applies_to": ["anims/4fgm01_atk_5l.fbx"]}       // every FBX of this anm
 ```
 
@@ -187,6 +190,7 @@ other than ATKHIT (`ME_DAMAGE_SET_DIRECT`, `ME_GENERIC_TIMING`).
 - Each entry is a 0x9C header followed by its commands:
   - the header holds the event name at +0x00, the anm at +0x20 and the command count at +0x6C;
   - each command is 0xC8 bytes: name at +0x08, frame u16 at +0x30 (0x270E Start, 0x270F End), opcode u16 at +0x34;
+  - the cancel commands (0x8B ADD / 0x8C SUB / 0x8D SET) hold their mask as a u32 at +0x00;
   - commands 0x20 / 0x22 / 0x24 / 0x26 / 0x28 / 0x30 / 0xC1 carry a 0x1F0 damage block after them, which is not
     counted. It holds a `DAMAGE_ID_*` name at +0x18 when there is one.
 - Every motion chunk of 4fgm01 / 4hws01 parses to its exact end this way.
@@ -213,6 +217,39 @@ each move; Highway Star's prm has one for his. For the same event, 228 pairs agr
 | SPA_S_16 (`spa_09_hit`) | 0: 1, 8: 1.5, 16: 1 | 0: 1 |
 
 Each anm keeps its own character's entry, which is what the game plays, so nothing had to be guessed.
+
+### Stand Rush
+
+In ASBR, pressing the Stand button during some Stand-mode attacks leaves the Stand attacking on its own while the user
+moves freely (a "Stand Rush"). Each rate set of a Stand-mode attack (`PL_ANM_ATK_S_*`, `PL_ANM_SPA_S_*`) says whether
+the move allows it; every other entry has `"stand_rush": null`:
+
+```
+"stand_rush": {"allowed": true,
+               "windows": [{"from": 11, "to": 26}],    // anm frames where it can be pressed ("to": the frame that
+                                                       //   closes it, or "End")
+               "source": "4fgm01prm.bin.xfbin@4fgm01prm_mot 0x036468",   // the entry it was read from
+               "note": "...", "unsure": ["..."]}
+```
+
+**Where it is in the data: cancel mask bit 0x4000.** The cancel commands (`ME_CANCEL_OP_SET / ADD / SUB`) build a
+mask of what the move can be cancelled into. Walked in frame order (SET replaces, ADD ors, SUB clears), a Stand-mode
+attack allows Stand Rush while the mask holds 0x4000. A SET of every bit (0xFFFFFFFF, the reset on `BAS_CANCEL_ED`,
+`GRD_*`, `STY_S_OUT`) is not counted. Evidence, from 4fgm01prm (patch220):
+- Of Yuya's 16 Stand-mode attacks, the bit is open on exactly two: `SPA_S_10` (ADD 0x094000 at 11, SUB 0x09C000 at 26)
+  and `SPA_S_12` (ADD 0x094000 at 11, SUB at 22). These are the two moves ASBR's movelist calls Stand Rush skills:
+  "Highway Star!" (236 + attack; Highway Star's `spa_05`, 18 `DAMAGE_ID_RUSH` hits) and "Sniff sniff sniff!" (22 +
+  attack; `spa_07`, `DAMAGE_ID_COLLAPSE`).
+- The other Stand specials do not have it: `SPA_S_11` "It still remembers your scent!" adds 0x090000 only, and the
+  throw (`SPA_S_13 / 14`) and "Attack by following their scent!" (`SPA_S_15 / 16`) set 0.
+- Yuya's Stand-mode normals (`ATK_S_5L` ... `2H`) carry the same masks as his Stand-off normals minus 0x4000. On the
+  Stand-off normals the bit is the Stand-button cancel (into Stand mode): 5L adds 0x59E046 and SUBs 0x4000 at 7. So
+  0x4000 reads as "the Stand button may act now"; in Stand mode, during an attack, that is the Rush.
+- Highway Star's PRM (4hws01) has no cancel masks at all (his normals SET 0). His entries take Yuya's entry of the same
+  event, named in `source`; converting him without Yuya's PRM leaves `allowed` null.
+
+The movelist used is the JoJo wiki's ASBR page for Yuya (jojowiki.com, All-Star_Battle_R/Yuya_Fungami). Unsure: the
+bit's meaning is inferred from one character; whether a window's closing frame still allows it is unknown.
 
 ## Conventions
 
