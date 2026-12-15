@@ -35,6 +35,14 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
      meanwhile (move only, or anything, Stand-off moves included); whether hits on Highway Star during the rush hurt
      Yuya (as in ASBR).
 
+## Highway Star is linked to Yuya
+
+From the user: **"Highway Star and Yuya should be practically linked together."** Read as: Highway Star stays with
+Yuya every frame (his position from Yuya's, as the ASBR clips put both at the same origin; Yuya's facing); he shares
+Yuya's hitlag, hitstun, grabs and KO; no AI, physics or falling of his own. He moves apart only in Stand Rush and the
+moves where he travels out (then returns), and is gone in Stand off. Being researched: Luma held to Yuya, or Highway
+Star as part of Yuya's own model (extra bones and meshes shown while Stand is on) with an article only for his travels.
+
 ## Highway Star's hurtbox
 
 From the user: **when Highway Star is hit, Yuya takes the same hit**, as if Highway Star were an extension of Yuya's
