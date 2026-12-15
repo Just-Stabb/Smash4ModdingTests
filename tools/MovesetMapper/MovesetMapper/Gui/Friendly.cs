@@ -232,6 +232,8 @@ namespace MovesetMapper.Gui
         public int Frames = 1;
         public double Current;
         public readonly List<double[]> Hits = new List<double[]>();
+        /// <summary>(v0.5.1) Stand Rush windows: a blue band under the bar.</summary>
+        public readonly List<double[]> Rush = new List<double[]>();
         public string Caption = "";
         public event Action<double> Scrubbed;
 
@@ -254,6 +256,11 @@ namespace MovesetMapper.Gui
             {
                 float a = X(h[0]), z = X(double.IsInfinity(h[1]) ? Frames - 1 : h[1]);
                 using (var b = new SolidBrush(Color.FromArgb(220, 60, 50))) g.FillRectangle(b, a - 1, y, Math.Max(3, z - a + 2), hgt);
+            }
+            foreach (var h in Rush)
+            {
+                float a = X(h[0]), z = X(double.IsInfinity(h[1]) ? Frames - 1 : h[1]);
+                using (var b = new SolidBrush(Color.FromArgb(60, 110, 220))) g.FillRectangle(b, a - 1, y + hgt - 4, Math.Max(3, z - a + 2), 4);
             }
             float px = X(Current);
             g.FillRectangle(Brushes.Black, px - 1, y - 2, 3, hgt + 4);
@@ -300,20 +307,33 @@ namespace MovesetMapper.Gui
         public string Clip { get { return clip; } }
         public int Frames { get { return frames; } }
 
-        public void SetClip(Project p, string src, string clipName, string caption)
+        /// <summary>(v0.5.1) Called on every frame shown with the scene before it is drawn (the review adds the slot's
+        /// parts: a Stand, a borrowed move).</summary>
+        public Action<RScene> Decorate;
+        string entry;
+        public string Entry { get { return entry; } }
+
+        public void SetClip(Project p, string src, string clipName, string caption) { SetClip(p, src, clipName, caption, null); }
+
+        /// <summary>`rateEntry`: the clip's rate data set (its PRM entry) whose hits / hitboxes / Stand Rush it shows; null:
+        /// its first.</summary>
+        public void SetClip(Project p, string src, string clipName, string caption, string rateEntry)
         {
             project = p;
             source = src;
             clip = clipName;
+            entry = rateEntry;
             Caption.Text = caption ?? "";
             var c = src == null ? null : p.Clip(src, clipName);
             frames = c == null ? 1 : Math.Max(1, c.Frames);
             fps = c == null || c.Fps <= 0 ? 30 : c.Fps;
-            var set = src == null ? null : p.RateSets(src).FirstOrDefault();
+            var sets = src == null ? new List<RateSet>() : p.RateSets(src);
+            var set = sets.FirstOrDefault(x => rateEntry != null && x.Entry == rateEntry) ?? sets.FirstOrDefault();
             boxes = set == null ? new List<HitboxData>() : set.Hitboxes;
             Strip.Frames = frames;
             Strip.Hits.Clear();
-            if (set != null) Strip.Hits.AddRange(set.Hits);
+            Strip.Rush.Clear();
+            if (set != null) { Strip.Hits.AddRange(set.Hits); Strip.Rush.AddRange(set.StandRush); }
             Frame = -1;
             Show(0);
         }
@@ -332,9 +352,10 @@ namespace MovesetMapper.Gui
             if (project == null || source == null) { View.SetScene(new RScene()); return; }
             var sc = project.SourceScene(source, clip, f);
             try { sc.Hitboxes.AddRange(project.SourceHitboxes(source, clip, f, boxes)); } catch (Exception) { }
+            if (Decorate != null) { try { Decorate(sc); } catch (Exception ex) { sc.Notes.Add(ex.Message); } }
             View.SetScene(sc);
             Strip.Current = f;
-            Strip.Caption = string.Format("frame {0} of {1}{2}", (int)f + 1, frames, Strip.Hits.Count > 0 ? "   (red: it hits)" : "");
+            Strip.Caption = string.Format("frame {0} of {1}{2}{3}", (int)f + 1, frames, Strip.Hits.Count > 0 ? "   (red: it hits)" : "", Strip.Rush.Count > 0 ? "   (blue: Stand Rush)" : "");
             Strip.Invalidate();
         }
     }

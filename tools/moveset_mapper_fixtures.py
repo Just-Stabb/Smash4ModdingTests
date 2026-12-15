@@ -36,6 +36,10 @@ Writes into OUTDIR:
                      model again) and anims/9abc01_*.fbx (made-up names as tools/xfbin_to_fbx.py names ASBR's, each with
                      a sidecar NAME.json holding a rate set: rates, a first hit, a hitbox's height); expected.json
                      "automap": the suggestions the rules must give for testbase's slots
+  stand_like/        (v0.5.1) a character with a Stand (slot parts): anims/9abc01_* (Stand-mode clips by their PRM entry,
+                     spa_05 with a Stand Rush window), stand/anims/9xyz01_* (the Stand's clips, rig A's skeleton, with
+                     hitboxes) + stand/model.fbx, rules/ (asbr.json and the override stand_test.json: a "Stand on" set
+                     with the part "stand", picks by entry, a held pose and a move borrowed from testbase)
   expected.json      what a reader must find: per FBX file its version, kind, fps, bones (name, parent), meshes,
                      clips (name, first frame, frame count, fps), the bones' rest world positions; per clip the
                      channel values (translation, rotation in degrees, scaling) of every bone at sampled frames, from
@@ -1281,6 +1285,87 @@ def write_asbr_like(root):
             'smash': {k: {'clip': v[0], 'level': v[1], 'confidence': v[2]} for k, v in ASBR_LIKE_SMASH.items()}}
 
 
+# (v0.5.1) a character with a Stand (a slot part): stand_like/anims/9abc01_* are the character's clips (Stand-mode ones
+# by their PRM entry, PL_ANM_*_S_*), stand_like/stand/anims/9xyz01_* the Stand's own (rig A's skeleton; its model
+# stand_like/stand/model.fbx), with the same PRM entries; stand_like/rules/ holds asbr.json and an override that makes
+# a "Stand on" set with the part "stand" (tools/MovesetMapper/rules/asbr_4fgm01.json's shape)
+# (name, frames, [rate sets: (entry, rates, hit (first, last) or None, stand rush windows)])
+STAND_CHAR = [
+    ('9abc01_bas_nut', 20, [('PL_ANM_BAS_NUT', [], None, [])]),
+    ('9abc01_atk_5l', 14, [('PL_ANM_ATK_5L', [], (3, 4), [])]),
+    ('9abc01_atk_s_5l', 16, [('PL_ANM_ATK_S_5L', [(0, 1.0)], None, [])]),
+    ('9abc01_atk_s_8l', 20, [('PL_ANM_ATK_S_8L', [(0, 1.0)], None, []), ('PL_ANM_ATK_S_8M', [(0, 0.5)], None, [])]),
+    ('9abc01_spa_05', 24, [('PL_ANM_SPA_S_10', [(0, 1.0)], None, [(5, 10)]), ('PL_ANM_SPA_S_15', [(0, 1.0)], None, [])]),
+]
+STAND_PART = [
+    ('9xyz01_atk_s_5l', 18, [('PL_ANM_ATK_S_5L', [(0, 1.0)], (4, 6), [])]),
+    ('9xyz01_atk_s_8l', 12, [('PL_ANM_ATK_S_8L', [(0, 1.0)], (3, 5), [])]),
+    ('9xyz01_atk_s_8m', 30, [('PL_ANM_ATK_S_8M', [(0, 1.0)], (8, 12), [])]),
+    ('9xyz01_spa_05', 26, [('PL_ANM_SPA_S_10', [(0, 1.0)], (6, 9), [])]),
+]
+STAND_RULES = {
+    'format': 'moveset-mapper-rules', 'version': 1, 'name': 'stand_test', 'extends': 'asbr', 'title': 'a test character with a Stand',
+    'detect': '^9abc01',
+    'parts': [{'id': 'stand', 'label': 'The Stand', 'clips': '^9xyz01_', 'folder': '../stand/anims'}],
+    'sets': [
+        {'id': 'main', 'label': 'Stand off', 'except_prm': '^PL_ANM_(ATK|SPA)_S_'},
+        {'id': 'stand_on', 'label': 'Stand on', 'only_prm': '^PL_ANM_(ATK|SPA)_S_', 'choose_rest': True,
+         'choose_why': 'not chosen yet', 'parts': ['stand'],
+         'pick': [
+             {'slots': 'Attack11', 'clip': 'atk_s_5l', 'entry': 'PL_ANM_ATK_S_5L', 'why': 'the Stand-on jab is 5L'},
+             {'slots': 'AttackAirN', 'clip': 'atk_s_8l', 'entry': 'PL_ANM_ATK_S_8M', 'why': 'the Stand-on neutral air is JM'},
+             {'slots': 'SpecialN', 'clip': 'spa_05', 'entry': 'PL_ANM_SPA_S_10', 'why': 'the Stand-on neutral special',
+              'notes': 'Stand Rush window: anm frames 5-10.'},
+             {'slots': 'AttackS4S', 'clip': 'atk_s_8l', 'hold': True, 'borrow': {'part': 'stand', 'fighter': 'testbase', 'motion': 'AttackS3S'},
+              'choose': 'the character holds a pose meanwhile', 'why': "the Stand does testbase's forward tilt"},
+         ]},
+    ],
+}
+
+
+def write_stand_like(root):
+    """stand_like/: the character's clips, the Stand's clips and model, the rules (STAND_*); returns expected.json's
+    "stand" entry"""
+    import shutil
+    d = os.path.join(root, 'stand_like')
+    for sub in ('anims', os.path.join('stand', 'anims'), 'rules', 'tex'):
+        os.makedirs(os.path.join(d, sub), exist_ok=True)
+    shutil.copyfile(os.path.join(root, 'skinned', 'model.fbx'), os.path.join(d, 'model.fbx'))
+    shutil.copyfile(os.path.join(root, 'skinned', 'tex', 'skin.png'), os.path.join(d, 'tex', 'skin.png'))
+    a = rig_a()
+    write_binary(os.path.join(d, 'stand', 'model.fbx'),
+                 scene_tree(a, [swing_take(a, 'Armature|Rest', 2, 30.0, 0.0)], 6, meshes=[('Body', 'Armature'), ('Sword', 'weapon_r')], cluster_on='weapon_r'))
+    sk = skin_scene()
+
+    def sidecar(path, name, frames, sets, k, code, bone, offset):
+        side = {'name': name, 'frames': frames - 1, 'fps': 30.0, 'rate_sets': []}
+        for i, (entry, rates, hit, rush) in enumerate(sets):
+            rs = {'entry': entry, 'source': '%sprm.bin.xfbin@%sprm_mot 0x%06X' % (code, code, 0x100 * (k + 1) + i),
+                  'rates': [{'from': f, 'rate': r} for f, r in rates], 'hits': [], 'hitboxes': [],
+                  'cancels': [{'frame': 'Start', 'op': 'set'}],
+                  'stand_rush': {'allowed': True, 'windows': [{'from': a0, 'to': b0} for a0, b0 in rush]} if rush else None}
+            if hit is not None:
+                rs['hits'] = [{'hitbox': 1, 'from': hit[0], 'to': hit[1], 'damage': 'DAMAGE_ID_SMALL_UC'}]
+                rs['hitboxes'] = [{'id': 0, 'group': 1, 'on': hit[0], 'off': hit[1], 'bone': bone, 'offset': offset,
+                                   'shape': 'sphere', 'half_size': None, 'radius': 6.0, 'end': None, 'fields': {}, 'unsure': []}]
+            side['rate_sets'].append(rs)
+        with open(path, 'w') as f:
+            json.dump(side, f, indent=1)
+
+    for k, (name, frames, sets) in enumerate(STAND_CHAR):
+        write_binary(os.path.join(d, 'anims', name + '.fbx'), scene_tree(sk, [asbr_like_take(name, frames, k)], 6))
+        sidecar(os.path.join(d, 'anims', name + '.json'), name, frames, sets, k, '9abc01', 'chest', [0.0, 0.0, 4.0])
+    for k, (name, frames, sets) in enumerate(STAND_PART):
+        write_binary(os.path.join(d, 'stand', 'anims', name + '.fbx'), scene_tree(a, [swing_take(a, name, frames, 30.0, 20.0 + 5 * k, phase=0.5 * k)], 6))
+        sidecar(os.path.join(d, 'stand', 'anims', name + '.json'), name, frames, sets, k, '9xyz01', 'hand_r', [0.0, 0.0, 0.0])
+    here = os.path.dirname(os.path.abspath(__file__))
+    shutil.copyfile(os.path.join(here, 'MovesetMapper', 'rules', 'asbr.json'), os.path.join(d, 'rules', 'asbr.json'))
+    with open(os.path.join(d, 'rules', 'stand_test.json'), 'w') as f:
+        json.dump(STAND_RULES, f, indent=1)
+    return {'folder': 'stand_like/anims', 'part_folder': 'stand_like/stand/anims', 'part_model': 'stand_like/stand/model.fbx',
+            'rules': 'stand_like/rules/stand_test.json', 'char': [c[0] for c in STAND_CHAR], 'part': [c[0] for c in STAND_PART]}
+
+
 def _add_conns(top, conns):
     for c in conns:
         props = [('S', c[0]), ('L', c[1]), ('L', c[2])]
@@ -1340,6 +1425,7 @@ def main():
 
     exp['skinned'] = write_skinned(out)
     exp['automap'] = write_asbr_like(out)
+    exp['stand'] = write_stand_like(out)
     write_base(os.path.join(out, 'base'))
     exp['base'] = {'fighter': 'base/testbase', 'bones': [b[0] for b in BASE_BONES],
                    'motions': {k: [[m, n] for m, n in v] for k, v in BASE_MOTIONS.items()},

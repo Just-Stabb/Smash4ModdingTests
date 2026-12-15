@@ -275,6 +275,9 @@ namespace MovesetMapper.Core
         public readonly List<double[]> Hits = new List<double[]>();      // [first, last] clip frames (last = first: one frame; "End": +inf)
         public readonly List<HitboxData> Hitboxes = new List<HitboxData>();
         public readonly List<Tuple<double, string>> Cancels = new List<Tuple<double, string>>();   // (clip frame, op)
+        /// <summary>(v0.5.1) A Stand-mode attack's Stand Rush windows ("stand_rush": {"allowed", "windows": [{from, to}]}):
+        /// [first, last] clip frames ("End": +inf); empty when the move doesn't allow it (or the sidecar doesn't say).</summary>
+        public readonly List<double[]> StandRush = new List<double[]>();
         /// <summary>A short label of the data's origin for the list: the source's file name (before '@').</summary>
         public string Label
         {
@@ -316,6 +319,13 @@ namespace MovesetMapper.Core
                     var f = Frame(Json.Get(co, "frame"));
                     if (f.HasValue) s.Cancels.Add(Tuple.Create(f.Value, Json.GetString(co, "op") ?? ""));
                 }
+                var sr = Json.Obj(Json.Get(so, "stand_rush"));
+                if (sr != null && !(Json.Get(sr, "allowed") is bool && !(bool)Json.Get(sr, "allowed")))
+                    foreach (var w in Json.List(Json.Get(sr, "windows")) ?? new List<object>())
+                    {
+                        var win = HitOf(w);
+                        if (win != null) s.StandRush.Add(win);
+                    }
                 foreach (var ho in (Json.List(Json.Get(so, "hitboxes")) ?? new List<object>()).Select(Json.Obj).Where(x => x != null))
                 {
                     var hb = HitboxData.Read(ho);

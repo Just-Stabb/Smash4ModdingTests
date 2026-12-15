@@ -706,7 +706,14 @@ namespace MovesetMapper.Core
             {
                 FbxScene sc;
                 if (!p.Scenes.TryGetValue(s.Id, out sc)) continue;
-                foreach (var c in sc.Clips) o.Add(ClipFacts.Of(p, s, c, rules));
+                foreach (var c in sc.Clips)
+                {
+                    var f = ClipFacts.Of(p, s, c, rules);
+                    // (v0.5.1) a part's clip (a Stand's own): its own kind in the gallery, never suggested on its own
+                    var part = rules == null ? null : rules.PartOf(f.Raw);
+                    if (part != null) { f.Kind = "part"; f.KindLabel = part.Label.Length > 0 ? part.Label : part.Id; }
+                    o.Add(f);
+                }
             }
             return o;
         }

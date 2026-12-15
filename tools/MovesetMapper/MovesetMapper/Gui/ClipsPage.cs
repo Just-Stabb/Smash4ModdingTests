@@ -308,6 +308,11 @@ namespace MovesetMapper.Gui
         public readonly ClipPlayer Player = new ClipPlayer { Dock = DockStyle.Fill };
         public readonly Label Info = new Label { Dock = DockStyle.Bottom, Height = 78, Font = Ui.Text, Padding = new Padding(6, 4, 6, 4) };
         public readonly Button UseButton = Ui.BigButton("Use this clip", Ui.Good, "Put the selected clip in the selected Smash 4 move (drag a card onto a move does the same)");
+        /// <summary>(v0.5.1) For a move with parts (a Stand's side, a borrowed move): the clip whole, one frame of it held (the
+        /// frame the player shows: scrub its strip), or looped, for as long as the parts last.</summary>
+        public readonly ComboBox UseAs = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260, Font = Ui.Text };
+        public readonly FlowLayoutPanel UseAsRow = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 34, WrapContents = false, Visible = false };
+        public static readonly string[] UseAsModes = { "the whole clip", "this frame, held (scrub to choose it)", "looped" };
         public readonly Panel PickBanner = new Panel { Dock = DockStyle.Top, Height = 52, BackColor = Color.FromArgb(255, 241, 196), Visible = false };
         public readonly Label PickLabel = new Label { AutoSize = false, Dock = DockStyle.Fill, Font = Ui.BigBold, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(10, 0, 0, 0) };
         public readonly Button PickCancel = Ui.BigButton("Cancel");
@@ -363,8 +368,13 @@ namespace MovesetMapper.Gui
             // (its text names the move, so it is as wide as the panel, never wider: a long move name ends in "...")
             UseButton.AutoSize = false; UseButton.AutoEllipsis = true; UseButton.Height = 42;
             useRow.SizeChanged += (s, e) => UseButton.Width = Math.Max(120, useRow.ClientSize.Width - UseButton.Margin.Horizontal - 2);
+            UseAs.Items.AddRange(UseAsModes);
+            UseAs.SelectedIndex = 0;
+            UseAsRow.Controls.Add(Ui.Words("Use as:", Ui.Text));
+            UseAsRow.Controls.Add(Ui.Tip(UseAs, "This move has another part (e.g. the Stand's side, or a move borrowed from a Smash 4 fighter): your character can do the whole clip, hold one frame of it, or loop it, for as long as that part lasts"));
             right.Controls.Add(Player);
             right.Controls.Add(Info);
+            right.Controls.Add(UseAsRow);
             right.Controls.Add(useRow);
 
             var inner = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical, FixedPanel = FixedPanel.Panel2 };
@@ -391,6 +401,7 @@ namespace MovesetMapper.Gui
             PickCancel.Click += (s, e) => EndPick(false);
             MovesOpenOnly.CheckedChanged += (s, e) => FillMoves();
             Moves.SelectedIndexChanged += (s, e) => UpdateUseButton();
+            UseAs.SelectedIndexChanged += (s, e) => { if (UseAs.SelectedIndex == 1) Player.Paused = true; };
             Moves.DragEnter += (s, e) => e.Effect = e.Data.GetDataPresent(ClipGallery.DragFormat) ? DragDropEffects.Copy : DragDropEffects.None;
             Moves.DragOver += (s, e) =>
             {
@@ -503,6 +514,7 @@ namespace MovesetMapper.Gui
             UseButton.Enabled = Gallery.Selected != null && s != null;
             UseButton.Text = s == null ? "Use this clip (pick a Smash 4 move on the left)" : "Use this clip for " + MainForm.MoveName(s);
             PickUse.Enabled = Gallery.Selected != null;
+            UseAsRow.Visible = HasParts(s);
         }
 
         void ShowSelected()
@@ -529,7 +541,16 @@ namespace MovesetMapper.Gui
             var s = PickFor ?? SelectedMove;
             if (c == null) return;
             if (s == null) { main.Warn("First pick the Smash 4 move on the left that this clip is for (or drag the card onto it)."); return; }
-            Assign(s, c.Source, c.Clip);
+            int mode = HasParts(s) ? Math.Max(0, UseAs.SelectedIndex) : 0;
+            Assign(s, c.Source, c.Clip, mode == 1 ? "hold" : mode == 2 ? "loop" : null, (int)Math.Max(0, Player.Frame));
+        }
+
+        /// <summary>Whether a move has parts (its own, or its suggestion's).</summary>
+        public bool HasParts(SlotInfo s)
+        {
+            if (s == null) return false;
+            var e = main.Project.Mapping.Slot(s.Folder, s.Key);
+            return e != null && (e.Parts.Count > 0 || e.Auto != null && e.Auto.Parts.Count > 0);
         }
 
         /// <summary>A card dropped on a move ("source\nclip").</summary>
@@ -539,12 +560,16 @@ namespace MovesetMapper.Gui
             if (parts.Length == 2) Assign(s, parts[0], parts[1]);
         }
 
-        public void Assign(SlotInfo s, string source, string clip)
+        public void Assign(SlotInfo s, string source, string clip) { Assign(s, source, clip, null, 0); }
+
+        /// <summary>`how`: null (the whole clip), "hold" (clip frame `frame` held) or "loop" (AutoMap.UseClip).</summary>
+        public void Assign(SlotInfo s, string source, string clip, string how, int frame)
         {
-            AutoMap.UseClip(main.Project, s, source, clip);
+            AutoMap.UseClip(main.Project, s, source, clip, how, frame);
             var f = main.ClipFactsList().FirstOrDefault(x => x.Source == source && x.Clip == clip);
-            main.Changed("Use " + (f != null ? f.Raw : clip) + " for " + MainForm.MoveName(s));
-            main.SetStatus("Your clip " + (f != null ? f.Raw : clip) + " is now the " + MainForm.MoveName(s) + ". (Ctrl+Z undoes it.)");
+            string what = (f != null ? f.Raw : clip) + (how == "hold" ? " (frame " + frame + " held)" : how == "loop" ? " (looped)" : "");
+            main.Changed("Use " + what + " for " + MainForm.MoveName(s));
+            main.SetStatus("Your clip " + what + " is now the " + MainForm.MoveName(s) + ". (Ctrl+Z undoes it.)");
             if (PickFor != null) EndPick(true);
         }
 

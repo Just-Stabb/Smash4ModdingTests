@@ -446,6 +446,9 @@ def clip_facts(rules, source, clip, raw, frames, fps, rate_set, entries=None):
     f['kind'] = kind['id'] if kind else 'other'
     f['kind_label'] = kind['label'] if kind else 'Other'
     f['skip'] = bool(kind and kind['skip'])
+    part = part_of(rules, raw)
+    if part is not None:            # (v0.5.1) a part's clip (a Stand's own): its own kind in the gallery
+        f['kind'], f['kind_label'] = 'part', part.get('label') or part['id']
     f['label'] = label_of(rules, f['name'])
     if rate_set:
         f['entry'] = rate_set.get('entry') or ''

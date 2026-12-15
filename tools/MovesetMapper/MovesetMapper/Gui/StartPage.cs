@@ -196,6 +196,8 @@ namespace MovesetMapper.Gui
                 }
             }
             finally { Loading.Visible = false; Cursor = Cursors.Default; }
+            // (v0.5.1) the parts the rules know (a Stand's own clips, in its own folder next to these)
+            try { main.Project.AddPartFolders(main.Rules, dir); } catch (Exception e) { bad.Add("the parts' clips: " + e.Message); }
             main.Changed("Add the clips of " + Path.GetFileName(dir));
             if (main.Project.Base != null && main.Project.BoneMap.Bones.Count == 0) { main.Project.SuggestBones(true); main.Changed(null); }
             if (bad.Count > 0) main.Warn("Some files could not be read:\n" + string.Join("\n", bad.Take(20)));
@@ -237,7 +239,9 @@ namespace MovesetMapper.Gui
                 var first = p.Mapping.Sources[0];
                 var model = p.ModelPathFor(first);
                 int withData = facts.Count(f => f.Entry != null), hits = facts.Count(f => f.FirstHitReal.HasValue);
-                ClipsResult.Text = "✔ " + facts.Count + " clips from " + p.Mapping.Sources.Count + " files (" + Path.GetDirectoryName(first.File) + ").\n" +
+                var partCounts = facts.Where(f => f.Kind == "part").GroupBy(f => f.KindLabel).Select(g => g.Count() + " of " + g.Key + "'s").ToList();
+                ClipsResult.Text = "✔ " + facts.Count + " clips from " + p.Mapping.Sources.Count + " files (" + Path.GetDirectoryName(first.File) + ")" +
+                    (partCounts.Count > 0 ? ", with " + string.Join(", ", partCounts) + " (played with your character's moves)" : "") + ".\n" +
                     (model != null ? "Model: " + Path.GetFileName(model) + "." : "No model found next to the clips: the previews show the skeleton only (set one in Advanced > Project).") + "\n" +
                     (withData > 0 ? withData + " clips have hit data, " + hits + " of them hit." : "No hit data next to the clips (the converter's .json files): suggestions go by name only.") + "\n" +
                     (main.Rules != null ? "They look like " + (main.Rules.Title.Length > 0 ? main.Rules.Title : main.Rules.Name) + " clips: the \"" + main.Rules.Name + "\" rules will suggest the moves."

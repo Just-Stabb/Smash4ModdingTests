@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.IO;
 using System.Linq;
 using System.Windows.Forms;
 using MovesetMapper.Core;
@@ -278,10 +279,14 @@ namespace MovesetMapper.Gui
         public readonly Button KeepBase = Ui.BigButton("Keep Smash 4 move", Ui.Keep, "Keep the Smash 4 fighter's own animation for this move (K)");
         public readonly Button SkipButton = Ui.BigButton("Skip for now", null, "Leave this move undecided and go to the next (S)");
         public readonly LinkLabel Advanced = new LinkLabel { Text = "Trim, speed or hitboxes: edit in detail (Advanced)", AutoSize = true, Font = Ui.Text, Margin = new Padding(8, 18, 4, 4) };
+        /// <summary>(v0.5.1) A slot whose part borrows a move from another Smash 4 fighter: choose that fighter's folder.</summary>
+        public readonly Button Borrow = Ui.BigButton("Borrow from a Smash 4 fighter...", Ui.Accent, "Choose the Smash 4 fighter's folder (fighter/NAME) the move is borrowed from: it is put on the part's skeleton through a bone map, with that fighter's hitboxes");
+        public readonly LinkLabel MapBones = new LinkLabel { Text = "Map its bones (Skeleton map)", AutoSize = true, Font = Ui.Text, Margin = new Padding(8, 18, 4, 4) };
         public readonly CheckBox Synced = new CheckBox { Text = "Play in step (game frames)", Checked = true, AutoSize = true, Font = Ui.Text, Margin = new Padding(8, 16, 4, 4) };
         public readonly Label Counter = new Label { AutoSize = true, Font = Ui.Text, ForeColor = Ui.Muted, Padding = new Padding(0, 2, 0, 0) };
         SlotTiming timing;
-        int baseTotal = 1, clipTotal = 1;
+        SlotEntry shownEntry;
+        int baseTotal = 1, clipTotal = 1, partsTotal = 1;
         public int GameFrame { get; private set; }
         string shownFor;
 
@@ -324,7 +329,9 @@ namespace MovesetMapper.Gui
             ClipView.View.Orbited += (s, e) => BaseView.SetAngles(ClipView.View.Cam.Yaw, ClipView.View.Cam.Pitch, false);
 
             var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 104, WrapContents = true, Padding = new Padding(4) };
-            buttons.Controls.AddRange(new Control[] { Accept, Pick, KeepBase, SkipButton, Synced, Advanced });
+            buttons.Controls.AddRange(new Control[] { Accept, Pick, KeepBase, SkipButton, Borrow, MapBones, Synced, Advanced });
+            Borrow.Visible = MapBones.Visible = false;
+            ClipView.Decorate = sc => { if (shownEntry != null && shownEntry.Parts.Count > 0) main.Project.AddParts(sc, shownEntry, Math.Max(0, GameFrame)); };
             var sureRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 44, WrapContents = false };
             sureRow.Controls.Add(Sure);
             var detail = new Panel { Dock = DockStyle.Fill, Padding = new Padding(8, 4, 8, 4), BackColor = Ui.Page };
@@ -356,6 +363,8 @@ namespace MovesetMapper.Gui
             AcceptHigh.Click += (s, e) => DoAcceptHigh();
             SuggestAgain.Click += (s, e) => main.RunAutoMap(true);
             Advanced.LinkClicked += (s, e) => { if (List.Selected != null) main.EditInDetail(List.Selected); };
+            Borrow.Click += (s, e) => DoBorrow(null);
+            MapBones.LinkClicked += (s, e) => { var pt = BorrowPart(); if (pt != null) main.ShowBoneMapFor(pt); };
             List.KeyDown += (s, e) =>
             {
                 if (e.KeyCode == Keys.A) DoAccept();
@@ -454,8 +463,13 @@ namespace MovesetMapper.Gui
                 Sure.Visible = false;
             }
             Accept.Enabled = a != null && (e.Use == null || a.Status != AutoPick.Accepted);
-            Accept.Text = a != null && a.Level == "choose" ? "✔ Keep Smash 4 move for now" : a != null && a.Use == "base" ? "✔ Accept (keep Smash 4 move)" : "✔ Accept";
-            string key = s.Id + "|" + (e == null ? "" : e.Use + string.Join(",", e.Pieces.Select(x => x.Source + x.Clip + x.First + x.Last)) +
+            Accept.Text = a != null && a.Level == "choose" ? (a.Use == "source" && a.Clips.Count > 0 ? "✔ Use this for now" : "✔ Keep Smash 4 move for now") :
+                          a != null && a.Use == "base" ? "✔ Accept (keep Smash 4 move)" : "✔ Accept";
+            var bp = BorrowPart();
+            Borrow.Visible = MapBones.Visible = bp != null;
+            if (bp != null) Borrow.Text = bp.Borrow.Fighter == null ? "Borrow from " + (bp.Borrow.Hint.Length > 0 ? bp.Borrow.Hint : "a Smash 4 fighter") + "..." : "Borrowed from " + Path.GetFileName(bp.Borrow.Fighter.TrimEnd('/', '\\')) + " (change...)";
+            string key = s.Id + "|" + (e == null ? "" : e.Use + string.Join(",", e.Pieces.Select(x => x.Source + x.Clip + x.First + x.Last)) + "|" + e.Hold +
+                         string.Join(",", (e.Parts.Count > 0 ? e.Parts : e.Auto != null ? e.Auto.Parts : new List<SlotPart>()).Select(PartKey)) +
                          (e.Auto == null ? "" : e.Auto.Status + string.Join(",", e.Auto.Clips.Select(x => x.Source + x.Clip))));
             if (key == shownFor) return;
             shownFor = key;
@@ -467,19 +481,25 @@ namespace MovesetMapper.Gui
             // your clip (what's decided, else the suggestion)
             timing = null;
             clipTotal = 1;
+            partsTotal = 1;
             SlotEntry shown = null;
-            if (e != null && e.Use == "source" && e.Pieces.Count > 0) shown = e;
+            string rateEntry = null;
+            if (e != null && e.Use == "source" && e.Pieces.Count > 0) { shown = e; rateEntry = e.RatesFrom; }
             else if (e != null && e.Use == null && a != null && a.Use == "source" && a.Clips.Count > 0)
             {
-                shown = new SlotEntry { Use = "source", Length = "source" };
-                foreach (var c in a.Clips) shown.Pieces.Add(c.Clone());
-                p.FillRates(shown, null);
+                // the suggestion as accepting it would put it in (its PRM entry's rates, a held pose, its parts)
+                shown = new SlotEntry();
+                AutoMap.Apply(p, shown, a, s);
+                rateEntry = a.Entry;
             }
+            shownEntry = shown;
+            GameFrame = 0;
             if (shown != null)
             {
                 try { timing = p.Timing(shown, s.Frames); clipTotal = Math.Max(1, timing.Total); } catch (Exception) { timing = null; }
+                foreach (var pt in shown.Parts) partsTotal = Math.Max(partsTotal, p.PartFrames(pt));
                 var first = shown.Pieces[0];
-                ClipView.SetClip(p, first.Source, first.Clip, (shown == e ? "Your clip: " : "Suggested clip: ") + MainForm.ClipText(p, shown));
+                ClipView.SetClip(p, first.Source, first.Clip, (shown == e ? "Your clip: " : "Suggested clip: ") + MainForm.ClipText(p, shown) + PartsText(shown), rateEntry);
             }
             else ClipView.SetClip(p, null, null, e != null && e.Use == "base" || a != null && a.Use == "base" ? "Your clip: none (the Smash 4 move is kept)" : "Your clip: none yet");
             ClipView.Paused = true;
@@ -506,7 +526,7 @@ namespace MovesetMapper.Gui
                 if (t.Piece >= 0)
                 {
                     var pc = timing.Pieces[t.Piece];
-                    if (pc.Source != ClipView.Source || pc.Clip != ClipView.Clip) ClipView.SetClip(p, pc.Source, pc.Clip, ClipView.Caption.Text);
+                    if (pc.Source != ClipView.Source || pc.Clip != ClipView.Clip) ClipView.SetClip(p, pc.Source, pc.Clip, ClipView.Caption.Text, ClipView.Entry);
                     ClipView.Show(t.ClipFrame);
                 }
                 ClipView.Strip.Caption = string.Format("game frame {0} of {1}   (the Smash 4 move: {2})", Math.Min(g, clipTotal - 1) + 1, clipTotal, baseTotal) +
@@ -514,7 +534,59 @@ namespace MovesetMapper.Gui
             }
         }
 
-        public int LoopLength { get { return Math.Max(baseTotal, timing != null ? clipTotal : 1); } }
+        public int LoopLength { get { return Math.Max(Math.Max(baseTotal, timing != null ? clipTotal : 1), timing != null ? partsTotal : 1); } }
+
+        /// <summary>The entry the clip view shows (the decided one, or the suggestion as accepting it would make it).</summary>
+        public SlotEntry ShownEntry { get { return shownEntry; } }
+
+        static string PartKey(SlotPart pt)
+        {
+            return pt.Id + ":" + (pt.Borrow != null ? pt.Borrow.Fighter + pt.Borrow.Motion + pt.Borrow.Bones.Count + string.Join(",", pt.Borrow.Bones.Select(kv => kv.Key + kv.Value.Action + kv.Value.To)) :
+                                  string.Join(",", pt.Pieces.Select(x => x.Source + x.Clip)));
+        }
+
+        /// <summary>" with Highway Star: 4hws01_atk_s_5m" (each part), for the caption.</summary>
+        string PartsText(SlotEntry e)
+        {
+            var p = main.Project;
+            return string.Concat(e.Parts.Select(pt => "  +  " + pt.Label + ": " + (pt.Borrow != null ?
+                (pt.Borrow.Fighter == null ? pt.Borrow.Script + " borrowed from " + (pt.Borrow.Hint.Length > 0 ? pt.Borrow.Hint : "a fighter") + " (not chosen yet)" :
+                 pt.Borrow.Script + " from " + Path.GetFileName(pt.Borrow.Fighter.TrimEnd('/', '\\'))) :
+                string.Join(" + ", pt.Pieces.Select(x => MainForm.ClipLabel(p, x.Source, x.Clip))))));
+        }
+
+        /// <summary>The selected slot's borrowed part: its own (decided), else its suggestion's.</summary>
+        public SlotPart BorrowPart()
+        {
+            var s = List.Selected;
+            if (s == null) return null;
+            var e = main.Project.Mapping.Slot(s.Folder, s.Key);
+            if (e == null) return null;
+            var parts = e.Parts.Count > 0 ? e.Parts : e.Auto != null ? e.Auto.Parts : new List<SlotPart>();
+            return parts.FirstOrDefault(x => x.Borrow != null);
+        }
+
+        /// <summary>Points the selected slot's borrowed part at a Smash 4 fighter folder (asks for it when `folder` is null).</summary>
+        public void DoBorrow(string folder)
+        {
+            var pt = BorrowPart();
+            if (pt == null) return;
+            var p = main.Project;
+            if (folder == null)
+            {
+                folder = FolderPicker.Pick(this, "The Smash 4 fighter to borrow " + pt.Borrow.Script + " from (fighter/" + (pt.Borrow.Hint.Length > 0 ? pt.Borrow.Hint : "NAME") + ")",
+                                           pt.Borrow.Fighter ?? (p.Mapping.BaseFighter == null ? null : Path.GetDirectoryName(Path.GetFullPath(p.Mapping.BaseFighter))));
+                if (folder == null) return;
+            }
+            var why = p.SetBorrowFighter(pt, folder);
+            if (why != null) { main.Warn("Can't borrow from " + folder + ":\n" + why); return; }
+            int mapped = pt.Borrow.Bones.Count(kv => kv.Value.Action == "map");
+            main.Changed("Borrow " + pt.Borrow.Script + " from " + Path.GetFileName(folder.TrimEnd('/', '\\')));
+            main.SetStatus(pt.Label + " borrows " + pt.Borrow.Script + " from " + Path.GetFileName(folder.TrimEnd('/', '\\')) + ": " + mapped +
+                           " bones mapped (check them: Map its bones).");
+            shownFor = null;
+            ShowSelected();
+        }
 
         public void Tick(double seconds)
         {

@@ -185,6 +185,33 @@ namespace MovesetMapper.Core
             Dirty = true;
         }
 
+        /// <summary>Every borrowed part in the move set shown ("FOLDER/KEY" -> the part): the slot's own parts, else its
+        /// suggestion's (they are what Accept puts in). For the skeleton map's "Map for:".</summary>
+        public List<KeyValuePair<string, SlotPart>> BorrowParts()
+        {
+            var o = new List<KeyValuePair<string, SlotPart>>();
+            foreach (var f in Mapping.Slots)
+                foreach (var kv in f.Value)
+                {
+                    var e = kv.Value;
+                    var parts = e.Parts.Count > 0 ? e.Parts : e.Auto != null ? e.Auto.Parts : new List<SlotPart>();
+                    foreach (var pt in parts.Where(x => x.Borrow != null)) o.Add(new KeyValuePair<string, SlotPart>(f.Key + "/" + kv.Key, pt));
+                }
+            return o;
+        }
+
+        /// <summary>A borrowed part's model at rest (its selected bones highlighted), for the skeleton map.</summary>
+        public RScene PartRigScene(SlotPart pt, ICollection<string> highlight, ICollection<string> dim)
+        {
+            var r = new RScene();
+            var m = pt == null || pt.Borrow == null ? null : LoadModel(pt.Borrow.Model);
+            if (m == null) { r.Notes.Add("no model for " + (pt == null ? "the part" : pt.Label)); return r; }
+            var w = m.Scene.ModelWorlds(null, 0);
+            r.Meshes.AddRange(m.PoseWorlds(w, highlight));
+            r.Skeletons.Add(m.Skeleton(w, highlight, dim));
+            return r;
+        }
+
         static Mat4 ToMat4(Mat m)
         {
             var o = new Mat4();

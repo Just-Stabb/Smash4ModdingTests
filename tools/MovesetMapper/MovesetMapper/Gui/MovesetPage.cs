@@ -1319,6 +1319,7 @@ namespace MovesetMapper.Gui
                         "Not confirmed (the data's own notes):\n- " + string.Join("\n- ", unsure);
                 }
                 else { src = proj.RigScene3D(null, dropped); src.Notes.Add("the source model at rest"); }
+                if (e != null && e.Parts.Count > 0 && sc != null && clip != null) proj.AddParts(src, e, GameFrame);
             }
             catch (Exception ex) { src = new RScene(); src.Notes.Add("can't pose the source: " + ex.Message); }
             src.Title = srcTitle;
