@@ -1,6 +1,6 @@
 # Moveset Mapper: a GUI for describing a fighter port from any game (design)
 
-**Status:** stage 1 built: `tools/MovesetMapper/` (v0.4.0; build, use and tests in its README), the mapping file below, and
+**Status:** stage 1 built: `tools/MovesetMapper/` (v0.5.0; build, use and tests in its README), the mapping file below, and
 `tools/moveset_mapper.py` (reads and checks a mapping file). v0.2.0 adds a 3D preview: the source model (from the FBX,
 skinned and textured, with extra models such as a stand) posed by the clip, beside the base fighter's model playing its own
 motion, and the clip on the base skeleton through the bone map. v0.3.0 plays everything in Smash game frames (60 a second)
@@ -10,6 +10,12 @@ Viewer runs it), plays the clip and the base fighter on their own clocks and spe
 v0.4.0 counts real frames with Sm4shCommand's own arithmetic ("Timing"), shows the base's effects, and looks like
 Sm4shCommand: its motion list order, Game / Effect / Sound / Expression tabs, the Hitbox Viewer's frame bar and grids
 ("Sm4shCommand-like view (v0.4.0)" below).
+v0.5.0 makes it easier to use: it suggests a clip for every move from what the converter knows of each clip (its name,
+its hit frames, where it hits: "Auto-mapping rules" below), shows every clip playing on your character's own model (a
+gallery), lets you check each suggestion beside the Smash 4 move, undoes every change, and exports the mapping for
+Claude with a short readable summary ("The friendly GUI (v0.5.0)" below). The 0.4 pages stay, behind "Advanced editing".
+A fighter with stances (Yuya's Stand off / Stand on) gets a move set per stance, each with its own decisions (the
+mapping's optional `sets`).
 Stages 2 and 3 are still the design below.
 
 ## Purpose
@@ -173,6 +179,7 @@ Frames are the clip's own (its fps); `first`, `last` and the rate rows' `from` c
 | `sources[]` | the FBX files: `id` (unique; the file name by default), `file`, and `clips`: every take in the file when it was mapped (`name`, `frames`, `fps`), so a later check sees a re-exported file whose takes changed. |
 | `sources[].model` | (v0.2.0, optional) the model FBX the source's clips move in the preview: written when the source's own file has no meshes (picked automatically, or chosen); absent: the file is its own model. The preview only: the build takes the model from the files sent. The checker warns when the file is gone. |
 | `models` | (v0.2.0, optional) extra model FBX files drawn in the source view (a stand, a weapon, props), posed by the clip or by its `ANIM@SKELETON.fbx` companion files. Written only when there are some. The checker warns about a missing file. |
+| `sets[]` | (v0.5.0, optional) move sets: a fighter whose moves change with a stance (Yuya's Stand off / Stand on) has one set of slot decisions per stance. `sets[0]` is `{"id": "main", "label": ...}` and has no `slots`: the main set's decisions are the file's own `slots`. Every other entry is `{"id", "label", "slots"}` (ids unique; the GUI makes them from the label: `stand_on`) with its own `slots` in the same layout as the top-level one. Written only when there is more than one set or the main set has a label; a file without `sets` is one set, as before. |
 | `slots.FOLDER.KEY` | one entry per motion slot that has a decision, notes or marks (untouched slots aren't written). FOLDER is the motion folder (`body`, `bodyentry`, `bodyresult`, ...); KEY the motion's key in the pac (`C00Attack11` from `FitMarioBodyMainC00Attack11.omo`). |
 | `.name` | the script name Sm4shCommand shows (the key without its first 3 characters: `Attack11`). |
 | `.use` | `"source"` (clips from the FBX files), `"base"` (keep the base fighter's animation) or `null` (undecided: the checker lists it as a question). |
@@ -186,6 +193,7 @@ Frames are the clip's own (its fps); `first`, `last` and the rate rows' `from` c
 | `.rates_from` | (v0.3.0, optional) the rate data set the rows were filled from (its `entry`, e.g. `PL_ANM_ATK_5L`); `""`: the user chose "none / manual"; absent: never filled. |
 | `.notes` | free text for what isn't an animation (charging, holding, stances, command grabs, multi-part specials). Shown in the app as a text box; the checker lists every slot's notes as questions. |
 | `.marks` | **stage 2, reserved** (the Mapper keeps it as read; the checker already checks it): `hits[]` (`id`, `first`, `last`, `bone` (a base bone or an extra source bone), `size`, `offset` [x, y, z], `strength` {`damage`, `angle`, `kbg`, `bkb`, ...} or `like` {`fighter`, `script`, `scale`}), `projectiles[]` (`frame`, `bone`, `what`), `cancel` (the IASA frame), `effects[]` / `sounds[]` (`frame`, `bone`, `name`), `invincible[]` (`first`, `last`, `bones`). Frames count in the slot's result (game frames, after the rates, `length` and `hold`). |
+| `.auto` | (v0.5.0, optional) what the auto-map suggested for the slot and what came of it: `{"rules", "use", "clips", "confidence", "level", "why", "status"}`. `rules`: the rules file's `name`; `use`: `"source"` (a clip) or `"base"` (no clip matched well enough: keep the base); `clips`: with `source`, the suggested pieces (`source`, `clip`, `first`, `last`: whole clips); `confidence` 0 - 1 and `level` (`high`, `medium`, `low`, `keep`; `choose`: a slot the rules leave to the user, `use` `base` and no clips); `why`: the reason in plain words; `status`: `suggested` (not looked at), `accepted` (taken as suggested), `changed` (the user picked another clip or kept the base instead) or `skipped`. Only informative: what is built is the slot's own `use` / `pieces`; the checker warns (never errors) about a malformed one and counts them in its summary. |
 | other top-level keys | reserved for stage 3 (`states`: special sketches, `stats`: numbers or "like fighter X", `trait`); kept as read. |
 
 ### Timing (v0.4.0): real frames and motion rates
@@ -353,10 +361,190 @@ entries, the model and animation names. No entry names or places an effect. The 
 anm xfbins (`nuccChunkParticle`, `nuccChunkTrail`, `nuccChunkBillboard`; the `_load` chunk names a `CODEeff1` file),
 which the converter doesn't decode: the source view has no effects to show, and its checkbox says so.
 
+## The friendly GUI (v0.5.0)
+
+The window opens on four plain tabs; "Advanced editing" (top right, or View) adds the 0.4 tabs (Project, Skeleton map,
+Moveset), where every detail stays: trims, rates, length, hold, yaw and height, notes, the scripts, hitboxes and effects.
+
+- **Start:** four steps, one at a time. (1) Your clips: a folder of converted FBX files (or the converter's character folder:
+  its `anims` folder is used); the model is found next to them, and the sidecars' hit data is read. It says which rules file
+  fits the names. (2) The Smash 4 fighter (its `fighter/NAME` folder). (3) The skeleton: the suggested bone map's main bones,
+  each with its match, "Match again" and "Fix by hand (Advanced)". (4) "Suggest moves for me": the auto-map.
+- **Clips:** the gallery. Every clip is a card with a picture of your character's model in it (its first hit, else its
+  middle), its name, kind, frames and first hit; the card under the mouse and the selected one play in a loop ("Play every
+  card": all of them). Find, a kind filter, "Only clips not used yet", three card sizes. A click shows the clip big on the
+  right (playing, orbit / zoom, its hitboxes on its hit frames, a frame strip with the hit frames in red). A card dragged
+  onto a Smash 4 move in the list on the left is used for it; or pick a move and press "Use this clip for ...". In pick
+  mode (Review's "Pick another") a banner names the move.
+- **Review:** one row per Smash 4 move: the Smash 4 move's picture, your clip's, the suggestion, how sure (Very likely /
+  Maybe / Unsure, with the percentage; "You choose" for a move the rules leave to you) and why. Show: suggested clips to check
+  (the surest first), no match yet or yours to choose, all moves,
+  decided, attacks and specials, skipped. The selected move plays the Smash 4 move and your clip side by side, in step game
+  frame by game frame (your clip at its real speed, with its rates; each holds its last frame until the longer ends), or each
+  on its own clock. Big buttons: Accept, Pick another..., Keep Smash 4 move, Skip for now (keys A / P / K / S); the next
+  move is selected after each. "Accept all very likely" accepts every open high-confidence suggestion in one step.
+- **Progress:** the counts (from your clips, Smash 4 move kept, left to decide, suggested clips to check), a bar, a row per
+  group, "Review what's left", "Check for problems", and **Export mapping for Claude**: saves `NAME.mapping.json`, its bone
+  map and `NAME.summary.txt` (the counts, then every move: its clips and frames, kept or left, and how its suggestion went).
+- **Move sets:** a fighter with stances (Yuya's Stand off / Stand on) has one set of moves per stance. When the rules file
+  has `sets` (or after Edit > "Add a move set (a stance)..."), a **Moves for:** box on the menu's row switches between
+  them; every page (Clips, Review, Progress and the Advanced tabs) then works on that set: its own decisions, review list
+  and counts. Edit > "Rename this move set..." / "Remove this move set" (not the main one). The auto-map suggests for
+  every set at once; the export's summary has a section per set. A fighter without sets shows no box and works as before.
+- **Undo:** every change (Edit > Undo / Redo, Ctrl+Z / Ctrl+Y, the buttons on the menu's row) is undone as a step: the whole
+  mapping and bone map are kept as text after each change (`Core/History.cs`); quick changes (typing a note, a slider) make
+  one step. New / Open start again with nothing to undo.
+
+The gallery's pictures are rendered by the Mapper's own renderer and kept (`Gui/Friendly.cs` `ThumbCache`, 160 MB by
+default, the least recently shown let go first). On the real 195-clip folder (1.3 GHz-class container, Mono): a card's
+first picture takes about 45 ms (the camera is fitted to the whole clip, 7 poses sampled, once a clip), each further loop
+frame about 7 ms, so every card's picture is ready in about 7 s while the page stays usable (a few are drawn every 40 ms
+tick), and a card's 13-picture loop in about 0.1 s.
+
+## Auto-mapping rules (v0.5.0)
+
+The auto-map suggests a clip for every Smash 4 move from the clips' **names** and what the converter's sidecar says of each
+clip (its first rate set: the hit frames, the hitboxes' height). It knows nothing of a game by itself: a **rules file** says
+what the names mean. `tools/MovesetMapper/rules/*.json` (shipped next to the exe in `rules/`) are read; the one whose
+`detect` pattern matches most of the clip names (30% at least) is used. `asbr.json` is the first (JoJo's ASBR, any
+character converted by `tools/xfbin_to_fbx.py`). A rules file holds name patterns and hints only, never game data.
+`tools/moveset_automap.py FOLDER [--rules FILE] [--base FIGHTER | --slots A,B]` runs the same engine in Python (the tests
+check that both print the same suggestions).
+
+### The format
+
+```json
+{
+  "format": "moveset-mapper-rules", "version": 1,
+  "name": "asbr", "title": "JoJo's ASBR (tools/xfbin_to_fbx.py)",
+  "detect": "^[0-9][a-z]{3}[0-9]{2}[a-z0-9]*_(atk|bas|dmg|dem|grd|spa|fce)_",
+  "strip": "^[0-9][a-z]{3}[0-9]{2}_?",
+  "folders": ["body", "bodyentry", "bodyresult"],
+  "levels": {"high": 0.75, "medium": 0.5}, "keep_below": 0.35, "reuse_penalty": 0.25,
+  "prm": {"up_at": 40, "low_at": -40},
+  "kinds": [{"id": "face", "label": "Faces and lips", "match": "^(fce|lip)_", "skip": true},
+            {"id": "attack", "label": "Attacks", "match": "^atk_"}],
+  "rules": [
+    {"match": "^atk_5h$", "label": "5H", "why": "strong standing attack", "slots": {"AttackS4S": 0.8, "Attack13": 0.5}},
+    {"match": "^bas_jojo_(\\d+)_st$", "label": "JoJo pose", "why": "a pose", "join": ["bas_jojo_$1_lp", "bas_jojo_$1_ed"],
+     "slots": {"Wait2": 0.55, "AppealS*": 0.5}},
+    {"match": "^dmg_nut_[jcg][lh]$", "why": "getting hit", "share": true, "slots": {"DamageN1": 0.5}}
+  ],
+  "checks": [
+    {"slots": "^Attack(S4|Hi4|Lw4)", "first_hit": [10, 9999], "add": 0.1, "why": "a long startup (first hit on real frame {first_hit}) suits a smash"},
+    {"slots": "^Attack(Hi3|Hi4|AirHi)$", "height": "up", "add": 0.3, "why": "it hits high"}
+  ]
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `detect` | a regular expression (.NET / Python syntax, the common subset) on a clip's lower-case file name: the share of names it matches picks the rules file. |
+| `strip` | removed from the start of every name before the rules see it (a character code: `4xyz01_atk_5h` -> `atk_5h`). A clip's name is its file's name (one clip a file), else its take's name. |
+| `folders` | the motion folders the rules suggest for; other folders' moves (e.g. `bodyroutemap`) keep the base. |
+| `levels` | the confidence at which a suggestion is "high" (Very likely) and "medium" (Maybe); below: "low" (Unsure). |
+| `keep_below` | a slot whose best clip scores under this is "keep the base" (level `keep`). |
+| `reuse_penalty` | a clip already given to another move scores this much less for the next one (per use), so one clip doesn't fill everything; `share: true` on a rule turns it off (damage reactions may repeat). |
+| `prm.up_at`, `prm.low_at` | the hitbox height (cm, the sidecar's offset Y, up) at the first hit from which a clip "hits high" (any live hitbox at or above `up_at`) or "hits low" (all at or below `low_at`); else "mid". |
+| `kinds[]` | the gallery's kinds, first match wins: `id`, `label`, `match` (on the stripped name); `skip: true` leaves those clips out of the suggestions and out of the gallery's "All kinds" (faces, cutscene reactions). |
+| `rules[]` | `match` (on the stripped name; groups usable as `$1`), `label` (what the reasons and the gallery call the clip: "5H"; plain text), `why` (what it is, in plain words), `slots` {script name: score 0 - 1} (a name ending in `*` is a prefix: `AppealS*` = AppealSR and AppealSL), `join` (clips to add after it, by stripped name with `$1`: a start, loop and end played as one), `share`. Every rule that matches a clip adds its slots; for the same slot and clip the highest score counts. |
+| `checks[]` | score changes from the clip's data, for the slots whose script name matches `slots` (and the clip `match`, `kind`, if given): `first_hit` [min, max] (the real frame of the first hit, with the clip's rates: Sm4shCommand's count, "Timing"), `hits_at_least`, `no_hits` (true: the clip has data but no hits), `height` (`up`, `mid`, `low`). `add` is added when it holds (negative to lower); `why` joins the reason (`{first_hit}`: the real frame; `{hits}`, `{height}`, `{frames}` also filled in). |
+| `pick[]` | set picks: `slots` (a slot name as in `rules`, `*` allowed), `clip` (a stripped clip name), `why`, `confidence` (default 1), `join`. The first pick that fits a slot, whose clip is there, gives it that clip before anything else (the clip counts as used); a pick whose clip is missing is ignored. |
+| `choose[]` | slots left to the user: `slots` (a regular expression on the script name), `why`. They get no clip: `use` `base`, level `choose`, reason "you choose up tilt: WHY". "Accept all" never decides them; Review lists them with "No match yet, or yours to choose" ("You choose"). |
+| `extends` | (an override file) the `name` of the rules file it adds to. See "Per-character overrides". |
+| `sets[]` | move sets (stances), each `{id, label}` plus what it draws from: `only` (a regular expression on the stripped clip name: only these clips are suggested for the set), `except` (these never are), `only_prm` / `except_prm` (the same on the clip's PRM entry names, the sidecar's rate sets' `entry` as written, `PL_ANM_SPA_S_10`: any of them matching counts; a clip is in when `only` or `only_prm` matches, or neither is given), `choose_rest` (true: every slot no rule or pick of the set fills is left to the user, level `choose`), `choose_why` (that reason), and its own `pick` / `choose`. The entry with id `main` configures the main set (whose picks and chooses are the file's top-level ones); every other entry adds a set, recorded in the mapping's `sets`. An override's sets merge with the game's by id. |
+
+How a suggestion is made: first the picks, then the slots left to the user; every rule matching each clip gives (slot, clip, score) candidates; the checks add to them; the
+score is clamped to 0 - 1. Then, best first (ties: the slot's list order, then the clip's name), each slot takes its best
+candidate, a used clip losing `reuse_penalty` per use; a slot whose best is under `keep_below` keeps the base. The reason
+reads `LABEL: WHY, CHECKS, joined with ... -> the move` ("5H: strong standing attack, a long startup (first hit on real
+frame 12) suits a smash -> forward smash"). A suggestion is only recorded (`auto`, status `suggested`): the slot is decided
+when it is accepted, picked or kept. "Suggest again" leaves every decided slot alone.
+
+### Writing rules for another game or character
+
+1. Convert a character and list its clip names (`ls anims/`): find the prefix to `strip` (a character code) and a `detect`
+   pattern that matches most names of that game and few of others.
+2. Group the names into `kinds` (attacks, movement, damage, specials, supers, taunts, wins ...) and mark the ones that are
+   never a Smash move `skip` (faces, cutscenes).
+3. Write a rule per name pattern with the Smash slots it suits and a first guess at the scores: 0.8 - 0.9 for "this is
+   it" (a game's standing light attack -> Attack11), 0.5 - 0.65 for "likely" (a medium attack -> Attack12), 0.3 - 0.45 for
+   "could do". Use `join` for start / loop / end sets, `*` for left / right pairs, `share` for reactions.
+4. Add `checks` where the data tells moves apart: an early first hit suits a jab or tilt, a long startup a smash; a high
+   hitbox an up move, a low one a down move.
+5. Run `python3 tools/moveset_automap.py FOLDER --base FIGHTER` (or the app's Suggest) and read every line: a wrong pick
+   is fixed by a lower score, a check, or a rule for that clip. Repeat on a second character of the same game.
+6. A character whose names differ from the rest of its game (a Stand user, a puppet) gets its own file (its `detect`
+   narrower, e.g. the character code), as the per-game file is picked by `detect`.
+
+The fixtures (`tools/moveset_mapper_fixtures.py`, `asbr_like/`) have made-up clips in ASBR's naming with their expected
+suggestions; the tests check both engines against them.
+
+### Per-character overrides
+
+A character's own choices go in an **override file** next to the game's rules, not in them: `"extends": "asbr"` and a
+`detect` for that character's clip names (its character code). It is never picked on its own; when the game's file is
+picked for a folder and an override's `detect` matches 30% or more of the names, it is put on top (in file-name order):
+its `pick`, `choose`, `rules` and `kinds` come first, its `checks` after the game's; its `name` (and `title`) is what the
+mapping's `auto.rules` records. Everything else (strip, folders, levels, keep_below, reuse_penalty, prm) is the game's.
+
+`rules/asbr_4fgm01.json` is Yuya's (docs/yuya-moveset-plan.md, the user's Stand-off table): each planned move is a `pick`
+(jab 5M, up tilt 5L, down tilt 2M, forward smash 5H, down smash 2H, neutral air JL, forward air JH, down air JM); the
+moves not chosen yet (forward tilt, up smash, up air, back air and their landings / charges) are `choose`, so they get no
+weak match; 2L is unused (the main set's `except`). Stand on is its own set of moves: the `stand_on` set draws only from
+the Stand-mode clips, those whose PRM entry is `PL_ANM_ATK_S_*` or `PL_ANM_SPA_S_*` (`only_prm`: the Stand normals
+`atk_s_*`, and the Stand specials `spa_05` - `spa_09_hit`, whose file names don't say so; `spa_09` has no entry of its own
+and is named), and leaves every other move to the user (`choose_rest`); the Stand-off set leaves those out:
+
+```json
+{
+  "format": "moveset-mapper-rules", "version": 1,
+  "name": "asbr_4fgm01", "extends": "asbr", "detect": "^4fgm01",
+  "pick": [
+    {"slots": "Attack11", "clip": "atk_5m", "why": "his jab is his 5M (the user's plan)"},
+    {"slots": "AttackHi3", "clip": "atk_5l", "why": "his up tilt is his 5L (the user's plan)"},
+    ...
+    {"slots": "AttackAirLw", "clip": "atk_8m", "why": "his down air is his JM (the user's plan)"}
+  ],
+  "choose": [
+    {"slots": "^(AttackS3.*|AttackHi4.*|AttackAirHi|AttackAirB|LandingAirHi|LandingAirB)$",
+     "why": "not chosen yet (the user's plan: forward tilt, up smash, up air and back air are the user's to decide)"}
+  ],
+  "sets": [
+    {"id": "main", "label": "Stand off", "except": "^(atk_2l|spa_09)$", "except_prm": "^PL_ANM_(ATK|SPA)_S_"},
+    {"id": "stand_on", "label": "Stand on", "only": "^spa_09$", "only_prm": "^PL_ANM_(ATK|SPA)_S_", "choose_rest": true,
+     "choose_why": "Stand on has its own moves, which the user gives later (no Stand-mode clip fits it)"}
+  ]
+}
+```
+
+The mapping it makes holds both sets:
+
+```json
+{
+  "format": "moveset-mapper", "version": 1, ...,
+  "slots": {"body": {"C00Attack11": {"use": "source", "pieces": [{"clip": "4fgm01_atk_5m", ...}], ...}, ...}},
+  "sets": [
+    {"id": "main", "label": "Stand off"},
+    {"id": "stand_on", "label": "Stand on",
+     "slots": {"body": {"C00Attack11": {"use": "base", "auto": {"level": "choose", ...}}, ...}}}
+  ]
+}
+```
+
+`tools/moveset_automap.py FOLDER --rules OVERRIDE.json` (or the test command's `rules=`) loads an override on top of the
+file it extends, from the same folder; `--set ID` (`set=ID`) lists the suggestions for one move set.
+
 ## The first fighter: Yuya Fungami (JoJo's Bizarre Adventure: All-Star Battle R)
 
 The user's next port, mapped in the Mapper once it is ready (the user: Mapper first, then Yuya):
-- **Base:** Mario's, as Cementoss (a new kind on the kind-expansion chain; the next free kind is 0x4A).
+- **Base:** Rosalina & Luma (`rosetta`, Luma = Highway Star) in a new character slot (the user's plan,
+  docs/yuya-moveset-plan.md; it replaces the earlier Mario base).
+- **Auto-map (v0.5.0):** `rules/asbr.json` with Yuya's override (`rules/asbr_4fgm01.json`, "Per-character overrides"
+  above): two move sets, Stand off (the plan's table picked, the moves not chosen yet left to the user, the rest from the
+  rules) and Stand on (its normals and specials only from the Stand-mode clips, every other move left to the user, as the
+  plan says he gives them later). Rosalina's own files weren't at hand when it was tried, so the generic Smash slot list
+  stood in for her motion list.
 - **Trait:** Technical. Its addition to docs/character-traits.md and `kirby_copy_trait()` is on hold. It goes in when a change
   next requires rebuilding Kirby's MSC (the user: "Don't rebuild Kirby's msc until a change requires it").
 - **Highway Star** (his stand): part of his model, or its own entity, is decided once ASBR's files and his moves are seen.

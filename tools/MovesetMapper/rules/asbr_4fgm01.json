@@ -1,0 +1,26 @@
+{
+  "format": "moveset-mapper-rules", "version": 1,
+  "name": "asbr_4fgm01", "extends": "asbr",
+  "title": "JoJo's ASBR, Yuya Fungami (the user's plan, docs/yuya-moveset-plan.md)",
+  "detect": "^4fgm01",
+  "pick": [
+    {"slots": "Attack11", "clip": "atk_5m", "why": "his jab is his 5M (the user's plan)"},
+    {"slots": "AttackHi3", "clip": "atk_5l", "why": "his up tilt is his 5L (the user's plan)"},
+    {"slots": "AttackLw3", "clip": "atk_2m", "why": "his down tilt is his 2M (the user's plan)"},
+    {"slots": "AttackS4S", "clip": "atk_5h", "why": "his forward smash is his 5H (the user's plan)"},
+    {"slots": "AttackLw4", "clip": "atk_2h", "why": "his down smash is his 2H (the user's plan)"},
+    {"slots": "AttackAirN", "clip": "atk_8l", "why": "his neutral air is his JL (the user's plan)"},
+    {"slots": "AttackAirF", "clip": "atk_8h", "why": "his forward air is his JH (the user's plan)"},
+    {"slots": "AttackAirLw", "clip": "atk_8m", "why": "his down air is his JM (the user's plan)"}
+  ],
+  "choose": [
+    {"slots": "^(AttackS3.*|AttackHi4.*|AttackAirHi|AttackAirB|LandingAirHi|LandingAirB)$",
+     "why": "not chosen yet (the user's plan: forward tilt, up smash, up air and back air are the user's to decide)"}
+  ],
+  "_comment_sets": "Stand on is its own move set (docs/yuya-moveset-plan.md). A Stand-mode clip is one whose PRM entry is PL_ANM_ATK_S_* or PL_ANM_SPA_S_* (atk_s_5l ..., and the Stand specials spa_05 - spa_09_hit, whose file names don't say so); spa_09 has no PRM entry of its own (its hit, spa_09_hit, is PL_ANM_SPA_S_16), so it is named. 2L is unused so far.",
+  "sets": [
+    {"id": "main", "label": "Stand off", "except": "^(atk_2l|spa_09)$", "except_prm": "^PL_ANM_(ATK|SPA)_S_"},
+    {"id": "stand_on", "label": "Stand on", "only": "^spa_09$", "only_prm": "^PL_ANM_(ATK|SPA)_S_", "choose_rest": true,
+     "choose_why": "Stand on has its own moves, which the user gives later (no Stand-mode clip fits it)"}
+  ]
+}

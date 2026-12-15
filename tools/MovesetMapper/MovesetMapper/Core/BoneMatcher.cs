@@ -169,23 +169,26 @@ namespace MovesetMapper.Core
                 p.Index = int.Parse(m.Groups[2].Value);
                 return p;
             }
-            if (SmashNone.Contains(rest) || n.StartsWith("HLP_") || n.StartsWith("S_") || Regex.IsMatch(rest, @"^(Middle|Ring|Pinky|Index|Thumb)N$"))
+            // helper bones: HLP_ / S_ (swing) and H_ (v0.5.0: e.g. H_WristL, H_ElbowL, which ranked before the real joints)
+            if (SmashNone.Contains(rest) || n.StartsWith("HLP_") || n.StartsWith("S_") || n.StartsWith("H_") || Regex.IsMatch(rest, @"^(Middle|Ring|Pinky|Index|Thumb)N$"))
                 return p;
             var g = ParseSource(n);
             g.Drop = false;
             return g;
         }
 
-        /// <summary>Each named part's bones ranked 1, 2, ... within their (side, part): by depth, then their number, then name.</summary>
+        /// <summary>Each named part's bones ranked 1, 2, ... within their (side, part): by depth, then a joint with
+        /// children before an end bone (v0.5.0: a helper "l elbow" beside the real "l forearm"), then their number, then name.</summary>
         static Dictionary<string, int> Ranks(IList<BoneInfo> bones, Parsed[] parsed)
         {
             var rank = new Dictionary<string, int>();
+            var parents = new HashSet<int>(bones.Select(b => b.Parent).Where(x => x >= 0));
             var groups = Enumerable.Range(0, bones.Count).Where(i => parsed[i].Part != null && !parsed[i].Drop)
                 .GroupBy(i => parsed[i].Side + parsed[i].Part);
             foreach (var g in groups)
             {
                 int r = 1;
-                foreach (var i in g.OrderBy(i => bones[i].Depth).ThenBy(i => parsed[i].Index ?? int.MaxValue).ThenBy(i => bones[i].Name, StringComparer.Ordinal))
+                foreach (var i in g.OrderBy(i => bones[i].Depth).ThenBy(i => parents.Contains(i) ? 0 : 1).ThenBy(i => parsed[i].Index ?? int.MaxValue).ThenBy(i => bones[i].Name, StringComparer.Ordinal))
                     rank[bones[i].Name] = r++;
             }
             return rank;

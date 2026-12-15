@@ -46,7 +46,9 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="Core\AutoMap.cs" />
     <Compile Include="Core\BaseFighter.cs" />
+    <Compile Include="Core\History.cs" />
     <Compile Include="Core\Preview.cs" />
     <Compile Include="Core\Renderer.cs" />
     <Compile Include="Core\Timing.cs" />
@@ -85,6 +87,21 @@
     <Compile Include="Gui\SkeletonPage.cs">
       <SubType>UserControl</SubType>
     </Compile>
+    <Compile Include="Gui\Friendly.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="Gui\StartPage.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="Gui\ClipsPage.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="Gui\ReviewPage.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="Gui\ProgressPage.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
   </ItemGroup>
   <ItemGroup>
     <None Include="App.config" />
@@ -99,6 +116,15 @@
     </None>
     <None Include="..\..\Sm4shCommand\SM4SHCommand\LICENSE.txt">
       <Link>LICENSE.txt</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <!-- the auto-map's rules (docs/moveset-mapper.md "Auto-mapping rules"), shipped in rules/ next to the exe -->
+    <None Include="..\rules\asbr.json">
+      <Link>rules\asbr.json</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="..\rules\asbr_4fgm01.json">
+      <Link>rules\asbr_4fgm01.json</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <None Include="..\..\Sm4shCommand\SM4SHCommand\COPYING.txt">

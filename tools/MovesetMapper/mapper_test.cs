@@ -61,10 +61,20 @@ class MapperTest
         if (args.Length >= 3 && args[0] == "render") return RenderSheet(args.Skip(1).ToArray());
         if (args.Length >= 3 && args[0] == "hitboxes") { Console.Write(HitboxDump(args[1], args.Skip(2).Select(x => double.Parse(x, IC)))); return 0; }
         if (args.Length >= 4 && args[0] == "shot") return Shot(args.Skip(1).ToArray());
+        if (args.Length >= 2 && args[0] == "automap") return AutoMapRun(args.Skip(1).ToArray());
+        if (args.Length >= 4 && args[0] == "friendlyshots") return FriendlyShots(args.Skip(1).ToArray());
+        if (args.Length == 2 && args[0] == "friendly") { foreach (var n in args[1].Split(',')) Console.WriteLine(n + "\t" + SlotGroups.Friendly(n)); return 0; }
         if (args.Length < 1) { Console.WriteLine("usage: MapperTest.exe FIXTURES [gui=PICTURES] | dump FILE.fbx | skin MODEL [ANIM FRAME] | render OUT.png MODEL [ANIM] [options]"); return 2; }
         string fx = Path.GetFullPath(args[0]);
         string gui = args.Skip(1).Where(a => a.StartsWith("gui=")).Select(a => a.Substring(4)).FirstOrDefault();
         Project.ModAnimNamesPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ModAnimNames.txt");
+        if (args.Contains("only=friendly") && gui != null)
+        {
+            // (just the friendly pages' checks: quicker while working on them)
+            FriendlyGuiChecks(fx, gui);
+            Console.WriteLine(string.Format("{0} passed, {1} failed", passes, fails));
+            return fails == 0 ? 0 : 1;
+        }
         FbxChecks(fx);
         Malformed(fx);
         JsonChecks();
@@ -72,10 +82,12 @@ class MapperTest
         BoneChecks(fx);
         MappingChecks(fx);
         RateChecks(fx);
+        AutoMapChecks(fx);
+        HistoryChecks(fx);
         PlayClockChecks();
         PreviewChecks(fx);
         FolderPickerChecks(fx, false);
-        if (gui != null) { FolderPickerChecks(fx, true); GuiChecks(fx, gui); Gui3DChecks(fx, gui); }
+        if (gui != null) { FolderPickerChecks(fx, true); GuiChecks(fx, gui); Gui3DChecks(fx, gui); FriendlyGuiChecks(fx, gui); }
         Console.WriteLine(string.Format("{0} passed, {1} failed", passes, fails));
         return fails == 0 ? 0 : 1;
     }
@@ -373,6 +385,7 @@ class MapperTest
         {
             { "LShoulderN", "L:clavicle" }, { "LShoulderJ", "L:upperarm" }, { "RArmJ", "R:forearm" }, { "LLegJ", "L:thigh" }, { "RKneeJ", "R:calf" },
             { "WaistN", "spine#1" }, { "BustN", "chest" }, { "RotN", "-" }, { "LHaveN", "L:-" }, { "RIndex2N", "R:index#2" }, { "HLP_LArmTwistjb", "-" },
+            { "H_WristL", "-" }, { "H_ElbowR", "-" },
         };
         Check("bone names: Smash's", smash.Keys.Select(k => BoneMatcher.ParseBase(k).ToString()), smash.Values);
 
@@ -421,6 +434,35 @@ class MapperTest
               new[] { "pelvis=HipN", "spine_01=WaistN", "thigh_l=LLegJ", "calf_l=LKneeJ", "foot_l=LFootJ", "ball_l=LToeN", "thigh_r=RLegJ", "foot_r=RFootJ" });
         Console.WriteLine("     (the rest: " + string.Join(", ", names.Where(n => pos[src[names.IndexOf(n)].Name].Action == "map")
                                                          .Select(n => n + "=" + pos[src[names.IndexOf(n)].Name].To)) + ")");
+        // (v0.5.0) at the same depth a joint with children ranks before an end bone ("l elbow", a helper beside "l forearm"),
+        // and Smash's H_ helper bones (H_WristL) are not the hand
+        var arm = new List<BoneInfo>
+        {
+            new BoneInfo { Name = "c pelvis", Pos = new Vec3(0, 10, 0) }, new BoneInfo { Name = "l upperarm", Parent = 0, Depth = 1, Pos = new Vec3(2, 14, 0) },
+            new BoneInfo { Name = "l elbow", Parent = 1, Depth = 2, Pos = new Vec3(4, 14, 0) }, new BoneInfo { Name = "l forearm", Parent = 1, Depth = 2, Pos = new Vec3(4, 14, 0) },
+            new BoneInfo { Name = "l hand", Parent = 3, Depth = 3, Pos = new Vec3(6, 14, 0) },
+        };
+        var smashArm = new List<BoneInfo>
+        {
+            new BoneInfo { Name = "HipN", Pos = new Vec3(0, 10, 0) }, new BoneInfo { Name = "H_WristL", Parent = 0, Depth = 1, Pos = new Vec3(6, 14, 0) },
+            new BoneInfo { Name = "LShoulderJ", Parent = 0, Depth = 1, Pos = new Vec3(2, 14, 0) }, new BoneInfo { Name = "LArmJ", Parent = 2, Depth = 2, Pos = new Vec3(4, 14, 0) },
+            new BoneInfo { Name = "LHandN", Parent = 3, Depth = 3, Pos = new Vec3(6, 14, 0) },
+        };
+        var am = BoneMatcher.Suggest(arm, smashArm);
+        Check("bones: the forearm (not its end-bone helper) is LArmJ, the hand LHandN (not the helper H_WristL)",
+              show(am["l forearm"]) + " " + show(am["l hand"]) + " " + (am["l elbow"].Action == "map" ? am["l elbow"].To : am["l elbow"].Action), "LArmJ LHandN " + (am["l elbow"].Action == "map" ? am["l elbow"].To : am["l elbow"].Action));
+        True("bones: nothing is H_WristL by name", am.Values.All(e => !(e.To == "H_WristL" && e.By == "name")));
+        // (v0.5.0) a second skeleton in its own file (a prop or a Stand moving alone): the character's bones as before, the
+        // other skeleton's bones extra (a base bone is never given to both)
+        var r = new Project();
+        r.SetBase(Path.Combine(fx, "base", "testbase"), model, motion, script);
+        r.AddSource(Path.Combine(fx, "rig_a.fbx"));
+        r.AddSource(Path.Combine(fx, "skinned", "anims", "wave@prop_rig.fbx"));
+        r.SuggestBones(false);
+        Check("bones with a second skeleton: the character's own bones as with it alone", want.Keys.Select(k => k + "=" + show(r.BoneMap.Bones[k])), want.Select(kv => kv.Key + "=" + kv.Value));
+        Check("bones with a second skeleton: its bones are extra", show(r.BoneMap.Bones["prop_root"]) + " " + show(r.BoneMap.Bones["prop_tip"]), "(extra) (extra)");
+        var targets = r.BoneMap.Bones.Values.Where(e => e.Action == "map").Select(e => e.To).ToList();
+        Check("bones with a second skeleton: no base bone mapped twice", targets.Count, targets.Distinct().Count());
     }
 
     // ------------------------------------------------------------ the mapping file
@@ -522,6 +564,55 @@ class MapperTest
         r.SetBase(p.Mapping.BaseFighter, p.Mapping.BaseModel, p.Mapping.BaseMotion, p.Mapping.BaseScript);
         r.AddSource(Path.Combine(fx, "clips", "jump.fbx"));
         Check("bone map: reused on another file of the same rig", r.ApplyBoneMap(bm) + " " + r.BoneMap.Bones["upperarm_l"].To, "37 LShoulderJ");
+        SetChecks(fx, path, text);
+    }
+
+    /// <summary>(v0.5.0) Move sets: a second full set of slots (a stance), saved in "sets", read back, edited apart.</summary>
+    static void SetChecks(string fx, string path, string plain)
+    {
+        var q = Project.Open(path);
+        Check("sets: a file without sets has only the main one (no label)", q.Mapping.Sets.Count + " " + q.Mapping.Active.Id + " '" + q.Mapping.Active.Label + "' " + q.Mapping.Active.Shown, "1 main '' Main");
+        q.Mapping.Sets[0].Label = "Stand off";
+        var on = q.Mapping.AddSet("Stand on");
+        Check("sets: an id from the label, unique", on.Id + " " + q.Mapping.NewSetId("Stand on") + " " + q.Mapping.NewSetId("main") + " " + q.Mapping.NewSetId("!!"), "stand_on stand_on_2 main_2 set");
+        Check("sets: a new set starts empty (the main set's new slot isn't in it) and is edited once selected",
+              q.Mapping.Select("stand_on") + " " + q.Counts()[0] + " " + q.Counts()[2] + " " + (q.Mapping.Slot("body", "C00Attack11") == null), "True 0 25 True");
+        var wait = q.AllSlots().First(x => x.Key == "A00Wait1");
+        var en = q.Entry(wait, true);
+        en.Use = "source";
+        en.Pieces.Add(new Piece { Source = "taunt", Clip = "Armature|Taunt", First = 0, Last = 9 });
+        q.Entry(q.AllSlots().First(x => x.Key == "A02Run"), true).Use = "base";
+        Check("sets: each set has its own decisions", string.Join(",", q.Counts()) + " | " + q.Mapping.Select("main") + " " + string.Join(",", q.Counts()) + " " + q.Mapping.Slot("body", "A00Wait1").Pieces[0].Source,
+              "1,1,23,25 | True 5,1,20,26 rig_a");
+        q.Mapping.Select("stand_on");
+        string sp = Path.Combine(fx, "out", "sets.mapping.json");
+        q.Save(sp);
+        string text = File.ReadAllText(sp);
+        True("sets: saved as \"sets\" after the main \"slots\" (the main one's id and label, the other's slots)",
+             System.Text.RegularExpressions.Regex.IsMatch(text, "\"sets\": \\[\\s*\\{\"id\": \"main\", \"label\": \"Stand off\"\\},\\s*\\{\\s*\"id\": \"stand_on\",\\s*\"label\": \"Stand on\",\\s*\"slots\": \\{\\s*\"body\": \\{\\s*\"A00Wait1\"") &&
+             text.IndexOf("\"slots\"") < text.IndexOf("\"sets\""));
+        var back = Project.Open(sp);
+        Check("sets: read back: the sets, their labels and slots; the main set edited first",
+              string.Join(",", back.Mapping.Sets.Select(x => x.Id + "=" + x.Label)) + " " + back.Mapping.Active.Id + " " + back.Counts()[0] + " " +
+              back.Mapping.Set("stand_on").Slots["body"]["A00Wait1"].Pieces[0].Source, "main=Stand off,stand_on=Stand on main 5 taunt");
+        back.Mapping.BoneMapPath = q.Mapping.BoneMapPath;
+        string again = Path.Combine(fx, "out", "sets_again.mapping.json");
+        back.Save(again);
+        Check("sets: open + save gives the same text", File.ReadAllText(again), text);
+        Check("sets: the app's check names the set of a bad slot",
+              (back.Mapping.Set("stand_on").Slots["body"]["A00Wait1"].Pieces[0].Last = 99) + " " + string.Join(" | ", back.Check()), "99 Stand on: body/A00Wait1: frames 0 - 99 outside Armature|Taunt (0 - 19)");
+        // undo keeps the set being edited; removing a set
+        var h = new History(back.Snapshot, back.Restore);
+        back.Mapping.Select("stand_on");
+        back.Entry(back.AllSlots().First(x => x.Key == "A02Run"), true).Use = null;
+        h.Note("undecide Run");
+        h.Undo();
+        Check("sets: undo puts back the set's own change and keeps it edited", back.Mapping.Active.Id + " " + back.Mapping.Slot("body", "A02Run").Use, "stand_on base");
+        back.Mapping.RemoveSet("stand_on");
+        string after = back.Mapping.Sets.Count + " " + back.Mapping.Active.Id;
+        back.Mapping.RemoveSet(MoveSet.MainId);
+        Check("sets: removing a set (never the main one) edits the main one", after + " " + back.Mapping.Sets.Count, "1 main 1");
+        File.Delete(again);
     }
 
 
@@ -627,6 +718,374 @@ class MapperTest
         c.Loop = true;
         c.Restart(0, 10, 1);
         Check("play clock: before its start (a clock set back): the start frame", c.FrameAt(9), 0);
+    }
+
+    // ------------------------------------------------------------ (v0.5.0) the auto-map and its rules
+    static Project AutoProject(string fx)
+    {
+        var p = new Project();
+        string fighter = Path.Combine(fx, "base", "testbase");
+        string model, motion, script;
+        BaseFighter.Guess(fighter, out model, out motion, out script);
+        p.SetBase(fighter, model, motion, script);
+        p.AddFolder(Path.Combine(fx, "asbr_like", "anims"));
+        return p;
+    }
+
+    static void AutoMapChecks(string fx)
+    {
+        var exp = Json.Obj(Json.Obj(Json.Parse(File.ReadAllText(Path.Combine(fx, "expected.json"))))["automap"]);
+        var problems = new List<string>();
+        var all = MapRules.LoadFolder(MapRules.DefaultFolder, problems);
+        Check("automap rules: the rules folder next to the exe reads (asbr; overrides extend it)", string.Join(",", all.Where(r => r.Extends == null).Select(r => r.Name)) + " " + problems.Count +
+              " " + all.Where(r => r.Extends != null).All(r => r.Extends == "asbr" && (r.Picks.Count > 0 || r.Chooses.Count > 0 || r.Rules.Count > 0)), "asbr 0 True");
+        var rules = all.First(r => r.Name == "asbr");
+        Check("automap rules: kinds, rules and checks", (rules.Kinds.Count > 5) + " " + (rules.Rules.Count > 40) + " " + (rules.Checks.Count > 3), "True True True");
+        Check("automap rules: a clip's name loses the character code", rules.NameOf("9abc01_atk_5l") + " " + rules.NameOf("4xyz02ghh1_atk") + " " + rules.NameOf("Armature|Walk"),
+              "atk_5l ghh1_atk armature|walk");
+        Check("automap rules: kinds (a face is skipped)", string.Join(" ", new[] { "atk_5l", "fce_atk_h_01", "bas_nut", "dmg_ghha_l", "zzz_mystery" }.Select(n => rules.KindOf(n).Id + (rules.KindOf(n).Skip ? "!" : ""))),
+              "attack face! movement cutscene! other");
+        var p = AutoProject(fx);
+        var names = p.Mapping.Sources.Select(x => Path.GetFileNameWithoutExtension(x.File)).ToList();
+        Check("automap rules: picked for the folder by their detect pattern; none for other names",
+              (MapRules.Best(all, names) == null ? "null" : MapRules.Best(all, names).Name) + " " + (MapRules.Best(all, new[] { "walk", "jump", "taunt" }) == null ? "null" : "?") +
+              " " + (AutoMap.RulesFor(p) != null ? AutoMap.RulesFor(p).Name : "null"), "asbr null asbr");
+        Check("automap: every clip of the folder (no companions)", p.Mapping.Sources.Count, ((List<object>)exp["clips"]).Count);
+        var facts = AutoMap.Facts(p, rules);
+        Func<string, ClipFacts> fact = n => facts.First(f => f.Raw == n);
+        Check("automap facts: 5L's first hit (clip frame 4) on real frame 6 with its rates (2, 1 from 3, 1.5 from 5), hitting mid",
+              fact("9abc01_atk_5l").FirstHit + " " + fact("9abc01_atk_5l").FirstHitReal + " " + fact("9abc01_atk_5l").Height + " " + fact("9abc01_atk_5l").Hits, "4 6 mid 1");
+        Check("automap facts: 5H's on real frame 12 (as the real 5H), 2H hits high, 5M low; no data: no hits",
+              fact("9abc01_atk_5h").FirstHitReal + " " + fact("9abc01_atk_2h").Height + " " + fact("9abc01_atk_5m").Height + " " + fact("9abc01_bas_jojo_01_lp").FirstHitReal + " " + fact("9abc01_fce_atk_h_01").Skip,
+              "12 up low  True");
+        Check("automap facts: the summary line", fact("9abc01_atk_5l").Summary + " | " + fact("9abc01_bas_nut").Summary, "10 frames at 30 fps, 1 hit, first on real frame 6 | 40 frames at 30 fps, no hits");
+        var sugs = AutoMap.Suggest(rules, facts, p.AllSlots());
+        var want = ((List<object>)exp["expected"]).Select(Json.Obj).ToDictionary(x => (string)x["slot"]);
+        var bad = new List<string>();
+        foreach (var sg in sugs)
+        {
+            Dictionary<string, object> w;
+            if (!want.TryGetValue(sg.Slot.Id, out w)) { bad.Add(sg.Slot.Id + ": not expected"); continue; }
+            string got = string.Join("+", sg.Pieces.Select(c => c.Raw)) + " " + sg.Level + " " + sg.Confidence.ToString("0.00", IC);
+            string wt = string.Join("+", ((List<object>)w["clips"]).Cast<string>()) + " " + w["level"] + " " + Convert.ToDouble(w["confidence"], IC).ToString("0.00", IC);
+            if (got != wt) bad.Add(sg.Slot.Id + ": " + got + " (want " + wt + ")");
+        }
+        Check("automap: every testbase slot's suggestion = expected.json's (worked out by hand from the rules)", string.Join("; ", bad) + " | " + sugs.Count, " | " + want.Count);
+        var why = Json.Obj(exp["why"]);
+        Check("automap: the reasons in plain words", string.Join(" | ", why.Keys.OrderBy(k => k, StringComparer.Ordinal).Select(k => sugs.First(x => x.Slot.Id == k).Why == (string)why[k] ? "ok" : sugs.First(x => x.Slot.Id == k).Why)),
+              string.Join(" | ", why.Keys.Select(k => "ok")));
+        // record, accept, change, keep, skip, accept all
+        int rec = AutoMap.Record(p, rules, sugs);
+        var s3 = p.AllSlots().First(x => x.Key == "C01AttackS3S");
+        var e3 = p.Entry(s3, false);
+        Check("automap: recorded as suggestions; the slots stay undecided", rec + " " + (e3.Use ?? "null") + " " + e3.Auto.Status + " " + e3.Auto.Clips[0].Clip + " " + e3.Auto.Level, sugs.Count + " null suggested 9abc01_atk_5m high");
+        var s1 = p.AllSlots().First(x => x.Key == "C00Attack11");
+        AutoMap.Accept(p, s1);
+        var e1 = p.Entry(s1, false);
+        Check("automap: Accept: the clip whole, its own length, the rates from its data",
+              e1.Use + " " + e1.Pieces.Count + " " + e1.Pieces[0].Source + " " + e1.Pieces[0].First + "-" + e1.Pieces[0].Last + " " + e1.Length + " " +
+              string.Join(",", e1.Rates.Select(r => r.From + ":" + F(r.Rate))) + " " + e1.Auto.Status, "source 1 9abc01_atk_5l 0-9 source 0:2,3:1,5:1.5 accepted");
+        var sw2 = p.AllSlots().First(x => x.Key == "A00Wait2");
+        AutoMap.Accept(p, sw2);
+        Check("automap: Accept a joined suggestion: its clips in order", string.Join(" + ", p.Entry(sw2, false).Pieces.Select(x => x.Source + " " + x.First + "-" + x.Last)),
+              "9abc01_bas_jojo_01_st 0-4 + 9abc01_bas_jojo_01_lp 0-19 + 9abc01_bas_jojo_01_ed 0-4");
+        AutoMap.UseClip(p, s3, "9abc01_atk_5h", "9abc01_atk_5h");
+        Check("automap: Pick another: the clip replaces the pieces, the suggestion is 'changed'", e3.Use + " " + e3.Pieces[0].Source + " " + e3.Auto.Status, "source 9abc01_atk_5h changed");
+        var sc = p.AllSlots().First(x => x.Key == "G01CliffCatch");
+        AutoMap.Accept(p, sc);
+        Check("automap: accepting 'keep the base'", p.Entry(sc, false).Use + " " + p.Entry(sc, false).Auto.Status, "base accepted");
+        var sd = p.AllSlots().First(x => x.Key == "A02Dash");
+        AutoMap.Skip(p, sd);
+        Check("automap: Skip leaves the slot undecided", (p.Entry(sd, false).Use ?? "null") + " " + p.Entry(sd, false).Auto.Status, "null skipped");
+        int highLeft = sugs.Count(x => x.Level == "high") - 1;   // Attack11 accepted; S3S changed; Dash (high) skipped
+        int acc = AutoMap.AcceptAll(p, "high");
+        Check("automap: Accept all high-confidence: every open high one", acc, highLeft - 2);
+        Check("automap: the medium ones stay open", p.AllSlots().Select(x => p.Mapping.Slot(x.Folder, x.Key)).Count(e => e != null && e.Auto != null && e.Auto.Status == AutoPick.Suggested),
+              sugs.Count(x => x.Level != "high") - 2);
+        // the mapping file keeps it (optional "auto" key), and reads it back
+        string path = Path.Combine(fx, "out", "auto.mapping.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        p.Save(path);
+        var back = MappingFile.Load(path);
+        var b3 = back.Slot("body", "C01AttackS3S");
+        Check("automap: saved and read back (rules, use, clips, confidence, level, why, status)",
+              b3.Auto.Rules + " " + b3.Auto.Use + " " + b3.Auto.Clips[0].Source + " " + b3.Auto.Confidence.ToString("0.00", IC) + " " + b3.Auto.Level + " " + b3.Auto.Status + " " + (b3.Auto.Why == e3.Auto.Why),
+              "asbr source 9abc01_atk_5m 0.80 high changed True");
+        Check("automap: a 'keep the base' suggestion has no clips", back.Slot("body", "H00LightGet").Auto.Use + " " + back.Slot("body", "H00LightGet").Auto.Clips.Count, "base 0");
+        Check("automap: the file round-trips unchanged", back.ToJson(path) == File.ReadAllText(path), true);
+        // the user's own decisions are left alone when suggesting again
+        p.Entry(sd, true).Use = "base";
+        p.Entry(sd, true).Auto = null;
+        AutoMap.Record(p, rules, sugs);
+        Check("automap: suggesting again leaves the user's decisions (and accepted ones) alone", (p.Entry(sd, false).Auto == null) + " " + p.Entry(s1, false).Auto.Status, "True accepted");
+        OverrideChecks(fx, names);
+    }
+
+    /// <summary>The override folder moveset_mapper_test.py override_rules writes: asbr.json and a made-up character's
+    /// override (its jab is 5M; up tilt, up smash, back air and neutral air left to the user).</summary>
+    static string OverrideRules(string fx)
+    {
+        string d = Path.Combine(fx, "rules_override");
+        Directory.CreateDirectory(d);
+        File.Copy(Path.Combine(MapRules.DefaultFolder, "asbr.json"), Path.Combine(d, "asbr.json"), true);
+        File.WriteAllText(Path.Combine(d, "asbr_test.json"),
+            "{\"format\": \"moveset-mapper-rules\", \"version\": 1, \"name\": \"asbr_test\", \"extends\": \"asbr\", \"title\": \"a test character\", \"detect\": \"^9abc01\",\n" +
+            " \"pick\": [{\"slots\": \"Attack11\", \"clip\": \"atk_5m\", \"why\": \"the test character's jab is 5M\"}],\n" +
+            " \"choose\": [{\"slots\": \"^(AttackHi3|AttackHi4.*|AttackAirB|AttackAirN)$\", \"why\": \"the test leaves these to the user\"}],\n" +
+            " \"sets\": [{\"id\": \"main\", \"label\": \"Off\", \"except\": \"^atk_2l$\"},\n" +
+            "          {\"id\": \"alt\", \"label\": \"Alt\", \"only\": \"^atk_(5|2)\", \"choose_rest\": true, \"choose_why\": \"alt has its own moves\"}]}\n");
+        return d;
+    }
+
+    static void OverrideChecks(string fx, List<string> names)
+    {
+        string d = OverrideRules(fx);
+        var all = MapRules.LoadFolder(d);
+        var over = MapRules.For(all, names);
+        Check("override: applied on top of asbr for the fixtures' character code; never picked on its own",
+              over.Name + " " + string.Join(",", over.Applied) + " " + MapRules.Best(all, names).Name + " " + (over.Rules.Count == all.First(r => r.Name == "asbr").Rules.Count), "asbr_test asbr_test asbr True");
+        Check("override: the shipped ones don't fit the fixtures", AutoMap.RulesFor(AutoProject(fx)).Name, "asbr");
+        var p = AutoProject(fx);
+        var slots = new[] { "Attack11", "AttackHi3", "AttackHi4", "AttackAirB", "AttackS3S" }
+            .Select(k => new SlotInfo { Folder = "body", Key = k, Script = k, Group = SlotGroups.Group("body", k) }).ToList();
+        var sugs = AutoMap.Suggest(over, AutoMap.Facts(p, over), slots);
+        Func<string, Suggestion> sg = k => sugs.First(x => x.Slot.Key == k);
+        Check("override: the set pick (jab 1 = 5M, sure) and its reason", sg("Attack11").ToString(),
+              "body/Attack11 <- 9abc01_atk_5m [high 1.00] 5M: the test character's jab is 5M → jab 1");
+        Check("override: the slots left to the user: no clip, level choose, why",
+              string.Join(" | ", new[] { "AttackHi3", "AttackHi4", "AttackAirB" }.Select(k => sg(k).Use + " " + sg(k).Level + " " + sg(k).Pieces.Count)) + " | " + sg("AttackHi3").ToString(),
+              "base choose 0 | base choose 0 | base choose 0 | body/AttackHi3 <- (you choose) [choose 0.00] you choose up tilt: the test leaves these to the user");
+        Check("override: the picked clip counts as used (forward tilt's 5M loses the reuse penalty)", sg("AttackS3S").Confidence < 0.8, true);
+        // recorded on the testbase (its neutral air is left to the user): accept all leaves it; the summary says so
+        var tb = p.AllSlots();
+        AutoMap.Record(p, over, AutoMap.Suggest(over, AutoMap.Facts(p, over), tb));
+        var an = tb.First(x => x.Key == "C05AttackAirN");
+        Check("override: recorded with the override's name; neutral air left to the user", p.Entry(an, false).Auto.Rules + " " + p.Entry(an, false).Auto.Level + " " + p.Entry(an, false).Auto.Use,
+              "asbr_test choose base");
+        AutoMap.AcceptAll(p, "high");
+        AutoMap.AcceptAll(p, "medium");
+        Check("override: accept all (high, then medium) never decides a slot left to the user", (p.Entry(an, false).Use ?? "null") + " " + p.Entry(an, false).Auto.Status, "null suggested");
+        Check("override: the summary says it is left to the user", MappingSummary.Text(p, Path.Combine(fx, "out", "x.mapping.json"), "test").Contains("[left for the user to choose: you choose neutral air: the test leaves these to the user]"), true);
+        // (v0.5.0) the rules' move sets: suggested into the mapping's sets, each on its own
+        var sp = AutoProject(fx);
+        int nrec = AutoMap.SuggestAll(sp, over, AutoMap.Facts(sp, over));
+        Check("sets: the rules' sets are added to the mapping (labels), the main one still edited",
+              string.Join(",", sp.Mapping.Sets.Select(x => x.Id + "=" + x.Label)) + " " + sp.Mapping.Active.Id + " " + (nrec == 2 * sp.AllSlots().Count), "main=Off,alt=Alt main True");
+        sp.Mapping.Select("alt");
+        var altE = sp.AllSlots().Where(x => over.Folders.Contains(x.Folder)).Select(x => sp.Mapping.Slot(x.Folder, x.Key)).Where(x => x != null && x.Auto != null).ToList();
+        Check("sets: alt's suggestions use only its clips; the rest is left to the user",
+              altE.Where(x => x.Auto.Use == "source").All(x => x.Auto.Clips.All(c => System.Text.RegularExpressions.Regex.IsMatch(c.Source, "^9abc01_atk_(5|2)"))) + " " +
+              (altE.Count(x => x.Auto.Use == "source") > 2) + " " + string.Join(",", altE.Where(x => x.Auto.Use == "base").Select(x => x.Auto.Level).Distinct()), "True True choose");
+        sp.Mapping.Select("main");
+        Check("sets: the main set leaves out its excepted clip (2L)", sp.AllSlots().Select(x => sp.Mapping.Slot(x.Folder, x.Key)).Count(x => x != null && x.Auto != null && x.Auto.Clips.Any(c => c.Source == "9abc01_atk_2l")), 0);
+        Check("sets: the summary has each set's counts and moves",
+              MappingSummary.Text(sp, Path.Combine(fx, "out", "x.mapping.json"), "test").Split('\n').Count(l => l.StartsWith("Alt: From your clips") || l.StartsWith("Off: From your clips") || l.StartsWith("  Alt: ")), 3);
+        // a set drawn by the clips' PRM entry names (the sidecar's rate sets), as Yuya's Stand-on set is
+        var prm = new MapRules.RuleSet { Id = "prm", OnlyPrm = new System.Text.RegularExpressions.Regex("^PL_ANM_ATK_5[LM]$"), ChooseRest = true };
+        Check("sets: a set's clips by PRM entry (only_prm / except_prm): any entry of the clip counts",
+              prm.Draws("spa_05", new[] { "PL_ANM_SPA_S_10", "PL_ANM_ATK_5L" }) + " " + prm.Draws("atk_5l", new[] { "PL_ANM_ATK_5H" }) + " " + prm.Draws("atk_5l", null) + " " +
+              new MapRules.RuleSet { ExceptPrm = new System.Text.RegularExpressions.Regex("_S_") }.Draws("spa_05", new[] { "PL_ANM_SPA_S_10" }) + " " +
+              new MapRules.RuleSet { Only = new System.Text.RegularExpressions.Regex("^spa_09$"), OnlyPrm = new System.Text.RegularExpressions.Regex("_S_") }.Draws("spa_09", null),
+              "True False False False True");
+        var factsP = AutoMap.Facts(sp, over);
+        Check("sets: a clip's facts hold its PRM entry names", string.Join(",", factsP.First(x => x.Name == "atk_5h").Entries), "PL_ANM_ATK_5H");
+        over.Sets.Add(prm);
+        var prmS = AutoMap.Suggest(over, factsP, sp.AllSlots(), "prm");
+        Check("sets: a set by PRM entry suggests only its clips",
+              string.Join(",", prmS.Where(x => x.Use == "source").SelectMany(x => x.Pieces).Select(x => x.Name).Distinct().OrderBy(x => x, StringComparer.Ordinal)), "atk_5l,atk_5m");
+        over.Sets.Remove(prm);
+        Check("override: LoadResolved puts it on top of the file it extends", string.Join(",", MapRules.LoadResolved(Path.Combine(d, "asbr_test.json")).Applied), "asbr_test");
+        string lone = Path.Combine(fx, "rules_lone_cs");
+        Directory.CreateDirectory(lone);
+        File.Copy(Path.Combine(d, "asbr_test.json"), Path.Combine(lone, "asbr_test.json"), true);
+        string err = "";
+        try { MapRules.LoadResolved(Path.Combine(lone, "asbr_test.json")); } catch (JsonException e) { err = e.Message; }
+        Check("override: one whose base is missing is refused", err, "rules asbr_test extends \"asbr\", which isn't in its folder");
+    }
+
+    /// <summary>The real-files run: `automap FOLDER [base=FIGHTER] [rules=FILE] [slots=A,B,...] [set=ID]` prints every suggestion
+    /// (one a line, as AutoMap.Report writes them; tools/moveset_automap.py prints the same).</summary>
+    static int AutoMapRun(string[] a)
+    {
+        Console.OutputEncoding = new UTF8Encoding(false);
+        Project.ModAnimNamesPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ModAnimNames.txt");
+        Func<string, string> opt = k => a.Where(x => x.StartsWith(k + "=")).Select(x => x.Substring(k.Length + 1)).FirstOrDefault();
+        var p = new Project();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        p.AddFolder(a[0]);
+        long load = sw.ElapsedMilliseconds;
+        if (opt("base") != null)
+        {
+            string model, motion, script;
+            BaseFighter.Guess(opt("base"), out model, out motion, out script);
+            p.SetBase(opt("base"), model, motion, script);
+        }
+        var rules = opt("rules") != null ? MapRules.LoadResolved(opt("rules")) : AutoMap.RulesFor(p);
+        if (rules == null) { Console.WriteLine("no rules fit"); return 1; }
+        List<SlotInfo> slots;
+        if (opt("slots") != null)
+            slots = opt("slots").Split(',').Where(x => x.Length > 0).Select(x =>
+            {
+                string folder = x.Contains(":") ? x.Split(':')[0] : "body", scr = x.Contains(":") ? x.Split(':')[1] : x;
+                return new SlotInfo { Folder = folder, Key = scr, Script = scr, Group = SlotGroups.Group(folder, scr) };
+            }).ToList();
+        else slots = p.AllSlots();
+        sw.Restart();
+        var sugs = AutoMap.Suggest(rules, AutoMap.Facts(p, rules), slots, opt("set"));
+        Console.Error.WriteLine(string.Format("{0} sources read in {1} ms; suggested in {2} ms", p.Mapping.Sources.Count, load, sw.ElapsedMilliseconds));
+        Console.Write(AutoMap.Report(sugs));
+        return 0;
+    }
+
+    /// <summary>`friendlyshots CLIPS FIGHTER OUT [size=WxH] [slot=body/KEY] [frame=N] [clip=NAME] [prefix=NAME] [bones=1]`: the friendly pages on real files (local
+    /// only): the four wizard steps, the review (one move), the gallery and its previews playing (a strip), the progress;
+    /// and the gallery's speed (every card's picture, one card's loop).</summary>
+    static int FriendlyShots(string[] a)
+    {
+        string clips = a[0], fighter = a[1], outDir = a[2];
+        Func<string, string, string> opt = (k, d) => a.Where(x => x.StartsWith(k + "=")).Select(x => x.Substring(k.Length + 1)).FirstOrDefault() ?? d;
+        var size = opt("size", "1600x1000").Split('x').Select(x => int.Parse(x, IC)).ToArray();
+        string pre = opt("prefix", size[0] + "x" + size[1] + "_");
+        Directory.CreateDirectory(outDir);
+        var form = new MainForm { StartPosition = FormStartPosition.Manual, Location = new Point(0, 0) };
+        form.ClientSize = new Size(size[0], size[1]);
+        form.Show();
+        Pump();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        int n = form.StartPage.LoadClips(clips);
+        Console.WriteLine("clips: " + n + " files read in " + sw.ElapsedMilliseconds + " ms; rules " + (form.Rules == null ? "none" : form.Rules.Name));
+        Save(form, Path.Combine(outDir, pre + "wizard_1_clips.png"));
+        sw.Restart();
+        form.StartPage.LoadBase(fighter);
+        form.StartPage.GoTo(1);
+        Console.WriteLine("base: " + form.Project.Base.Name + " in " + sw.ElapsedMilliseconds + " ms");
+        foreach (var kv in form.Project.BoneMap.Bones.Where(kv => kv.Value.Action == "map").OrderBy(kv => kv.Value.To, StringComparer.Ordinal))
+            if (opt("bones", "") != "") Console.WriteLine("  bone " + kv.Key + " -> " + kv.Value.To + " (" + kv.Value.By + ")");
+        Save(form, Path.Combine(outDir, pre + "wizard_2_base.png"));
+        form.StartPage.GoTo(2);
+        Save(form, Path.Combine(outDir, pre + "wizard_3_skeleton.png"));
+        form.StartPage.GoTo(3);
+        sw.Restart();
+        form.RunAutoMap(true);
+        Console.WriteLine("auto-map: " + sw.ElapsedMilliseconds + " ms");
+        form.StartPage.Refresh2();
+        Save(form, Path.Combine(outDir, pre + "wizard_4_suggest.png"));
+        // the review: one move, at its first hit
+        form.ShowPage(form.ReviewPage);
+        var rv = form.ReviewPage;
+        var slot = opt("slot", "body/C03AttackS4S");
+        var s = form.Project.AllSlots().FirstOrDefault(x => x.Id == slot) ?? form.Project.AllSlots().First();
+        rv.SelectSlot(s);
+        rv.ShowGame(Math.Max(0, int.Parse(opt("frame", "12"), IC)));
+        form.Thumbs.PumpAll();
+        Save(form, Path.Combine(outDir, pre + "review.png"));
+        // the gallery: every card's picture, then the selected card plays
+        form.ShowPage(form.ClipsPage);
+        var cp = form.ClipsPage;
+        var gal = cp.Gallery;
+        Pump();
+        long r0 = form.Thumbs.Rendered; double ms0 = form.Thumbs.RenderMs;
+        sw.Restart();
+        foreach (var c in gal.Items) form.Thumbs.Want(ClipGallery.FrameKey(c, c.Poster, gal.ThumbSize), 5, gal, () => ThumbCache.ClipFrame(form.Project, c.Source, c.Clip, c.Poster, gal.ThumbSize, gal.ThumbSize, Color.White));
+        form.Thumbs.PumpAll();
+        Console.WriteLine(string.Format(IC, "gallery: {0} cards' pictures ({1} px) in {2} ms ({3:0.0} ms each, render only {4:0.0} ms); cache {5} pictures, {6:0.0} MB",
+            gal.Items.Count, gal.ThumbSize, sw.ElapsedMilliseconds, sw.ElapsedMilliseconds / (double)Math.Max(1, gal.Items.Count),
+            (form.Thumbs.RenderMs - ms0) / Math.Max(1, form.Thumbs.Rendered - r0), form.Thumbs.Count, form.Thumbs.Bytes / 1048576.0));
+        var pick = opt("clip", "");
+        int sel = gal.Items.FindIndex(c => c.Facts.Raw.EndsWith(pick.Length > 0 ? pick : "_atk_5h"));
+        gal.SelectedIndex = sel >= 0 ? sel : 0;
+        var card = gal.Selected;
+        sw.Restart();
+        foreach (var f in card.Samples) form.Thumbs.Want(ClipGallery.FrameKey(card, f, gal.ThumbSize), 0, gal, () => ThumbCache.ClipFrame(form.Project, card.Source, card.Clip, f, gal.ThumbSize, gal.ThumbSize, Color.White));
+        form.Thumbs.PumpAll();
+        Console.WriteLine("gallery: one card's loop (" + card.Samples.Length + " pictures of " + card.Facts.Frames + " frames) in " + sw.ElapsedMilliseconds + " ms");
+        cp.Player.Show(card.Poster);
+        Save(form, Path.Combine(outDir, pre + "gallery.png"));
+        // the strip: the gallery's top row, every card playing, at 12 moments 0.1 s apart
+        cp.PlayAll.Checked = true;
+        var shots = new List<Bitmap>();
+        for (int k = 0; k < 12; k++)
+        {
+            cp.Tick(k * 0.1);
+            form.Thumbs.PumpAll();
+            gal.Refresh();
+            Pump();
+            var r = gal.RectangleToScreen(new Rectangle(0, 0, Math.Min(gal.Width - gal.Bar.Width, 3 * (gal.CardW + 10) + 10), gal.CardH + 20));
+            var bmp = new Bitmap(r.Width, r.Height);
+            using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(r.Location, Point.Empty, r.Size);
+            shots.Add(bmp);
+        }
+        using (var strip = new Bitmap(shots[0].Width, shots.Sum(b => b.Height)))
+        {
+            using (var g = Graphics.FromImage(strip)) { int y = 0; foreach (var b in shots) { g.DrawImageUnscaled(b, 0, y); y += b.Height; } }
+            strip.Save(Path.Combine(outDir, pre + "gallery_strip.png"), System.Drawing.Imaging.ImageFormat.Png);
+        }
+        for (int k = 0; k < shots.Count; k++) { shots[k].Save(Path.Combine(outDir, pre + "gallery_frame" + k + ".png"), System.Drawing.Imaging.ImageFormat.Png); shots[k].Dispose(); }
+        cp.PlayAll.Checked = false;
+        // pick mode, then the progress
+        cp.StartPick(s, null);
+        Save(form, Path.Combine(outDir, pre + "gallery_pick.png"));
+        cp.EndPick(false);
+        int acc = AutoMap.AcceptAll(form.Project, "high");
+        form.Changed("Accept all very likely");
+        form.ShowPage(form.ProgressPage);
+        Save(form, Path.Combine(outDir, pre + "progress.png"));
+        Console.WriteLine("accepted " + acc + "; " + string.Join(" / ", form.Project.Counts()));
+        // every other move set (a stance): its review (the same move) and its progress
+        foreach (var ms in form.Project.Mapping.Sets.Skip(1).ToList())
+        {
+            form.SelectSet(ms.Id);
+            form.ShowPage(form.ReviewPage);
+            rv.SelectSlot(s);
+            rv.ShowGame(Math.Max(0, int.Parse(opt("frame", "12"), IC)));
+            form.Thumbs.PumpAll();
+            Save(form, Path.Combine(outDir, pre + "set_" + ms.Id + "_review.png"));
+            form.ShowPage(form.ProgressPage);
+            Save(form, Path.Combine(outDir, pre + "set_" + ms.Id + "_progress.png"));
+            Console.WriteLine("move set " + ms.Id + " (" + ms.Label + "): " + string.Join(" / ", form.Project.Counts()));
+        }
+        Console.WriteLine(string.Format(IC, "thumbnails: {0} rendered in {1:0} ms ({2:0.0} ms each); {3} kept, {4:0.0} MB, {5} let go", form.Thumbs.Rendered, form.Thumbs.RenderMs,
+                                        form.Thumbs.RenderMs / Math.Max(1, form.Thumbs.Rendered), form.Thumbs.Count, form.Thumbs.Bytes / 1048576.0, form.Thumbs.Evicted));
+        form.Project.Dirty = false;
+        form.Close();
+        return 0;
+    }
+
+    static void HistoryChecks(string fx)
+    {
+        var p = AutoProject(fx);
+        var h = new History(p.Snapshot, p.Restore);
+        Check("undo: nothing to undo at the start", h.UndoCount + " " + h.Undo(), "0 False");
+        var s = p.AllSlots().First(x => x.Key == "C00Attack11");
+        p.Entry(s, true).Notes = "first";
+        h.Note("note");
+        p.Entry(s, true).Use = "base";
+        h.Note("keep");
+        Check("undo: two steps", h.UndoCount + " " + h.UndoLabel, "2 keep");
+        h.Undo();
+        Check("undo: back to before the last change", (p.Mapping.Slot("body", "C00Attack11").Use ?? "null") + " " + p.Mapping.Slot("body", "C00Attack11").Notes, "null first");
+        h.Undo();
+        Check("undo: and the one before (the slot empty again)", p.Mapping.Slot("body", "C00Attack11") == null || p.Mapping.Slot("body", "C00Attack11").IsEmpty, true);
+        h.Redo();
+        h.Redo();
+        Check("redo: both back", p.Mapping.Slot("body", "C00Attack11").Use + " " + p.Mapping.Slot("body", "C00Attack11").Notes + " " + h.RedoCount, "base first 0");
+        // a change that isn't noted yet is noted by Undo itself, then undone
+        p.BoneMap.Bones["hip"] = new BoneEntry { Action = "map", To = "HipN", By = "user" };
+        h.Undo();
+        Check("undo: a change not yet noted (a bone) is the one undone", p.BoneMap.Bones.ContainsKey("hip") + " " + p.Mapping.Slot("body", "C00Attack11").Use, "False base");
+        // coalescing: changes close together make one step
+        var t = new DateTime(2026, 1, 1);
+        h.Now = () => t;
+        h.Coalesce = TimeSpan.FromMilliseconds(600);
+        int before = h.UndoCount;
+        foreach (var c in "abc") { p.Entry(s, true).Notes += c; h.Note(); t = t.AddMilliseconds(100); }
+        Check("undo: typing (three changes 100 ms apart) is one step", h.UndoCount - before, 1);
+        // undoing a removed source loads it again
+        p.RemoveSource("9abc01_atk_5l");
+        h.Note("remove");
+        h.Undo();
+        Check("undo: a removed source comes back with its clip", p.Mapping.Source("9abc01_atk_5l") != null && p.Clip("9abc01_atk_5l", "9abc01_atk_5l") != null, true);
+        Check("undo: paths survive the snapshot", p.Mapping.Source("9abc01_atk_5l").File, Path.Combine(fx, "asbr_like", "anims", "9abc01_atk_5l.fbx"));
     }
 
     static void RateChecks(string fx)
@@ -1087,6 +1546,7 @@ class MapperTest
         Directory.CreateDirectory(pics);
         var form = new MainForm();
         form.Show();
+        form.ShowPage(form.ProjectPage);       // (v0.5.0: the detailed tabs are behind "Advanced editing")
         Pump();
         string fighter = Path.Combine(fx, "base", "testbase");
         form.ProjectPage.FillFromFighter(fighter);
@@ -1100,7 +1560,7 @@ class MapperTest
         Pump();
         Save(form, Path.Combine(pics, "1_project.png"));
 
-        form.Tabs.SelectedIndex = 1;
+        form.ShowPage(form.SkeletonPage);
         Pump();
         var sk = form.SkeletonPage;
         Check("gui: every source bone listed and suggested", sk.Bones.Items.Count + " " + form.Project.BoneMap.Bones.Count, "37 37");
@@ -1117,7 +1577,7 @@ class MapperTest
         Check("gui: the user's choice", form.Project.BoneMap.Bones["spine_02"].Action + " " + form.Project.BoneMap.Bones["spine_02"].By, "drop user");
         Save(form, Path.Combine(pics, "2_skeleton.png"));
 
-        form.Tabs.SelectedIndex = 2;
+        form.ShowPage(form.MovesetPage);
         Pump();
         var mv = form.MovesetPage;
         int nodes = mv.Slots.Nodes.Cast<TreeNode>().Sum(g => g.Nodes.Count);
@@ -1210,6 +1670,7 @@ class MapperTest
         Directory.CreateDirectory(outDir);
         var form = new MainForm();
         form.Show();
+        form.ShowPage(form.ProjectPage);       // (v0.5.0: the detailed tabs are behind "Advanced editing")
         Pump();
         form.ProjectPage.FillFromFighter(fighter);
         if (!form.ProjectPage.LoadBase()) { Console.WriteLine("can't load " + fighter); return 1; }
@@ -1219,10 +1680,10 @@ class MapperTest
         form.Project.SuggestBones();
         form.RefreshAll();
         Save(form, Path.Combine(outDir, "project.png"));
-        form.Tabs.SelectedIndex = 1;
+        form.ShowPage(form.SkeletonPage);
         Pump();
         Save(form, Path.Combine(outDir, "skeleton.png"));
-        form.Tabs.SelectedIndex = 2;
+        form.ShowPage(form.MovesetPage);
         Pump();
         var mv = form.MovesetPage;
         var slot = opt("slot", "body/C01AttackS3S").Split('/');
@@ -1293,11 +1754,258 @@ class MapperTest
         return n;
     }
 
+    // ------------------------------------------------------------ v0.5.0: the friendly pages (Start, Clips, Review, Progress), undo
+    static bool InClient(Form f, Control c)
+    {
+        var r = c.Parent.RectangleToScreen(c.Bounds);
+        var fr = f.RectangleToScreen(f.ClientRectangle);
+        return c.Visible && r.Right <= fr.Right && r.Bottom <= fr.Bottom && r.Width > 0 && r.Height > 0;
+    }
+
+    static void FriendlyGuiChecks(string fx, string pics)
+    {
+        var exp = Json.Obj(Json.Obj(Json.Parse(File.ReadAllText(Path.Combine(fx, "expected.json"))))["automap"]);
+        var want = ((List<object>)exp["expected"]).Select(Json.Obj).ToList();
+        int wantClips = want.Count(w => ((List<object>)w["clips"]).Count > 0), wantHigh = want.Count(w => (string)w["level"] == "high");
+        {
+            // a slot an override leaves to the user (OverrideChecks) as Review shows it
+            var op = AutoProject(fx);
+            var ov = MapRules.LoadResolved(Path.Combine(OverrideRules(fx), "asbr_test.json"));
+            AutoMap.Record(op, ov, AutoMap.Suggest(ov, AutoMap.Facts(op, ov), op.AllSlots()));
+            var oe = op.Entry(op.AllSlots().First(x => x.Key == "C05AttackAirN"), false);
+            Check("override: Review shows a slot left to the user as \"You choose\"", ReviewList.Status(oe) + " / " + Ui.LevelWords(oe.Auto.Level), "You choose / You choose");
+        }
+        var form = new MainForm { StartPosition = FormStartPosition.Manual, Location = Point.Empty, Size = new Size(1600, 1000) };
+        form.Show();
+        Pump();
+        Check("friendly: the tabs (the detailed ones behind Advanced editing)", string.Join(" | ", form.Tabs.TabPages.Cast<TabPage>().Select(t => t.Text)), "Start | Clips | Review | Progress");
+        Check("friendly: it opens on Start, step 1", form.CurrentPage == form.StartPage && form.StartPage.Step == 0, true);
+        form.Advanced = true;
+        Check("friendly: Advanced editing adds the detailed tabs", form.Tabs.TabPages.Count + " " + form.AdvancedButton.Checked, "7 True");
+        form.Advanced = false;
+        Check("friendly: and takes them away again", form.Tabs.TabPages.Count, 4);
+        Check("friendly: the version", MainForm.AppVersion, "0.5.0");
+        // the wizard
+        var st = form.StartPage;
+        Check("wizard: nothing done yet", string.Join(" ", st.Done()), "False False False False");
+        Save(form, Path.Combine(pics, "friendly_1_start_empty.png"));
+        int n = st.LoadClips(Path.Combine(fx, "asbr_like"));
+        Check("wizard 1: a folder with an anims folder: its clips are read (every file, no companions)", n + " " + form.Project.Mapping.Sources.Count, "26 26");
+        True("wizard 1: says what it found (clips, model, hit data, the rules)", st.ClipsResult.Text.Contains("26 clips") && st.ClipsResult.Text.Contains("Model: model.fbx") &&
+             st.ClipsResult.Text.Contains("15 clips have hit data") && st.ClipsResult.Text.Contains("\"asbr\" rules"), st.ClipsResult.Text);
+        True("wizard 1: your character's picture", st.YourModel.Image != null);
+        Save(form, Path.Combine(pics, "friendly_2_wizard_clips.png"));
+        True("wizard 2: the Smash 4 fighter from its folder", st.LoadBase(Path.Combine(fx, "base", "testbase")));
+        st.GoTo(1);
+        Check("wizard 2: done, the bones matched with it", string.Join(" ", st.Done().Take(3)), "True True True");
+        True("wizard 2: its picture and summary", st.BaseModel.Image != null && st.BaseResult.Text.StartsWith("✔ testbase: 25 moves to fill"), st.BaseResult.Text);
+        st.GoTo(2);
+        Check("wizard 3: the main bones the base has, each with its match", st.Bones.Items.Count > 0 && st.Bones.Items.Cast<ListViewItem>().All(i => i.SubItems.Count == 3), true);
+        True("wizard 3: the summary", st.BonesResult.Text.Contains("of your bones are matched"), st.BonesResult.Text);
+        Save(form, Path.Combine(pics, "friendly_3_wizard_skeleton.png"));
+        st.GoTo(3);
+        True("wizard 4: Suggest is ready", st.Suggest.Enabled && st.SuggestResult.Text == "Not suggested yet.", st.SuggestResult.Text);
+        st.Suggest.PerformClick();
+        Pump();
+        Check("wizard 4: Suggest moves for me: every move gets a suggestion, then the Review tab", form.CurrentPage == form.ReviewPage && st.Done()[3], true);
+        st.Refresh2();
+        True("wizard 4: the counts", st.SuggestResult.Text.StartsWith("✔ " + wantClips + " moves have a suggested clip: " + wantHigh + " very likely"), st.SuggestResult.Text);
+        // the review
+        var rv = form.ReviewPage;
+        Check("review: 'Suggested clips to check' lists every suggestion with a clip, the surest first",
+              rv.List.Rows.Count + " " + form.Project.Mapping.Slot(rv.List.Rows[0].Folder, rv.List.Rows[0].Key).Auto.Level, wantClips + " high");
+        Check("review: the counter", rv.Counter.Text.Contains(wantClips + " suggested clips to check"), true);
+        var s4 = form.Project.AllSlots().First(x => x.Key == "C03AttackS4S");
+        rv.SelectSlot(s4);
+        Check("review: a move's title, how sure, why", rv.Title.Text + " | " + rv.Sure.Text + " | " + rv.Why.Text,
+              "forward smash   (body/C03AttackS4S) | Very likely (90% sure) | Why: " + (string)Json.Obj(exp["why"])["body/C03AttackS4S"]);
+        Check("review: the Smash 4 move on the left, the suggested clip on the right", rv.BaseCaption.Text + " | " + rv.ClipView.Caption.Text,
+              "Smash 4 move: forward smash | Suggested clip: 9abc01_atk_5h");
+        rv.ShowGame(10);
+        var te = new SlotEntry { Use = "source" };
+        te.Pieces.Add(new Piece { Source = "9abc01_atk_5h", Clip = form.Project.Mapping.Source("9abc01_atk_5h").Clips[0].Name, First = 0, Last = 24 });
+        form.Project.FillRates(te, null);
+        var tm = form.Project.Timing(te, null);
+        Check("review: in step: game frame 10 shows your clip's frame at its real speed (its rates)", rv.ClipView.Frame.ToString("0.###", IC), tm.At(10).ClipFrame.ToString("0.###", IC));
+        True("review: both views drawn", rv.BaseView.Scene.Meshes.Count + rv.BaseView.Scene.Skeletons.Count > 0 && rv.ClipView.View.Scene.Meshes.Count > 0);
+        form.Thumbs.PumpAll();
+        Save(form, Path.Combine(pics, "friendly_4_review.png"));
+        int undo0 = form.History.UndoCount;
+        rv.Accept.PerformClick();
+        var e4 = form.Project.Mapping.Slot("body", "C03AttackS4S");
+        Check("review: Accept: the clip whole, the rates from its data, 'accepted'", e4.Use + " " + e4.Pieces[0].Source + " " + e4.Pieces[0].First + "-" + e4.Pieces[0].Last + " " + e4.Rates.Count + " " + e4.Auto.Status,
+              "source 9abc01_atk_5h 0-24 " + e4.Rates.Count + " accepted");
+        Check("review: the accepted move leaves the list, the next is selected; one undo step", (rv.List.Rows.Any(x => x.Id == s4.Id)) + " " + (rv.List.Selected != null) + " " + (form.History.UndoCount - undo0), "False True 1");
+        Check("review: Ctrl+Z's label", form.History.UndoLabel, "Accept forward smash");
+        var sj = form.Project.AllSlots().First(x => x.Key == "C00Attack11");
+        rv.SelectSlot(sj);
+        rv.KeepBase.PerformClick();
+        Check("review: Keep Smash 4 move", form.Project.Mapping.Slot("body", "C00Attack11").Use + " " + form.Project.Mapping.Slot("body", "C00Attack11").Auto.Status, "base changed");
+        var sd = form.Project.AllSlots().First(x => x.Key == "A02Dash");
+        rv.SelectSlot(sd);
+        rv.SkipButton.PerformClick();
+        rv.ShowMode.SelectedIndex = ReviewPage.ModeSkipped;
+        Check("review: Skip: undecided, listed under 'Skipped'", (form.Project.Mapping.Slot("body", "A02Dash").Use ?? "null") + " " + string.Join(",", rv.List.Rows.Select(x => x.Key)), "null A02Dash");
+        rv.ShowMode.SelectedIndex = ReviewPage.ModeCheck;
+        // pick another: the gallery in pick mode, then back
+        var s3 = form.Project.AllSlots().First(x => x.Key == "C01AttackS3S");
+        rv.SelectSlot(s3);
+        rv.Pick.PerformClick();
+        Pump();
+        var cp = form.ClipsPage;
+        Check("review: Pick another opens the gallery for that move (a banner), its suggestion selected",
+              (form.CurrentPage == cp) + " " + cp.PickBanner.Visible + " " + (cp.PickFor != null ? cp.PickFor.Key : "-") + " " + (cp.Gallery.Selected != null ? cp.Gallery.Selected.Facts.Raw : "-"),
+              "True True C01AttackS3S 9abc01_atk_5m");
+        Save(form, Path.Combine(pics, "friendly_5_gallery_pick.png"));
+        cp.Gallery.Select("9abc01_atk_5h", form.Project.Mapping.Source("9abc01_atk_5h").Clips[0].Name);
+        cp.PickUse.PerformClick();
+        Pump();
+        var e3 = form.Project.Mapping.Slot("body", "C01AttackS3S");
+        Check("review: the clip picked is used ('changed'), and it's back on the Review tab with the move",
+              e3.Use + " " + e3.Pieces[0].Source + " " + e3.Auto.Status + " " + (form.CurrentPage == rv) + " " + (rv.List.Selected != null ? rv.List.Selected.Key : "-") + " " + cp.PickBanner.Visible,
+              "source 9abc01_atk_5h changed True C01AttackS3S False");
+        // accept all, undo, redo
+        int before = form.Project.Counts()[0];
+        rv.AcceptHigh.PerformClick();
+        int after = form.Project.Counts()[0];
+        Check("review: Accept all 'very likely' (the open ones)", after - before, wantHigh - 4);       // forward smash accepted, jab kept, dash skipped, forward tilt picked
+        True("undo: Ctrl+Z undoes Accept all in one step", form.Undo() && form.Project.Counts()[0] == before, form.Project.Counts()[0] + " vs " + before);
+        True("redo: and Ctrl+Y does it again", form.Redo() && form.Project.Counts()[0] == after);
+        int k = 0;
+        while (form.History.UndoCount > 0 && k++ < 50) form.Undo();
+        Check("undo: back to the start, step by step (no clips, no fighter)", form.Project.Mapping.Sources.Count + " " + (form.Project.Base == null), "0 True");
+        while (form.History.RedoCount > 0) form.Redo();
+        Check("redo: and forward again to the last change", form.Project.Counts()[0], after);
+        // the gallery
+        form.ShowPage(cp);
+        Pump();
+        var gal = cp.Gallery;
+        Check("gallery: every clip a card but the faces (skipped kind), the count", gal.Items.Count + " | " + cp.Count.Text, "25 | 25 of 26 clips (1 faces / cutscenes hidden)");
+        cp.Search.Text = "5h";
+        Check("gallery: Find", string.Join(",", gal.Items.Select(c => c.Facts.Raw)), "9abc01_atk_5h");
+        cp.Search.Text = "";
+        cp.Kind.SelectedItem = "Attacks";
+        Check("gallery: the kind filter", gal.Items.Count > 0 && gal.Items.All(c => c.Facts.Kind == "attack"), true);
+        cp.Kind.SelectedItem = "All kinds";
+        cp.UnusedOnly.Checked = true;
+        True("gallery: only clips not used yet", gal.Items.All(c => c.UsedBy.Length == 0) && gal.Items.Count < 25, gal.Items.Count.ToString());
+        cp.UnusedOnly.Checked = false;
+        var c5h = gal.Items.First(c => c.Facts.Raw == "9abc01_atk_5h");
+        True("gallery: a card says what uses it", c5h.UsedBy.Contains("forward smash") && c5h.UsedBy.Contains("forward tilt"), c5h.UsedBy);
+        Check("gallery: a card's picture is its first hit (else the middle), its loop at most 24 pictures",
+              c5h.Poster + " " + c5h.Samples.Length + " " + gal.Items.First(c => c.Facts.Raw == "9abc01_bas_nut").Poster, "8 13 20");
+        gal.Refresh();
+        form.Thumbs.PumpAll();
+        var vis = gal.VisibleCards().ToList();
+        True("gallery: after a paint every card on screen has its picture (rendered once, kept)", vis.Count > 0 && vis.All(i => form.Thumbs.Has(ClipGallery.FrameKey(gal.Items[i], gal.Items[i].Poster, gal.ThumbSize))),
+             vis.Count + " visible");
+        int rendered = form.Thumbs.Rendered;
+        gal.Refresh();
+        form.Thumbs.PumpAll();
+        Check("gallery: painting again renders nothing new (the cache)", form.Thumbs.Rendered - rendered, 0);
+        gal.Select(c5h.Source, c5h.Clip);
+        int i5 = gal.SelectedIndex;
+        gal.Tick(0); int fa = gal.FrameNow(i5);
+        gal.Tick(0.4); int fb = gal.FrameNow(i5);
+        True("gallery: the selected card plays (its frame moves with the clock)", fa != fb && c5h.Samples.Contains(fb), fa + " " + fb);
+        True("gallery: the big preview shows the selected clip", cp.Player.Source == c5h.Source && cp.Player.Caption.Text.Contains("9abc01_atk_5h"), cp.Player.Caption.Text);
+        gal.Refresh();
+        form.Thumbs.PumpAll();
+        True("gallery: the playing card's loop is rendered", c5h.Samples.All(f => form.Thumbs.Has(ClipGallery.FrameKey(c5h, f, gal.ThumbSize))));
+        // the memory budget
+        var small = new ThumbCache { Budget = 6 * 150 * 150 * 4 };
+        foreach (var f in c5h.Samples) small.Want("t" + f, 0, null, () => ThumbCache.ClipFrame(form.Project, c5h.Source, c5h.Clip, f, 150, 150, Color.White));
+        small.PumpAll();
+        Check("thumbnail cache: under its budget, the oldest let go", small.Count + " " + small.Evicted + " " + (small.Bytes <= small.Budget), "6 " + (c5h.Samples.Length - 6) + " True");
+        // drag a card onto a move
+        var sw2 = form.Project.AllSlots().First(x => x.Key == "A00Wait2");
+        cp.DropClip(sw2, c5h.Source + "\n" + c5h.Clip);
+        Check("gallery: a card dropped on a move: used for it", form.Project.Mapping.Slot("body", "A00Wait2").Use + " " + form.Project.Mapping.Slot("body", "A00Wait2").Pieces[0].Source, "source 9abc01_atk_5h");
+        form.Undo();
+        Check("undo: the drop undone", form.Project.Mapping.Slot("body", "A00Wait2").Use ?? "null", "null");
+        cp.SelectMove(sw2);
+        gal.Select(c5h.Source, c5h.Clip);
+        True("gallery: Use this clip names the move", cp.UseButton.Enabled && cp.UseButton.Text == "Use this clip for idle 2", cp.UseButton.Text);
+        Check("gallery: the moves list: by group, attacks first", MainForm.MoveName((SlotInfo)cp.Moves.Items[0].Tag), "jab 1");
+        form.Thumbs.PumpAll();
+        Save(form, Path.Combine(pics, "friendly_6_gallery.png"));
+        // progress and the export
+        form.ShowPage(form.ProgressPage);
+        var pg = form.ProgressPage;
+        var cn = form.Project.Counts();
+        Check("progress: the tiles", pg.FromClips.Text + " | " + pg.Kept.Text + " | " + pg.LeftTile.Text, cn[0] + "\nfrom your clips | " + cn[1] + "\nSmash 4 move kept | " + cn[2] + "\nleft to decide");
+        True("progress: a row a group", pg.Groups.Items.Count >= 5);
+        string outp = Path.Combine(fx, "out", "friendly.mapping.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(outp));
+        var sum = pg.ExportTo(outp);
+        True("progress: Export for Claude: the mapping, its bone map and the summary", sum != null && File.Exists(outp) && File.Exists(form.Project.Mapping.BoneMapPath) && File.Exists(sum) &&
+             Path.GetFileName(sum) == "friendly.summary.txt");
+        var text = File.ReadAllText(sum);
+        True("progress: the summary lists the moves, how they were decided",
+             text.Contains("body/C03AttackS4S (forward smash): 9abc01_atk_5h 0-24") && text.Contains("[suggestion accepted, high 0.90]") && text.Contains("[changed by the user; suggested: 9abc01_atk_5m") &&
+             text.Contains("Keep the base fighter's animation") && text.Contains("Left undecided"), text.Substring(0, Math.Min(600, text.Length)));
+        Save(form, Path.Combine(pics, "friendly_7_progress.png"));
+        // the detailed editor from the review
+        form.ShowPage(rv);
+        rv.ShowMode.SelectedIndex = ReviewPage.ModeAll;
+        rv.SelectSlot(s4);
+        rv.Advanced.Links[0].Visited = false;
+        form.EditInDetail(s4);
+        Check("review: 'edit in detail' opens the move in the Moveset tab (Advanced on)", form.Advanced + " " + (form.MovesetPage.Current != null ? form.MovesetPage.Current.Key : "-"), "True C03AttackS4S");
+        // 1280x720: everything a click needs is on screen
+        form.Advanced = false;
+        form.Size = new Size(1280, 720);
+        Pump();
+        foreach (var page in new Control[] { form.StartPage, form.ClipsPage, form.ReviewPage, form.ProgressPage })
+        {
+            form.ShowPage(page);
+            Pump();
+            var need = page == form.StartPage ? new Control[] { st.Next, st.Back } : page == form.ClipsPage ? new Control[] { cp.UseButton, cp.Search } :
+                       page == form.ReviewPage ? new Control[] { rv.Accept, rv.Pick, rv.KeepBase, rv.SkipButton, rv.AcceptHigh } : new Control[] { pg.Export, pg.ReviewLeft };
+            True("friendly 1280x720: " + page.GetType().Name + ": its buttons on screen", need.All(c => InClient(form, c)),
+                 string.Join(", ", need.Select(c => c.Text + " " + c.Parent.RectangleToScreen(c.Bounds))));
+            form.Thumbs.PumpAll();
+            Save(form, Path.Combine(pics, "friendly_720_" + page.GetType().Name + ".png"));
+        }
+        // (v0.5.0) move sets: a second full set of moves (a stance), with its own review and progress
+        form.ShowPage(pg);
+        Pump();
+        string mainFrom = pg.FromClips.Text;
+        Check("sets: one set: no set box", form.SetBox.Visible, false);
+        form.AddSet("Stand on", "Stand off");
+        Pump();
+        Check("sets: adding one shows the set box (both sets) and edits the new one",
+              form.SetBox.Visible + " " + form.SetBox.Items.Count + " " + form.SetBox.SelectedItem + " " + form.Project.Mapping.Active.Id + " " + form.Project.Mapping.Sets[0].Label,
+              "True 2 Stand on stand_on Stand off");
+        Check("sets: the new set's progress counts its own moves (none decided)", pg.FromClips.Text.StartsWith("0\n") + " " + pg.Kept.Text.StartsWith("0\n"), "True True");
+        form.ShowPage(rv);
+        rv.ShowMode.SelectedIndex = ReviewPage.ModeDecided;
+        rv.Rebuild();
+        Pump();
+        Check("sets: the new set's review has nothing decided", rv.List.Rows.Count, 0);
+        rv.ShowMode.SelectedIndex = ReviewPage.ModeAll;
+        rv.Rebuild();
+        form.Thumbs.PumpAll();
+        Save(form, Path.Combine(pics, "friendly_720_sets.png"));
+        form.SetBox.SelectedIndex = 0;
+        Pump();
+        Check("sets: switching back (the set box) shows the main set's own progress", form.Project.Mapping.Active.Id + " " + (pg.FromClips.Text == mainFrom), "main True");
+        form.Undo();
+        Pump();
+        Check("sets: undo removes the added set and hides the box", form.Project.Mapping.Sets.Count + " " + form.SetBox.Visible + " " + form.Project.Mapping.Sets[0].Label, "1 False ");
+        st.GoTo(0);
+        form.Project.Dirty = false;
+        form.NewProject();
+        Check("new: nothing to undo, back on Start", form.History.UndoCount + " " + (form.CurrentPage == form.StartPage), "0 True");
+        form.Close();
+    }
+
     static void Gui3DChecks(string fx, string pics)
     {
         True("gui 3D: the software renderer works here (no OpenGL)", PreviewPanel.Renderer3DWorks());
         var form = new MainForm();
         form.Show();
+        form.ShowPage(form.ProjectPage);       // (v0.5.0: the detailed tabs are behind "Advanced editing")
         Pump();
         var pp = form.ProjectPage;
         var savedShow = FolderPicker.ShowFallback;
@@ -1323,7 +2031,7 @@ class MapperTest
         Save(form, Path.Combine(pics, "5_project_models.png"));
 
         // the skeleton map: the models at rest, the selected bone highlighted
-        form.Tabs.SelectedIndex = 1;
+        form.ShowPage(form.SkeletonPage);
         Pump();
         var sk = form.SkeletonPage;
         var arm = sk.Bones.Items.Cast<ListViewItem>().First(i => (string)i.Tag == "arm");
@@ -1337,7 +2045,7 @@ class MapperTest
         Save(form, Path.Combine(pics, "6_skeleton_3d.png"));
 
         // the moveset: the clip on the model, the base playing its motion, the mapped skeleton
-        form.Tabs.SelectedIndex = 2;
+        form.ShowPage(form.MovesetPage);
         Pump();
         var mv = form.MovesetPage;
         True("gui 3D: select C01AttackS3S", mv.SelectSlot("body", "C01AttackS3S"));

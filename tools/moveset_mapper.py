@@ -470,75 +470,113 @@ def check(path):
         r.errors.append('slots: not an object of motion folders')
         slots = {}
     used_clips = set()
-    decided = {}
+    autos = {}
     timing_lines = []
     notes = []
     folders = binfo['folders'] if binfo else {}
-    for folder, entries in sorted(slots.items()):
-        if binfo and folder not in folders:
-            r.errors.append('slots: the base has no motion folder %s (it has %s)' % (folder, ', '.join(sorted(folders))))
-            continue
-        if not isinstance(entries, dict):
-            r.errors.append('slots.%s: not an object' % folder)
-            continue
-        for key, s in sorted(entries.items()):
-            where = '%s/%s' % (folder, key)
-            if not isinstance(s, dict):
-                r.errors.append('%s: not an object' % where)
+
+    def check_slots(slots, pre):
+        """one set of slots (the file's own "slots", or a set's: its messages start with "SET: "); its decisions"""
+        decided = {}
+        for folder, entries in sorted(slots.items()):
+            if binfo and folder not in folders:
+                r.errors.append('%sslots: the base has no motion folder %s (it has %s)' % (pre, folder, ', '.join(sorted(folders))))
                 continue
-            new = bool(s.get('new'))
-            base_frames = folders.get(folder, {}).get(key)
-            if binfo:
-                if new and base_frames is not None:
-                    r.errors.append('%s: marked new, but the base has this motion' % where)
-                elif not new and base_frames is None and folder in folders:
-                    r.errors.append('%s: the base has no such motion (a new slot needs "new": true)' % where)
-            if new and not re.match(r'^[A-Z]\d\d[A-Za-z0-9_]+$', key):
-                r.errors.append('%s: a new slot\'s key is a letter, two digits and a name (e.g. D00SpecialNHold)' % where)
-            use = s.get('use')
-            if use not in ('source', 'base', None):
-                r.errors.append('%s: use %r (source, base or null)' % (where, use))
+            if not isinstance(entries, dict):
+                r.errors.append('%sslots.%s: not an object' % (pre, folder))
                 continue
-            if use == 'base' and new:
-                r.errors.append('%s: a new slot has no base animation to keep' % where)
-            if use:
-                decided[(folder, key)] = use
-            if s.get('notes'):
-                notes.append((where, str(s['notes'])))
-            if use == 'source':
-                total = _check_pieces(r, where, s.get('pieces'), src, infos, used_clips)
-                ln = s.get('length', 'source')
-                if not (ln in ('source', 'base') or (_is_int(ln) and ln > 0)):
-                    r.errors.append('%s: length %r ("source", "base" or a number of frames)' % (where, ln))
-                    ln = 'source'           # (the marks are checked against the clips' length)
-                elif ln == 'base' and base_frames is None:
-                    r.errors.append('%s: length "base", but the base has no such motion' % where)
-                for fld in ('yaw', 'height'):
-                    if s.get(fld) is not None and not _is_num(s[fld]):
-                        r.errors.append('%s: %s %r is not a number' % (where, fld, s[fld]))
-                hold = s.get('hold', 0)
-                if not _is_int(hold) or hold < 0:
-                    r.errors.append('%s: hold %r (a number of frames, 0 or more)' % (where, hold))
-                    hold = 0
-                rates = _check_rates(r, where, s.get('rates'), s.get('pieces') if total is not None else None)
-                if 'rates_from' in s and s['rates_from'] is not None and not isinstance(s['rates_from'], str):
-                    r.errors.append('%s: rates_from %r (the rate data set\'s entry, "" or null)' % (where, s['rates_from']))
-                if total is not None:
-                    n = total if ln == 'source' else base_frames if ln == 'base' else ln
-                    if n is not None:
-                        _check_marks(r, where, s.get('marks'), base_bones, entries_bm(bm), n + (hold or 0))
-                    if rates is not None and (ln != 'base' or base_frames is not None):
-                        t = slot_timing(s['pieces'], rates, ln, base_frames, hold or 0, lambda p: _fps(infos, p))
-                        timing_lines.append('%s: %d real frames (%d source frames, %s fps%s = %d real frames%s%s)' % (
-                            where, t['total'], t['n'], '/'.join('%g' % f for f in sorted(set(t['fps']))),
-                            ', rates ' + ', '.join('%d: %g' % (x['from'], x['rate']) for x in rates) if rates else '',
-                            t['natural'], '' if ln == 'source' else ', fitted to %d (every rate x%s)' % (t['length'], _g(t['scale'])),
-                            ', +%d held' % t['hold'] if t['hold'] else ''))
-            elif s.get('marks'):
-                _check_marks(r, where, s.get('marks'), base_bones, entries_bm(bm), base_frames)
-            if new and use == 'source':
-                r.questions.append('%s: a new slot; its script %s gets a line in ModAnimNames.txt and a motion.mtable '
-                                   'entry when it is built' % (where, s.get('name') or script_name(key)))
+            for key, s in sorted(entries.items()):
+                where = pre + '%s/%s' % (folder, key)
+                if not isinstance(s, dict):
+                    r.errors.append('%s: not an object' % where)
+                    continue
+                new = bool(s.get('new'))
+                base_frames = folders.get(folder, {}).get(key)
+                if binfo:
+                    if new and base_frames is not None:
+                        r.errors.append('%s: marked new, but the base has this motion' % where)
+                    elif not new and base_frames is None and folder in folders:
+                        r.errors.append('%s: the base has no such motion (a new slot needs "new": true)' % where)
+                if new and not re.match(r'^[A-Z]\d\d[A-Za-z0-9_]+$', key):
+                    r.errors.append('%s: a new slot\'s key is a letter, two digits and a name (e.g. D00SpecialNHold)' % where)
+                use = s.get('use')
+                if use not in ('source', 'base', None):
+                    r.errors.append('%s: use %r (source, base or null)' % (where, use))
+                    continue
+                if use == 'base' and new:
+                    r.errors.append('%s: a new slot has no base animation to keep' % where)
+                if use:
+                    decided[(folder, key)] = use
+                if s.get('notes'):
+                    notes.append((where, str(s['notes'])))
+                if s.get('auto') is not None:
+                    _check_auto(r, where, s['auto'], autos)
+                if use == 'source':
+                    total = _check_pieces(r, where, s.get('pieces'), src, infos, used_clips)
+                    ln = s.get('length', 'source')
+                    if not (ln in ('source', 'base') or (_is_int(ln) and ln > 0)):
+                        r.errors.append('%s: length %r ("source", "base" or a number of frames)' % (where, ln))
+                        ln = 'source'           # (the marks are checked against the clips' length)
+                    elif ln == 'base' and base_frames is None:
+                        r.errors.append('%s: length "base", but the base has no such motion' % where)
+                    for fld in ('yaw', 'height'):
+                        if s.get(fld) is not None and not _is_num(s[fld]):
+                            r.errors.append('%s: %s %r is not a number' % (where, fld, s[fld]))
+                    hold = s.get('hold', 0)
+                    if not _is_int(hold) or hold < 0:
+                        r.errors.append('%s: hold %r (a number of frames, 0 or more)' % (where, hold))
+                        hold = 0
+                    rates = _check_rates(r, where, s.get('rates'), s.get('pieces') if total is not None else None)
+                    if 'rates_from' in s and s['rates_from'] is not None and not isinstance(s['rates_from'], str):
+                        r.errors.append('%s: rates_from %r (the rate data set\'s entry, "" or null)' % (where, s['rates_from']))
+                    if total is not None:
+                        n = total if ln == 'source' else base_frames if ln == 'base' else ln
+                        if n is not None:
+                            _check_marks(r, where, s.get('marks'), base_bones, entries_bm(bm), n + (hold or 0))
+                        if rates is not None and (ln != 'base' or base_frames is not None):
+                            t = slot_timing(s['pieces'], rates, ln, base_frames, hold or 0, lambda p: _fps(infos, p))
+                            timing_lines.append('%s: %d real frames (%d source frames, %s fps%s = %d real frames%s%s)' % (
+                                where, t['total'], t['n'], '/'.join('%g' % f for f in sorted(set(t['fps']))),
+                                ', rates ' + ', '.join('%d: %g' % (x['from'], x['rate']) for x in rates) if rates else '',
+                                t['natural'], '' if ln == 'source' else ', fitted to %d (every rate x%s)' % (t['length'], _g(t['scale'])),
+                                ', +%d held' % t['hold'] if t['hold'] else ''))
+                elif s.get('marks'):
+                    _check_marks(r, where, s.get('marks'), base_bones, entries_bm(bm), base_frames)
+                if new and use == 'source':
+                    r.questions.append('%s: a new slot; its script %s gets a line in ModAnimNames.txt and a motion.mtable '
+                                       'entry when it is built' % (where, s.get('name') or script_name(key)))
+
+        return decided
+
+    decided = check_slots(slots, '')
+    # ---- (v0.5.0) the move sets: the main one's id / label, then every other set's own slots, checked the same way
+    set_decided = []
+    sets = m.get('sets')
+    if sets is not None:
+        if not isinstance(sets, list):
+            r.errors.append('sets: a list of move sets ({"id", "label", "slots"}) is needed')
+            sets = []
+        ids = []
+        for i, ms in enumerate(sets):
+            if not isinstance(ms, dict) or not isinstance(ms.get('id'), str) or not ms['id']:
+                r.errors.append('sets[%d]: a move set needs an "id"' % i)
+                continue
+            sid = ms['id']
+            if sid in ids:
+                r.errors.append('sets: the id %r is used twice' % sid)
+                continue
+            ids.append(sid)
+            if ms.get('label') is not None and not isinstance(ms['label'], str):
+                r.errors.append('sets %s: label %r is not text' % (sid, ms['label']))
+            if sid == 'main':
+                if 'slots' in ms:
+                    r.errors.append('sets main: the main set\'s slots are the file\'s own "slots", not in its entry')
+                continue
+            ss = ms.get('slots')
+            if not isinstance(ss, dict):
+                r.errors.append('sets %s: "slots" (an object of motion folders, as the file\'s own) is needed' % sid)
+                continue
+            set_decided.append((sid, ms.get('label') or sid, check_slots(ss, (ms.get('label') or sid) + ': ')))
 
     # ---- what's left to decide
     if binfo:
@@ -565,6 +603,15 @@ def check(path):
         r.summary.append('slots: %d from the source, %d keep the base, %d undecided, %d new' % (
             nsrc, nbase, und, sum(1 for e in slots.values() if isinstance(e, dict) for s in e.values()
                                   if isinstance(s, dict) and s.get('new'))))
+        for sid, label, dec in set_decided:
+            n_s = sum(1 for v in dec.values() if v == 'source')
+            n_b = sum(1 for v in dec.values() if v == 'base')
+            r.summary.append('move set %s (%s): %d from the source, %d keep the base, %d undecided' % (
+                sid, label, n_s, n_b, total - n_s - n_b))
+            if total - n_s - n_b:
+                r.questions.append('move set %s: %d of the base\'s %d slots are undecided' % (label, total - n_s - n_b, total))
+    if autos:
+        r.summary.append('auto-map suggestions: ' + ', '.join('%d %s' % (autos[k], k) for k in AUTO_STATUS if k in autos))
     r.summary.extend(timing_lines)
     for sid, i in infos.items():
         if i:
@@ -576,6 +623,38 @@ def check(path):
     for where, text in notes:
         r.questions.append('%s notes: %s' % (where, text))
     return r
+
+
+AUTO_STATUS = ('suggested', 'accepted', 'changed', 'skipped')
+AUTO_LEVELS = ('high', 'medium', 'low', 'keep', 'choose')
+
+
+def _check_auto(r, where, a, counts):
+    """a slot's optional "auto" record (what the Moveset Mapper's auto-map suggested and what came of it):
+    {rules, use (source / base), clips (the suggested pieces, for source), confidence 0..1, level, why, status}.
+    Only informative: anything off is a warning, never an error (the slot's own keys are what gets built)."""
+    if not isinstance(a, dict):
+        r.warnings.append('%s: auto %r is not an object' % (where, a))
+        return
+    if a.get('use') not in ('source', 'base'):
+        r.warnings.append('%s: auto.use %r (source or base)' % (where, a.get('use')))
+    c = a.get('confidence')
+    if c is not None and (not _is_num(c) or not 0 <= c <= 1):
+        r.warnings.append('%s: auto.confidence %r (a number from 0 to 1)' % (where, c))
+    if a.get('level') is not None and a['level'] not in AUTO_LEVELS:
+        r.warnings.append('%s: auto.level %r (%s)' % (where, a['level'], ', '.join(AUTO_LEVELS)))
+    st = a.get('status', 'suggested')
+    if st not in AUTO_STATUS:
+        r.warnings.append('%s: auto.status %r (%s)' % (where, st, ', '.join(AUTO_STATUS)))
+    else:
+        counts[st] = counts.get(st, 0) + 1
+    clips = a.get('clips')
+    if clips is not None and (not isinstance(clips, list) or
+                              any(not isinstance(p, dict) or not p.get('clip') for p in clips)):
+        r.warnings.append('%s: auto.clips is not a list of pieces ({"source", "clip", ...})' % where)
+    for k in ('rules', 'why'):
+        if a.get(k) is not None and not isinstance(a[k], str):
+            r.warnings.append('%s: auto.%s %r is not text' % (where, k, a[k]))
 
 
 def _g(x):

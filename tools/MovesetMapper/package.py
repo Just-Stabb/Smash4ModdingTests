@@ -7,7 +7,8 @@ Only what the app needs: MovesetMapper.exe (+ .config), the Sm4shCommand code it
 FastColoredTextBox.dll, which SM4SHCommand.exe references), the slot names (AnimNames.txt, ModAnimNames.txt), the
 licences (Sm4shCommand's LICENSE.txt, COPYING.txt for FastColoredTextBox's LGPL), Sm4shCommand's command definitions
 (Events.cfg: the base fighter's scripts are read with them, as Sm4shCommand reads them), its Tooltips folder (v0.4.0: the
-effects' names, as the Hitbox Viewer names them, and the hitbox details' parameter notes) and README.md, under
+effects' names, as the Hitbox Viewer names them, and the hitbox details' parameter notes), the auto-map's rules files
+(v0.5.0: rules/*.json, taken from tools/MovesetMapper/rules so a stale copy in the bin can't ship) and README.md, under
 MovesetMapper/. Sm4shCommand's other editor files (Aliases, the Viewer folder) and the .pdb files stay out. The zip is
 deterministic (sorted entries, fixed dates), so the same build gives the same file.
 """
@@ -33,6 +34,11 @@ def main(argv):
         for f in files:
             src = os.path.join(root, f)
             items.append((src, os.path.relpath(src, bin_dir).replace(os.sep, '/')))
+    rules = os.path.join(HERE, 'rules')
+    rule_files = sorted(f for f in os.listdir(rules) if f.endswith('.json')) if os.path.isdir(rules) else []
+    if not rule_files:
+        sys.exit('missing: ' + os.path.join(rules, '*.json'))
+    items += [(os.path.join(rules, f), 'rules/' + f) for f in rule_files]
     missing = [src for src, _ in items if not os.path.isfile(src)]
     if missing:
         sys.exit('missing: ' + ', '.join(missing))
