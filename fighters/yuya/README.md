@@ -150,7 +150,8 @@ support on a plain copy). Still to see in game.
 
 ## Placeholders and approximations
 
-- Model, animations, moves, hitboxes, stats, sounds, effects, portraits (name plates say Rosalina), announcer call,
+- (Phase 2 replaces the portraits, plates and series: "Phase 2: UI" below.) Model, animations, moves, hitboxes,
+  stats, sounds, effects, portraits (name plates say Rosalina), announcer call,
   series (Mario's: JoJo would need a new series entry, an executable change), CSS position, CPU AI: Rosalina's.
 - Toggle lag 6 / 16 frames, Highway Star's offset (-7, +6) and idle motion: placeholders.
 - Rosalina's moves that use Luma (Luma Shot, Star Bits, Gravitational Pull's and every normal's Luma half): the
@@ -244,3 +245,85 @@ Tell me which of these differ, and for 2. which of the three you see.
 - Test 7 (the user): "Real Rosalina/Luma have no effect on Yuya's base": a real Rosalina's Luma acts as always and
   Yuya's stays his.
 - Still to report: hiding on hits / grabs, the toggle cut by a hit, KO, two Yuyas.
+
+## Phase 2: UI
+
+The user: "Also please Add Yuya's UI in the next Yuya release (with more than the UI files)", the select screen in
+their connected honeycomb with their UI mod's hexagon icons (phase 1's chr_10 was Rosalina's rectangle and stuck out
+of the grid). Package (scratch, not in the repo): `yuya_p2/ui/` with `INSTALL_TO_data/`, `INSTALL_TO_data(us_fr)/`,
+`INSTALL_TO_data(us_sp)/`, `INSTALL_TO_data_and_data_us_en/` and `INSTALL_TO_code/` as phase 1's. It goes out with
+the model pass's files in the same release.
+
+**Where the art comes from.** ASBR's own UI art is unusable as shipped: every `patch220/data/ui/*.xfbin` (bu_4fgm01,
+csel_support, icon_s, playercard_bg, name_l, duel name, title_call_char) is compressed and encrypted (no NUCC header,
+entropy 8.0 bits a byte; no tool here decrypts them; the `p220dec` copies are the spc files the user's Drive already
+holds decrypted). So every portrait is **rendered from his ASBR model** (`tools/yuya_portraits.py render`: the FBX of
+4fgm01bod1 / col0-3 from `tools/xfbin_to_fbx.py`, ASBR's own lit / shadow colour maps and iris map, cel shading, ink
+outline; pose `4fgm01_dem_win_02_lp` frame 0, yaw -35). To use ASBR's drawn art instead, the user would supply the
+decrypted (launch data, `data_cpk/ui/...`, plain NUCC as its `ecmn.xfbin` was) `btlsel/char/bu_4fgm01.xfbin`,
+`csel_support_4fgm01.xfbin`, `playerCard/icon_s/icon_s_4fgm01.xfbin` and `btlsel/eng/name_l_4fgm01.xfbin`.
+
+**Portraits** (`tools/yuya_portraits.py build`, 47 files, the sets phase 1 shipped, phase 1's files as templates: format,
+size and GIDX id kept, 0x28010900 - 0x2801092E; c00 - c03 ASBR's colours 1 - 4 (navy, maroon, orange, teal: col0 - 3),
+c04 - c07 repeat them):
+- chr_13 (panel): eyes and eye-chin of the user's chr_13 human fighters (Marth, Ike, Link, Robin: E (228, 101), 56 px).
+- chr_11 / chr_12 / chr_90: that framing moved through Rosalina's sets (each a crop of her chr_90: register_best
+  0.84 / 0.84 / 0.80), so his are crops of one render as hers are. chr_70: his whole figure in rows 6 - 506.
+- chr_00 / chr_10: the user's own hexagon: ring = the median of their 13 icons outside the fitted inner hexagon,
+  backdrop = a smooth surface fitted to what those icons show; his head sized and placed as their heads (chr_00 E (49,
+  50) s 40; chr_10 E (93, 63) s 40). Every corner clear (port_check U7).
+- stock_90: his head alone (cut under the chin), fitted into Rosalina's head box with her icon's dark outline (her rim's
+  colour, 44 / 44 / 44) and drop shadow.
+- chrn_11 / chrn_12 / chrn_40 (the name plates, image-based: the game draws no text there): "YUYA / FUNGAMI" in the
+  game's plate style (`tools/sm4shclonetool` plates, DF Mincho SU) in Rosalina's plates' colours and layout. The
+  msbt text (melee.msbt) is phase 1's.
+- Contact sheet (every set and colour beside Rosalina and the user's Marth / Ike / Link / Robin / Hero) and the select
+  grid (`gigamac_build.py css-preview` with the user's chr_10 and his) are in the package's `previews/`.
+
+**Select screen**: `ui/lumen/chara/chara.lm` is the user's own, frames 67 - 72 already rewritten, shipped as is (SHA-1
+0c2d18de). port_check R6: 67 entries -> num_067, rows 14 / 13 / 14 / 13 / 13.
+
+**Series: JoJo's Bizarre Adventure, id 0x2D (45).** No ASBR logo art is readable (above), so the symbol is drawn: "JOJO"
+in a heavy italic sans (Inter Black Italic), through `tools/logo_to_mark.py --name jojo --templates <user's
+ui/replace/mark> --tex-id 0x2803A040` (wide fit 0.96 / 0.96 / 0.92; mark_00 / 30 / 60 0x2803A040 - 42, in
+`ui/replace/append/mark/`). `tools/add_series.py --no-marks --id 0x2D --title "JoJo's Bizarre Adventure"`:
+`ui_mark_db` row `[45, 1, 34, 0]` (on css_portraits_fix_v2's file), `Mmen_MarkN_jojo` in menu.msbt (en: Add Friend
+v2's file, the newest the user has; fr / sp: css_portraits_fix_v2's), the results emblem a stand-in (the Smash Bros.
+emblem, `ui/result/mark/model/jojo/`, texture 0x2803A033). His `ui_character_db` row 68 value [4] 9 (mario) -> 0x2D (one byte,
+0x21D8, on phase 1's file); extra_kinds `ui.series` "jojo"; series_ids ADDED. port_check U5: series 45 (jojo).
+
+**Executable**: a new `tools/exe_chain.py` step after `yuya`, `jojo_series` (`series_cave.py --add 0x2D:jojo`, test
+`series_test.py OUT IN --add 0x2D:jojo`, 0 failed). The chain from c5f30431 gives yuya 39fa2062 as before, then
+**022a11917917fa832153eb0aca73c5e2fe0461d7** (Cemu RPXHash 0a5dd918), twice byte for byte. Changed: the stub's count
+`li r4` at 0x0293DD4C (0xCF -> 0xD0), the only original word; the rest is in the series cave (its table and names,
+read only, no writable state). Rollback: `check_gameplay_sites.py` 0 of 3597 differ, `check_loaded_words.py` 0 ERROR,
+`rpx_reloc_at.py 0x0293DD4C` exit 0 (no relocation) in vanilla v288, be400445 and 022a1191.
+
+**Results screen**:
+- Loser panel: the panel is his 3D model framed by `param/ui/result_param.bin` (keyed by model name), not a 2D picture;
+  phase 1's entry (Rosalina's, byte for byte) stays until his model and lose motions land, then `tools/result_param.py
+  port` refits it on them.
+- Win cameras: Yuya isn't in Ultimate, so there are none to port; `port_check` R1 now treats him as `NON_ULTIMATE`
+  (INFO: the scene frames him with `motion/camera/result/default/1/`). Optional: the user's vanilla
+  `data/motion/camera/result/rosetta/` copied as `motion/camera/result/yuya/` frames Rosalina's win poses (his phase 1
+  ones); not shipped (not in any dump here), and wrong once his own win poses come.
+- Victory fanfare: needs the user's current `sound/config/bgm_fighter.fbb` (only the vanilla one is here, and the
+  ports since Squirtle extras 2 grew it), then `tools/fighter_extras.py fanfare FBB OUT --set 0x4A=<kind>` (port_check A4).
+- Announcer: `title_call_char_4fgm01.xfbin` is the title screen's call (Yuya saying the game's title: his
+  `v_sys_4fgm01.acb` cue `V_title_4fgm01_03`), not a name call, and it is an encrypted ui file. ASBR's sound files are
+  plain (`data/sound/PC/JP/v_sys_4fgm01.acb / .awb`: `V_charasel_4fgm01_01 / 02` his select-screen lines,
+  `V_title_4fgm01_03`; `v_btl_4fgm01`: battle lines) but their HCA is keyed (ciph 56), so decoding needs ASBR's HCA key.
+  A narrator saying "Yuya Fungami" would be in ASBR's narration bank (the launch data's sound folder), not the 4fgm01
+  files. Either clip then goes into `snd_se_narration_characall.nus3bank` with his ids in `ui_sound_call_voice_db.bin`
+  (`fighter_extras.py narration`, written for Ultimate's bank: a wav input is still to add). Phase 1's call (Rosalina's)
+  stays.
+
+**port_check** (phase 1's zip + this package, `--rpx` 022a1191): U3 47 ids / 47 files, U4 his face placed and bound,
+U5 jojo, U7 clear, R1 INFO, R4 / R6 INFO; no U* / R* ERROR. WARN: U1 (phase 2's art replaces phase 1's: intended),
+U4 the other ports' chr_10 (in their own packages), U6 3.21 MB in the preloaded folders (the same as phase 1: the
+files are the same sizes), A4 (above). The ERRORs left are phase 1's gameplay files (A1 Luma's zero-scale frames, F4
+display.mta, E12, S12, T1), which the model / moveset passes replace.
+
+Approximated: the portraits are renders, not ASBR's drawn art (lighting, pose and outline mine); the series symbol is
+a drawn "JOJO", not ASBR's logo; the results emblem is the Smash Bros. one; the hexagon's backdrop is fitted, not the
+user's source file; the dark band under his eyes is the face texture's own.

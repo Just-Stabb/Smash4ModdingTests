@@ -158,8 +158,10 @@ symbol and 0.95 - 0.99 for a wide one). `tools/series_ids.py` lists the table (`
 `series_cave.py` also rebuilds on an executable that already has the cave (it reads the cave's table back, keeps
 its names and appends; `series_test.py` checks every old id keeps its name and the new ones are added). The
 executable the user runs is built by `tools/exe_chain.py`: a fixed base (`BASE_SHA1`, Incineroar v5's c5f30431)
-then ordered steps (now one, `series`: Minecraft 0x2A, Dragon Quest 0x2B, My Hero Academia 0x2C -> 101a3866), each
-in its own `tools/exe_layout.py` region, each run through `rpx_patch.py` and its test, so a later step (another
+then ordered steps (`series`: Minecraft 0x2A, Dragon Quest 0x2B, My Hero Academia 0x2C -> 101a3866; ...; after
+`yuya` (39fa2062), `jojo_series`: JoJo 0x2D -> 022a1191, the same cave rebuilt, the stub's count 0xCF -> 0xD0 the one
+original word changed; the step list is exe_chain.py's docstring), each
+in its own `tools/exe_layout.py` region (the series steps in the series cave 0x04B8B000 - 0x04B8C000), each run through `rpx_patch.py` and its test, so a later step (another
 fix) is stacked on the same base and the final executable rebuilt byte for byte.
 
 **The fighter folder** (`--folder BASE_DIR OUT_DIR` → `OUT_DIR/fighter/<name>/`). Paths the executable

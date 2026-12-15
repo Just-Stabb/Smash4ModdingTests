@@ -6,7 +6,7 @@ fixes, Squirtle v1-v5, Sephiroth's tests, Steve's, Incineroar's).
   python3 tools/port_check.py NAME PKG [PKG ...] [--vanilla DIR] [--ult-param PRC] [--labels CSV]
                               [--motion-list BIN] [--rpx RPX] [--strict]
   python3 tools/port_check.py --results NAME PKG [PKG ...] [--vanilla DIR] [--rpx RPX]
-      only the results-screen, select-screen and Kirby-copy checks (R1 / R2 / R3 / R4 / R6 / U3 / U4 / R5), for any fighter put on
+      only the results-screen, select-screen and Kirby-copy checks (R1 / R2 / R3 / R4 / R6 / U3 / U4 / U5 / U6 / U7 / R5), for any fighter put on
       the character select screen (a vanilla kind such as littlemacg as well as a port)
 
 NAME: the port (an extra_kinds.json record: brave, pzenigame, ...). PKG: zips or folders, in the
@@ -1666,6 +1666,44 @@ def check_portraits(inst, name, rep):
                     'ultimate_portraits.py\'s stock fit)' % (rel, 100 * drawn))
 
 
+def check_hex_icons(inst, name, rep):
+    """U7 hex-icon (Yuya phase 1, the user: his chr_10 "was vanilla Rosalina's rectangular art and stuck out of the
+    grid"; Byleth v3 / v4's close-up too): the user's UI mod draws every select-screen icon (chr_00 128 x 128, chr_10
+    192 x 128) as a hexagon (a dark ring, the rest clear: every corner of their files has alpha 0), so an icon with
+    opaque corners is a rectangle that spills over its neighbours in the connected honeycomb. ERROR for this
+    fighter's chr_00 / chr_10 with a corner block (a tenth of the side) more than 1/8 opaque on average; build them
+    on the user's hexagon (tools/yuya_portraits.py hex_frame, tools/ultimate_portraits.py fit_hexagon)."""
+    try:
+        ui = (record(name).get('ui') or {}).get('name') or record(name).get('cap') or name.capitalize()
+    except SystemExit:
+        return
+    sys.path.insert(0, HERE)
+    import nut
+    bad, seen = [], 0
+    for st in ('chr_00', 'chr_10'):
+        for rel in inst.glob(r'ui/replace/(?:append/)?chr/%s/%s_%s_\d\d\.nut' % (st, st, re.escape(ui))):
+            raw = inst.get(rel)
+            try:
+                if raw[:4] == b'NTP3':
+                    a = nut.read_ntp3(raw)[0][2]
+                else:
+                    d, ts = nut.load_bytes(raw)
+                    a = nut.decode(d, ts[0])
+            except Exception:                              # noqa: BLE001  U3 / U1 report unreadable files
+                continue
+            seen += 1
+            al = a[..., 3].astype(float)
+            k = max(4, al.shape[0] // 10)
+            corners = [al[:k, :k].mean(), al[:k, -k:].mean(), al[-k:, :k].mean(), al[-k:, -k:].mean()]
+            if max(corners) > 32:
+                bad.append('%s (corner alpha %s)' % (rel.rsplit('/', 1)[1], '/'.join('%d' % c for c in corners)))
+    if bad:
+        rep.add('ERROR', 'U7 hex-icon', 'select-screen icons with opaque corners (a rectangle in the user\'s hexagon '
+                'grid: it sticks out over its neighbours): %s' % ', '.join(bad))
+    elif seen:
+        rep.add('INFO', 'U7 hex-icon', '%d chr_00 / chr_10 icons, every corner clear (hexagon)' % seen)
+
+
 def check_weapon_motion(inst, name, rec, rep):
     """W5: a new article whose base weapon kind has no MotionModule (its module row's slot 7 a null constructor: Zelda's
     light arrow) and no "modules" giving it one, with commands in its ACMD: its scripts never run, so no hitbox, no
@@ -3163,7 +3201,12 @@ def check_assets(inst, name, base, rep):
 
 
 # added kinds that aren't Ultimate ports (no Ultimate win cameras to want): Supamario is a Mario variant
-NON_ULTIMATE = ('supamario',)
+# added kinds that aren't Ultimate characters (Yuya phase 2: ASBR's Yuya Fungami): no Ultimate win camera exists for
+# them, so R1 doesn't ask for one; the result scene plays motion/camera/result/default/1/ ("NOT FOUND CAMERA!",
+# xscene_result.xtal) for a winner without a folder of its own, which is how every vanilla-less winner was framed
+# before the camera step. A camera of their own (their source game's, or the base's vanilla folder while they play the
+# base's win poses) is an improvement, not a fix: R1 INFO says which.
+NON_ULTIMATE = ('supamario', 'yuya')
 
 
 def win_motions(inst, name):
@@ -3212,7 +3255,15 @@ def check_lod_and_camera(inst, name, src, ult, rep):
     have = [w for w in wins if inst.get('motion/camera/result/%s/%d/camera_motion.omo' % (name, w)) is not None
             and inst.get('motion/camera/result/%s/%d/camera_motion.vbn' % (name, w)) is not None]
     old = [w for w in wins if inst.get('fighter/%s/camera/result/win%d/camera_motion.omo' % (name, w)) is not None]
-    if cam is None and not wins:
+    if name in NON_ULTIMATE and not wins:
+        own = sorted({int(m.group(1)) for m in (re.match(r'motion/camera/result/%s/(\d+)/camera_motion\.omo$' % name, k)
+                                                for k in inst.files) if m})
+        rep.add('INFO', 'R1 win-camera', '%s is not an Ultimate character (NON_ULTIMATE): no Ultimate win camera to port; '
+                '%s' % (name, 'its own cameras %s in motion/camera/result/%s/' % (own, name) if own else
+                        'the result scene frames its win poses %s with motion/camera/result/default/1/ (its base\'s '
+                        'vanilla folder copied as motion/camera/result/%s/ would frame the base\'s poses)' % (
+                            ['j02win%d' % w for w in played] or 'none', name)))
+    elif cam is None and not wins:
         rep.add('INFO', 'R1 win-camera', 'no Ultimate camera folder for %s (port_sources "ult_camera": camera-SSBU.zip)'
                 % (ult or name))
     elif len(have) < len(wins):
@@ -5204,7 +5255,12 @@ def check_css_faces(inst, name, kind, src, rep, rpx=None):
     have = set(_ui_files(inst, src, r'ui/replace/(?:append/)?chr/chr_10/[^/]+\.nut'))
     van_ui = bool(src.get('vanilla') and os.path.isdir(os.path.join(src['vanilla'], 'ui', 'replace')))
     mine = kind is not None and [e[0][1] for e in ents if e[5][1] == 1 and e[6][1] == kind and e[2][1]]
-    missing, unchecked = [], 0
+    missing, elsewhere, unchecked = [], [], 0
+    # a package set that ships another added fighter's chr_10 (a select-screen fix) answers for every added face; a
+    # one-fighter release (Yuya phase 2) ships its own only, the others' come from their own packages
+    added_names = {names.get(e) for e in order if isinstance(e, int) and 59 <= e < 200 and e not in (mine or [])}
+    others_shipped = any(re.search(r'chr_10_(\w+?)_\d\d\.nut$', h) and
+                         re.search(r'chr_10_(\w+?)_\d\d\.nut$', h).group(1) in added_names for h in have)
     for k, ent in enumerate(order, 1):
         if ent == 'mii':
             files = ['chr_10_Miiall_01.nut']
@@ -5218,13 +5274,19 @@ def check_css_faces(inst, name, kind, src, rep, rpx=None):
         rels = ['ui/replace/%schr/chr_10/%s' % (a, f) for f in files for a in ('', 'append/')]
         if any(r in have for r in rels):
             continue
-        if van_ui or ent in (mine or []) or (isinstance(ent, int) and 59 <= ent < 200):
+        if van_ui or ent in (mine or []) or (isinstance(ent, int) and 59 <= ent < 200 and others_shipped):
             missing.append('face_%03d %s' % (k, files[0]))
+        elif isinstance(ent, int) and 59 <= ent < 200:
+            elsewhere.append('face_%03d %s' % (k, files[0]))
         else:
             unchecked += 1
     if missing:
         rep.add('ERROR', 'U4 css-faces', 'no chr_10 portrait for %s (ui/replace[/append]/chr/chr_10/): that face is blank'
                 % ', '.join(missing))
+    if elsewhere:
+        rep.add('WARN', 'U4 css-faces', 'other added fighters\' chr_10 not in these packages (each ships in its own '
+                'package, not checked here: pass the packages, or --vanilla with the install\'s ui/): %s'
+                % ', '.join(elsewhere))
     rep.add('INFO', 'U4 css-faces', 'num_%03d: %d faces checked%s%s' % (
         count, count, '' if not unchecked else '; %d vanilla entries\' chr_10 not in the packages (no --vanilla ui/ '
         'to look in)' % unchecked, '' if errs or missing else ', all placed and bound'))
@@ -5468,7 +5530,7 @@ def main():
     ap.add_argument('--motion-list')
     ap.add_argument('--strict', action='store_true')
     ap.add_argument('--results', action='store_true', help='only the results-screen checks (R1 win cameras, R2 '
-                    'result_param, R3 result motions, R4 select-screen id, R6 select-screen grid, U4 select-screen faces, U3 portrait texture ids, U5 series, U6 select-screen preloads, R5 Kirby copy), for any fighter made playable (a vanilla kind too: littlemacg)')
+                    'result_param, R3 result motions, R4 select-screen id, R6 select-screen grid, U4 select-screen faces, U7 hexagon icons, U3 portrait texture ids, U5 series, U6 select-screen preloads, R5 Kirby copy), for any fighter made playable (a vanilla kind too: littlemacg)')
     ap.add_argument('--rpx', help='the executable (motion tables) when the packages hold none (code/cross_f.rpx)')
     a = ap.parse_args()
     import port_sources
@@ -5490,6 +5552,7 @@ def main():
         check_css_id(inst, a.name, kind, src, rep, a.rpx)
         check_css_grid(inst, src, rep)
         check_css_faces(inst, a.name, kind, src, rep, a.rpx)
+        check_hex_icons(inst, a.name, rep)
         check_portrait_ids(inst, src, rep)
         check_series(inst, a.name, kind, src, rep, a.rpx)
         check_css_preload(inst, a.pkgs, rep, a.rpx)
@@ -5553,6 +5616,7 @@ def main():
     check_scale_compensate(inst, a.name, rec, rep, os.path.dirname(motion_list) if motion_list else None)
     check_assets(inst, a.name, base, rep)
     check_portraits(inst, a.name, rep)
+    check_hex_icons(inst, a.name, rep)
     check_lod_and_camera(inst, a.name, src, base['ult'], rep)
     check_motion_groups(inst, a.name, src, base['ult'], kind, rep)
     check_slot_moves(inst, a.name, src, base['ult'], rep)
