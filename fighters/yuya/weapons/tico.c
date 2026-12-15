@@ -573,6 +573,8 @@ void func_43()
     func_42();
     global21 = 0;
     yy_slot = -1;
+    yy_scale = 1.0f;
+    yy_last_yf = -1.0f;
     global14 = yy_pin; // the pin, every frame
 }
 
@@ -4586,23 +4588,99 @@ void func_288()
 int yy_slot;                 // Yuya's player slot (0 - 7), -1: not found yet
 int yy_motion;               // the idle he plays: FitRosettaTicoMainA00FreeWait1 (motion 0x3D)
 
-// the offset from Yuya (placeholder: behind his shoulder; ASBR's per-mode STAND_OFFSET_SET values come later)
+// Phase 4: Highway Star's place is ASBR's (docs/asbr-stand-code.md "Placement", "STAND_OFFSET_SET"): every frame he
+// snaps to Yuya's position + the live STAND_MODE offset: its first value along Yuya's facing, its third up (ASBR
+// units: x 0.1 as the model, x Yuya's scale: fighter_param scale 0x0300002C, published by Yuya in VAR_29 =
+// SLOTn_SHARED_5 while no Highway Star mode uses it, cached here as yy_scale). The offset's second value (sideways, ASBR's
+// depth) is dropped: Smash 4's hit tests run in 3D (sphere / capsule distances with z) and every fighter is at z 0,
+// so a depth offset would make his hits miss; the drawn place follows the same position (no separate draw offset).
+// The fourth value (1.1, probably his scale in ASBR) is not used (open).
+// The live offset: Highway Star's preset (40, 50, 10) (constructor 0xDD828), each move's ME_STAND_OFFSET_SET /
+// ME_STAND_OFFSET_RESET (tools/asbr_prm.py 0x9C / 0x9D) at its frames, blended linearly over its frames (the blend's
+// curve is open in ASBR). Their anm frames (30 fps) are the slot's game frames through its baked rates
+// (yuya_motions.json: game frame = sum of 2 / rate over the anm frames before it), Yuya's frame (VAR_28):
+//   0x254 StandOnAttackDash   4hws01 SPA_S_15 anm 2 SET (50, 30, -10) blend 4    -> game 4.44 - 13.33
+//   0x258 StandOnAttackLw4    4fgm01 ATK_S_2H anm 7 SET (80, 50, 10) blend 0     -> game 9.33 (at once)
+//                                            anm 13 RESET blend 3                 -> game 19.33 - 23.33
+//   0x259 StandOnAttackAirF   4hws01 ATK_S_8M anm 0 SET (50, 50, -40) blend 5    -> game 0 - 10
+//   0x261 / 0x262 StandOnSpecial(Air)Hi 4hws01 SPA_S_11 anm 6 SET (50, 0, 20) blend 4 -> game 10.08 - 16.81
+//                                            anm 35 RESET blend 9                 -> game 52.73 - 63.51
+//   every other motion: the preset (each entry's End RESET with blend -1 = at once).
+// Stand off (hidden) he keeps the preset too (NO_STAND_MODE's values were not read in ASBR).
+float yy_last_yf;            // Yuya's frame last frame (-1: none)
+float yy_scale;              // Yuya's scale (his fighter_param scale), cached while VAR_29 holds it
+
+float yy_pick(int c, float f, float u)
+{
+    if (c == 0)
+    {
+        return f;
+    }
+    return u;
+}
+
+float yy_lerp(float a, float b, float t)
+{
+    if (t < 0)
+    {
+        t = 0;
+    }
+    if (t > 1.0f)
+    {
+        t = 1.0f;
+    }
+    return a + (b - a) * t;
+}
+
+// component c (0 forward, 1 up) of the live STAND_MODE offset for Yuya's motion ym at his frame yf, ASBR units
+float yy_live(int ym, float yf, int c)
+{
+    float base;
+    float t;
+    base = yy_pick(c, 40.0f, 10.0f);
+    if (ym == 0x254)
+    {
+        t = yy_pick(c, 50.0f, -10.0f);
+        return yy_lerp(base, t, (yf - 4.44f) / 8.89f);
+    }
+    if (ym == 0x258)
+    {
+        t = yy_pick(c, 80.0f, 10.0f);
+        if (yf < 9.33f)
+        {
+            return base;
+        }
+        if (yf < 19.33f)
+        {
+            return t;
+        }
+        return yy_lerp(t, base, (yf - 19.33f) / 4.0f);
+    }
+    if (ym == 0x259)
+    {
+        t = yy_pick(c, 50.0f, -40.0f);
+        return yy_lerp(base, t, yf / 10.0f);
+    }
+    if (ym == 0x261 || ym == 0x262)
+    {
+        t = yy_pick(c, 50.0f, 20.0f);
+        if (yf < 52.73f)
+        {
+            return yy_lerp(base, t, (yf - 10.08f) / 6.73f);
+        }
+        return yy_lerp(t, base, (yf - 52.73f) / 10.78f);
+    }
+    return base;
+}
+
 float yy_offset_fwd()
 {
-    if (yy_attacking())
-    {
-        return 0;
-    }
-    return -7.0f;
+    return yy_live((int)yy_shared(yy_slot, 3), yy_shared(yy_slot, 4), 0) * 0.1f * yy_scale;
 }
 
 float yy_offset_up()
 {
-    if (yy_attacking())
-    {
-        return 0;
-    }
-    return 6.0f;
+    return yy_live((int)yy_shared(yy_slot, 3), yy_shared(yy_slot, 4), 0x1) * 0.1f * yy_scale;
 }
 
 float yy_slot_pos(int s, int n)
@@ -4691,6 +4769,14 @@ void yy_pin()
         AttackModule(0x2719);
         return;
     }
+    if (yy_shared(yy_slot, 7) < 0.5f && yy_shared(yy_slot, 5) > 0.3f && yy_shared(yy_slot, 5) < 5.0f)
+    {
+        yy_scale = yy_shared(yy_slot, 5);   // VAR_29: Yuya's scale while no mode uses it (VAR_31 0)
+    }
+    if (yy_scale < 0.3f)
+    {
+        yy_scale = 1.0f;
+    }
     st = yy_slot_status(yy_slot);
     if (st != 0xb1 && st != 0x14c)
     {
@@ -4729,11 +4815,15 @@ void yy_follow()
     int ym;
     int hm;
     float yf;
+    float yr;
     ym = (int)yy_shared(yy_slot, 3);
     yf = yy_shared(yy_slot, 4);
+    yr = yy_shared(yy_slot, 3) - (float)ym;  // phase 4: Yuya's smash charge (his AttackModule power - 1) in the fraction
+    AttackModule(0x2728, 1.0f + yr);        // his hits take Yuya's charge (Luma's come natively; HS's statuses are MSC)
     hm = yy_hs_motion(ym);
     if (hm < 0)
     {
+        yy_last_yf = -1.0f;
         if (MotionModule(0x7) != yy_motion || MotionModule(0x2712))
         {
             func_24(yy_motion, 0, 1.0f);
@@ -4743,17 +4833,31 @@ void yy_follow()
     if (MotionModule(0x7) != hm)
     {
         MotionModule(0x1, hm, yf, 1.0f);
+        yy_last_yf = yf;
         return;
     }
-    if (MotionModuleF(0x1) - yf > 1.5f || yf - MotionModuleF(0x1) > 1.5f)
+    // phase 4: Yuya's frame standing still (a smash attack's charge hold, hitlag): Highway Star holds that frame too
+    if (yf - yy_last_yf < 0.01f && yy_last_yf - yf < 0.01f)
     {
-        MotionModule(0x2713, yf);
+        MotionModule(0x4, 0);
+        if (MotionModuleF(0x1) - yf > 0.5f || yf - MotionModuleF(0x1) > 0.5f)
+        {
+            MotionModule(0x2713, yf);
+        }
     }
+    else
+    {
+        MotionModule(0x4, 1.0f);
+        if (MotionModuleF(0x1) - yf > 1.5f || yf - MotionModuleF(0x1) > 1.5f)
+        {
+            MotionModule(0x2713, yf);
+        }
+    }
+    yy_last_yf = yf;
 }
 
-// a Stand-on attack (Yuya's StandOn motions 0x253 - 0x264): Highway Star stands where his clip has him from Yuya's
-// origin (offset 0), so his hits land where ASBR's do from Yuya; everything else keeps phase 1's placeholder offset
-// (ASBR's per-move STAND_OFFSET_SET is the specials phase's)
+// a Stand-on attack (Yuya's StandOn motions 0x253 - 0x264), shown (phase 2: it set offset 0; phase 4: no longer used for
+// the place, which is ASBR's live offset for every motion)
 int yy_attacking()
 {
     int ym;

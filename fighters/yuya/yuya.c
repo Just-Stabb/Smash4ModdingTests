@@ -7050,7 +7050,9 @@ void func_288()
     var0 = var1 / (float)var2;
     WorkModule(0x7, var2, 0x11000005);
     WorkModule(0x7, var2, 0x11000009);
+    var3 = MotionModuleF(0x1);              // phase 4: the start's frame (its hold frame)
     func_22(0x62, 0, var0);
+    yy_smash_hold(var3);
     func_78(func_289);
 }
 
@@ -7114,7 +7116,7 @@ void func_292()
     var0 = ComboModule(0);
     if (var0 == 0x1)
     {
-        var1 = WorkModule(0x6, 0x11000002);
+        var1 = yy_standon_motion(WorkModule(0x6, 0x11000002));   // phase 4: Stand on: his StandOn pose goes on
         var2 = WorkModuleF(0, 0x1000006);
         MotionModule(0x26, var1, var2, 1.0f);
     }
@@ -7317,7 +7319,9 @@ void func_305()
     var0 = var1 / (float)var2;
     WorkModule(0x7, var2, 0x11000005);
     WorkModule(0x7, var2, 0x11000009);
+    var3 = MotionModuleF(0x1);              // phase 4: the start's frame (its hold frame)
     func_22(0x67, 0, var0);
+    yy_smash_hold(var3);
     func_78(func_306);
 }
 
@@ -7356,7 +7360,7 @@ void func_308()
     var0 = ComboModule(0);
     if (var0 == 0x1)
     {
-        var1 = 0x65;
+        var1 = yy_standon_motion(0x65);     // phase 4: Stand on: his StandOn pose goes on
         var2 = WorkModuleF(0, 0x1000006);
         MotionModule(0x26, var1, var2, 1.0f);
     }
@@ -7807,6 +7811,7 @@ void func_345()
         var0 *= var3;
     }
     AttackModule(0x2728, var0);
+    yy_charge = var0;                       // phase 4: Highway Star's hits take it (yy_publish)
     if (BattleObject(0x6e, 0x31) == 0x1 && WorkModuleF(0, 0x25) <= 0)
     {
         var4 = 0x1;
@@ -36334,6 +36339,7 @@ void func_2241()
     global14 = func_82;
     global13 = func_81;
     global21 = func_107;
+    yy_charge = 1.0f;
     sys_0(0x7, func_36);
     BattleObject(0x32, 0x2f, 0x10000083, 0x20000078);
 }
@@ -37557,11 +37563,11 @@ int yy_standon_motion(int m)
     {
         return 0x256;               // AttackLw3 -> StandOnAttackLw3 (Stand 2M)
     }
-    if (m == 0x5f)
+    if (m == 0x5f || m == 0x5e || m == 0x61 || m == 0x62)
     {
         return 0x257;               // AttackS4 -> StandOnAttackS4S (Stand 5H)
     }
-    if (m == 0x65)
+    if (m == 0x65 || m == 0x67)
     {
         return 0x258;               // AttackLw4 -> StandOnAttackLw4 (Stand 2H)
     }
@@ -37616,9 +37622,51 @@ int yy_standon_motion(int m)
     return m;
 }
 
-// every frame (func_82): what Highway Star pairs with
+// every frame (func_82): what Highway Star pairs with. Phase 4: VAR_27 carries Yuya's smash charge in its fraction
+// (his attack power - 1, at most 0.999: Highway Star's hits take it; readers truncate to the motion), VAR_29 his
+// scale (fighter_param scale 0x0300002C: Highway Star's offsets scale with him) while VAR_31 is 0 (no mode uses it)
+float yy_charge;
+
 void yy_publish()
 {
-    yy_set(3, (float)MotionModule(0x7));
+    int m;
+    float c;
+    m = MotionModule(0x7);
+    c = 0;
+    if (m == 0x257 || m == 0x258)
+    {
+        c = yy_charge - 1.0f;
+        if (c < 0)
+        {
+            c = 0;
+        }
+        if (c > 0.999f)
+        {
+            c = 0.999f;
+        }
+    }
+    else
+    {
+        yy_charge = 1.0f;
+    }
+    yy_set(3, (float)m + c);
     yy_set(4, MotionModuleF(0x1));
+    if (yy_var(7) < 0.5f)
+    {
+        yy_set(5, WorkModuleF(0, 0x300002c));
+    }
+}
+
+// phase 4: a smash attack's charge hold (Stand on): Yuya holds his StandOn pose at the start's hold frame (the hold
+// motion AttackS4Hold 0x62 / AttackLw4Hold 0x67 maps to the StandOn attack; its frame and rate are put back here),
+// Highway Star holds his paired attack at the same frame (tico.c yy_follow: Yuya's frame stands still)
+void yy_smash_hold(float f)
+{
+    int m;
+    m = MotionModule(0x7);
+    if (m == 0x257 || m == 0x258)
+    {
+        MotionModule(0x2713, f);
+        MotionModule(0x4, 0);
+    }
 }

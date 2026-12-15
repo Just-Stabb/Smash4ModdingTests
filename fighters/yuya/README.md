@@ -685,3 +685,50 @@ frame): jab, Stand-on forward tilt with Highway Star's box, forward smash, forwa
 smash charge animations are Rosalina's; the result faces are neutral; the 0.4 damage rule and the level knockback are
 mine (ASBR has no Smash knockback); his ASBR stagger hits (most of them, smashes included) are 361 stagger hits here,
 so his Stand-off smashes don't kill early.
+
+## Phase 4: Stand-on specials
+
+### Highway Star's place and the Stand-on smashes (fix of the phase 2 in-game reports)
+
+**Placement (ASBR's, `weapons/tico.c` yy_live / yy_offset_*).** Every frame Highway Star snaps to Yuya's position plus
+the live STAND_MODE offset, as ASBR's placement (docs/asbr-stand-code.md "Placement", "STAND_OFFSET_SET"):
+- the preset is Highway Star's constructor's (40, 50, 10) (ASBR 0xDD828), in every motion, the idle and Stand off
+  included (phase 1's (-7, +6) placeholder and phase 2's "offset 0 during attacks" are gone: they put him on Yuya);
+- the first value goes along Yuya's facing, the third up, in ASBR units x 0.1 (the model's scale) x Yuya's scale
+  (his fighter_param `scale` 0x0300002C, read at run time: Yuya publishes it in VAR_29, Highway Star caches it), so
+  the offsets grow with him when his scale is raised;
+- the second value (50, sideways = ASBR's depth) is **dropped**: Smash 4's hit tests are 3D (sphere / capsule
+  distances with z) and every fighter stands at z 0, so a depth offset would make Highway Star's hits miss; MSC has
+  no separate drawn offset, so the drawn place is the hit place;
+- the fourth value (1.1) is not used (its meaning is open in ASBR);
+- each move's ME_STAND_OFFSET_SET / RESET (PRM opcodes 0x9C / 0x9D, read with `tools/asbr_prm.py`) at its anm
+  frames, converted to the slot's game frames through its baked rates (yuya_motions.json; game frame = the sum of
+  2 / rate over the anm frames before it), blended linearly over the blend frames (ASBR's curve is open):
+
+| Yuya motion | PRM (file, entry, anm frame) | Offset (ASBR units) | Game frames |
+|---|---|---|---|
+| 0x254 StandOnAttackDash | 4hws01prm SPA_S_15 anm 2 SET, blend 4 | (50, 30, -10) | 4.44 - 13.33 |
+| 0x258 StandOnAttackLw4 | 4fgm01prm ATK_S_2H anm 7 SET, blend 0; anm 13 RESET, blend 3 | (80, 50, 10) | 9.33; back 19.33 - 23.33 |
+| 0x259 StandOnAttackAirF | 4hws01prm ATK_S_8M anm 0 SET, blend 5 | (50, 50, -40) | 0 - 10 |
+| 0x261 / 0x262 StandOnSpecial(Air)Hi | 4hws01prm SPA_S_11 anm 6 SET, blend 4; anm 35 RESET, blend 9 | (50, 0, 20) | 10.08 - 16.81; back 52.73 - 63.51 |
+| every other motion | (the entries' End RESETs, blend -1) | the preset (40, 50, 10) | |
+
+**The Stand-on smashes (`yuya.c`).** Phase 2 mapped only the smash's start motion. The charge hold plays its own
+motion (AttackS4Hold 0x62, AttackLw4Hold 0x67) and the release changes motion directly (MotionModule 0x26, not
+through the Stand-on map), so Yuya fell back to his Stand-off smash and Highway Star (no pair for the hold) went
+back to his idle. Now, Stand on:
+- the hold motions and the angled forward smashes (0x5E / 0x61) map to the StandOn attack (0x257 / 0x258);
+- the hold status puts Yuya's StandOn pose back on the start's frame (its hold frame) at rate 0 (yy_smash_hold);
+- the release goes through the Stand-on map, so the StandOn pose goes on from the hold frame;
+- Highway Star holds his paired attack on Yuya's frame while Yuya's frame stands still (rate 0: the hold frame of
+  the body script, which is ACMD's charge flag frame, just before Highway Star's first hit), then plays it in sync;
+- the charge: Yuya's smash power multiplier (the value his attack status gives `AttackModule(0x2728)`) is published
+  in VAR_27's fraction (motion + power - 1) and Highway Star sets it on his own AttackModule (0x2728) every frame he
+  follows. Vanilla Luma's smashes take Rosalina's charge without any MSC call (her tico.c sets no power), so the
+  game does it natively for her Luma's own statuses; Highway Star's statuses are all MSC, so the MSC sets it.
+  Not checked in game: whether the native path also applies Yuya's charge to Highway Star (it would then be applied
+  twice: 1.4 x 1.4 at full charge).
+- Stand off: unchanged (the map returns the motion itself).
+- Checked the other multi-status Stand-on moves: the dash attack is one motion (no gap). Aerials' landing lag plays
+  the Stand-off landing motion (no StandOn landing slot; Highway Star idles through it); the jab has only jab 1 in
+  Stand on.
