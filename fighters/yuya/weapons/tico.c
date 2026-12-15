@@ -4578,7 +4578,8 @@ void func_288()
 //   correction, no AI, no catching up (kinetic type 2 and ground correction 0, as Rosalina's hidden-return status 4);
 //   while Yuya is dead (0xB1 / 0x14C) he stays where he was (not into the blast zone);
 // - shown only while Yuya's Stand is on (VAR_24) and Yuya isn't hidden (VAR_25): VisibilityModule;
-// - no hurtbox ever (HitModule 0x2710, 3: phase 1), no hitboxes (AttackModule 0x2719 every frame);
+// - no hurtbox ever (HitModule 0x2710, 3: phase 1); no hitboxes while hidden (AttackModule 0x2719 every frame), his
+//   paired motion's while shown (yy_follow: the hitboxes phase);
 // - never KO'd, no respawn timer: none of Rosalina's KO / dead-wait / rebirth statuses run (they are yy_main too).
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -4588,11 +4589,19 @@ int yy_motion;               // the idle he plays: FitRosettaTicoMainA00FreeWait
 // the offset from Yuya (placeholder: behind his shoulder; ASBR's per-mode STAND_OFFSET_SET values come later)
 float yy_offset_fwd()
 {
+    if (yy_attacking())
+    {
+        return 0;
+    }
     return -7.0f;
 }
 
 float yy_offset_up()
 {
+    if (yy_attacking())
+    {
+        return 0;
+    }
     return 6.0f;
 }
 
@@ -4676,10 +4685,10 @@ void yy_pin()
         yy_slot = yy_find_owner();
     }
     HitModule(0x2710, 0x3);
-    AttackModule(0x2719);
     if (yy_slot < 0)
     {
         VisibilityModule(0x2710, 0);
+        AttackModule(0x2719);
         return;
     }
     st = yy_slot_status(yy_slot);
@@ -4701,15 +4710,278 @@ void yy_pin()
     if (yy_shared(yy_slot, 0) > 0.5f && yy_shared(yy_slot, 1) < 0.5f)
     {
         VisibilityModule(0x2710, 0x1);
+        yy_follow();                        // shown: his paired motion on Yuya's frame, his hitboxes live
+        return;
     }
-    else
-    {
-        VisibilityModule(0x2710, 0);
-    }
+    VisibilityModule(0x2710, 0);
+    AttackModule(0x2719);
     if (MotionModule(0x7) != yy_motion || MotionModule(0x2712))
     {
         func_24(yy_motion, 0, 1.0f);
     }
+}
+
+// Hitboxes phase: Yuya's motion (SLOTn_SHARED_3, after his Stand-on map) and frame (SLOTn_SHARED_4) pick and time his
+// own. A paired motion starts on Yuya's frame and runs at rate 1 beside his; it is put back on Yuya's frame when the
+// two drift more than a frame apart (hitlag on one side). A motion with no pair: the idle.
+void yy_follow()
+{
+    int ym;
+    int hm;
+    float yf;
+    ym = (int)yy_shared(yy_slot, 3);
+    yf = yy_shared(yy_slot, 4);
+    hm = yy_hs_motion(ym);
+    if (hm < 0)
+    {
+        if (MotionModule(0x7) != yy_motion || MotionModule(0x2712))
+        {
+            func_24(yy_motion, 0, 1.0f);
+        }
+        return;
+    }
+    if (MotionModule(0x7) != hm)
+    {
+        MotionModule(0x1, hm, yf, 1.0f);
+        return;
+    }
+    if (MotionModuleF(0x1) - yf > 1.5f || yf - MotionModuleF(0x1) > 1.5f)
+    {
+        MotionModule(0x2713, yf);
+    }
+}
+
+// a Stand-on attack (Yuya's StandOn motions 0x253 - 0x264): Highway Star stands where his clip has him from Yuya's
+// origin (offset 0), so his hits land where ASBR's do from Yuya; everything else keeps phase 1's placeholder offset
+// (ASBR's per-move STAND_OFFSET_SET is the specials phase's)
+int yy_attacking()
+{
+    int ym;
+    if (yy_slot < 0 || yy_shared(yy_slot, 0) < 0.5f || yy_shared(yy_slot, 1) > 0.5f)
+    {
+        return 0;
+    }
+    ym = (int)yy_shared(yy_slot, 3);
+    if (ym >= 0x253 && ym <= 0x264)
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+// Yuya's motion -> Highway Star's (fighters/yuya motions' yuya_motions.json "tico": each Highway Star motion and the
+// Yuya motions it goes with; 121 - 147 the motions exe step yuya_motions appended); -1: none (his idle)
+int yy_hs_motion(int m)
+{
+    if (m == 0x0)
+    {
+        return 0x24;    // A00Wait1 -> A00Wait1
+    }
+    if (m == 0x5)
+    {
+        return 0x79;    // A00WaitItem -> A00HsWaitItem
+    }
+    if (m == 0xa)
+    {
+        return 0x7c;    // A01WalkSlow -> A01HsWalkSlow
+    }
+    if (m == 0xb)
+    {
+        return 0x7b;    // A01WalkMiddle -> A01HsWalkMiddle
+    }
+    if (m == 0xc)
+    {
+        return 0x7a;    // A01WalkFast -> A01HsWalkFast
+    }
+    if (m == 0x10)
+    {
+        return 0x2b;    // A01Turn -> A01Turn
+    }
+    if (m == 0x11)
+    {
+        return 0x28;    // A02Dash -> A02Dash
+    }
+    if (m == 0x12)
+    {
+        return 0x29;    // A02Run -> A02Run
+    }
+    if (m == 0x16)
+    {
+        return 0x2c;    // A02TurnRun -> A02TurnRun
+    }
+    if (m == 0x18)
+    {
+        return 0x30;    // A03JumpSquat -> A03JumpSquat
+    }
+    if (m == 0x19)
+    {
+        return 0x7f;    // A03JumpF -> A03HsJumpF
+    }
+    if (m == 0x1a)
+    {
+        return 0x7f;    // A03JumpF -> A03HsJumpF
+    }
+    if (m == 0x1b)
+    {
+        return 0x7e;    // A03JumpB -> A03HsJumpB
+    }
+    if (m == 0x1c)
+    {
+        return 0x7e;    // A03JumpB -> A03HsJumpB
+    }
+    if (m == 0x1d)
+    {
+        return 0x7d;    // A03JumpAerialF -> A03HsJumpAerialF
+    }
+    if (m == 0x24)
+    {
+        return 0x80;    // A04Fall -> A04HsFall
+    }
+    if (m == 0x25)
+    {
+        return 0x85;    // A04FallF -> A04HsFallF
+    }
+    if (m == 0x26)
+    {
+        return 0x84;    // A04FallB -> A04HsFallB
+    }
+    if (m == 0x27)
+    {
+        return 0x81;    // A04FallAerial -> A04HsFallAerial
+    }
+    if (m == 0x28)
+    {
+        return 0x83;    // A04FallAerialF -> A04HsFallAerialF
+    }
+    if (m == 0x29)
+    {
+        return 0x82;    // A04FallAerialB -> A04HsFallAerialB
+    }
+    if (m == 0x33)
+    {
+        return 0x86;    // A05Squat -> A05HsSquat
+    }
+    if (m == 0x34)
+    {
+        return 0x88;    // A05SquatWait -> A05HsSquatWait
+    }
+    if (m == 0x39)
+    {
+        return 0x87;    // A05SquatRv -> A05HsSquatRv
+    }
+    if (m == 0x3a)
+    {
+        return 0x32;    // A05LandingLight -> A05LandingLight
+    }
+    if (m == 0x3b)
+    {
+        return 0x31;    // A05LandingHeavy -> A05LandingHeavy
+    }
+    if (m == 0x47)
+    {
+        return 0x8a;    // B00GuardOn -> B00HsGuardOn
+    }
+    if (m == 0x48)
+    {
+        return 0x89;    // B00Guard -> B00HsGuard
+    }
+    if (m == 0x4c)
+    {
+        return 0x8c;    // B02EscapeF -> B02HsEscapeF
+    }
+    if (m == 0x4d)
+    {
+        return 0x8b;    // B02EscapeB -> B02HsEscapeB
+    }
+    if (m == 0x19b)
+    {
+        return 0x80;    // A04Fall -> A04HsFall
+    }
+    if (m == 0x23d)
+    {
+        return 0x91;    // D02SpecialHi -> D02HsOffSpecialHi
+    }
+    if (m == 0x23e)
+    {
+        return 0x91;    // D02SpecialHi -> D02HsOffSpecialHi
+    }
+    if (m == 0x23f)
+    {
+        return 0x91;    // D02SpecialHi -> D02HsOffSpecialHi
+    }
+    if (m == 0x240)
+    {
+        return 0x91;    // D02SpecialHi -> D02HsOffSpecialHi
+    }
+    if (m == 0x253)
+    {
+        return 0x8;    // C00StandOnAttack11 -> C00Attack11
+    }
+    if (m == 0x254)
+    {
+        return 0xd;    // C00StandOnAttackDash -> C00AttackDash
+    }
+    if (m == 0x255)
+    {
+        return 0x13;    // C01StandOnAttackS3S -> C01AttackS3S
+    }
+    if (m == 0x256)
+    {
+        return 0x15;    // C02StandOnAttackLw3 -> C02AttackLw3
+    }
+    if (m == 0x257)
+    {
+        return 0x17;    // C03StandOnAttackS4S -> C03AttackS4S
+    }
+    if (m == 0x258)
+    {
+        return 0x1c;    // C04StandOnAttackLw4 -> C04AttackLw4
+    }
+    if (m == 0x259)
+    {
+        return 0xf;    // C05StandOnAttackAirF -> C05AttackAirF
+    }
+    if (m == 0x25b)
+    {
+        return 0x12;    // C05StandOnAttackAirLw -> C05AttackAirLw
+    }
+    if (m == 0x25c)
+    {
+        return 0xe;    // C05StandOnAttackAirN -> C05AttackAirN
+    }
+    if (m == 0x25d)
+    {
+        return 0x8d;    // D00StandOnSpecialAirN -> D00HsSpecialAirN
+    }
+    if (m == 0x25e)
+    {
+        return 0x8e;    // D00StandOnSpecialN -> D00HsSpecialN
+    }
+    if (m == 0x25f)
+    {
+        return 0x8f;    // D01StandOnSpecialAirS -> D01HsSpecialAirS
+    }
+    if (m == 0x260)
+    {
+        return 0x62;    // D01StandOnSpecialS -> D01SpecialS
+    }
+    if (m == 0x261)
+    {
+        return 0x92;    // D02StandOnSpecialAirHi -> D02HsSpecialAirHi
+    }
+    if (m == 0x262)
+    {
+        return 0x6a;    // D02StandOnSpecialHi -> D02SpecialHi
+    }
+    if (m == 0x263)
+    {
+        return 0x93;    // D03StandOnSpecialAirLw -> D03HsSpecialAirLw
+    }
+    if (m == 0x264)
+    {
+        return 0x72;    // D03StandOnSpecialLw -> D03SpecialLw
+    }
+    return -1;
 }
 
 int yy_pre()

@@ -1,0 +1,31 @@
+{
+  "_comment": "Yuya Fungami is not an Ultimate port (ASBR, on Rosalina's base): this file only holds port_check's base_scripts_kept, the Rosalina scripts left on purpose (fighters/yuya/README.md 'Phase 2: hitboxes'). Each stays on a slot that still plays Rosalina's animation (a move the plan leaves open) or drives a status that is still hers (the specials, until the specials phase).",
+  "base_scripts_kept": {
+    "attacks3": "forward tilt (Stand off): open in the plan (the user's choice); Rosalina's animation and hit stand in",
+    "attackhi4": "up smash: open in the plan; Rosalina's animation and hit stand in",
+    "attackairb": "back air: open in the plan; Rosalina's animation and hit stand in",
+    "attackairhi": "up air (Stand off): open in the plan; Rosalina's animation and hit stand in",
+    "attack13": "jab 3: 'you choose' in the plan; Rosalina's animation and hit stand in",
+    "attack100": "rapid jab: 'you choose' in the plan; Rosalina's animation and hits stand in",
+    "attack100end": "rapid jab finisher: 'you choose' in the plan; Rosalina's stands in",
+    "attack100sub": "the rapid jab's loop hits (CALLed by attack100): 'you choose'; Rosalina's stand in",
+    "attackdash": "dash attack (Stand off): not in the plan's Stand-off table; Rosalina's animation and hit stand in",
+    "attacks4hi": "angled forward smash (up): Rosalina's animation; Yuya's 5H is the straight one only",
+    "attacks4lw": "angled forward smash (down): Rosalina's animation; Yuya's 5H is the straight one only",
+    "catchattack": "pummel: open in the plan (grab and throws); Rosalina's animation and hit stand in",
+    "throwhi": "up throw: open in the plan; Rosalina's animation and throw stand in",
+    "throwlw": "down throw: open in the plan; Rosalina's animation and throw stand in",
+    "cliffattackquick": "ledge attack: Rosalina's animation (phase 3 kept it; not in the plan yet)",
+    "downattacku": "getup attack (face up): Rosalina's animation (kept in phase 3)",
+    "downattackd": "getup attack (face down): Rosalina's animation (kept in phase 3)",
+    "slipattack": "trip attack: Rosalina's animation (kept in phase 3)",
+    "batswing4": "item swing (bat): the common item move on Rosalina's swing animation",
+    "59d1fd57": "item swing (bat, by hash): the common item move on Rosalina's swing animation",
+    "a8fdde41": "motion 0x21D (custom side-special slot): Rosalina's animation and status; the specials phase",
+    "b3495814": "motion 0x21E (custom side-special slot): Rosalina's animation and status; the specials phase",
+    "c44e6882": "motion 0x21F (custom side-special slot): Rosalina's animation and status; the specials phase",
+    "specialhi_c3": "custom up special: Rosalina's status flags on Yuya's up-special animation; the specials phase",
+    "specialhiend_c3": "custom up special end: Rosalina's animation and status; the specials phase",
+    "speciallw_c2": "custom down special: Rosalina's status flags on Yuya's down-special animation; the specials phase"
+  }
+}

@@ -150,6 +150,25 @@ def unit():
         # idempotent
         out2, _ = tx.reid('zz', new, log=lambda *a: None, add_articles=False)
         ok(not out2, 'a second rewrite changes nothing')
+        # a base's own effect-model copies that clash in vanilla too (Rosalina's EffRosettaTicoDead2 / FlyrollAura,
+        # 0x15122004): INFO; a port's own picture under that id: still the ERROR
+        eff = 'fighter/zz/effect/zz/model/%s/model.nut'
+        a_img, b_img = _img(201), _img(202)
+        base = {}
+        for nm, im in (('EffA', a_img), ('EffB', b_img)):
+            base[eff % nm] = (lambda d=nut.write_ntwu([(0x15122004, 0x1A, im)]): d)
+        with tempfile.TemporaryDirectory() as vd:
+            for nm, im in (('EffA', a_img), ('EffB', b_img)):
+                os.makedirs(os.path.join(vd, nm))
+                open(os.path.join(vd, nm, 'model.nut'), 'wb').write(nut.write_ntwu([(0x15122004, 0x1A, im)]))
+            van = tx.vanilla_digests([vd])
+        rep = tx.check(base, ports={'zz'}, vanilla=van)
+        ok(not [x for x in rep if x[0] == 'ERROR'] and any(c == 'T1 texture-clash-base' for _s, c, _m in rep),
+           'a clash the vanilla models have themselves: INFO %s' % rep)
+        own = dict(base)
+        own[eff % 'EffB'] = (lambda d=nut.write_ntwu([(0x15122004, 0x1A, _img(203))]): d)
+        rep = tx.check(own, ports={'zz'}, vanilla=van)
+        ok(any(s == 'ERROR' and c == 'T1 texture-clash' for s, c, _m in rep), 'a port\'s own picture under it: ERROR')
     finally:
         tx.registry = tx_reg
 

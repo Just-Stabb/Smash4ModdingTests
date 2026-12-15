@@ -30,11 +30,23 @@ Luma (his status table as func_43 leaves it, the per-frame hook global14):
   F  every status 0 - 0x31: pre / main / end Yuya's (yy_pre / yy_main / yy_end), init / exec / the 6th none; yy_pre's
      StatusModule(5, ...) the vanilla status 4's (situation 5, kinetic 2, GC 0)
   G  the pin, every frame: Yuya's position + (yy_offset_fwd() x his facing, yy_offset_up()), his facing; not moved
-     while Yuya is Dead / waiting; the hurtbox off (HitModule(0x2710, 3)) and the attacks cleared every frame, shown or not
+     while Yuya is Dead / waiting; the hurtbox off (HitModule(0x2710, 3)) every frame; the attacks cleared every
+     frame while hidden (Stand off, Yuya hidden, no Yuya), never while shown (his paired motion's hitboxes)
   H  visible iff the Stand is on (SLOTn_SHARED_0) and not hidden (SLOTn_SHARED_1)
   I  the owner: the Yuya whose claim is 1 (the claim then 2), nearest of those; else the nearest Yuya; a slot that is
      no longer Yuya is searched again; no Yuya: hidden, not moved
-  J  the idle (motion 0x3D, FitRosettaTicoMainA00FreeWait1) replayed when it isn't playing or has ended
+  J  hidden, or shown with a Yuya motion that has no pair: the idle (motion 0x3D, FitRosettaTicoMainA00FreeWait1),
+     replayed when it isn't playing or has ended
+Hitboxes phase (the Stand-on motions, exe step yuya_motions):
+  M  Yuya: every motion change (func_22, through global21 = func_107) plays the base slot's StandOn motion (0x253 -
+     0x264, STANDON below) while the Stand is on and he isn't hidden, the base slot otherwise; SpecialHi's in the air
+     StandOnSpecialAirHi; the custom-special offsets (global51 - 55) still apply to an unmapped slot; func_32 (the
+     specials' ground / air switch) takes the StandOn motion as the slot's; other slots untouched
+  N  Yuya publishes his motion and frame every frame (func_82): VAR_27 / VAR_28
+  P  Highway Star, shown: Yuya's motion (SLOTn_SHARED_3) -> his paired motion (PAIRS below, from yuya_motions.json
+     "tico"), started on Yuya's frame (SLOTn_SHARED_4) at rate 1; kept while within 1.5 frames of Yuya's, put back
+     on Yuya's frame past that; a Stand-on attack (Yuya's 0x253 - 0x264) pins him at offset 0, everything else at
+     the placeholder; hidden: the idle, the placeholder
 Each check prints ok / FAIL; exit 1 on a failure.
 """
 import csv
@@ -58,6 +70,18 @@ ESC_FRAME = 0x11000002    # EscapeAir's own frame count (status int)
 PROBE = 0x2000000B        # a flag Fall's vanilla loop answers (func_549: status 0xD8): shows the loop ran
 FWD, UP = -7.0, 6.0       # yy_offset_fwd() / yy_offset_up()
 IDLE = 0x3D
+
+
+# the Stand-on map (fighters/yuya/yuya.c yy_standon_motion): base slot -> StandOn motion
+STANDON = {0x50: 0x253, 0x56: 0x254, 0x58: 0x255, 0x5D: 0x256, 0x5F: 0x257, 0x65: 0x258, 0x69: 0x259, 0x6B: 0x25A,
+           0x6C: 0x25B, 0x68: 0x25C, 0x221: 0x25D, 0x211: 0x25E, 0x235: 0x25F, 0x231: 0x260, 0x23D: 0x262,
+           0x24D: 0x263, 0x249: 0x264}
+# Yuya's motion -> Highway Star's (yuya_motions.json "tico" with the exe's tables; tico.c yy_hs_motion): a sample of
+# every kind (Luma's own name, a new Hs* motion, a StandOn attack, a special, the Stand-off up special's HsOff)
+PAIRS = {0x0: 0x24, 0x253: 0x8, 0x254: 0xD, 0x255: 0x13, 0x256: 0x15, 0x257: 0x17, 0x258: 0x1C, 0x259: 0xF,
+         0x25B: 0x12, 0x25C: 0xE, 0x25D: 0x8D, 0x25E: 0x8E, 0x25F: 0x8F, 0x260: 0x62, 0x261: 0x92, 0x262: 0x6A,
+         0x263: 0x93, 0x264: 0x72, 0x23D: 0x91, 0x23E: 0x91}
+NO_PAIR = (0x25A, 0x51, 0x72, 0x5C)       # StandOnAttackAirHi (no Stand clip), Attack12, Catch, AttackHi3
 
 
 def check(what, good, detail=''):
@@ -126,6 +150,7 @@ class Yuya(Base):
         self.luma, self.made, self.pressed, self.status = False, 0, set(), 0
         self.ints, self.flags = {}, set()
         self.ledge, self.trans = False, set()
+        self.motion, self.mframe = 0, 0.0
 
     def sys(self, sid, a):
         self.calls.append((sid, tuple(a)))
@@ -159,6 +184,13 @@ class Yuya(Base):
             return int(a[1] in self.pressed)
         if sid == 0x15:                                       # PostureModuleF: facing
             return f2i(1.0)
+        if sid == 0x12 and op == 0x1:                         # MotionModule(1, kind, frame, rate): change
+            self.motion = a[1]
+            return 0
+        if sid == 0x12 and op == 0x7:                         # MotionModule(7): the kind playing
+            return self.motion
+        if sid == 0x13 and op == 0x1:                         # MotionModuleF(1): the frame
+            return f2i(self.mframe)
         return 0
 
     def count(self, sid, args):
@@ -177,13 +209,15 @@ class Luma(Base):
         Base.__init__(self, path, cpath)
         self.reg, self.vis, self.pos, self.lr = {}, None, (100.0, 50.0, 0.0), 1.0
         self.motion, self.ended, self.slots, self.pre = None, False, {}, None
+        self.mframe, self.rate, self.sets = 0.0, None, []
 
-    def slot(self, s, kind=0x4A, x=0.0, y=0.0, z=0.0, lr=1.0, status=0, on=0.0, hide=0.0, claim=0.0):
+    def slot(self, s, kind=0x4A, x=0.0, y=0.0, z=0.0, lr=1.0, status=0, on=0.0, hide=0.0, claim=0.0, motion=0x0,
+             frame=0.0):
         self.floats[POS + 4 * s], self.floats[POS + 4 * s + 1] = x, y
         self.floats[POS + 4 * s + 2], self.floats[POS + 4 * s + 3] = z, lr
         self.floats[KIND + 8 * (s + 3) + 5] = float(kind)
         self.floats[KIND + 8 * (s + 3) + 2] = float(status)
-        for k, v in enumerate((on, hide, claim)):
+        for k, v in enumerate((on, hide, claim, float(motion), frame)):
             self.floats[SHARED + 8 * s + k] = v
 
     def shared(self, s, k):
@@ -211,9 +245,15 @@ class Luma(Base):
         if sid == 0x39 and op == 0x2710:                      # VisibilityModule(0x2710, on)
             self.vis = a[1]
             return 0
+        if sid == 0x13 and op == 0x1:                         # MotionModuleF(1): the frame
+            return f2i(self.mframe)
         if sid == 0x12:                                       # MotionModule
             if op == 0x1:
                 self.motion, self.ended = a[1], False
+                self.mframe, self.rate = i2f(a[2]), i2f(a[3])
+            elif op == 0x2713:                                # set the frame
+                self.mframe = i2f(a[1])
+                self.sets.append(self.mframe)
             elif op == 0x7:
                 return self.motion if self.motion is not None else 0xFFFFFFFF
             elif op == 0x2712:
@@ -662,9 +702,9 @@ def luma_checks(path, cpath):
     check('I the claimed Yuya (claim 1) over a nearer one; claim set 2', L.G('yy_slot') == 2 and L.shared(2, 2) == 2.0,
           'slot %s, claim %s' % (L.G('yy_slot'), L.shared(2, 2)))
     check('G pinned: his position + (%.0f x facing, %.0f)' % (FWD, UP), L.pos == (30.0 + FWD, 10.0 + UP, 0.0), str(L.pos))
-    check('G hurtbox off and attacks cleared', L.count(0x2D, (0x2710, 3)) == 1 and L.count(0x2E, (0x2719,)) == 1)
+    check('G hurtbox off; shown: attacks not cleared', L.count(0x2D, (0x2710, 3)) == 1 and L.count(0x2E, (0x2719,)) == 0)
     check('H Stand on, not hidden: shown', L.vis == 1)
-    check('J the idle played', L.motion == IDLE)
+    check('P Yuya\'s Wait1 (0): his A00Wait1 (0x24)', L.motion == 0x24, '0x%X' % (L.motion or 0))
     trail = []
     for f, (x, lr) in enumerate([(31.5, 1.0), (33.0, 1.0), (33.0, -1.0), (20.0, -1.0)]):
         L.slot(2, x=x, y=10.0 + f, lr=lr, on=1.0, claim=2.0)
@@ -675,16 +715,20 @@ def luma_checks(path, cpath):
     L.frame()
     check('H hidden (a hit): not shown, still pinned, hurtbox off',
           L.vis == 0 and L.pos == (40.0 - FWD, 16.0, 0.0) and L.count(0x2D, (0x2710, 3)) == 1)
-    L.slot(2, x=40.0, y=10.0, lr=-1.0, on=0.0, claim=2.0)
+    check('G hidden: attacks cleared', L.count(0x2E, (0x2719,)) == 1)
+    L.slot(2, x=40.0, y=10.0, lr=-1.0, on=0.0, claim=2.0, motion=0x50)
     L.frame()
-    check('H Stand off: not shown, hurtbox off, attacks cleared',
-          L.vis == 0 and L.count(0x2D, (0x2710, 3)) == 1 and L.count(0x2E, (0x2719,)) == 1)
+    check('H Stand off: not shown, hurtbox off, attacks cleared, the idle (no pairing)',
+          L.vis == 0 and L.count(0x2D, (0x2710, 3)) == 1 and L.count(0x2E, (0x2719,)) == 1 and L.motion == IDLE)
     for st in (0xB1, 0x14C):
         L.slot(2, x=999.0, y=999.0, lr=-1.0, status=st, on=0.0, hide=1.0, claim=2.0)
         p = L.pos
         L.frame()
         check('G Yuya 0x%X: not moved, hidden' % st, L.pos == p and L.vis == 0)
-    L.slot(2, x=40.0, y=10.0, lr=1.0, on=1.0, claim=2.0)
+    check('J hidden: the idle', L.motion == IDLE)
+    L.slot(2, x=40.0, y=10.0, lr=1.0, on=1.0, claim=2.0, motion=0x25A)
+    L.frame()
+    check('J shown, a Yuya motion with no pair (StandOnAttackAirHi): the idle', L.motion == IDLE)
     L.ended = True
     L.frame()
     check('J the idle replayed when it ended', L.motion == IDLE and not L.ended)
@@ -710,6 +754,99 @@ def luma_checks(path, cpath):
           str(L2.G('yy_slot')))
 
 
+def motion_checks(path, cpath):
+    """M / N: Yuya's Stand-on map and what he publishes"""
+    def yuya(on, hide=0.0, situation=0):
+        y = Yuya(path, cpath)
+        y.floats[VAR], y.floats[VAR + 1] = on, hide
+        y.gset('global21', y.fn['func_107'].bounds[0])
+        y.gset('global18', situation)
+        y.gset('global51', 0xFFFFFFFF)
+        return y
+
+    y = yuya(1.0)
+    bad = []
+    for base, so in sorted(STANDON.items()):
+        y.run('func_22', base, f2i(0.0), f2i(1.0))
+        if y.motion != so:
+            bad.append('0x%X -> 0x%X' % (base, y.motion))
+    check('M Stand on: each base slot plays its StandOn motion (%d slots)' % len(STANDON), not bad, ' '.join(bad))
+    ya = yuya(1.0, situation=2)
+    ya.run('func_22', 0x23D, f2i(0.0), f2i(1.0))
+    check('M Stand on, SpecialHi in the air: StandOnSpecialAirHi (0x261)', ya.motion == 0x261, '0x%X' % ya.motion)
+    other = [m for m in (0x0, 0x51, 0x52, 0x5C, 0x63, 0x6A, 0x72, 0x78, 0x79, 0x239, 0x245, 0x251) if
+             (y.run('func_22', m, f2i(0.0), f2i(1.0)), y.motion)[1] != m]
+    check('M Stand on: other slots untouched (jab 2 / 3, up tilt, up smash, back air, grab, throws, up special '
+          'start, Final Smash, idle)', not other, str([hex(m) for m in other]))
+    for on, hide, why in ((0.0, 0.0, 'Stand off'), (1.0, 1.0, 'Stand on but hidden')):
+        y2 = yuya(on, hide)
+        bad = [b for b in STANDON if (y2.run('func_22', b, f2i(0.0), f2i(1.0)), y2.motion)[1] != b]
+        check('M %s: the base slots play as they are' % why, not bad, str([hex(b) for b in bad]))
+    y3 = yuya(0.0)
+    y3.gset('global51', 0x211)
+    y3.gset('global52', 0x221)
+    y3.gset('global53', 0x231)
+    y3.gset('global54', 0x239)
+    y3.gset('global55', 0x24D)
+    y3.ints[0x10000048] = 2
+    y3.run('func_22', 0x211, f2i(0.0), f2i(1.0))
+    check('M Stand off: the custom-special offset still applies (SpecialN + 2)', y3.motion == 0x213, '0x%X' % y3.motion)
+    y4 = yuya(1.0)
+    got = [y4.run('func_32', so, b) for b, so in STANDON.items() if b != 0x23D]
+    check('M func_32: the StandOn motion counts as its base slot\'s (the ground / air switch keeps the frame)',
+          all(g == 1 for g in got), str(got))
+    check('M func_32: an unrelated motion does not', y4.run('func_32', 0x253, 0x58) == 0)
+    y5 = yuya(1.0)
+    y5.motion, y5.mframe = 0x255, 7.0
+    y5.run('func_82')
+    check('N func_82 publishes VAR_27 = his motion, VAR_28 = its frame', (y5.var(3), y5.var(4)) == (float(0x255), 7.0),
+          str((y5.var(3), y5.var(4))))
+
+
+def pair_checks(path, cpath):
+    """P: Highway Star's paired motion, frame and offset"""
+    L = Luma(path, cpath)
+    L.run('func_43')
+    bad = []
+    for ym, hm in sorted(PAIRS.items()):
+        L.motion = None
+        L.slot(1, x=0.0, y=0.0, on=1.0, claim=2.0, motion=ym, frame=5.0)
+        L.frame()
+        if L.motion != hm or L.mframe != 5.0 or L.rate != 1.0:
+            bad.append('0x%X -> %s f%s r%s' % (ym, hex(L.motion) if L.motion is not None else None, L.mframe, L.rate))
+    check('P each Yuya motion -> its pair, on Yuya\'s frame, rate 1 (%d pairs)' % len(PAIRS), not bad, '; '.join(bad))
+    bad = []
+    for ym in NO_PAIR:
+        L.motion = None
+        L.slot(1, on=1.0, claim=2.0, motion=ym, frame=5.0)
+        L.frame()
+        if L.motion != IDLE:
+            bad.append(hex(ym))
+    check('P no pair: the idle', not bad, str(bad))
+    L.motion = None
+    L.slot(1, on=1.0, claim=2.0, motion=0x253, frame=3.0)
+    L.frame()
+    L.sets = []
+    L.mframe = 4.0                    # his own motion ran a frame
+    L.slot(1, on=1.0, claim=2.0, motion=0x253, frame=4.5)
+    L.frame()
+    check('P within 1.5 frames of Yuya\'s: left alone', L.sets == [] and L.motion == 0x8)
+    L.mframe = 4.0                    # Yuya ran on while he stood (his hitlag)
+    L.slot(1, on=1.0, claim=2.0, motion=0x253, frame=8.0)
+    L.frame()
+    check('P drifted: put back on Yuya\'s frame', L.sets == [8.0] and L.motion == 0x8, str(L.sets))
+    L.slot(1, x=10.0, y=20.0, lr=-1.0, on=1.0, claim=2.0, motion=0x257, frame=1.0)
+    L.frame()
+    check('P a Stand-on attack: pinned at offset 0', L.pos == (10.0, 20.0, 0.0), str(L.pos))
+    L.slot(1, x=10.0, y=20.0, lr=-1.0, on=1.0, claim=2.0, motion=0x0, frame=1.0)
+    L.frame()
+    check('P otherwise: the placeholder offset', L.pos == (10.0 - FWD, 20.0 + UP, 0.0), str(L.pos))
+    L.slot(1, x=10.0, y=20.0, lr=1.0, on=0.0, claim=2.0, motion=0x257, frame=1.0)
+    L.frame()
+    check('P Stand off with a StandOn motion published: hidden, the placeholder, the idle',
+          L.vis == 0 and L.pos == (10.0 + FWD, 20.0 + UP, 0.0) and L.motion == IDLE, str((L.vis, L.pos, L.motion)))
+
+
 def main():
     a = sys.argv[1:]
     if len(a) < 2:
@@ -719,6 +856,8 @@ def main():
     yuya_checks(a[0], yc)
     air_checks(a[0], yc)
     luma_checks(a[1], tc)
+    motion_checks(a[0], yc)
+    pair_checks(a[1], tc)
     print('%d failed' % len(FAILS))
     sys.exit(1 if FAILS else 0)
 

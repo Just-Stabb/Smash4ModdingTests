@@ -468,6 +468,9 @@ def check(files, ports=None, vanilla=None, report=None, only=None):
     T1 texture-clash: an id two folders use for different pictures (another fighter, another costume / article, or the
        vanilla model with that id: VANILLA, vanilla_digests()); folders of one model kind with the same pictures (lNN as
        cNN, an article's costumes) share ids harmlessly, as vanilla's lNN do.
+       An id the vanilla models themselves use for different pictures (Rosalina's EffRosettaTicoDead2 and
+       EffRosettaTicoFlyrollAura both have 0x15122004), where every picture is a vanilla one, is a T1 texture-clash-base
+       INFO: the base's own copies, as the game already loads them.
     T1 texture-range: a port's (PORTS, default the registry's) model .nut with an id neither its own (its range) nor a
        vanilla one (a base's texture it copied: the clash check compares those).
     T2 texture-ref: a model.nud / metal.nud texture of a drawn mesh, or a texture pattern, not in its own folder's .nut
@@ -509,11 +512,21 @@ def check(files, ports=None, vanilla=None, report=None, only=None):
             for dg in digs:
                 owners[tid].setdefault(dg, []).append('vanilla')
     clashes = {}
+    base_clash = {}                               # folders -> [ids]: a clash the vanilla models have themselves
     for tid, by in owners.items():
         if len(by) > 1:
             fs = tuple(sorted({x for v in by.values() for x in v}))
             if any(x != 'vanilla' and mine(x) for x in fs):
-                clashes.setdefault(fs, []).append(tid)
+                vd = (vanilla or {}).get(tid, set())
+                if len(vd) > 1 and set(by) <= vd:
+                    base_clash.setdefault(fs, []).append(tid)
+                else:
+                    clashes.setdefault(fs, []).append(tid)
+    for key, tids in sorted(base_clash.items()):
+        who = sorted({'/'.join(folder_info(x)[:2]) for x in key if x != 'vanilla'})
+        add('INFO', 'T1 texture-clash-base', '%d ids with different pictures in %s, as the vanilla models have them '
+            '(copies of the base\'s own folders with the base\'s pictures: the game already loads them so; %s)' % (
+                len(tids), ', '.join(who), ', '.join('%08X' % t for t in sorted(tids)[:4])))
     for key, tids in sorted(clashes.items()):
         who = sorted({'/'.join(folder_info(x)[:2]) if x != 'vanilla' else x for x in key})
         add('ERROR', 'T1 texture-clash', '%d ids with different pictures in %d folders (%s; %s): the game keys loaded '

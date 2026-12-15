@@ -160,7 +160,11 @@ its names and appends; `series_test.py` checks every old id keeps its name and t
 executable the user runs is built by `tools/exe_chain.py`: a fixed base (`BASE_SHA1`, Incineroar v5's c5f30431)
 then ordered steps (`series`: Minecraft 0x2A, Dragon Quest 0x2B, My Hero Academia 0x2C -> 101a3866; ...; after
 `yuya` (39fa2062), `jojo_series`: JoJo 0x2D -> 022a1191, the same cave rebuilt, the stub's count 0xCF -> 0xD0 the one
-original word changed; the step list is exe_chain.py's docstring), each
+original word changed; then `yuya_motions` (`tools/yuya_motion_cave.py`, Yuya's hitboxes phase): kind 0x4A's motion
+table 0x253 -> 0x265 and Highway Star's (tico 0x1AB) 121 -> 148 from extra_kinds.json "motions_new" /
+"weapon_motions_new" -> 3b7c9f9c (Cemu RPXHash e94203ce), five words in kind_expand's / weapon_expand_append's own
+copies (0x04BAC3A8 / AC / B0, 0x04C2C008 / 0C), the tables in region `yuya_motions` 0x04C2E000 - 0x04C34000; the step
+list is exe_chain.py's docstring), each
 in its own `tools/exe_layout.py` region (the series steps in the series cave 0x04B8B000 - 0x04B8C000), each run through `rpx_patch.py` and its test, so a later step (another
 fix) is stacked on the same base and the final executable rebuilt byte for byte.
 

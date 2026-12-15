@@ -36,6 +36,11 @@ The chain (docs/kind-expansion.md "The series symbol"):
 - jojo_series: tools/series_cave.py --add 0x2D:jojo (Yuya phase 2: the JoJo series symbol, his ui_character_db series;
   the series cave 0x04B8B000 - 0x04B8C000 rebuilt from its copy with 0x2A - 0x2C kept, the stub's count 0xCF -> 0xD0,
   the only original word changed; test tools/series_test.py OUT IN --add 0x2D:jojo)
+- yuya_motions: tools/yuya_motion_cave.py (Yuya hitboxes phase: kind 0x4A's motion table 0x253 -> 0x265 (his Stand-on
+  motions) and tico 0x1AB's 121 -> 148 (Highway Star's paired motions), from extra_kinds.json's yuya "motions_new" /
+  "weapon_motions_new"; region yuya_motions 0x04C2E000 - 0x04C34000, the text grown to it (0x04C2D000 - 0x04C2E000
+  left for the Stand Rush World_Stop); 5 motion-info words in place, all in caves; test tools/yuya_motion_test.py
+  OUT IN)
 - (next steps go here, each in its own region: tools/exe_layout.py)
 """
 import argparse
@@ -59,6 +64,7 @@ STEPS = [
     ('yuya', ['yuya_cave.py', '--rpx', '{rpx}'], ['yuya_cave.py', 'test', '{out}', '{rpx}']),
     ('jojo_series', ['series_cave.py', '--rpx', '{rpx}', '--add', '0x2D:jojo'],
      ['series_test.py', '{out}', '{rpx}', '--add', '0x2D:jojo']),
+    ('yuya_motions', ['yuya_motion_cave.py', '--rpx', '{rpx}'], ['yuya_motion_test.py', '{out}', '{rpx}']),
 ]
 
 
