@@ -301,8 +301,8 @@ The reasoning:
 - No string in `main` points to a texture swap or an aura colour. The only aura parameters are `standAuraScale` and
   `styleAuraScale` (read).
 
-What is still open: whether in-game the common aura really shows orange on every Stand that uses id 0x35. That is
-what the data says. A clip of Highway Star in game would settle it.
+**Settled by the user:** Highway Star's aura while he is out is golden yellow in game, which is the common aura
+(`ecmn_stand_aura04`, #FCB317, brightest #FFE6B4), not his blue copy.
 
 ### Where Yuya's animations place the common Stand effects
 
@@ -495,8 +495,8 @@ would only approximate it, and colour fidelity would come from approximated keys
 
 **Blue or orange?** Going by the data, the always-on aura is the common orange one (Part 2). Highway Star's blue
 copy belongs to the moves that use it.
-- If the user's footage shows a blue aura while Highway Star is simply out, swap in `4hws01_eff_aura01` / `aura02`
-  / `falloff01`. That is the same mesh, so it is only a texture change.
+- **Settled (the user):** the aura while he is out is golden yellow: the common one. The blue copy is only for the
+  moves that use it.
 - Either way the colours come straight from the decoded textures.
 
 ### The on and off flashes: one-shot ptcl emitter sets
@@ -557,8 +557,6 @@ It is read-only and reports:
 - **Blend modes.** The exact blend that CC2's source 5 / destination 146 and 177 stand for is open.
 - **Follow mode.** Whether the aura follows `t0`'s rotation or only its position (0x44D18's flag argument, 1 here)
   is open.
-- **On-screen colour.** Whether the aura really shows orange on Highway Star in game (the data says the common
-  aura) is open. A clip would settle it.
 - **Sound ids.** 0x53B61C ids 0x101C / 0x101D in NoDisp exit / enter are probably sounds, not effects (open).
 - **Untraced callers.** The callers of 0x1888 / 0x1890 / 0x18B0 / 0x18B8 in the SPM, Atk and GoBack code are not
   traced.

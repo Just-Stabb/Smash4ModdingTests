@@ -432,7 +432,7 @@ acmd_ext_cave.py):
   - Whether every one of Highway Star's updates goes through 0x02B73A68 (Yuya's tico kind through weapon_expand).
   - What happens to effects listed as paused when a training reset destroys them. The design never touches the list
     after a reset, so they are only dropped.
-- The user's choice: Keep 4 (ASBR as read, Yuya and Highway Star freeze too) or Keep 7 (their plan's wording).
+- **Decided: Keep 4** (ASBR as read: Yuya and Highway Star freeze too; the user chose it).
 
 ## Tools
 
