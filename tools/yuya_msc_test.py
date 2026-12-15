@@ -57,10 +57,14 @@ The Stand-off specials (README "Stand-off specials"):
      0x225), its charge in VAR_27's fraction; the side held on 22, its footprints sent on 23 (mode 11) 13 - 69.6 ahead;
      the down's runner sent 14 x his size ahead (mode 12); modes alternate their fraction; a footprint mode outlives
      his status changes, ends at Highway Star's 19, a hit, the Stand turned on, a KO; the drain (mode 13): its ticks
-     (ASBR's 0.2 a tick x 0.4), his heal (never past 0), its print, no time limit, none while the victim is
-     intangible, over on the victim's KO / his hit (no tick on the hit's frame, clinging) / his throw; the Stand
-     turned on (ground / air switch) ends modes 11 / 12 / 13 on the flip frame, no drain tick on it or after; the up
-     special's Stand-off hold (24) and shortest travel (23.5), the Stand-on one's kept
+     (ASBR's 0.2 a tick x 0.4), his heal as gray health (never past his %), its print, no time limit, none while the
+     victim is intangible, over on the victim's KO / his hit (no tick on the hit's frame, clinging) / his throw; the
+     gray: 0.8 a tick, nothing back for 180 frames after the last tick, then 0.2 % a frame, lost on a hit (his % up,
+     a hit status) and his KO, capped at his %; the HUD values VAR_16 - VAR_19 (the absorb effect's frame 1 - 50 from
+     each tick and again if ticks landed meanwhile, the victim's slot + 1, the tick in tenths, the gray in tenths),
+     written only when they change; the Stand turned on (ground / air switch) ends modes 11 / 12 / 13 on the flip
+     frame, no drain tick on it or after; the up special's Stand-off hold (24) and shortest travel (23.5), the
+     Stand-on one's kept
   V  Highway Star: the neutral's carriers (attack12 / 13 / 100) hidden, on Yuya's frame, at his place + the charge
      along the aim, hits live; the Stand-off up special shown with HsOffSpecialHi, its flight at SPA_04's speeds from
      frame 34; the prints' turn (VAR_0 - VAR_2 by his facing); the side's hits on the ground under their place (in
