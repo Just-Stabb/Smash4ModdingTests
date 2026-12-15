@@ -25,7 +25,8 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
 2. **Stand Rush.** Pressing shield during a move that allows Stand Rush in ASBR splits them: Highway Star finishes
    that attack on his own while Yuya moves separately, as in ASBR. When Highway Star's attack finishes, Yuya is in
    Stand off.
-   - Open: which moves (ASBR's own list, perhaps readable from the .prm files, or the user's list); what Yuya can do
+   - Only on the moves that allow Stand Rush in ASBR (the user), read from ASBR's own data where it says so.
+   - Open: where ASBR marks those moves (the .prm files or elsewhere); what Yuya can do
      meanwhile (move only, or anything, Stand-off moves included); whether hits on Highway Star during the rush hurt
      Yuya (as in ASBR).
 
