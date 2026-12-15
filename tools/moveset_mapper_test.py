@@ -515,6 +515,41 @@ def test_automap(fx, exp):
         change(m2)
         r = run_check(out, m2, bm, 'sets')
         has('sets: %s is an error' % what, r.errors, want)
+    # (v0.5.2) a slot the same as another set's (use "inherit"): built once, the chain checked
+    mi = copy.deepcopy(m)
+    mi['sets'][1]['slots']['body']['C00Attack11'] = {'name': 'Attack11', 'use': 'inherit', 'inherit': 'main'}
+    mi['sets'].append({'id': 'half', 'label': 'Half', 'slots': {'body': {
+        'C00Attack11': {'name': 'Attack11', 'use': 'inherit', 'inherit': 'on'},
+        'A02Run': {'name': 'Run', 'use': 'inherit'},
+        'A03JumpF': {'name': 'JumpF', 'use': 'inherit', 'inherit': 'main'}}}})
+    r = run_check(out, mi, bm, 'inherit')
+    check('inherit: a good file: no errors, no warnings', (r.errors, r.warnings), ([], []))
+    has('inherit: the set\'s inherited slots counted', r.summary,
+        'move set on (Stand on): 4 from the source, 0 keep the base, 1 the same as another set\'s (built once), 20 undecided')
+    has('inherit: counted in the chained set too', r.summary, 'move set half (Half): 0 from the source, 0 keep the base, 3 the same as another set\'s (built once), 22 undecided')
+    has('inherit: the slot the chain ends at undecided is a question', r.questions, 'Half: body/A03JumpF: the same as main, where it is undecided yet')
+    check('same_as: each inherited slot plays the slot at the end of its chain (default main)', mm.same_as(mi),
+          {('on', 'body', 'C00Attack11'): ('main', 'body', 'C00Attack11'), ('half', 'body', 'C00Attack11'): ('main', 'body', 'C00Attack11'),
+           ('half', 'body', 'A02Run'): ('main', 'body', 'A02Run'), ('half', 'body', 'A03JumpF'): ('main', 'body', 'A03JumpF')})
+    mo = mm.motions(mi)
+    check('motions: an inherited slot is built once (by the set it is the same as)',
+          ([x for x in mo if x[2] == 'C00Attack11'], len(mo), len(set(mo))), ([('main', 'body', 'C00Attack11')], 9, 9))
+    has('motions: counted in the summary', r.summary, 'motions to build: 9 from the source, once each (4 slots of other sets are the same as one of them, or as a kept one)')
+    for what, change, want in (
+            ('the main set\'s slot the same as itself', lambda d: d['slots']['body'].update(A02Run={'name': 'Run', 'use': 'inherit'}),
+             "body/A02Run: inherit 'main': a slot can't be the same as itself"),
+            ('an unknown set', lambda d: d['sets'][2]['slots']['body']['A02Run'].update(inherit='nope'), "Half: body/A02Run: inherit 'nope': no such move set (main, on, half)"),
+            ('a loop', lambda d: (d['sets'][1]['slots']['body']['C00Attack11'].update(inherit='half')),
+             "Stand on: body/C00Attack11: inherit 'half': the sets' \"inherit\" lead back to this slot"),
+            ('an inherit that is no id', lambda d: d['sets'][2]['slots']['body']['A02Run'].update(inherit=3), "Half: body/A02Run: inherit 3 (the id of another move set)")):
+        m2 = copy.deepcopy(mi)
+        change(m2)
+        r = run_check(out, m2, bm, 'inherit')
+        has('inherit: %s is an error' % what, r.errors, want)
+    m2 = copy.deepcopy(mi)
+    m2['sets'][1]['slots']['body']['C00Attack11']['auto'] = {'rules': 'x', 'use': 'base', 'level': 'high', 'why': 'w', 'status': 'accepted', 'inherit': 'main'}
+    r = run_check(out, m2, bm, 'inherit')
+    check('inherit: an auto record naming the set it inherits from is fine', (r.errors, r.warnings), ([], []))
     # (v0.5.1) slot parts: a clip part, a borrowed move; what the checker says of each
     mp = copy.deepcopy(m)
     del mp['sets']
@@ -589,6 +624,120 @@ def test_parts(fx, exp):
     probs = ma.check_rules(bad)
     for want in ('parts', 'hold', 'borrow'):
         has('parts rules: a bad file\'s problems name %s' % want, probs, want)
+
+
+
+# ---------------------------------------------------------------- (v0.5.2) two forms: pair maps, inherit, for_now
+FORMS_LINES = {
+    (None, 'D00SpecialN'): 'body/D00SpecialN <- 9def01_spa_04 as PL_ANM_SPA_04 with The Stand: 9uvw01_spa_04 [high 1.00] special 4: '
+                           'the Stand-off neutral special, with the Stand → neutral special',
+    ('stand_on', 'A00Wait1'): 'body/A00Wait1 <- 9def01_bas_nut with The Stand: 9uvw01_bas_s_nut [high 0.90] neutral stance: the Stand-on idle, with the Stand → idle',
+    ('stand_on', 'A03JumpF'): 'body/A03JumpF <- 9def01_bas_jump_front with The Stand: 9uvw01_bas_s_jump_front [high 0.80] forward jump: '
+                              'the Stand-on jump, with the Stand → jump',
+    ('stand_on', 'A04Fall'): 'body/A04Fall <- 9def01_bas_jump_lp with The Stand: 9uvw01_bas_s_fall [high 0.85] falling: the Stand-on fall, with the Stand → fall',
+    ('stand_on', 'B00Guard'): 'body/B00Guard <- 9def01_grd_nut_lp with The Stand: 9uvw01_grd_s_nut_lp [high 1.00] guard: the Stand-on shield, with the Stand → shield',
+    ('stand_on', 'A01WalkSlow'): 'body/A01WalkSlow <- 9def01_bas_walk_front with The Stand: 9uvw01_bas_s_walk_front [choose 0.75] you choose walk (slow): '
+                                 'yours to pick; for now as in Stand off: walk: walking forward → walk (slow)',
+    ('stand_on', 'A02Dash'): 'body/A02Dash <- (you choose) [choose 0.00] you choose initial dash: yours to pick; for now as in Stand off: '
+                             'no clip looks like initial dash: keep the base\'s own animation',
+    ('stand_on', 'B02EscapeF'): 'body/B02EscapeF <- (same as Stand off) (keep the base) [keep 0.00] no clip looks like roll forward: keep the base\'s own animation',
+    ('stand_on', 'F00DamageHi1'): 'body/F00DamageHi1 <- (same as Stand off) 9def01_dmg_nut_jl [high 0.85] hit high: hurt, high and light → hurt (high)',
+    ('stand_on', 'D00SpecialN'): 'body/D00SpecialN <- (you choose) [choose 0.00] you choose neutral special: not chosen yet',
+    ('half', 'F00DamageHi1'): 'body/F00DamageHi1 <- (same as Stand on) 9def01_dmg_nut_jl [high 0.85] hit high: hurt, high and light → hurt (high)',
+    ('half', 'A00Wait1'): 'body/A00Wait1 <- 9def01_bas_nut [high 0.90] neutral stance: standing idle → idle',
+    ('half', 'B02EscapeF'): 'body/B02EscapeF <- (you choose) [choose 0.00] you choose roll forward: the rest is yours',
+}
+
+
+def forms_facts(fx, exp, rules):
+    folder = os.path.join(fx, exp['forms']['folder'])
+    facts = ma.folder_facts(folder, rules)
+    return facts + ma.part_folder_facts(folder, rules, facts)
+
+
+def test_forms(fx, exp):
+    path = os.path.join(fx, exp['forms']['rules'])
+    with open(path) as f:
+        raw = json.load(f)
+    check('forms rules: the fixture\'s override has no problems', ma.check_rules(raw), [])
+    rules = ma.load_resolved(path)
+    d = rules['parts'][0]
+    check('forms rules: the part\'s entry map and name map',
+          ([(rx.pattern, t) for rx, t in d['pair_entry']], [(rx.pattern, t) for rx, t in d['pair']]),
+          ([('^PL_ANM_(BAS|GRD)_(.*)$', 'PL_ANM_$1_S_$2')], [('^(bas|grd)_(.*)$', '$1_s_$2')]))
+    check('forms rules: the sets\' inherit and inherit_slots',
+          [(x['id'], x['inherit'], x['inherit_slots'].pattern if x['inherit_slots'] else None) for x in rules['sets']],
+          [('main', None, None), ('stand_on', 'main', None), ('half', 'stand_on', '^Damage')])
+    check('forms rules: a choose\'s for_now', [x['for_now'] for x in ma.set_rules(rules, 'stand_on')['chooses']], ['main', None])
+    check('forms rules: a pick\'s own parts', [x['parts'] for x in rules['picks'] if x['slots'] == 'SpecialN'], [['stand']])
+    facts = forms_facts(fx, exp, rules)
+    pc = [c for c in facts if c['kind'] == 'part']
+    by = {c['name']: c for c in facts}
+    pr = lambda name, entries: (lambda h: h and (h[0]['raw'], h[1]))(ma.pair_part(rules, d, pc, entries, by[name]))
+    check('pair: the same entry first (PL_ANM_NUT)', pr('bas_nut', ['PL_ANM_NUT', 'PL_ANM_BAS_NUT']), ('9uvw01_bas_s_nut', 'PL_ANM_NUT'))
+    check('pair: by the entry map (PL_ANM_BAS_JUMP_FRONT -> PL_ANM_BAS_S_JUMP_FRONT)', pr('bas_jump_front', ['PL_ANM_BAS_JUMP_FRONT']),
+          ('9uvw01_bas_s_jump_front', 'PL_ANM_BAS_S_JUMP_FRONT'))
+    check('pair: the entry map wins over the name map (bas_s_fall, not bas_s_jump_lp)', pr('bas_jump_lp', ['PL_ANM_BAS_FALL']),
+          ('9uvw01_bas_s_fall', 'PL_ANM_BAS_S_FALL'))
+    check('pair: by the name map when no entry pairs it (grd_s_nut_lp: no rates)', pr('grd_nut_lp', ['PL_ANM_GRD_NUT_LP']), ('9uvw01_grd_s_nut_lp', None))
+    check('pair: the name map alone (no entries)', pr('bas_jump_lp', []), ('9uvw01_bas_s_jump_lp', None))
+    check('pair: nothing pairs a clip neither map reaches', pr('dmg_nut_jl', ['PL_ANM_DMG_NUT_JL']), None)
+    nomap = dict(d, pair_entry=[], pair=[])
+    nr = dict(rules, parts=[nomap])
+    check('pair: without the maps, only the same entry', (ma.pair_part(nr, nomap, pc, ['PL_ANM_BAS_FALL'], by['bas_jump_lp']),
+                                                           ma.pair_part(nr, nomap, pc, ['PL_ANM_NUT'], by['bas_nut'])[0]['raw']), (None, '9uvw01_bas_s_nut'))
+    slots = ma.base_slots(os.path.join(fx, 'base', 'testbase'))
+    got = {}
+    for st in (None, 'stand_on', 'half'):
+        for sg in ma.suggest(rules, facts, slots, st):
+            got[(st, sg['slot'])] = sg
+    for (st, k), want in FORMS_LINES.items():
+        check('forms: %s %s' % (st or 'main', k), ma.line(got[(st, 'body/' + k)]), want)
+    on = {k[1]: v for k, v in got.items() if k[0] == 'stand_on'}
+    check('inherit: Stand on\'s inherited slots (the rest: neither picked nor chosen)',
+          sorted(k for k, v in on.items() if v.get('inherit')),
+          ['body/B02EscapeF', 'body/E01ThrowF', 'body/F00DamageHi1', 'body/G01CliffCatch', 'body/H00LightGet', 'bodyentry/J00Entry',
+           'bodyresult/J02Lose', 'bodyresult/J02Win1', 'bodyresult/J02Win1Wait', 'bodyroutemap/A00Wait1', 'bodyroutemap/J01AppealHi'])
+    check('inherit: the record names the set and its label', {(v['inherit'], v['inherit_label']) for v in on.values() if v.get('inherit')}, {('main', 'Stand off')})
+    check('inherit: the inherited suggestion is the other set\'s (clips, level, why)',
+          [(on[k]['clips'], on[k]['level'], on[k]['why']) for k in ('body/F00DamageHi1', 'body/B02EscapeF')],
+          [(got[(None, k)]['clips'], got[(None, k)]['level'], got[(None, k)]['why']) for k in ('body/F00DamageHi1', 'body/B02EscapeF')])
+    check('inherit_slots: Half inherits only its damage slots (from Stand on, a chain to main)',
+          sorted((k[1], v['inherit']) for k, v in got.items() if k[0] == 'half' and v.get('inherit')), [('body/F00DamageHi1', 'stand_on')])
+    check('for_now: a choice says "choose" with the other set\'s clip and this set\'s part',
+          (on['body/A01WalkSlow']['use'], on['body/A01WalkSlow']['level'], [x['id'] for x in on['body/A01WalkSlow'].get('parts') or []]),
+          ('source', 'choose', ['stand']))
+    check('pick parts: the main set has no parts of its own (only the pick\'s)',
+          [k for k, v in got.items() if k[0] is None and v.get('parts') and k[1] != 'body/D00SpecialN'], [])
+    # a loop between two sets' inherit: no recursion forever, the loop's slots are left as the rules have them
+    loop = copy.deepcopy(raw)
+    loop['sets'] = [{'id': 'a', 'label': 'A', 'inherit': 'b'}, {'id': 'b', 'label': 'B', 'inherit': 'a', 'choose': [{'slots': 'Wait1', 'for_now': 'a'}]}]
+    check('forms rules: a loop between two sets is no problem for the checker (the engine stops it)', ma.check_rules(loop), [])
+    lpath = os.path.join(os.path.dirname(path), 'loop.json')
+    with open(lpath, 'w') as f:
+        json.dump(loop, f)
+    lr = ma.load_resolved(lpath)
+    os.remove(lpath)
+    la = {s['slot']: s for s in ma.suggest(lr, facts, slots, 'a')}
+    check('inherit: a loop (a -> b -> a) stops at the set it started from', (la['body/A00Wait1'].get('inherit'), la['body/A00Wait1']['level']), ('b', 'choose'))
+    # the rules checker on the new keys
+    bad = {'format': 'moveset-mapper-rules', 'version': 1, 'name': 'x', 'title': 'x', 'detect': 'x', 'kinds': [{'id': 'x', 'match': 'x'}],
+           'parts': [{'id': 'stand', 'clips': 'x', 'pair_entry': [['^(A)$', '$2']], 'pair': 'x'}],
+           'pick': [{'slots': 'A', 'clip': 'b', 'parts': ['nope']}, {'slots': 'B', 'clip': 'c', 'parts': 'stand'}],
+           'choose': [{'slots': 'C', 'for_now': 'on'}],
+           'sets': [{'id': 'on', 'inherit': 'on'}, {'id': 'two', 'inherit': 'nope', 'choose': [{'slots': 'D', 'for_now': 'two'}]}, {'id': 'three', 'inherit': 3}]}
+    probs = ma.check_rules(bad)
+    for what, want in (('a template naming a missing group', "pair_entry template '$2' names a group"),
+                       ('a pair map that is no list of pairs', '"pair" is a list of [pattern, template] pairs'),
+                       ('a pick\'s unknown part', "pick[0]: part 'nope' is not in \"parts\""),
+                       ('a pick\'s parts that are no list', 'pick[1]: "parts" is a list of part ids'),
+                       ('for_now at the top', 'choose[0]: "for_now" belongs in a set\'s own choose'),
+                       ('a set inheriting from itself', "sets[0].inherit: a set can't take its own moves"),
+                       ('an unknown set', "sets[1].inherit: no set 'nope'"),
+                       ('for_now naming its own set', "sets[1].choose[0].for_now: a set can't take its own moves"),
+                       ('an inherit that is no id', 'sets[2].inherit: the id of another set')):
+        has('forms rules: %s is a problem' % what, probs, want)
+    check('forms rules: an override may inherit from a set of its base file', ma.check_rules(dict(bad, extends='asbr', parts=[], pick=[], choose=[], sets=[{'id': 'two', 'inherit': 'x'}])), [])
 
 
 # ---------------------------------------------------------------- the C# reader and the Mapper's own files
@@ -729,6 +878,30 @@ def test_csharp(fx, exp, anim_import):
                             (['set=' + st] if st else []), capture_output=True, text=True, encoding='utf-8')
         mine = [ma.line(s) for s in ma.suggest(sr, stand_facts(fx, exp, sr), sslots, st)]
         check('automap with a Stand: C# = Python (%s)' % (st or 'main'), rc.stdout.splitlines(), mine)
+    # (v0.5.2) two forms: the pair maps, inherit (a chain), for_now, a pick's own parts: C# = Python for every set, with
+    # testbase's slots and with every Smash slot
+    frules = os.path.join(fx, exp['forms']['rules'])
+    ffolder = os.path.join(fx, exp['forms']['folder'])
+    fr = ma.load_resolved(frules)
+    ff = forms_facts(fx, exp, fr)
+    for slots_arg, fslots in ((['base=' + os.path.join(fx, 'base', 'testbase')], ma.base_slots(os.path.join(fx, 'base', 'testbase'))),
+                              (['slots=' + ','.join(x['folder'] + ':' + x['key'] for x in every)], every)):
+        for st in (None, 'stand_on', 'half'):
+            rc = subprocess.run(['mono', exe, 'automap', ffolder, 'rules=' + frules] + slots_arg + (['set=' + st] if st else []),
+                                capture_output=True, text=True, encoding='utf-8')
+            mine = [ma.line(s) for s in ma.suggest(fr, ff, fslots, st)]
+            check('automap with two forms: C# = Python (%d slots, %s)' % (len(fslots), st or 'main'), rc.stdout.splitlines(), mine)
+            if st == 'stand_on' and len(fslots) > 100:
+                check('automap with two forms: every Smash slot: some inherited, some for now', (sum(1 for x in mine if '(same as Stand off)' in x) > 40,
+                                                                                               sum(1 for x in mine if 'for now as in Stand off' in x) > 10), (True, True))
+    r = mm.check(os.path.join(fx, 'out', 'stand_forms.mapping.json'))
+    check('the C# mapping with two forms: no errors, no warnings', (r.errors, r.warnings), ([], []))
+    has('the C# mapping with two forms: Stand on\'s inherited slots counted', r.summary,
+        "move set stand_on (Stand on): 0 from the source, 0 keep the base, 11 the same as another set's (built once), 14 undecided")
+    has('the C# mapping with two forms: the motions built once', r.summary, 'motions to build: 2 from the source, once each (12 slots of other sets are the same as one of them, or as a kept one)')
+    with open(os.path.join(fx, 'out', 'stand_forms.mapping.json')) as f:
+        fm = json.load(f)
+    check('the C# mapping with two forms: same_as follows Half to main', mm.same_as(fm)[('half', 'body', 'F00DamageHi1')], ('main', 'body', 'F00DamageHi1'))
     r = mm.check(os.path.join(fx, 'out', 'stand.mapping.json'))
     check('the C# mapping with slot parts: no errors, no warnings', (r.errors, r.warnings), ([], []))
     has('the C# mapping with slot parts: counted', r.summary, 'slot parts (a Stand\'s clips / borrowed moves, shown with their slot; the build makes the slot\'s own clips): 3')
@@ -752,6 +925,7 @@ def main():
         test_mappings(fx)
         test_automap(fx, exp)
         test_parts(fx, exp)
+        test_forms(fx, exp)
         test_csharp(fx, exp, ai)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

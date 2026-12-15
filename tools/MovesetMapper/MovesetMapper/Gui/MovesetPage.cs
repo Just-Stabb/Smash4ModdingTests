@@ -482,6 +482,7 @@ namespace MovesetMapper.Gui
         {
             if (e == null || e.Use == null) return "undecided";
             if (e.Use == "base") return "keep base";
+            if (e.Use == "inherit") return "same as " + main.Project.Mapping.InheritLabel(e.Inherit);
             if (e.Pieces.Count == 0) return "source: no clip yet";
             var p = e.Pieces[0];
             return p.Clip + " " + p.First + "-" + p.Last + (e.Pieces.Count > 1 ? " +" + (e.Pieces.Count - 1) : "");
@@ -578,6 +579,7 @@ namespace MovesetMapper.Gui
         {
             if (e == null || e.Use == null) { n.BackColor = UndecidedBack; n.ForeColor = System.Drawing.Color.Firebrick; }
             else if (e.Use == "base") { n.BackColor = System.Drawing.Color.Empty; n.ForeColor = System.Drawing.Color.Gray; }
+            else if (e.Use == "inherit") { n.BackColor = System.Drawing.Color.Empty; n.ForeColor = Ui.Same; }
             else { n.BackColor = System.Drawing.Color.Empty; n.ForeColor = System.Drawing.Color.DarkGreen; }
         }
 
@@ -768,6 +770,7 @@ namespace MovesetMapper.Gui
             if (Timing != null) GameFrame = Math.Max(0, Math.Min(GameFrame, Math.Max(0, Timing.Total - 1)));
             if (Current == null || e == null || e.Use == null) { Result.Text = Current == null ? "" : "Undecided: the builder will ask."; return; }
             if (e.Use == "base") { Result.Text = "The base's animation is kept (" + (Current.Frames ?? 0) + " frames)."; return; }
+            if (e.Use == "inherit") { Result.Text = "The same as " + main.Project.Mapping.InheritLabel(e.Inherit) + "'s (built once, with it): edit it there, or choose another use here to give this set its own."; return; }
             if (Timing == null) { Result.Text = "Result: no clip yet."; return; }
             var t = Timing;
             bool rated = t.Rate.Any(r => Math.Abs(r - 1) > 1e-9);

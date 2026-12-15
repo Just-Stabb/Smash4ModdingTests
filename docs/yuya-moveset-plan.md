@@ -52,14 +52,17 @@ the user sets) **and different idles, rolls, spot dodge, falling and jump animat
   `GRD_S_*`). Yuya's own PRM has no Stand-mode body basics (no `BAS_S_` entries, no `bas_s_` clips), so his body plays
   the same `bas_*` clips as in Stand off (read from the PRM: the game falling back to them is inferred, not seen).
   Stand-on idle / jump / fall are therefore Yuya's `bas_*` with Highway Star's `BAS_S_*` beside him, paired by entry
-  (`PL_ANM_BAS_X` with `PL_ANM_BAS_S_X`).
+  (`PL_ANM_BAS_X` with `PL_ANM_BAS_S_X`, `PL_ANM_GRD_X` with `PL_ANM_GRD_S_X`; the few without an entry, such as
+  `grd_s_nut_lp`, by name: `rules/asbr_4fgm01.json`, Moveset Mapper v0.5.2). Walk, dash, turn, crouch and shield the
+  same way. Everything else the two forms share (hurt, throws, taunts, ledge, getup ...) is "the same as Stand off" in
+  the mapping and built once.
 - **Stand summon / dismiss (the toggle's animations):** `PL_ANM_STY_S_IN` (Yuya `atk_s_5h`, Highway Star
   `sty_s_in`) and `PL_ANM_STY_S_OUT` (Yuya `atk_s_5m`, Highway Star `sty_s_out`).
 - **Built as:** the Stand state picks the motion (the fighter's MSC replaces the motion the common statuses play:
   Wait / Escape / Jump / Fall with the Stand-on slot when Stand is on) and the stats (to research: Shulk's Monado
   Arts are Smash 4's own precedent for changing a fighter's speeds, jumps and weight mid-match; else an exe hook that
   reads a second fighter_param row while a flag is set, rollback-safe, i.e. the flag in the snapshotted state).
-- Open: the Stand-on and Stand-off stats (the user's).
+- Open: the Stand-on and Stand-off stats (the user's), and the other Stand-on idles (Wait2, Wait3: the user's pick).
 
 ## Moves
 

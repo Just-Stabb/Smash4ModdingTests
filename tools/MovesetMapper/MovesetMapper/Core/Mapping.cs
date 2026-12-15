@@ -92,7 +92,10 @@ namespace MovesetMapper.Core
     public class SlotEntry
     {
         public string Name;                  // the script name (Sm4shCommand's), e.g. Attack11
-        public string Use;                   // "source", "base" or null (undecided)
+        public string Use;                   // "source", "base", (v0.5.2) "inherit" or null (undecided)
+        /// <summary>(v0.5.2) With use "inherit": the id of the set whose entry for the same slot this one plays ("the same as
+        /// Stand off"; the build writes that motion once, for both sets).</summary>
+        public string Inherit;
         public bool New;                     // a motion the base lacks
         public readonly List<Piece> Pieces = new List<Piece>();
         public string Length = "source";     // "source", "base" or "frames"
@@ -251,9 +254,34 @@ namespace MovesetMapper.Core
 
         public SourceRef Source(string id) { return Sources.FirstOrDefault(s => s.Id == id); }
 
+        /// <summary>(v0.5.2) The entry a slot plays in a set (default: the one edited): its own, or for use "inherit" the
+        /// entry of the set it inherits from, followed (8 sets at most); null when there is none (or the chain loops).</summary>
+        public SlotEntry Resolve(string folder, string key, MoveSet ms = null)
+        {
+            ms = ms ?? Active;
+            for (int k = 0; k < 8 && ms != null; k++)
+            {
+                SortedDictionary<string, SlotEntry> f;
+                SlotEntry e = null;
+                if (ms.Slots.TryGetValue(folder, out f)) f.TryGetValue(key, out e);
+                if (e == null || e.Use != "inherit") return e;
+                var next = Set(e.Inherit ?? MoveSet.MainId);
+                if (next == ms) return null;
+                ms = next;
+            }
+            return null;
+        }
+
+        /// <summary>(v0.5.2) What an inherited slot is called: "Stand off" (the set's label), else its id.</summary>
+        public string InheritLabel(string id)
+        {
+            var ms = Set(id ?? MoveSet.MainId);
+            return ms != null ? ms.Shown : id ?? MoveSet.MainId;
+        }
+
         static readonly string[] TopKeys = { "format", "version", "_comment", "name", "base", "bonemap", "defaults", "sources", "models", "slots", "sets" };
         static readonly string[] SetKeys = { "id", "label", "slots" };
-        static readonly string[] SlotKeys = { "name", "use", "new", "pieces", "length", "yaw", "height", "hold", "rates", "rates_from", "notes", "marks", "auto", "parts" };
+        static readonly string[] SlotKeys = { "name", "use", "new", "pieces", "length", "yaw", "height", "hold", "rates", "rates_from", "notes", "marks", "auto", "parts", "inherit" };
         static readonly string[] PartKeys = { "id", "label", "pieces", "rates_from", "borrow" };
 
         // ------------------------------------------------------------ writing
@@ -421,6 +449,7 @@ namespace MovesetMapper.Core
             var o = new JObj();
             o.Add("name", e.Name ?? "");
             o.Add("use", e.Use);
+            if (e.Use == "inherit") o.Add("inherit", e.Inherit ?? MoveSet.MainId);
             if (e.New) o.Add("new", true);
             if (e.Use == "source")
             {
@@ -465,6 +494,7 @@ namespace MovesetMapper.Core
                     po.Add("source", p.Source); po.Add("clip", p.Clip); po.Add("first", p.First); po.Add("last", p.Last);
                     return (object)po;
                 }).ToList());
+            if (a.Inherit != null) o.Add("inherit", a.Inherit);
             if (a.Entry != null) o.Add("entry", a.Entry);
             if (a.Hold.HasValue) o.Add("hold_frame", a.Hold.Value);
             if (a.Parts.Count > 0) o.Add("parts", PartsJson(a.Parts, dir));
@@ -490,6 +520,7 @@ namespace MovesetMapper.Core
                 a.Clips.Add(new Piece { Source = Json.GetString(po, "source"), Clip = Json.GetString(po, "clip"),
                                         First = (int)(Json.GetInt(po, "first") ?? 0), Last = (int)(Json.GetInt(po, "last") ?? 0) });
             a.Entry = Json.GetString(o, "entry");
+            a.Inherit = Json.GetString(o, "inherit");
             var hf = Json.GetInt(o, "hold_frame");
             a.Hold = hf.HasValue ? (int?)hf.Value : null;
             a.Parts.AddRange(ReadParts(Json.Get(o, "parts"), dir));
@@ -572,6 +603,8 @@ namespace MovesetMapper.Core
                         var e = fd[kv.Key] = new SlotEntry();
                         e.Name = Json.GetString(so, "name") ?? "";
                         e.Use = Json.GetString(so, "use");
+                        e.Inherit = Json.GetString(so, "inherit");
+                        if (e.Use == "inherit" && e.Inherit == null) e.Inherit = MoveSet.MainId;
                         e.New = Json.Get(so, "new") is bool && (bool)Json.Get(so, "new");
                         foreach (var po in (Json.List(Json.Get(so, "pieces")) ?? new List<object>()).Select(Json.Obj).Where(x => x != null))
                             e.Pieces.Add(new Piece

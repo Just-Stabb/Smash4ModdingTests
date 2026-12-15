@@ -173,7 +173,8 @@ def parse_rules(d, path=None):
     for o in d.get('parts') or []:
         if not isinstance(o, dict) or not o.get('id') or any(x['id'] == o['id'] for x in r['parts']):
             continue
-        r['parts'].append({'id': o['id'], 'label': o.get('label') or o['id'], 'clips': _rx(o.get('clips')), 'folder': o.get('folder')})
+        r['parts'].append({'id': o['id'], 'label': o.get('label') or o['id'], 'clips': _rx(o.get('clips')), 'folder': o.get('folder'),
+                           'pair_entry': _pairs(o.get('pair_entry')), 'pair': _pairs(o.get('pair'))})
     r['sets'] = []
     for o in d.get('sets') or []:
         if not isinstance(o, dict) or not o.get('id') or any(x['id'] == o['id'] for x in r['sets']):
@@ -182,8 +183,16 @@ def parse_rules(d, path=None):
                           'only_prm': _rx(o.get('only_prm')), 'except_prm': _rx(o.get('except_prm')),
                           'choose_rest': o.get('choose_rest') is True, 'choose_why': o.get('choose_why') or '',
                           'parts': [x for x in o.get('parts') or [] if isinstance(x, str)],
+                          'inherit': o.get('inherit') if isinstance(o.get('inherit'), str) and o.get('inherit') else None,
+                          'inherit_slots': _rx(o.get('inherit_slots')),
                           'picks': _picks(o.get('pick')), 'chooses': _chooses(o.get('choose'))})
     return r
+
+
+def _pairs(lst):
+    """(v0.5.2) a part's pair map: [[pattern, template], ...] (template with $1 .. $9)"""
+    return [(re.compile(x[0]), x[1]) for x in lst or []
+            if isinstance(x, list) and len(x) == 2 and isinstance(x[0], str) and x[0] and isinstance(x[1], str)]
 
 
 def _hold(v):
@@ -205,7 +214,8 @@ def _picks(lst):
              'confidence': max(0.0, min(1.0, float(o.get('confidence', 1)))),
              'join': [j for j in o.get('join') or [] if isinstance(j, str)],
              'entry': o.get('entry'), 'hold': _hold(o.get('hold')), 'choose': o.get('choose'),
-             'borrow': _borrow(o.get('borrow')), 'notes': o.get('notes') or ''}
+             'borrow': _borrow(o.get('borrow')), 'notes': o.get('notes') or '',
+             'parts': [x for x in o.get('parts') or [] if isinstance(x, str)]}
             for o in lst or [] if isinstance(o, dict) and o.get('slots') and o.get('clip')]
 
 
@@ -216,10 +226,14 @@ def part_of(rules, raw):
 
 
 def _chooses(lst):
-    return [{'slots': re.compile(o['slots']), 'why': o.get('why') or ''} for o in lst or [] if isinstance(o, dict) and o.get('slots')]
+    return [{'slots': re.compile(o['slots']), 'why': o.get('why') or '',
+             'for_now': o.get('for_now') if isinstance(o.get('for_now'), str) and o.get('for_now') else None}
+            for o in lst or [] if isinstance(o, dict) and o.get('slots')]
 
 
 MAIN_SET = 'main'
+EMPTY_SET = {'id': None, 'label': '', 'only': None, 'except': None, 'only_prm': None, 'except_prm': None, 'choose_rest': False,
+             'choose_why': '', 'parts': [], 'picks': [], 'chooses': [], 'inherit': None, 'inherit_slots': None}
 
 
 def set_rules(rules, set_id=None):
@@ -229,10 +243,9 @@ def set_rules(rules, set_id=None):
     e = next((x for x in rules.get('sets', []) if x['id'] == set_id), None)
     if set_id != MAIN_SET:
         return e
-    m = {'id': MAIN_SET, 'label': '', 'only': None, 'except': None, 'only_prm': None, 'except_prm': None, 'choose_rest': False,
-         'choose_why': '', 'parts': [], 'picks': [], 'chooses': []}
+    m = dict(EMPTY_SET, id=MAIN_SET, parts=[], picks=[], chooses=[])
     if e:
-        m.update({k: e[k] for k in ('label', 'only', 'except', 'only_prm', 'except_prm', 'choose_rest', 'choose_why')})
+        m.update({k: e[k] for k in ('label', 'only', 'except', 'only_prm', 'except_prm', 'choose_rest', 'choose_why', 'inherit', 'inherit_slots')})
         m['parts'] = list(e.get('parts') or [])
         m['picks'] = list(e['picks'])
         m['chooses'] = list(e['chooses'])
@@ -310,6 +323,18 @@ def check_rules(d):
             continue
         if not o.get('clips'):
             p.append('parts[%d] (%s): needs "clips" (a pattern on its clip files\' names)' % (i, o['id']))
+        for key in ('pair_entry', 'pair'):
+            v = o.get(key)
+            if v is None:
+                continue
+            if not isinstance(v, list) or any(not isinstance(x, list) or len(x) != 2 or not isinstance(x[0], str) or not x[0] or
+                                              not isinstance(x[1], str) for x in v):
+                p.append('parts[%d] (%s): "%s" is a list of [pattern, template] pairs' % (i, o['id'], key))
+                continue
+            for x in v:
+                n = re.compile(x[0]).groups
+                if any(int(g) > n for g in re.findall(r'\$(\d)', x[1])):
+                    p.append('parts[%d] (%s): %s template %r names a group its pattern %r lacks' % (i, o['id'], key, x[1], x[0]))
         pids.append(o['id'])
     for where, lst in [('pick', d.get('pick'))] + [('sets[%d].pick' % i, o.get('pick')) for i, o in enumerate(d.get('sets') or []) if isinstance(o, dict)]:
         for j, x in enumerate(lst or []):
@@ -322,6 +347,11 @@ def check_rules(d):
                 p.append('%s[%d]: "borrow" needs "part" and "motion"' % (where, j))
             elif b is not None and pids and b['part'] not in pids and not d.get('extends'):
                 p.append('%s[%d]: borrow part %r is not in "parts"' % (where, j, b['part']))
+            xp = x.get('parts')
+            if xp is not None and (not isinstance(xp, list) or any(not isinstance(y, str) for y in xp)):
+                p.append('%s[%d]: "parts" is a list of part ids' % (where, j))
+            elif xp and pids and not d.get('extends'):
+                p.extend('%s[%d]: part %r is not in "parts"' % (where, j, y) for y in xp if y not in pids)
     ids = []
     for i, o in enumerate(d.get('sets') or []):
         if not isinstance(o, dict) or not isinstance(o.get('id'), str) or not o['id']:
@@ -336,6 +366,25 @@ def check_rules(d):
         for j, x in enumerate(o.get('choose') or []):
             if not isinstance(x, dict) or not x.get('slots'):
                 p.append('sets[%d].choose[%d]: needs "slots"' % (i, j))
+    # (v0.5.2) inherit / for_now name another set (main, or one of "sets"; an override's may be its base file's)
+    known = set(ids) | {MAIN_SET}
+    for i, o in enumerate(d.get('sets') or []):
+        if not isinstance(o, dict) or not isinstance(o.get('id'), str):
+            continue
+        refs = [('inherit', o.get('inherit'))] + [('choose[%d].for_now' % j, x.get('for_now')) for j, x in enumerate(o.get('choose') or [])
+                                                  if isinstance(x, dict)]
+        for what, v in refs:
+            if v is None:
+                continue
+            if not isinstance(v, str) or not v:
+                p.append('sets[%d].%s: the id of another set' % (i, what))
+            elif v == o['id']:
+                p.append('sets[%d].%s: a set can\'t take its own moves (%r)' % (i, what, v))
+            elif v not in known and not d.get('extends'):
+                p.append('sets[%d].%s: no set %r' % (i, what, v))
+    for i, x in enumerate(d.get('choose') or []):
+        if isinstance(x, dict) and x.get('for_now') is not None:
+            p.append('choose[%d]: "for_now" belongs in a set\'s own choose (the main set can\'t take its own moves)' % i)
     if d.get('extends') is not None and not isinstance(d.get('extends'), str):
         p.append('"extends": the name of a rules file')
     for i, o in enumerate(d.get('checks') or []):
@@ -552,12 +601,91 @@ def level_of(rules, s):
     return 'high' if s >= rules['high'] - 1e-9 else 'medium' if s >= rules['medium'] - 1e-9 else 'low'
 
 
-def suggest(rules, facts, slots, set_id=None):
+def _expand_pair(m, template):
+    """a pair map's template with $1 .. $9 (Core/AutoMap.cs Expand)"""
+    return re.sub(r'\$(\d)', lambda g: (m.group(int(g.group(1))) if int(g.group(1)) <= (m.re.groups or 0) else '') or '', template)
+
+
+def pair_part(rules, d, part_clips, entries, clip):
+    """(v0.5.1 / v0.5.2) the part d's clip played with a clip of the character (Core/AutoMap.cs PairPart): (clip facts,
+    the PRM entry its rates come from) or None. 1. the part's clip holding the same entry (the pick's, else the clip's
+    first); 2. `pair_entry`: each of the entries (in order) through the part's entry map, the first part clip holding the
+    entry it makes; 3. `pair`: the clip's stripped name through the part's name map, the part clip of that name (its
+    rates from its own first entry)"""
+    mine = sorted((c for c in part_clips if part_of(rules, c['raw']) is d), key=lambda c: c['raw'])
+    if entries:
+        hit = next((c for c in mine if entries[0] in (c.get('entries') or [])), None)
+        if hit is not None:
+            return hit, entries[0]
+    for e in entries:
+        for rx, t in d.get('pair_entry') or []:
+            m = rx.search(e)
+            if not m:
+                continue
+            want = _expand_pair(m, t)
+            hit = next((c for c in mine if want in (c.get('entries') or [])), None)
+            if hit is not None:
+                return hit, want
+    for rx, t in d.get('pair') or []:
+        m = rx.search(clip['name'])
+        if not m:
+            continue
+        want = _expand_pair(m, t)
+        hit = next((c for c in mine if c['name'] == want), None)
+        if hit is not None:
+            return hit, next(iter(hit.get('entries') or []), None)
+    return None
+
+
+def _parts_of(rules, pids, borrow, entries, clip, part_clips):
+    """the parts of a suggestion: a borrowed move, else each part's paired clip"""
+    out = []
+    for pid in pids:
+        d = next((x for x in rules.get('parts', []) if x['id'] == pid), None)
+        if d is None:
+            continue
+        if borrow and borrow['part'] == pid:
+            out.append({'id': pid, 'label': d['label'], 'borrow': {'hint': borrow['fighter'], 'script': borrow['motion']}})
+            continue
+        hit = pair_part(rules, d, part_clips, entries, clip)
+        if hit is not None:
+            pc, ent = hit
+            out.append({'id': pid, 'label': d['label'], 'rates_from': ent,
+                        'pieces': [{'source': pc['source'], 'clip': pc['clip'], 'first': 0, 'last': max(0, int(pc['frames']) - 1)}]})
+    return out
+
+
+def _uniq(xs):
+    out = []
+    for x in xs:
+        if x not in out:
+            out.append(x)
+    return out
+
+
+def suggest(rules, facts, slots, set_id=None, _seen=None):
     """slots: [{'folder', 'key', 'script', 'new'}] in list order -> one suggestion dict a slot (new slots without a match
     are left out): {slot, script, use ('source' / 'base'), clips [names], pieces [facts], confidence, level, why}.
-    set_id: a slot set of the rules (None / "main": the main set): its clips, picks and choices (Core/AutoMap.cs Suggest)"""
-    rs = set_rules(rules, set_id) or {'id': set_id, 'label': '', 'only': None, 'except': None, 'only_prm': None, 'except_prm': None,
-                                      'choose_rest': False, 'choose_why': '', 'parts': [], 'picks': [], 'chooses': []}
+    set_id: a slot set of the rules (None / "main": the main set): its clips, picks and choices (Core/AutoMap.cs Suggest);
+    (v0.5.2) a set that inherits (`inherit`) takes that set's suggestion for every slot it neither picks nor leaves to the
+    user ("inherit": the set's id), and a choice with `for_now` gives that set's clip for now"""
+    rs = set_rules(rules, set_id) or dict(EMPTY_SET, id=set_id, parts=[], picks=[], chooses=[])
+    seen = set(_seen or ()) | {rs['id'] or MAIN_SET}
+    others = {}
+
+    def other(sid):
+        """another set's suggestions by slot id (None: a set this one comes from already, or none)"""
+        if sid in seen or (sid != MAIN_SET and set_rules(rules, sid) is None):
+            return None
+        if sid not in others:
+            others[sid] = {x['slot']: x for x in suggest(rules, all_facts, slots, sid, seen)}
+        return others[sid]
+
+    def label_of_set(sid):
+        e = set_rules(rules, sid)
+        return (e and e.get('label')) or sid
+
+    all_facts = facts
     # (v0.5.1) a part's clips (a Stand's) are played with the character's, never suggested on their own
     part_clips = [c for c in facts if part_of(rules, c['raw']) is not None]
     facts = [c for c in facts if part_of(rules, c['raw']) is None and draws(rs, c)]
@@ -566,9 +694,15 @@ def suggest(rules, facts, slots, set_id=None):
         by_name.setdefault(c['name'], c)
     cands = {}
     order = []
-    taken, used, chosen = {}, {}, {}
+    taken, used, chosen, inherited = {}, {}, {}, {}
+
+    def inherits(s):
+        return rs.get('inherit') and (rs.get('inherit_slots') is None or rs['inherit_slots'].search(s['script']))
+
     for si, s in enumerate(slots):
         if rules['folders'] and s['folder'] not in rules['folders']:
+            if inherits(s):
+                inherited[si] = rs['inherit']
             continue
         pick = next((x for x in rs['picks'] if _slot_matches(x['slots'], s['script']) and name_of(rules, x['clip']) in by_name and
                      (x.get('entry') is None or x['entry'] in by_name[name_of(rules, x['clip'])].get('entries', []))), None)
@@ -587,6 +721,9 @@ def suggest(rules, facts, slots, set_id=None):
         ch = next((x for x in rs['chooses'] if x['slots'].search(s['script'])), None)
         if ch is not None:
             chosen[si] = ch
+            continue
+        if inherits(s):
+            inherited[si] = rs['inherit']
             continue
         for c in facts:
             if c['skip']:
@@ -637,6 +774,7 @@ def suggest(rules, facts, slots, set_id=None):
     out = []
     for si, s in enumerate(slots):
         fr = friendly(s['script']) or s['script']
+        sid = s['folder'] + '/' + s['key']
         cd = taken.get(si)
         if cd:
             pk = cd.get('pick')
@@ -644,7 +782,7 @@ def suggest(rules, facts, slots, set_id=None):
             why = [cd['why']] + cd['checks']
             if len(cd['pieces']) > 1:
                 why.append('joined with ' + ' and '.join(p['name'] for p in cd['pieces'][1:]))
-            sg = {'slot': s['folder'] + '/' + s['key'], 'script': s['script'], 'use': 'source',
+            sg = {'slot': sid, 'script': s['script'], 'use': 'source',
                   'clips': [p['raw'] for p in cd['pieces']], 'pieces': cd['pieces'], 'confidence': cd['score'],
                   'level': 'choose' if yours else level_of(rules, cd['score']),
                   'why': (('you choose ' + fr + (': ' + pk['choose'] if pk['choose'] else '') + '; for now ') if yours else '') +
@@ -656,34 +794,42 @@ def suggest(rules, facts, slots, set_id=None):
                     last = max(0, int(cd['clip']['frames']) - 1)
                     sg['hold'] = min(pk['hold'], last) if pk['hold'] >= 0 else last // 2
                 sg['notes'] = pk.get('notes') or ''
-            # (v0.5.1) the parts: a borrowed move, else each part's clip that the same PRM entry plays
-            entry = sg['entry'] or next(iter(cd['clip'].get('entries') or []), None)
+            # (v0.5.1) the parts: a borrowed move, else each part's clip that the same PRM entry plays (v0.5.2: or that
+            # the part's pair maps pair with it); the set's parts, then (v0.5.2) the pick's own
             b = pk.get('borrow') if pk is not None else None
-            pids = list(rs.get('parts') or []) + ([b['part']] if b and b['part'] not in (rs.get('parts') or []) else [])
-            for pid in pids:
-                d = next((x for x in rules.get('parts', []) if x['id'] == pid), None)
-                if d is None:
-                    continue
-                if b and b['part'] == pid:
-                    sg['parts'].append({'id': pid, 'label': d['label'], 'borrow': {'hint': b['fighter'], 'script': b['motion']}})
-                    continue
-                if entry is None:
-                    continue
-                pcs = sorted((c for c in part_clips if part_of(rules, c['raw']) is d and entry in (c.get('entries') or [])), key=lambda c: c['raw'])
-                if pcs:
-                    sg['parts'].append({'id': pid, 'label': d['label'], 'rates_from': entry,
-                                        'pieces': [{'source': pcs[0]['source'], 'clip': pcs[0]['clip'], 'first': 0,
-                                                    'last': max(0, int(pcs[0]['frames']) - 1)}]})
+            pids = _uniq(list(rs.get('parts') or []) + (list(pk.get('parts') or []) if pk is not None else []) + ([b['part']] if b else []))
+            entries = [sg['entry']] if sg['entry'] else list(cd['clip'].get('entries') or [])
+            sg['parts'] = _parts_of(rules, pids, b, entries, cd['clip'], part_clips)
             out.append(sg)
         elif si in chosen:
-            if not s.get('new'):
-                w = chosen[si]['why']
-                out.append({'slot': s['folder'] + '/' + s['key'], 'script': s['script'], 'use': 'base', 'clips': [],
-                            'pieces': [], 'confidence': 0.0, 'level': 'choose',
-                            'why': 'you choose ' + fr + (': ' + w if w else '')})
+            if s.get('new'):
+                continue
+            ch = chosen[si]
+            w = ch['why']
+            base = {'slot': sid, 'script': s['script'], 'use': 'base', 'clips': [], 'pieces': [], 'confidence': 0.0, 'level': 'choose',
+                    'why': 'you choose ' + fr + (': ' + w if w else '')}
+            o = other(ch['for_now']) if ch.get('for_now') else None
+            src = o.get(sid) if o is not None else None
+            if src is not None:
+                # (v0.5.2) left to the user, with that set's clip for now (and this set's parts on it)
+                base['why'] += '; for now as in ' + label_of_set(ch['for_now']) + ': ' + src['why']
+                if src['use'] == 'source':
+                    entries = [src['entry']] if src.get('entry') else list(src['pieces'][0].get('entries') or [])
+                    base.update({'use': 'source', 'clips': list(src['clips']), 'pieces': list(src['pieces']), 'confidence': src['confidence'],
+                                 'entry': src.get('entry'), 'hold': src.get('hold'), 'notes': src.get('notes') or '',
+                                 'parts': _parts_of(rules, list(rs.get('parts') or []), None, entries, src['pieces'][0], part_clips)})
+            out.append(base)
+        elif si in inherited:
+            o = other(inherited[si])
+            src = o.get(sid) if o is not None else None
+            if src is not None:
+                out.append(dict(src, inherit=inherited[si], inherit_label=label_of_set(inherited[si])))
+            elif not s.get('new'):
+                out.append({'slot': sid, 'script': s['script'], 'use': 'base', 'clips': [], 'pieces': [], 'confidence': 0.0,
+                            'level': 'keep', 'why': 'no clip looks like %s: keep the base\'s own animation' % fr})
         elif rs['choose_rest'] and not (rules['folders'] and s['folder'] not in rules['folders']):
             if not s.get('new'):
-                out.append({'slot': s['folder'] + '/' + s['key'], 'script': s['script'], 'use': 'base', 'clips': [],
+                out.append({'slot': sid, 'script': s['script'], 'use': 'base', 'clips': [],
                             'pieces': [], 'confidence': 0.0, 'level': 'choose',
                             'why': 'you choose ' + fr + ': ' + (rs['choose_why'] or 'no clip of this set fits it')})
         elif not s.get('new'):
@@ -692,7 +838,7 @@ def suggest(rules, facts, slots, set_id=None):
                 why = 'the closest clip (%s, %.2f) is taken or too unsure: keep the base\'s own animation' % (mine[0]['clip']['name'], mine[0]['score'])
             else:
                 why = 'no clip looks like %s: keep the base\'s own animation' % fr
-            out.append({'slot': s['folder'] + '/' + s['key'], 'script': s['script'], 'use': 'base', 'clips': [],
+            out.append({'slot': sid, 'script': s['script'], 'use': 'base', 'clips': [],
                         'pieces': [], 'confidence': 0.0, 'level': 'keep', 'why': why})
     return out
 
@@ -700,6 +846,8 @@ def suggest(rules, facts, slots, set_id=None):
 def line(sg):
     """one suggestion as Core/AutoMap.cs Suggestion.ToString writes it"""
     who = ('(you choose)' if sg['level'] == 'choose' else '(keep the base)') if sg['use'] == 'base' else ' + '.join(sg['clips'])
+    if sg.get('inherit'):
+        who = '(same as %s) %s' % (sg['inherit_label'], who)
     if sg.get('hold') is not None:
         who += ' (frame %d held)' % sg['hold']
     if sg.get('entry'):

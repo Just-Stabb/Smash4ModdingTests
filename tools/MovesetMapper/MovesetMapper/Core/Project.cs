@@ -797,18 +797,25 @@ namespace MovesetMapper.Core
             if (s.IsNew && Mapping.Slots.TryGetValue(s.Folder, out f)) { f.Remove(s.Key); Dirty = true; }
         }
 
-        /// <summary>(slots from the source, kept, undecided, total)</summary>
+        /// <summary>(slots from the source, kept, undecided, total) of the set edited; (v0.5.2) the slots the same as another
+        /// set's (use "inherit", Inherited()) are none of the first three.</summary>
         public int[] Counts()
         {
             var all = AllSlots();
-            int src = 0, keep = 0;
+            int src = 0, keep = 0, same = 0;
             foreach (var s in all)
             {
                 var e = Mapping.Slot(s.Folder, s.Key);
                 if (e == null || e.Use == null) continue;
-                if (e.Use == "source") src++; else keep++;
+                if (e.Use == "source") src++; else if (e.Use == "inherit") same++; else keep++;
             }
-            return new[] { src, keep, all.Count - src - keep, all.Count };
+            return new[] { src, keep, all.Count - src - keep - same, all.Count };
+        }
+
+        /// <summary>(v0.5.2) How many slots of the set edited are the same as another set's (use "inherit").</summary>
+        public int Inherited()
+        {
+            return AllSlots().Count(s => { var e = Mapping.Slot(s.Folder, s.Key); return e != null && e.Use == "inherit"; });
         }
 
         /// <summary>The problems a builder would refuse (the light version of tools/moveset_mapper.py's check).</summary>
@@ -823,8 +830,16 @@ namespace MovesetMapper.Core
                     foreach (var kv in f.Value)
                     {
                         var e = kv.Value;
-                        if (e.Use != "source") continue;
                         string at = pre + f.Key + "/" + kv.Key;
+                        if (e.Use == "inherit")
+                        {
+                            // (v0.5.2) the same as another set's: that set must be there and not lead back here
+                            var to = Mapping.Set(e.Inherit ?? MoveSet.MainId);
+                            if (to == null) p.Add(at + ": the same as the move set \"" + e.Inherit + "\", which isn't there");
+                            else if (to == ms || Mapping.Resolve(f.Key, kv.Key, ms) == null) p.Add(at + ": the same as \"" + to.Shown + "\", which leads back to it");
+                            continue;
+                        }
+                        if (e.Use != "source") continue;
                         if (e.Pieces.Count == 0) p.Add(at + ": from the source with no clip");
                         foreach (var pc in e.Pieces)
                         {

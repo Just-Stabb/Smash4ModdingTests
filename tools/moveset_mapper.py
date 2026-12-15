@@ -11,7 +11,9 @@ undecided bones, the slots' notes). --json prints the same as one JSON object. E
 
 Library use: check(path) -> Report (errors, warnings, questions, summary, mapping, bonemap, base, sources);
 fbx_info(path) -> the FBX file's skeleton, meshes and clips; base_info(...) -> the base fighter's bones and slots;
-slot_group(folder, key) -> the slot's group in the Mapper's list.
+slot_group(folder, key) -> the slot's group in the Mapper's list; (v0.5.2) same_as(mapping) -> the slots that are the
+same as another move set's (use "inherit") and the slot each plays, motions(mapping) -> the motions the build writes,
+once each.
 """
 import hashlib
 import json
@@ -476,6 +478,9 @@ def check(path):
     notes = []
     folders = binfo['folders'] if binfo else {}
 
+    inherits = []
+    pre_id = [MAIN_SET]
+
     def check_slots(slots, pre):
         """one set of slots (the file's own "slots", or a set's: its messages start with "SET: "); its decisions"""
         decided = {}
@@ -501,9 +506,15 @@ def check(path):
                 if new and not re.match(r'^[A-Z]\d\d[A-Za-z0-9_]+$', key):
                     r.errors.append('%s: a new slot\'s key is a letter, two digits and a name (e.g. D00SpecialNHold)' % where)
                 use = s.get('use')
-                if use not in ('source', 'base', None):
-                    r.errors.append('%s: use %r (source, base or null)' % (where, use))
+                if use not in ('source', 'base', 'inherit', None):
+                    r.errors.append('%s: use %r (source, base, inherit or null)' % (where, use))
                     continue
+                if use == 'inherit':
+                    # (v0.5.2) the same as another set's slot (its motion, built once); the set is checked below
+                    if s.get('inherit', MAIN_SET) is not None and not isinstance(s.get('inherit', MAIN_SET), str):
+                        r.errors.append('%s: inherit %r (the id of another move set)' % (where, s.get('inherit')))
+                    else:
+                        inherits.append((where, pre_id[0], folder, key, s.get('inherit') or MAIN_SET))
                 if use == 'base' and new:
                     r.errors.append('%s: a new slot has no base animation to keep' % where)
                 if use:
@@ -579,7 +590,22 @@ def check(path):
             if not isinstance(ss, dict):
                 r.errors.append('sets %s: "slots" (an object of motion folders, as the file\'s own) is needed' % sid)
                 continue
+            pre_id[0] = sid
             set_decided.append((sid, ms.get('label') or sid, check_slots(ss, (ms.get('label') or sid) + ': ')))
+    # ---- (v0.5.2) the slots the same as another set's: that set is there and the chain ends at a slot of its own
+    links = same_as(m)
+    for where, sid, folder, key, to in inherits:
+        if to == sid:
+            r.errors.append('%s: inherit %r: a slot can\'t be the same as itself' % (where, to))
+        elif to not in _set_ids(m):
+            r.errors.append('%s: inherit %r: no such move set (%s)' % (where, to, ', '.join(_set_ids(m))))
+        elif links.get((sid, folder, key)) is None:
+            r.errors.append('%s: inherit %r: the sets\' "inherit" lead back to this slot' % (where, to))
+        else:
+            end = links[(sid, folder, key)]
+            e = _set_slot(m, *end)
+            if e is None or e.get('use') is None:
+                r.questions.append('%s: the same as %s, where it is undecided yet' % (where, end[0]))
 
     # ---- what's left to decide
     if binfo:
@@ -609,10 +635,15 @@ def check(path):
         for sid, label, dec in set_decided:
             n_s = sum(1 for v in dec.values() if v == 'source')
             n_b = sum(1 for v in dec.values() if v == 'base')
-            r.summary.append('move set %s (%s): %d from the source, %d keep the base, %d undecided' % (
-                sid, label, n_s, n_b, total - n_s - n_b))
-            if total - n_s - n_b:
-                r.questions.append('move set %s: %d of the base\'s %d slots are undecided' % (label, total - n_s - n_b, total))
+            n_i = sum(1 for v in dec.values() if v == 'inherit')
+            r.summary.append('move set %s (%s): %d from the source, %d keep the base, %s%d undecided' % (
+                sid, label, n_s, n_b, '%d the same as another set\'s (built once), ' % n_i if n_i else '', total - n_s - n_b - n_i))
+            if total - n_s - n_b - n_i:
+                r.questions.append('move set %s: %d of the base\'s %d slots are undecided' % (label, total - n_s - n_b - n_i, total))
+    if inherits:
+        mo = motions(m)
+        r.summary.append('motions to build: %d from the source, once each (%d slots of other sets are the same as one of them, or as a kept one)' % (
+            len(mo), sum(1 for v in links.values() if v is not None)))
     if n_parts[0]:
         r.summary.append('slot parts (a Stand\'s clips / borrowed moves, shown with their slot; the build makes the slot\'s own clips): %d' % n_parts[0])
     if autos:
@@ -628,6 +659,67 @@ def check(path):
     for where, text in notes:
         r.questions.append('%s notes: %s' % (where, text))
     return r
+
+
+MAIN_SET = 'main'
+
+
+def _set_ids(m):
+    """the mapping's move set ids: main, then its other sets'"""
+    return [MAIN_SET] + [x['id'] for x in (m.get('sets') or []) if isinstance(x, dict) and isinstance(x.get('id'), str) and x['id'] != MAIN_SET]
+
+
+def _set_slot(m, sid, folder, key):
+    """a set's entry for a slot (the main set's: the file's own "slots"), or None"""
+    if sid == MAIN_SET:
+        slots = m.get('slots') or {}
+    else:
+        ms = next((x for x in (m.get('sets') or []) if isinstance(x, dict) and x.get('id') == sid), None)
+        slots = (ms or {}).get('slots') or {}
+    e = (slots.get(folder) or {}).get(key) if isinstance(slots, dict) and isinstance(slots.get(folder), dict) else None
+    return e if isinstance(e, dict) else None
+
+
+def same_as(m):
+    """(v0.5.2) every slot that is the same as another set's (use "inherit", "inherit": the set's id, default main):
+    {(set, folder, key): (set, folder, key) of the slot whose decision it plays (the end of the chain), or None when
+    the chain loops or names no set} (Core/Mapping.cs Resolve)"""
+    out = {}
+    ids = _set_ids(m)
+    for sid in ids:
+        ms = m if sid == MAIN_SET else next(x for x in m.get('sets') or [] if isinstance(x, dict) and x.get('id') == sid)
+        for folder, entries in sorted((ms.get('slots') or {}).items()):
+            if not isinstance(entries, dict):
+                continue
+            for key, e in sorted(entries.items()):
+                if not isinstance(e, dict) or e.get('use') != 'inherit':
+                    continue
+                at, seen, end = sid, {sid}, None
+                for _ in range(8):
+                    to = _set_slot(m, at, folder, key).get('inherit') or MAIN_SET
+                    if to in seen or to not in ids:
+                        break
+                    seen.add(to)
+                    at = to
+                    nxt = _set_slot(m, at, folder, key)
+                    if nxt is None or nxt.get('use') != 'inherit':
+                        end = (at, folder, key)
+                        break
+                out[(sid, folder, key)] = end
+    return out
+
+
+def motions(m):
+    """(v0.5.2) the motions the build writes, once each: [(set, folder, key)] of every slot from the source (use
+    "source"), main's first, then each set's in the file's order. A slot the same as another set's (use "inherit") is
+    none of them: it plays the motion same_as(m) names (or that set's kept base animation)"""
+    out = []
+    for sid in _set_ids(m):
+        ms = m if sid == MAIN_SET else next(x for x in m.get('sets') or [] if isinstance(x, dict) and x.get('id') == sid)
+        for folder, entries in sorted((ms.get('slots') or {}).items()):
+            if isinstance(entries, dict):
+                out += [(sid, folder, key) for key, e in sorted(entries.items()) if isinstance(e, dict) and e.get('use') == 'source']
+    return out
 
 
 AUTO_STATUS = ('suggested', 'accepted', 'changed', 'skipped')
@@ -657,7 +749,7 @@ def _check_auto(r, where, a, counts):
     if clips is not None and (not isinstance(clips, list) or
                               any(not isinstance(p, dict) or not p.get('clip') for p in clips)):
         r.warnings.append('%s: auto.clips is not a list of pieces ({"source", "clip", ...})' % where)
-    for k in ('rules', 'why', 'entry', 'notes'):
+    for k in ('rules', 'why', 'entry', 'notes', 'inherit'):
         if a.get(k) is not None and not isinstance(a[k], str):
             r.warnings.append('%s: auto.%s %r is not text' % (where, k, a[k]))
     hf = a.get('hold_frame')

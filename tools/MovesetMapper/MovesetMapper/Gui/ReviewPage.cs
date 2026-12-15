@@ -135,8 +135,10 @@ namespace MovesetMapper.Gui
             }
             else g.FillRectangle(Brushes.Gainsboro, x, y, Thumb, Thumb);
             x += Thumb + 4;
-            // your clip's
-            var piece = Shown(e);
+            // your clip's ((v0.5.2) a move the same as another set's: that set's)
+            bool same = e != null && e.Use == "inherit";
+            var re = same ? p.Mapping.Resolve(s.Folder, s.Key) : e;
+            var piece = Shown(re);
             if (piece != null)
             {
                 var c = p.Clip(piece.Source, piece.Clip);
@@ -149,19 +151,20 @@ namespace MovesetMapper.Gui
             else
             {
                 g.FillRectangle(Brushes.WhiteSmoke, x, y, Thumb, Thumb);
-                Ui.DrawText(g, e != null && e.Use == "base" ? "Smash 4\nmove kept" : "no clip", Ui.Small, Ui.Muted, new RectangleF(x, y + Thumb / 2 - 14, Thumb, 30), true);
+                Ui.DrawText(g, re != null && re.Use == "base" ? "Smash 4\nmove kept" : "no clip", Ui.Small, Ui.Muted, new RectangleF(x, y + Thumb / 2 - 14, Thumb, 30), true);
             }
             x += Thumb + 10;
             float w = r.Right - x - 8;
             // the status pill on the right
-            string st = Status(e);
+            string st = Status(e, p.Mapping);
             float pw;
             var sz = g.MeasureString(st, Ui.Bold);
             Ui.Pill(g, st, Ui.Bold, StatusColor(e), r.Right - sz.Width - 18, y, out pw);
             Ui.DrawText(g, MainForm.MoveName(s), Ui.BigBold, Color.Black, new RectangleF(x, y, w - pw - 8, 22));
             Ui.DrawText(g, s.Id, Ui.Small, Ui.Muted, new RectangleF(x, y + 21, w, 14));
             string what;
-            if (e != null && e.Use == "source") what = "Your clip: " + MainForm.ClipText(p, e);
+            if (same) what = "Same as " + p.Mapping.InheritLabel(e.Inherit) + ": " + SameText(p, re);
+            else if (e != null && e.Use == "source") what = "Your clip: " + MainForm.ClipText(p, e);
             else if (e != null && e.Use == "base") what = "Keeps the Smash 4 move";
             else if (a != null && a.Use == "source") what = "Suggested: " + string.Join(" + ", a.Clips.Select(c => MainForm.ClipLabel(p, c.Source, c.Clip)));
             else if (a != null) what = "Suggested: keep the Smash 4 move";
@@ -170,9 +173,20 @@ namespace MovesetMapper.Gui
             if (a != null)
             {
                 float lw;
-                Ui.Pill(g, Ui.LevelWords(a.Level) + (a.Use == "source" ? string.Format(" {0:0}%", a.Confidence * 100) : ""), Ui.Small, Ui.LevelColor(a.Level), x, y + 58, out lw);
-                Ui.DrawText(g, a.Why, Ui.Small, Ui.Muted, new RectangleF(x + lw + 6, y + 58, w - lw - 6, 30));
+                if (same) Ui.Pill(g, "Same as " + p.Mapping.InheritLabel(e.Inherit), Ui.Small, Ui.Same, x, y + 58, out lw);
+                else Ui.Pill(g, Ui.LevelWords(a.Level) + (a.Use == "source" ? string.Format(" {0:0}%", a.Confidence * 100) : ""), Ui.Small, Ui.LevelColor(a.Level), x, y + 58, out lw);
+                Ui.DrawText(g, same ? "the two forms share this move: " + a.Why : a.Why, Ui.Small, Ui.Muted, new RectangleF(x + lw + 6, y + 58, w - lw - 6, 30));
             }
+        }
+
+        /// <summary>(v0.5.2) What a move the same as another set's plays there: its clip, the Smash 4 move, or its suggestion.</summary>
+        public static string SameText(Project p, SlotEntry re)
+        {
+            if (re == null || (re.Use == null && re.Auto == null)) return "not decided there yet";
+            if (re.Use == "source") return MainForm.ClipText(p, re);
+            if (re.Use == "base") return "the Smash 4 move kept";
+            if (re.Auto.Use == "source") return "suggested " + string.Join(" + ", re.Auto.Clips.Select(c => MainForm.ClipLabel(p, c.Source, c.Clip)));
+            return "the Smash 4 move (suggested)";
         }
 
         /// <summary>The piece a row's "your clip" picture shows: the decided one, else the suggestion's.</summary>
@@ -195,9 +209,10 @@ namespace MovesetMapper.Gui
             return (piece.First + piece.Last) / 2;
         }
 
-        public static string Status(SlotEntry e)
+        public static string Status(SlotEntry e, MappingFile m = null)
         {
             if (e == null || (e.Use == null && e.Auto == null)) return "To decide";
+            if (e.Use == "inherit") return "✔ Same as " + (m != null ? m.InheritLabel(e.Inherit) : e.Inherit);
             if (e.Use == null) return e.Auto.Status == AutoPick.Skipped ? "Skipped" : e.Auto.Level == "choose" ? "You choose" : e.Auto.Use == "base" ? "No match" : "To check";
             if (e.Auto != null && e.Auto.Status == AutoPick.Accepted) return "✔ Accepted";
             return e.Use == "source" ? "✔ Your pick" : "✔ Smash 4 move";
@@ -206,6 +221,7 @@ namespace MovesetMapper.Gui
         public static Color StatusColor(SlotEntry e)
         {
             if (e == null || e.Use == null) return e != null && e.Auto != null && (e.Auto.Status == AutoPick.Skipped || e.Auto.Use == "base") ? Ui.Keep : Ui.Medium;
+            if (e.Use == "inherit") return Ui.Same;
             return e.Use == "source" ? Ui.Good : Ui.Keep;
         }
 
@@ -290,8 +306,8 @@ namespace MovesetMapper.Gui
         public int GameFrame { get; private set; }
         string shownFor;
 
-        public static readonly string[] ShowModes = { "Suggested clips to check", "No match yet, or yours to choose", "All moves", "Decided", "Attacks and specials", "Skipped" };
-        public const int ModeCheck = 0, ModeNoMatch = 1, ModeAll = 2, ModeDecided = 3, ModeAttacks = 4, ModeSkipped = 5;
+        public static readonly string[] ShowModes = { "Suggested clips to check", "No match yet, or yours to choose", "All moves", "Decided", "Attacks and specials", "Skipped", "The same as another move set" };
+        public const int ModeCheck = 0, ModeNoMatch = 1, ModeAll = 2, ModeDecided = 3, ModeAttacks = 4, ModeSkipped = 5, ModeSame = 6;
 
         public ReviewPage(MainForm main)
         {
@@ -392,6 +408,7 @@ namespace MovesetMapper.Gui
                 if (mode == ModeDecided && !decided) continue;
                 if (mode == ModeAttacks && s.Group != "ground" && s.Group != "smash" && s.Group != "aerial" && s.Group != "special" && s.Group != "throw") continue;
                 if (mode == ModeSkipped && !skipped) continue;
+                if (mode == ModeSame && (e == null || e.Use != "inherit")) continue;
                 if (q.Length > 0 && (MainForm.MoveName(s) + " " + s.Id).ToLowerInvariant().IndexOf(q, StringComparison.Ordinal) < 0) continue;
                 o.Add(s);
             }
@@ -413,7 +430,7 @@ namespace MovesetMapper.Gui
             var keep = List.Selected;
             List.SetRows(Wanted());
             if (List.SelectedIndex < 0 && List.Rows.Count > 0) List.SelectedIndex = 0;
-            int high = 0, waiting = 0, nomatch = 0, yours = 0;
+            int high = 0, waiting = 0, nomatch = 0, yours = 0, same = p.Inherited();
             foreach (var s in p.AllSlots())
             {
                 var e = p.Mapping.Slot(s.Folder, s.Key);
@@ -425,7 +442,8 @@ namespace MovesetMapper.Gui
             }
             AcceptHigh.Text = "Accept all \"very likely\" (" + high + ")";
             AcceptHigh.Enabled = high > 0;
-            Counter.Text = List.Rows.Count + " shown\n" + waiting + " suggested clips to check, " + nomatch + " no match" + (yours > 0 ? ", " + yours + " for you to choose" : "");
+            Counter.Text = List.Rows.Count + " shown\n" + waiting + " suggested clips to check, " + nomatch + " no match" + (yours > 0 ? ", " + yours + " for you to choose" : "") +
+                           (same > 0 ? ", " + same + " same as " + string.Join(" / ", p.AllSlots().Select(x => p.Mapping.Slot(x.Folder, x.Key)).Where(x => x != null && x.Use == "inherit").Select(x => p.Mapping.InheritLabel(x.Inherit)).Distinct()) : "");
             Ui.Tips.SetToolTip(Counter, nomatch + " moves have no clip that matches: they keep the Smash 4 move unless you pick one (Show: No match yet, or yours to choose)" +
                                (yours > 0 ? "\n" + yours + " moves are left for you to choose (the rules' \"choose\": no clip is suggested for them; Show: No match yet, or yours to choose)" : ""));
             shownFor = null;
@@ -450,7 +468,19 @@ namespace MovesetMapper.Gui
             var e = p.Mapping.Slot(s.Folder, s.Key);
             var a = e == null ? null : e.Auto;
             Title.Text = MainForm.MoveName(s) + "   (" + s.Id + ")";
-            if (a != null)
+            // (v0.5.2) a move the same as another set's (the rules' "inherit"): that set's entry plays, built once
+            bool same = e != null && e.Use == "inherit";
+            string sameAs = same ? p.Mapping.InheritLabel(e.Inherit) : null;
+            var re = same ? p.Mapping.Resolve(s.Folder, s.Key) : null;
+            if (same)
+            {
+                Why.Text = "The same as " + sameAs + ": the two forms share this move (it is built once, with " + sameAs + "'s). " + sameAs + " plays " + ReviewList.SameText(p, re) + "." +
+                           (a != null ? " Why: " + a.Why : "") + " Pick another or keep the Smash 4 move to give it its own.";
+                Sure.Text = "Same as " + sameAs;
+                Sure.BackColor = Ui.Same;
+                Sure.Visible = true;
+            }
+            else if (a != null)
             {
                 Why.Text = "Why: " + a.Why;
                 Sure.Text = Ui.LevelWords(a.Level) + (a.Use == "source" ? string.Format(" ({0:0}% sure)", a.Confidence * 100) : "");
@@ -463,12 +493,13 @@ namespace MovesetMapper.Gui
                 Sure.Visible = false;
             }
             Accept.Enabled = a != null && (e.Use == null || a.Status != AutoPick.Accepted);
-            Accept.Text = a != null && a.Level == "choose" ? (a.Use == "source" && a.Clips.Count > 0 ? "✔ Use this for now" : "✔ Keep Smash 4 move for now") :
+            Accept.Text = a != null && a.Inherit != null ? "✔ Same as " + p.Mapping.InheritLabel(a.Inherit) : a != null && a.Level == "choose" ? (a.Use == "source" && a.Clips.Count > 0 ? "✔ Use this for now" : "✔ Keep Smash 4 move for now") :
                           a != null && a.Use == "base" ? "✔ Accept (keep Smash 4 move)" : "✔ Accept";
             var bp = BorrowPart();
             Borrow.Visible = MapBones.Visible = bp != null;
             if (bp != null) Borrow.Text = bp.Borrow.Fighter == null ? "Borrow from " + (bp.Borrow.Hint.Length > 0 ? bp.Borrow.Hint : "a Smash 4 fighter") + "..." : "Borrowed from " + Path.GetFileName(bp.Borrow.Fighter.TrimEnd('/', '\\')) + " (change...)";
-            string key = s.Id + "|" + (e == null ? "" : e.Use + string.Join(",", e.Pieces.Select(x => x.Source + x.Clip + x.First + x.Last)) + "|" + e.Hold +
+            string key = s.Id + "|" + (re != null ? "same:" + re.Use + string.Join(",", re.Pieces.Select(x => x.Source + x.Clip + x.First + x.Last)) + (re.Auto == null ? "" : re.Auto.Status) + "|" : "") +
+                         (e == null ? "" : e.Use + string.Join(",", e.Pieces.Select(x => x.Source + x.Clip + x.First + x.Last)) + "|" + e.Hold +
                          string.Join(",", (e.Parts.Count > 0 ? e.Parts : e.Auto != null ? e.Auto.Parts : new List<SlotPart>()).Select(PartKey)) +
                          (e.Auto == null ? "" : e.Auto.Status + string.Join(",", e.Auto.Clips.Select(x => x.Source + x.Clip))));
             if (key == shownFor) return;
@@ -484,7 +515,18 @@ namespace MovesetMapper.Gui
             partsTotal = 1;
             SlotEntry shown = null;
             string rateEntry = null;
-            if (e != null && e.Use == "source" && e.Pieces.Count > 0) { shown = e; rateEntry = e.RatesFrom; }
+            if (same)
+            {
+                // the other set's entry (decided there), else its suggestion as accepting it would make it
+                if (re != null && re.Use == "source" && re.Pieces.Count > 0) { shown = re; rateEntry = re.RatesFrom; }
+                else if (re != null && re.Use == null && re.Auto != null && re.Auto.Use == "source" && re.Auto.Clips.Count > 0)
+                {
+                    shown = new SlotEntry();
+                    AutoMap.Apply(p, shown, re.Auto, s);
+                    rateEntry = re.Auto.Entry;
+                }
+            }
+            else if (e != null && e.Use == "source" && e.Pieces.Count > 0) { shown = e; rateEntry = e.RatesFrom; }
             else if (e != null && e.Use == null && a != null && a.Use == "source" && a.Clips.Count > 0)
             {
                 // the suggestion as accepting it would put it in (its PRM entry's rates, a held pose, its parts)
@@ -499,8 +541,9 @@ namespace MovesetMapper.Gui
                 try { timing = p.Timing(shown, s.Frames); clipTotal = Math.Max(1, timing.Total); } catch (Exception) { timing = null; }
                 foreach (var pt in shown.Parts) partsTotal = Math.Max(partsTotal, p.PartFrames(pt));
                 var first = shown.Pieces[0];
-                ClipView.SetClip(p, first.Source, first.Clip, (shown == e ? "Your clip: " : "Suggested clip: ") + MainForm.ClipText(p, shown) + PartsText(shown), rateEntry);
+                ClipView.SetClip(p, first.Source, first.Clip, (same ? "Same as " + sameAs + ": " : shown == e ? "Your clip: " : "Suggested clip: ") + MainForm.ClipText(p, shown) + PartsText(shown), rateEntry);
             }
+            else if (same) ClipView.SetClip(p, null, null, "Same as " + sameAs + ": " + ReviewList.SameText(p, re));
             else ClipView.SetClip(p, null, null, e != null && e.Use == "base" || a != null && a.Use == "base" ? "Your clip: none (the Smash 4 move is kept)" : "Your clip: none yet");
             ClipView.Paused = true;
             GameFrame = -1;

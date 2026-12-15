@@ -71,7 +71,9 @@ class MapperTest
         if (args.Contains("only=parts") && gui != null)
         {
             PartChecks(fx);
+            FormsChecks(fx);
             PartGuiChecks(fx, gui);
+            FormsGuiChecks(fx, gui);
             Console.WriteLine(string.Format("{0} passed, {1} failed", passes, fails));
             return fails == 0 ? 0 : 1;
         }
@@ -92,11 +94,12 @@ class MapperTest
         RateChecks(fx);
         AutoMapChecks(fx);
         PartChecks(fx);
+        FormsChecks(fx);
         HistoryChecks(fx);
         PlayClockChecks();
         PreviewChecks(fx);
         FolderPickerChecks(fx, false);
-        if (gui != null) { FolderPickerChecks(fx, true); GuiChecks(fx, gui); Gui3DChecks(fx, gui); FriendlyGuiChecks(fx, gui); PartGuiChecks(fx, gui); }
+        if (gui != null) { FolderPickerChecks(fx, true); GuiChecks(fx, gui); Gui3DChecks(fx, gui); FriendlyGuiChecks(fx, gui); PartGuiChecks(fx, gui); FormsGuiChecks(fx, gui); }
         Console.WriteLine(string.Format("{0} passed, {1} failed", passes, fails));
         return fails == 0 ? 0 : 1;
     }
@@ -1036,6 +1039,126 @@ class MapperTest
         Check("parts: the borrowed parts (for the skeleton map's Map for:)", string.Join(",", p.BorrowParts().Select(kv => kv.Key + ":" + kv.Value.Label)), "body/C03AttackS4S:The Stand");
     }
 
+    // ------------------------------------------------------------ (v0.5.2) two forms: pair maps, inherit, for_now, a pick's parts
+    static Project FormsProject(string fx, out MapRules rules)
+    {
+        var p = new Project();
+        string fighter = Path.Combine(fx, "base", "testbase");
+        string model, motion, script;
+        BaseFighter.Guess(fighter, out model, out motion, out script);
+        p.SetBase(fighter, model, motion, script);
+        string anims = Path.Combine(fx, "stand_forms", "anims");
+        p.AddFolder(anims);
+        rules = MapRules.LoadResolved(Path.Combine(fx, "stand_forms", "rules", "stand_forms.json"));
+        p.AddPartFolders(rules, anims);
+        return p;
+    }
+
+    static void FormsChecks(string fx)
+    {
+        MapRules rules;
+        var p = FormsProject(fx, out rules);
+        var def = rules.Parts[0];
+        Check("forms: the part's entry map and name map", def.PairEntry.Count + " " + def.PairEntry[0].Key + " => " + def.PairEntry[0].Value + " | " + def.Pair.Count + " " + def.Pair[0].Key + " => " + def.Pair[0].Value,
+              "1 ^PL_ANM_(BAS|GRD)_(.*)$ => PL_ANM_$1_S_$2 | 1 ^(bas|grd)_(.*)$ => $1_s_$2");
+        Check("forms: the sets' inherit and inherit_slots", string.Join(",", rules.Sets.Select(x => x.Id + ":" + (x.Inherit ?? "-") + ":" + (x.InheritSlots == null ? "-" : x.InheritSlots.ToString()))),
+              "main:-:-,stand_on:main:-,half:stand_on:^Damage");
+        Check("forms: a choose's for_now, a pick's own parts", string.Join(",", rules.SetRules("stand_on").Chooses.Select(x => x.ForNow ?? "-")) + " " +
+              string.Join(",", rules.Picks.Where(x => x.PartIds.Count > 0).Select(x => x.Slots + "=" + string.Join("+", x.PartIds))), "main,- SpecialN=stand");
+        var facts = AutoMap.Facts(p, rules);
+        var pc = facts.Where(f => f.Kind == "part").ToList();
+        Func<string, string[], string> pr = (name, ent) =>
+        {
+            var h = AutoMap.PairPart(rules, def, pc, ent, facts.First(f => f.Name == name && f.Kind != "part"));
+            return h == null ? "none" : h.Value.Key.Raw + " " + (h.Value.Value ?? "null");
+        };
+        Check("pair: the same entry first", pr("bas_nut", new[] { "PL_ANM_NUT", "PL_ANM_BAS_NUT" }), "9uvw01_bas_s_nut PL_ANM_NUT");
+        Check("pair: by the entry map", pr("bas_jump_front", new[] { "PL_ANM_BAS_JUMP_FRONT" }), "9uvw01_bas_s_jump_front PL_ANM_BAS_S_JUMP_FRONT");
+        Check("pair: the entry map wins over the name map", pr("bas_jump_lp", new[] { "PL_ANM_BAS_FALL" }), "9uvw01_bas_s_fall PL_ANM_BAS_S_FALL");
+        Check("pair: by the name map when no entry pairs it (no rates)", pr("grd_nut_lp", new[] { "PL_ANM_GRD_NUT_LP" }), "9uvw01_grd_s_nut_lp null");
+        Check("pair: the name map alone (no entries)", pr("bas_jump_lp", new string[0]), "9uvw01_bas_s_jump_lp null");
+        Check("pair: nothing pairs a clip neither map reaches", pr("dmg_nut_jl", new[] { "PL_ANM_DMG_NUT_JL" }), "none");
+        var slots = p.AllSlots();
+        Func<string, string, Suggestion> sg = (set, k) => AutoMap.Suggest(rules, facts, slots, set).First(x => x.Slot.Folder == "body" && x.Slot.Key == k);
+        Check("forms: the main set's pick with its own part", sg(null, "D00SpecialN").ToString(),
+              "body/D00SpecialN <- 9def01_spa_04 as PL_ANM_SPA_04 with The Stand: 9uvw01_spa_04 [high 1.00] special 4: the Stand-off neutral special, with the Stand → neutral special");
+        Check("forms: no other main-set slot has a part", AutoMap.Suggest(rules, facts, slots).Count(x => x.Parts.Count > 0), 1);
+        Check("forms: a Stand-on pick paired by the entry map", sg("stand_on", "A04Fall").ToString(),
+              "body/A04Fall <- 9def01_bas_jump_lp with The Stand: 9uvw01_bas_s_fall [high 0.85] falling: the Stand-on fall, with the Stand → fall");
+        Check("forms: a Stand-on pick paired by the name map", sg("stand_on", "B00Guard").ToString(),
+              "body/B00Guard <- 9def01_grd_nut_lp with The Stand: 9uvw01_grd_s_nut_lp [high 1.00] guard: the Stand-on shield, with the Stand → shield");
+        Check("forms: for_now: you choose, the other set's clip for now with this set's part", sg("stand_on", "A01WalkSlow").ToString(),
+              "body/A01WalkSlow <- 9def01_bas_walk_front with The Stand: 9uvw01_bas_s_walk_front [choose 0.75] you choose walk (slow): yours to pick; for now as in Stand off: walk: walking forward → walk (slow)");
+        var esc = sg("stand_on", "B02EscapeF");
+        Check("forms: inherited (the rest)", esc.ToString() + " | " + esc.Inherit + " " + esc.InheritLabel,
+              "body/B02EscapeF <- (same as Stand off) (keep the base) [keep 0.00] no clip looks like roll forward: keep the base's own animation | main Stand off");
+        Check("forms: a chain (Half -> Stand on -> main), only Half's inherit_slots", sg("half", "F00DamageHi1").ToString() + " | " +
+              AutoMap.Suggest(rules, facts, slots, "half").Count(x => x.Inherit != null),
+              "body/F00DamageHi1 <- (same as Stand on) 9def01_dmg_nut_jl [high 0.85] hit high: hurt, high and light → hurt (high) | 1");
+        // recorded: the inherited slots decided at once (use "inherit", accepted), the rest suggested
+        AutoMap.SuggestAll(p, rules, facts);
+        Check("forms: the sets made from the rules", string.Join(",", p.Mapping.Sets.Select(x => x.Id + "=" + x.Shown)), "main=Stand off,stand_on=Stand on,half=Half");
+        p.Mapping.Select("stand_on");
+        var e = p.Mapping.Slot("body", "B02EscapeF");
+        Check("forms: recorded: an inherited slot is decided (use inherit, accepted)", e.Use + " " + e.Inherit + " " + e.Auto.Status + " " + e.Auto.Inherit + " " + e.Pieces.Count, "inherit main accepted main 0");
+        var w = p.Mapping.Slot("body", "A00Wait1");
+        Check("forms: recorded: a pick waits for the user", (w.Use ?? "null") + " " + w.Auto.Status + " " + w.Auto.Parts.Count + " " + w.Auto.Parts[0].Pieces[0].Source, "null suggested 1 9uvw01_bas_s_nut");
+        var c = p.Counts();
+        Check("forms: Counts / Inherited (Stand on): inherited slots are neither source, kept nor undecided", string.Join(" ", c) + " " + p.Inherited(), "0 0 14 25 11");
+        p.Mapping.Select("half");
+        Check("forms: Counts / Inherited (Half)", string.Join(" ", p.Counts()) + " " + p.Inherited(), "0 0 24 25 1");
+        var main = p.Mapping.Set("main");
+        Check("forms: Resolve follows the chain to main's entry", ReferenceEquals(p.Mapping.Resolve("body", "F00DamageHi1"), main.Slots["body"]["F00DamageHi1"]), true);
+        Check("forms: Resolve: a slot of its own is itself", ReferenceEquals(p.Mapping.Resolve("body", "A00Wait1"), p.Mapping.Slot("body", "A00Wait1")), true);
+        Func<string, SlotInfo> slot = k => slots.First(x => x.Folder == "body" && x.Key == k);
+        p.Mapping.Select("main");
+        AutoMap.Accept(p, slot("F00DamageHi1"));
+        AutoMap.Accept(p, slot("D00SpecialN"));
+        var sp = p.Mapping.Slot("body", "D00SpecialN");
+        Check("forms: Accept the main set's pick: its own part", sp.Use + " " + sp.RatesFrom + " " + sp.Parts.Count + " " + sp.Parts[0].Pieces[0].Source + " " + sp.Parts[0].RatesFrom,
+              "source PL_ANM_SPA_04 1 9uvw01_spa_04 PL_ANM_SPA_04");
+        p.Mapping.Select("half");
+        var r = p.Mapping.Resolve("body", "F00DamageHi1");
+        Check("forms: Half plays what main decided", r.Use + " " + r.Pieces[0].Source, "source 9def01_dmg_nut_jl");
+        p.Mapping.Select("stand_on");
+        AutoMap.Accept(p, slot("B02EscapeF"));
+        Check("forms: Accept an inherited slot keeps it inherited", e.Use + " " + e.Inherit + " " + e.Auto.Status, "inherit main accepted");
+        e.Use = "base";
+        AutoMap.SuggestAll(p, rules, facts);
+        Check("forms: suggesting again leaves a slot the user decided", e.Use + " " + e.Auto.Status, "base accepted");
+        AutoMap.SuggestAll(p, rules, facts, true);
+        Check("forms: suggesting again for every slot (all): inherited again", e.Use + " " + e.Inherit, "inherit main");
+        Check("forms: no problems", string.Join(" | ", p.Check()), "");
+        // problems: a loop, a set that isn't there
+        var hesc = p.Mapping.Set("half").Slots["body"]["B02EscapeF"];
+        AutoMap.SetInherit(hesc, "stand_on");
+        e.Inherit = "half";
+        Check("forms: a loop is a problem (both ends)", string.Join(" | ", p.Check()),
+              "Stand on: body/B02EscapeF: the same as \"Half\", which leads back to it | Half: body/B02EscapeF: the same as \"Stand on\", which leads back to it");
+        Check("forms: Resolve on a loop: null", p.Mapping.Resolve("body", "B02EscapeF") == null, true);
+        e.Inherit = "nope";
+        True("forms: a set that isn't there is a problem", p.Check().Contains("Stand on: body/B02EscapeF: the same as the move set \"nope\", which isn't there"), string.Join(" | ", p.Check()));
+        e.Inherit = "main";
+        hesc.Use = null; hesc.Inherit = null;
+        // the summary
+        string sum = MappingSummary.Text(p, Path.Combine(fx, "out", "stand_forms.mapping.json"), "test");
+        True("forms: the summary counts and lists the inherited slots", sum.Contains("  Stand on: 0 from your clips, 0 keep the base fighter's animation, 11 the same as another set's (built once), 14 left undecided (of 25).") &&
+             sum.Contains("Stand on: The same as another move set's (11; built once, with that set's):") &&
+             sum.Contains("  body/F00DamageHi1 (hurt (high)): the same as Stand off (9def01_dmg_nut_jl 0-13)") &&
+             sum.Contains("Half: The same as another move set's (1; built once, with that set's):"), sum);
+        // the file: written, read back the same
+        Directory.CreateDirectory(Path.Combine(fx, "out"));
+        string mp = Path.Combine(fx, "out", "stand_forms.mapping.json");
+        p.Save(mp);
+        string text = File.ReadAllText(mp);
+        True("forms: the file holds use inherit and the set", System.Text.RegularExpressions.Regex.IsMatch(text, "\"B02EscapeF\": \\{\\s*\"name\": \"EscapeF\",\\s*\"use\": \"inherit\",[^}]*\"inherit\": \"main\""), text.Length > 300 ? text.Substring(0, 300) : text);
+        var q = Project.Open(mp);
+        Check("forms: read back: the inherited slot and its auto record",
+              q.Mapping.Set("stand_on").Slots["body"]["B02EscapeF"].Use + " " + q.Mapping.Set("stand_on").Slots["body"]["B02EscapeF"].Inherit + " " +
+              q.Mapping.Set("half").Slots["body"]["F00DamageHi1"].Inherit + " " + q.Mapping.Set("half").Slots["body"]["F00DamageHi1"].Auto.Inherit, "inherit main stand_on stand_on");
+        Check("forms: read back: written again the same", q.Mapping.ToJson(mp), p.Mapping.ToJson(mp));
+    }
+
     /// <summary>The real-files run: `automap FOLDER [base=FIGHTER] [rules=FILE] [slots=A,B,...] [set=ID]` prints every suggestion
     /// (one a line, as AutoMap.Report writes them; tools/moveset_automap.py prints the same).</summary>
     static int AutoMapRun(string[] a)
@@ -1961,7 +2084,7 @@ class MapperTest
         Check("friendly: Advanced editing adds the detailed tabs", form.Tabs.TabPages.Count + " " + form.AdvancedButton.Checked, "7 True");
         form.Advanced = false;
         Check("friendly: and takes them away again", form.Tabs.TabPages.Count, 4);
-        Check("friendly: the version", MainForm.AppVersion, "0.5.1");
+        Check("friendly: the version", MainForm.AppVersion, "0.5.2");
         // the wizard
         var st = form.StartPage;
         Check("wizard: nothing done yet", string.Join(" ", st.Done()), "False False False False");
@@ -2284,6 +2407,98 @@ class MapperTest
             rv.ShowGame(4);
             True("parts gui 1280x720: the borrow button on screen", InClient(form, rv.Borrow) && InClient(form, rv.MapBones));
             Save(form, Path.Combine(pics, "parts_720_borrow_review.png"));
+            form.Frozen = false;
+            form.Project.Dirty = false;
+            form.Close();
+        }
+        finally { MapRules.FolderOverride = null; }
+    }
+
+    /// <summary>(v0.5.2) Two forms: the review and progress show the moves Stand on shares with Stand off ("Same as Stand
+    /// off"), the Stand-off move with the Stand (a pick's own parts).</summary>
+    static void FormsGuiChecks(string fx, string pics)
+    {
+        MapRules.FolderOverride = Path.Combine(fx, "stand_forms", "rules");
+        try
+        {
+            var form = new MainForm { StartPosition = FormStartPosition.Manual, Location = Point.Empty, Size = new Size(1600, 1000) };
+            form.Show();
+            Pump();
+            var st = form.StartPage;
+            int n = st.LoadClips(Path.Combine(fx, "stand_forms"));
+            Check("forms gui: the clips, the Stand's, the rules", n + " " + form.Project.Mapping.Sources.Count + " " + form.Rules.Name, "9 17 stand_forms");
+            st.LoadBase(Path.Combine(fx, "base", "testbase"));
+            form.RunAutoMap(false);
+            Pump();
+            Check("forms gui: the sets", string.Join(",", form.Project.Mapping.Sets.Select(x => x.Id + "=" + x.Shown)), "main=Stand off,stand_on=Stand on,half=Half");
+            Func<string, SlotInfo> slot = k => form.Project.AllSlots().First(x => x.Folder == "body" && x.Key == k);
+            var rv = form.ReviewPage;
+            form.ShowPage(rv);
+            rv.ShowMode.SelectedIndex = ReviewPage.ModeAll;
+            Pump();
+            // Stand off's neutral special: the pick's own part
+            rv.SelectSlot(slot("D00SpecialN"));
+            Check("forms gui: Stand off's special with the Stand (the pick's parts)", rv.ClipView.Caption.Text, "Suggested clip: 9def01_spa_04  +  The Stand: 9uvw01_spa_04");
+            form.Frozen = true;
+            int hitAt = Enumerable.Range(1, 40).FirstOrDefault(f => { rv.ShowGame(f); return rv.ClipView.View.Scene.Hitboxes.Count == 1; });
+            var sc = rv.ClipView.View.Scene;
+            True("forms gui: the clip view draws both, the Stand's hitbox at its hit frames", hitAt > 0 && sc.Skeletons.Any(x => x.Color == Color.MediumPurple) && sc.Hitboxes.Count == 1,
+                 hitAt + " " + sc.Skeletons.Count + " " + sc.Hitboxes.Count + " " + string.Join(" | ", sc.Notes));
+            Check("forms gui: Stand off's other moves have no Stand", rv.List.Rows.Count(x => { var e = form.Project.Mapping.Slot(x.Folder, x.Key); return e != null && e.Auto != null && e.Auto.Parts.Count > 0; }), 1);
+            form.Thumbs.PumpAll();
+            Save(form, Path.Combine(pics, "forms_1_stand_off_special.png"));
+            // Stand on
+            form.SelectSet("stand_on");
+            Pump();
+            rv.SelectSlot(slot("A04Fall"));
+            Check("forms gui: a Stand-on pick with the Stand paired by the entry map", rv.ClipView.Caption.Text, "Suggested clip: 9def01_bas_jump_lp  +  The Stand: 9uvw01_bas_s_fall");
+            rv.SelectSlot(slot("B00Guard"));
+            Check("forms gui: ... by the name map", rv.ClipView.Caption.Text, "Suggested clip: 9def01_grd_nut_lp  +  The Stand: 9uvw01_grd_s_nut_lp");
+            rv.SelectSlot(slot("A01WalkSlow"));
+            Check("forms gui: for now as in Stand off", rv.Accept.Text + " | " + rv.ClipView.Caption.Text, "✔ Use this for now | Suggested clip: 9def01_bas_walk_front  +  The Stand: 9uvw01_bas_s_walk_front");
+            rv.SelectSlot(slot("F00DamageHi1"));
+            Check("forms gui: an inherited move: the status, the pill, the button", ReviewList.Status(form.Project.Mapping.Slot("body", "F00DamageHi1"), form.Project.Mapping) + " | " + rv.Sure.Text + " | " + rv.Accept.Text,
+                  "✔ Same as Stand off | Same as Stand off | ✔ Same as Stand off");
+            True("forms gui: why: the two forms share it", rv.Why.Text.StartsWith("The same as Stand off: the two forms share this move (it is built once, with Stand off's). Stand off plays"), rv.Why.Text);
+            Check("forms gui: the clip view plays Stand off's suggestion", rv.ClipView.Caption.Text, "Same as Stand off: 9def01_dmg_nut_jl");
+            form.Thumbs.PumpAll();
+            Save(form, Path.Combine(pics, "forms_2_same_as_stand_off.png"));
+            rv.ShowMode.SelectedIndex = ReviewPage.ModeSame;
+            Pump();
+            Check("forms gui: Show: the same as another move set", rv.List.Rows.Count + " " + rv.List.Rows.Any(x => x.Key == "F00DamageHi1") + " " + rv.List.Rows.Any(x => x.Folder == "body" && x.Key == "A00Wait1"), "11 True False");
+            True("forms gui: the counter counts them", rv.Counter.Text.Contains("11 same as Stand off"), rv.Counter.Text);
+            // the main set decides; Stand on shows it
+            form.SelectSet("main");
+            rv.ShowMode.SelectedIndex = ReviewPage.ModeAll;
+            rv.SelectSlot(slot("F00DamageHi1"));
+            rv.Accept.PerformClick();
+            form.SelectSet("stand_on");
+            rv.ShowMode.SelectedIndex = ReviewPage.ModeSame;
+            rv.SelectSlot(slot("F00DamageHi1"));
+            Check("forms gui: decided in Stand off: Stand on plays it", rv.ClipView.Caption.Text + " | " + rv.Why.Text.Contains("Stand off plays 9def01_dmg_nut_jl.") + " " + rv.Why.Text.Contains("suggested"),
+                  "Same as Stand off: 9def01_dmg_nut_jl | True False");
+            // progress
+            form.ShowPage(form.ProgressPage);
+            var pg = form.ProgressPage;
+            Check("forms gui: progress: the same-as tile", pg.SameTile.Visible + " " + pg.SameTile.Text.Replace("\n", " / "), "True 11 / same as Stand off");
+            Save(form, Path.Combine(pics, "forms_3_progress.png"));
+            form.SelectSet("main");
+            Pump();
+            Check("forms gui: progress: no tile for a set that shares nothing", pg.SameTile.Visible, false);
+            // 1280x720
+            form.SelectSet("stand_on");
+            form.Size = new Size(1280, 720);
+            form.ShowPage(rv);
+            rv.ShowMode.SelectedIndex = ReviewPage.ModeAll;
+            rv.SelectSlot(slot("A00Wait1"));
+            rv.ShowGame(6);
+            Pump();
+            True("forms gui 1280x720: the review's buttons on screen", new Control[] { rv.Accept, rv.Pick, rv.KeepBase, rv.SkipButton }.All(c => InClient(form, c)));
+            form.Thumbs.PumpAll();
+            Save(form, Path.Combine(pics, "forms_720_wait1.png"));
+            rv.SelectSlot(slot("B02EscapeF"));
+            Pump();
+            Save(form, Path.Combine(pics, "forms_720_same_escapef.png"));
             form.Frozen = false;
             form.Project.Dirty = false;
             form.Close();
