@@ -30,6 +30,11 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
      meanwhile (move only, or anything, Stand-off moves included); whether hits on Highway Star during the rush hurt
      Yuya (as in ASBR).
 
+## Moves
+
+- **Jab:** his 5M (the user).
+- **Up and back attacks:** ASBR gives Yuya none; the user will decide them later.
+
 ## How it is built (outline, to be detailed once every move is described)
 
 - One shared system: the Stand state (on / off) and Highway Star as Luma's object. Each move is either "Yuya alone"
