@@ -685,3 +685,139 @@ frame): jab, Stand-on forward tilt with Highway Star's box, forward smash, forwa
 smash charge animations are Rosalina's; the result faces are neutral; the 0.4 damage rule and the level knockback are
 mine (ASBR has no Smash knockback); his ASBR stagger hits (most of them, smashes included) are 361 stagger hits here,
 so his Stand-off smashes don't kill early.
+
+## Phase 2 fixes: size, shield, idle
+
+The user, after phase 2 (screenshots beside Donkey Kong and Marth): "Yuya is too small. His shield is placed on his
+feet. Please scale Yuya and Highway Star up to match other human characters like Marth. Also his 2nd idle animation
+happens far too often."
+
+**Size: fighter_param 44 = 1.15.**
+- Measured. In the user's screenshot 172 (both standing in their idles on the same plane) Yuya is 275 px from hair to
+  soles and Marth 283 px, so Marth is about 1.03 times Yuya. Yuya's skinned Wait1 is 18.06 units tall (his bind 18.64,
+  HeadN 16.75), which puts Marth at about 18.6 in game (his model x his 44 of 0.96). Rosalina's Wait1 is 21.8 (21.7
+  bind) at 1.0. Highway Star's bind is 18.7; he stands 15.6 in his hunched idle.
+- Target 1.15: Yuya stands 20.8, about 12 % taller than Marth and just under Rosalina (21.9). That is Ike-like, fits
+  a JoJo lead, and keeps him inside the collision, ledge boxes and camera of his base. No vanilla Marth model was at
+  hand, so Marth's height is the screenshot's ratio, not a mesh measurement. Changing the size later means one word
+  (44) plus the shield word and `yuya_acmd.py --scale`.
+- The command (his row only, every other byte kept):
+
+      python3 -I tools/fighter_param.py set FP_IN fighter_param.bin 74 44=1.15 45=9.652 49=1.035 185=11.04
+
+  - 44 scale 1 -> 1.15.
+  - 45 shield 11.1 -> 9.652, so the shield he draws stays Rosalina's 11.1. The shield is joint 26 on the scaled
+    model, so it is x 44 in game.
+  - 49 effect_scale 0.9 -> 1.035 and 185 freeze_size 9.6 -> 11.04, both x 1.15. Neither follows 44, so his effects
+    and his ice block keep their size against his body.
+  - 48 tumble hitbox stays 3.885. It is an attack radius, and those don't follow 44 (below).
+- What 44 scales (docs/ultimate-port-guide.md "Sizes"; the exe):
+  - The model: the ModelModule's scale at creation (0x02E53E98 -> creation info +0x12C -> ModelModule vt +0x14,
+    0x02BF5070).
+  - With the model: the shield (joint 26), the vl hurtboxes, ECB and ledge boxes (model units), and the hitbox
+    offsets.
+  - Not the hitbox radii. AttackModule multiplies every radius by its own scale +0xB4 (0x02C0E8D4, unless NoScale),
+    and that comes only from the PostureModule's scale getter (vt +0xDC: +0x5C x the item scales +0x68 / +0x6C, set
+    at 0x02BF5938). The PostureModule starts at 1 and fighter_param 44 never reaches it.
+  - So `tools/yuya_acmd.py --scale 1.15` multiplies every body hitbox, grab and search radius by 1.15. That is 50 in
+    phase 2's game.bin, Rosalina's kept moves included, since they play on his 1.15 body. The offsets are left
+    alone: they go through the joint's world matrix (0x02C0EAFC), which carries the model's scale.
+  - Also not: jump heights, speeds, the camera boxes, item boxes.
+- Highway Star: an article is drawn at its own scale (1), not at its owner's 44.
+  - `yuya.c` `yy_publish` (func_82, every frame) puts Yuya's size in his VAR_29 (0x0F00031D, Highway Star's
+    SLOTn_SHARED_5). The size is `WorkModuleF(0, 0x300002C)` (his 44) x `PostureModuleF(7)` (mushrooms, the stage's
+    scaling).
+  - `weapons/tico.c` `yy_scale()` reads it (1 until Yuya has published). `yy_apply_scale()` sets it as Highway Star's
+    posture scale with `PostureModule(0x2713, k)`, only when it differs, every frame from `yy_pin`. The pin's offsets
+    are not changed here.
+  - A weapon's posture scale sizes its model, and with it its hitbox radii (AttackModule +0xB4, as Mii Gunner's
+    pillar) and offsets. So his tico game.bin is unchanged.
+  - The specials pass's STAND_MODE offset (about 4 forward, 1 up) should be x `yy_scale()` so it grows with him.
+- Where the change lives: fighter_param.bin (his row), body game.bin (`--scale`), yuya.mscsb and tico.mscsb.
+
+**Shield on his feet: ThrowN.**
+- Cause. Every fighter's MSC func_456 draws the shield bubble on joint 26 (ThrowN): `ModelModule(0, 0x1a, s, s, s)`,
+  with s = shield size x health. Vanilla guard motions key ThrowN at the body's middle: Rosalina's GuardOn / Guard
+  hold it 10.2 up, and her Guard's 361 frames (the frame is the stick's angle, func_455) tilt it z +3.8 -> -3.8.
+- ASBR has no ThrowN. The converter left it at its bind under RotN, so in his converted GuardOn / Guard it sat at
+  y -1.3 (-2.6 in GuardOn's crouch): the bubble around his feet.
+- The same bone holds a caught fighter. His converted Catch / CatchDash / CatchTurn / CatchCut / ThrowF / ThrowB had
+  it at his feet too.
+- Fix (`tools/yuya_motions.py` `throw_joint_from_base`). In every converted body motion, ThrowN is the base motion's
+  own ThrowN, relative to TransN:
+  - read with Rosalina's vbn (`--base-vbn`, default phase 1's model/body/c00/model.vbn);
+  - sized by k = his HipN height / hers over the motion (0.86 GuardOn, 0.90 Guard, 0.92 - 1.01 the grabs / throws,
+    clamped 0.75 - 1.25);
+  - frame for frame when the lengths match, else stretched over the motion.
+- His Guard (and Highway Star's HsGuard pair) is now held on its first pose for Rosalina's 361 frames
+  (`HOLD_BASE`), so the stick-angle frame lands on a real frame and ThrowN tilts as hers does.
+- Result. ThrowN is at 8.8 in GuardOn and 9.2 in Guard (z +3.4 -> -3.4), 10.6 in game at 1.15. The shield's top
+  (21.7) clears his head in Guard (18.8). Apart from Wait1 / FreeWait1 / Guard (lengthened, below), every motion
+  differs from phase 2's only in ThrowN's track.
+- Approximated: the grabbed fighter follows Rosalina's held path (her ThrowF lifts them 28 up at mid-throw), stretched
+  to his throw's length. His guard pose sinks his feet about 1.5 into the floor (ASBR's own pose), unchanged.
+- `port_check` M18 shield-joint (new): an ERROR when ThrowN is below 0.35 x HeadN's height in GuardOn / Guard. It
+  fires on phase 2's package and not on this build. A NOTE when Guard is under 361 frames. Guide bug-catalogue row.
+
+**Second idle too often.**
+- Cause. yuya.c func_681 / 682 call `FighterUtil(0xd, 0)` when Wait1 ends. The exe (0x030AF760 case 13 ->
+  0x030B029C) rolls 1 - 100 against vl group 2's odds, only out of Wait1 (Wait2 / 3 always go back to Wait1).
+- Rosalina's slots, and so his: Wait1 35, Wait2 35, Wait3 30.
+- His Wait1 was one ASBR idle (51 anm frames, 101 game frames), so a 125-frame JoJo pose came every 155 frames
+  (2.6 s) on average, 45 % of his standing time.
+- For comparison (mean time before a variant = Wait1 frames / (1 - Wait1 odds) / 60):
+
+  | Fighter | Wait1 | Odds (Wait1 / 2 / 3) | Mean time to a variant |
+  |---|---|---|---|
+  | Rosalina | 184 frames | 35 / 35 / 30 | 4.7 s, her variants short |
+  | Mario | 51 frames | 70 / 15 / 15 | 2.8 s |
+  | Bowser | 201 frames | 20 / 35 / 45 | 4.2 s |
+
+  The long JoJo poses are what made his feel constant.
+- Fix (`tools/yuya_motions.py` `LOOP_CYCLES`). Wait1 is three ASBR idle cycles in one motion (301 frames). The
+  repeated end frame is dropped between cycles, so it stays seamless (the biggest frame-to-frame step at the joins is
+  0.013, against a median of 0.008).
+- Result: a variant every 463 frames (7.7 s), 21 % of his standing time. The odds (vl) are unchanged.
+- Kept consistent: Stand on plays the same body Wait1 (no StandOnWait1). Highway Star's paired A00Wait1 (played at
+  Yuya's frame) and his own FreeWait1 are three cycles too (301 frames).
+- No script changes. Wait1 has only an expression Slope_Full; the cancel frames in the vl cover converted hit moves
+  only. `yuya_acmd.py` over the new motions writes every file as before but body game.bin's radii.
+
+**Rebuilding** (S = the build folder; the same command over phase 2's inputs reproduces phase 2's motion packs byte for
+byte before these changes):
+
+    python3 -I tools/yuya_motions.py --src ASBR/p220dec --base PHASE1/data/fighter/yuya --exe PHASE2/code/cross_f.rpx \
+        --skeleton body_skeleton.json --vbn P2/model/body/c00/model.vbn --tico-skeleton tico_skeleton.json \
+        --tico-vbn P2/model/tico/c00/model.vbn --out OUT_MOTIONS
+    python3 -I tools/yuya_acmd.py --asbr ASBR/p220dec --motions OUT_MOTIONS/yuya_motions.json --phase1 PHASE1/.../yuya \
+        --motion OUT_MOTIONS/fighter/yuya/motion --model P2/model --skeleton body_skeleton.json \
+        --tico-skeleton tico_skeleton.json --rpx PHASE2/code/cross_f.rpx --out OUT/fighter/yuya \
+        --vl PHASE1/param/fighter/fighter_param_vl_yuya.bin --vl-out OUT/param/fighter/fighter_param_vl_yuya.bin --scale 1.15
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o yuya.mscsb
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb
+
+**Checks.**
+- `tools/yuya_motions_test.py`: 10 checks (the cycles, ThrowN's height, tilt, stretch, turn, rebuilt locals, the
+  clamp).
+- `tools/yuya_msc_test.py`: 112 checks, 0 failed. New S group: VAR_29 published; Highway Star takes 1.15, is not set
+  again while it holds, follows a change while hidden, and stays at 1 before Yuya has published.
+- `msc_stack_check`: 0 of 2331 (Yuya) and 0 of 308 (Luma). Decompile -> recompile round trip: 0 functions differ
+  (both).
+- `msc_fingerprint` against phase 2's:
+  - Yuya: only func_2330 (`yy_publish`) differs.
+  - Luma: func_43 and the functions after the two added ones (renumbered).
+- The old sources still compile byte for byte to phase 2's mscsb.
+- `port_check yuya` over phase 1 + phase 2 + this build, `--vanilla` Rosalina, `--rpx` phase 2's: 0 errors, 63
+  warnings, 18 notes, the same lines as phase 1 + phase 2 alone. Over phase 1 + phase 2 alone, the new M18 is the
+  ERROR.
+- `port_check` S7 now compares a move with the base's with the radii left out, so his scaled Rosalina moves are still
+  listed as hers. C2's facing heuristic no longer reads "return" as "turn".
+
+**To test in game:**
+- Yuya and Highway Star beside Marth / Ike.
+- The shield's place, with the stick tilted.
+- Hitbox display on a few moves: the radii should cover the same limbs as before, relative to his body. That 44
+  doesn't reach the radii is read from the exe, not seen in game.
+- Highway Star's size (the weapon posture scale from MSC).
+- The idle rate.
+- Grabbed opponents held in front of him rather than at his feet.

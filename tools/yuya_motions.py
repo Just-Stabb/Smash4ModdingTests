@@ -41,6 +41,14 @@ whose Rosalina motion loops (flag 0x2) loops (0 .. the clip's end: the last fram
 Rosalina motion moves the fighter (flag 0x4: walks, runs, rolls) gets her TransN travel per frame (ASBR's trall never
 moves: ASBR moves its characters in code). lhand / rhand: a converted motion's entry is emptied (Rosalina's finger
 poses key LHandN / LHaveN too).
+
+**Phase 2 fixes** (fighters/yuya/README.md "Phase 2 fixes: size, shield, idle"):
+- ThrowN (joint 26: the shield bubble's centre, func_456; where a caught fighter is held) in every converted body
+  motion is the base motion's own ThrowN relative to TransN (throw_joint_from_base: sized by the hip heights, frame for
+  frame when the lengths match, else stretched); ASBR has no such bone and the bind left it at his feet. Needs the
+  base's vbn (--base-vbn, default BASE/model/body/c00/model.vbn).
+- Wait1 / FreeWait1 (body and Highway Star): LOOP_CYCLES idle cycles in one motion (the second idle's rate).
+- Guard (and Highway Star's pair): held on its first frame for the base's 361 frames (the frame is the stick's angle).
 """
 import argparse
 import json
@@ -71,6 +79,16 @@ TRANSN = 0x524406E2
 FOLDERS = ('body', 'bodyentry', 'bodyresult', 'bodyroutemap')
 KEY_RX = re.compile(r'^([A-Z]\d\d)([A-Z].*)$')
 PROXIES = {'HS_TrallN': 'trall', 'HS_NeckN': 'neck', 'HS_SpineN': 'spine'}
+# idles played several times over in one motion. Wait1's end is where the game rolls for Wait2 / Wait3 (yuya.c
+# func_681 / 682 -> FighterUtil 0xd, exe 0x030B029C: a roll 1 - 100 on vl group 2's odds, Rosalina's slots' Wait1 35 /
+# Wait2 35 / Wait3 30, only out of Wait1): one ASBR idle (51 anm frames, 101 game frames) made a 125-frame JoJo pose
+# every 2.6 s on average (45 % of his standing time); three cycles (301 frames) make it 7.7 s (21 %); Rosalina's own
+# 184-frame Wait1 4.7 s (36 %, her variants short). Highway Star's paired Wait1 (played at Yuya's frame) and his
+# FreeWait1 get the same three cycles
+LOOP_CYCLES = {'A00Wait1': 3, 'A00FreeWait1': 3}
+# held on its first frame for the base's length (body and Highway Star's pair): Guard's frame is the stick's angle
+# (func_455: MotionModule 0x34, 0 - 360; Rosalina's and every vanilla Guard are 361 frames)
+HOLD_BASE = {'B00Guard'}
 
 # Luma's names no Stand-on slot pairs: the Highway Star clip nearest their meaning (first match), else his idle
 LUMA_FALLBACK = [
@@ -292,17 +310,80 @@ def proxy_bake(tgt, hrig, hs_clip, offset=(0.0, 0.0, 0.0)):
     return out
 
 
-def run_job(job, rig, tgt, flags, base_omo, hrig=None, htgt=None, hs_cache=None):
+def repeat_pieces(pieces, cycles):
+    """a loop's pieces played `cycles` times in one motion: every cycle but the last drops its final frame (a loop's
+    last frame is its first pose again), so the joined clip still ends on the first pose"""
+    if cycles <= 1:
+        return list(pieces)
+    once = list(pieces[:-1]) + [(pieces[-1][0], pieces[-1][1], pieces[-1][2] - 1)]
+    return once * (cycles - 1) + list(pieces)
+
+
+def _chain_world(o, bones, chain, fr):
+    """the world matrix of the last bone of `chain` (indices root first) at frame fr; a bone the motion lacks keeps
+    the identity, as omo.world"""
+    m = np.eye(4)
+    for i in chain:
+        s = o.sample(bones[i][2], fr)
+        m = m @ (np.array(omo.trs(*s)) if s else np.eye(4))
+    return m
+
+
+def _chain(bones, name):
+    idx = {b[0]: i for i, b in enumerate(bones)}
+    out, i = [], idx[name]
+    while 0 <= i < len(bones):
+        out.append(i)
+        i = bones[i][1]
+    return out[::-1]
+
+
+def throw_joint_from_base(tgt, clip, base_omo, base_bones):
+    """ThrowN (ACMD / MSC joint 26: the shield bubble's centre, func_456 scales it by the shield's health; where a
+    caught fighter is held) set from the base motion's own ThrowN, relative to TransN, in place of the bind local
+    under RotN the conversion gives it (at the feet: phase 2's shield on his feet). ASBR has no such bone. The base's
+    track is taken frame for frame when the lengths match (Guard: 361 frames, the frame is the stick's angle), else
+    stretched over the motion; sized by k = his HipN height over the base's in the two motions (his guard crouches
+    lower than Rosalina's), clamped 0.75 - 1.25. Changes clip in place; returns k"""
+    t, h, th = tgt.index['TransN'], tgt.index['HipN'], tgt.index['ThrowN']
+    o = omo.Omo(base_omo)
+    nb, n = o.frames, clip.frames
+    ct, cr, ch = _chain(base_bones, 'TransN'), _chain(base_bones, 'ThrowN'), _chain(base_bones, 'HipN')
+    rel_p, rel_r, hip_b = np.zeros((nb, 3)), np.zeros((nb, 3, 3)), np.zeros(nb)
+    for f in range(nb):
+        wt = np.linalg.inv(_chain_world(o, base_bones, ct, f))
+        w = wt @ _chain_world(o, base_bones, cr, f)
+        rel_p[f], rel_r[f] = w[:3, 3], C.ortho(w[:3, :3])
+        hip_b[f] = (wt @ _chain_world(o, base_bones, ch, f))[1, 3]
+    hip_y = np.einsum('nji,nj->ni', clip.R[:, t], clip.P[:, h] - clip.P[:, t])[:, 1]
+    k = float(np.clip(hip_y.mean() / max(hip_b.mean(), 1e-6), 0.75, 1.25))
+    u = np.arange(n) * ((nb - 1) / max(n - 1, 1)) if nb != n else np.arange(n, dtype=np.float64)
+    lo = np.floor(u).astype(int)
+    hi = np.minimum(lo + 1, nb - 1)
+    a = (u - lo)[:, None]
+    p = rel_p[lo] * (1 - a) + rel_p[hi] * a
+    clip.P[:, th] = clip.P[:, t] + k * np.einsum('nij,nj->ni', clip.R[:, t], p)
+    clip.R[:, th] = np.einsum('nij,njk->nik', clip.R[:, t], rel_r[np.rint(u).astype(int)])
+    clip.lp, clip.lq, clip.ls = tgt.locals(clip.R, clip.P, clip.ls)
+    return k
+
+
+def run_job(job, rig, tgt, flags, base_omo, hrig=None, htgt=None, hs_cache=None, base_bones=None, hold_len=None):
     """convert one job; returns (omo bytes, info dict)"""
     pieces = _fill_last(job.pieces, rig)
     fl = flags.get(anim_hash(BODY_PREFIX + job.base_key) if job.kind == 'body' else job.name(), 0)
     loop = bool(fl & 2)
     move = bool(fl & 4) and job.kind == 'body'
+    cycles = LOOP_CYCLES.get(job.key, 1)
+    pieces = repeat_pieces(pieces, cycles)
     rates = rig.rates(pieces[0][0], job.entry or None) if not loop else []
     held = hold = None
     if job.hold is not None and job.hold >= 0:
         held = job.hold
         hold = omo.Omo(base_omo).frames if base_omo else 30
+    elif job.base_key in HOLD_BASE:
+        held = 0
+        hold = hold_len or (omo.Omo(base_omo).frames if base_omo else 30)
     n, _p = C.joined(rig, pieces)
     times = C.timeline(n, rates, loop, 'source', hold or 0, held)
     travel = base_travel(base_omo, len(times)) if move and base_omo else None
@@ -316,6 +397,9 @@ def run_job(job, rig, tgt, flags, base_omo, hrig=None, htgt=None, hs_cache=None)
             overrides = lambda _t: {i: (r[idx], p[idx]) for i, (r, p) in ov.items()}  # noqa: E731
     clip = C.convert(rig, tgt, pieces, rates, loop, 'source', hold or 0, held, root='base' if move else 'keep',
                      base_travel=travel, overrides=overrides)
+    throw_k = None
+    if job.kind == 'body' and base_omo and base_bones and 'ThrowN' in tgt.index:
+        throw_k = throw_joint_from_base(tgt, clip, base_omo, base_bones)
     head = omo.Omo(base_omo).head if base_omo else C.OMO_HEAD
     info = {'motion': job.name(), 'kind': job.kind, 'folder': job.folder, 'slots': job.slots,
             'clips': ['%s[%d-%d]' % p for p in pieces], 'entry': job.entry or '', 'rates': rates,
@@ -323,6 +407,10 @@ def run_job(job, rig, tgt, flags, base_omo, hrig=None, htgt=None, hs_cache=None)
             'why': job.why, 'new': bool(getattr(job, 'new', False))}
     if held is not None:
         info['held'] = held
+    if cycles > 1:
+        info['cycles'] = cycles
+    if throw_k is not None:
+        info['throw_joint_k'] = round(throw_k, 4)
     if job.kind == 'body' and job.hs:
         info['highway_star'] = TICO_PREFIX + job.hs_key
     if job.kind == 'tico':
@@ -371,8 +459,15 @@ def build(a, log=print):
     report = {'body': [], 'tico': [], 'kept': [], 'notes': notes}
     hs_cache, tico_out = {}, {}
     luma = dict((base.get('tico') or {}).get('main.pac', []))
+    rosa = dict((base.get('body') or {}).get('main.pac', []))
+    base_vbn = a.base_vbn or os.path.join(a.base, 'model', 'body', 'c00', 'model.vbn')
+    base_bones = omo.vbn_read(base_vbn) if os.path.exists(base_vbn) else None
+    if base_bones is None:
+        log('no base model.vbn (%s): ThrowN keeps its bind local' % base_vbn)
     for k, j in sorted(tico.items()):
-        data, info, clip = run_job(j, hrig, ttgt, tflag_by_name, luma.get(j.name() + '.omo'))
+        bo = rosa.get(BODY_PREFIX + j.base_key + '.omo')
+        hold_len = omo.Omo(bo).frames if j.base_key in HOLD_BASE and bo else None
+        data, info, clip = run_job(j, hrig, ttgt, tflag_by_name, luma.get(j.name() + '.omo'), hold_len=hold_len)
         h = anim_hash(j.name())
         info.update(hash='0x%08X' % h, table_index=tidx.get(h, 'new'), script=mm.script_name(k))
         hs_cache[k] = clip
@@ -389,7 +484,7 @@ def build(a, log=print):
         done = {}
         for key, j in sorted(body[folder].items()):
             bo = have.get(BODY_PREFIX + j.base_key + '.omo')
-            data, info, _clip = run_job(j, yrig, btgt, bflags, bo, hrig, ttgt, hs_cache)
+            data, info, _clip = run_job(j, yrig, btgt, bflags, bo, hrig, ttgt, hs_cache, base_bones)
             info.update(hash='0x%08X' % anim_hash(j.name()), script=mm.script_name(key))
             done[j.name() + '.omo'] = data
             report['body'].append(info)
@@ -486,6 +581,8 @@ def main():
     ap.add_argument('--vbn')
     ap.add_argument('--tico-skeleton')
     ap.add_argument('--tico-vbn')
+    ap.add_argument('--base-vbn', help="the base's (Rosalina's) body model.vbn, for ThrowN from her motions "
+                    "(default: BASE/model/body/c00/model.vbn)")
     ap.add_argument('--rules', default=RULES)
     ap.add_argument('--only')
     ap.add_argument('--out', required=True)

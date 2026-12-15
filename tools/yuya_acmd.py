@@ -905,12 +905,40 @@ def main():
     ap.add_argument('--dump', action='store_true')
     ap.add_argument('--vl', help='phase 1\'s param/fighter/fighter_param_vl_yuya.bin')
     ap.add_argument('--vl-out', help='where the grown vl goes (default OUT/../../param/fighter/...)')
+    ap.add_argument('--scale', type=float, default=1.0,
+                    help="Yuya's fighter_param 44 scale: every body hitbox / grab radius x it (fighters/yuya/README.md "
+                         '"Phase 2 fixes": the game scales a fighter\'s hitbox radii by its posture scale, not by 44)')
     a = ap.parse_args()
     if a.dump:
         return dump(a)
     out = build(a)
     write(a, out)
     return 0
+
+
+# the commands whose Size is a radius in world units (AttackModule: the size x the posture scale, 0x02C0E8D4 with
+# [AttackModule + 0xB4], fed from PostureModule vt +0xDC at 0x02BF5938; fighter_param 44 only sizes the ModelModule,
+# 0x02BF5070), so a fighter drawn at 44 = S needs them x S to cover the same part of his body. Offsets are left: they
+# are taken through the joint's world matrix (0x02C0EAFC), which carries the model's scale
+RADIUS_CMDS = ('hitbox', 'special_hitbox', 'extended_hitbox', 'extended_special_hitbox', 'extra_special_hitbox',
+               'grab_collision', 'extended_grab_collision', 'search_collision', 'change_hitbox_size')
+
+
+def scale_radii(f, k):
+    """every hitbox / grab / search radius in an ACMD file x k (in place); returns how many"""
+    n = 0
+    for cmds in f.scripts.values():
+        for c in cmds:
+            if c.name.lower() not in RADIUS_CMDS:
+                continue
+            syn = [x.lower() for x in (c.info.get('syntax') or [])]
+            for key in ('size', 'radius', 'newsize'):
+                if key in syn and syn.index(key) < len(c.params) and c.kind(syn.index(key)) == 1:
+                    i = syn.index(key)
+                    c.params[i] = round(float(c.params[i]) * k, 3)
+                    n += 1
+                    break
+    return n
 
 
 def write(a, out):
@@ -926,6 +954,9 @@ def write(a, out):
     for h in (0x33A7B0A5, 0x6D62DE30, 0x1A65EEA6):
         if h in out['files']['effect'].scripts:
             out['files']['effect'].scripts[h] = [acmd.Command(acmd.END)]
+    if a.scale != 1.0:
+        n = scale_radii(out['files']['game'], a.scale)
+        out['notes'].append('body game: %d hitbox / grab radii x %g (fighter_param 44)' % (n, a.scale))
     for fn, f in out['files'].items():
         f.save(os.path.join(b, fn + '.bin'))
     for fn, f in out['tfiles'].items():

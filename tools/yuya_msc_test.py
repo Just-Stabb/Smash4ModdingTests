@@ -47,6 +47,9 @@ Hitboxes phase (the Stand-on motions, exe step yuya_motions):
      "tico"), started on Yuya's frame (SLOTn_SHARED_4) at rate 1; kept while within 1.5 frames of Yuya's, put back
      on Yuya's frame past that; a Stand-on attack (Yuya's 0x253 - 0x264) pins him at offset 0, everything else at
      the placeholder; hidden: the idle, the placeholder
+Size (phase 2 fixes):
+  S  Yuya publishes his size every frame (func_82): VAR_29 = fighter_param 44 (0x300002C) x his posture scale; Highway
+     Star takes it as his posture scale (PostureModule 0x2713, set only when it differs), 1 before Yuya has published
 Each check prints ok / FAIL; exit 1 on a failure.
 """
 import csv
@@ -210,6 +213,7 @@ class Luma(Base):
         self.reg, self.vis, self.pos, self.lr = {}, None, (100.0, 50.0, 0.0), 1.0
         self.motion, self.ended, self.slots, self.pre = None, False, {}, None
         self.mframe, self.rate, self.sets = 0.0, None, []
+        self.scale = 1.0
 
     def slot(self, s, kind=0x4A, x=0.0, y=0.0, z=0.0, lr=1.0, status=0, on=0.0, hide=0.0, claim=0.0, motion=0x0,
              frame=0.0):
@@ -234,10 +238,12 @@ class Luma(Base):
         if sid == 0x16 and op == 0:
             self.floats[a[2]] = i2f(a[1])
             return 0
-        if sid == 0x15:                                       # PostureModuleF: 0 facing, 1 / 2 / 3 x, y, z
-            return f2i(self.lr if op == 0 else self.pos[op - 1] if op in (1, 2, 3) else 0.0)
+        if sid == 0x15:                                       # PostureModuleF: 0 facing, 1 / 2 / 3 x, y, z, 7 scale
+            return f2i(self.lr if op == 0 else self.pos[op - 1] if op in (1, 2, 3) else self.scale if op == 7 else 0.0)
         if sid == 0x14:                                       # PostureModule
-            if op == 0x2714:
+            if op == 0x2713:                                  # the scale
+                self.scale = i2f(a[1])
+            elif op == 0x2714:
                 self.pos = (i2f(a[1]), i2f(a[2]), i2f(a[3]))
             elif op == 0x1:                                   # turn round (0x2: the rotation it goes with)
                 self.lr = -self.lr
@@ -801,6 +807,9 @@ def motion_checks(path, cpath):
     y5.run('func_82')
     check('N func_82 publishes VAR_27 = his motion, VAR_28 = its frame', (y5.var(3), y5.var(4)) == (float(0x255), 7.0),
           str((y5.var(3), y5.var(4))))
+    y5.floats[0x300002C] = 1.15                       # his fighter_param 44 (the posture scale mocked 1)
+    y5.run('func_82')
+    check('S func_82 publishes VAR_29 = fighter_param 44 x the posture scale', abs(y5.var(5) - 1.15) < 1e-6, str(y5.var(5)))
 
 
 def pair_checks(path, cpath):
@@ -847,6 +856,26 @@ def pair_checks(path, cpath):
           L.vis == 0 and L.pos == (10.0 + FWD, 20.0 + UP, 0.0) and L.motion == IDLE, str((L.vis, L.pos, L.motion)))
 
 
+def scale_checks(path, cpath):
+    """S: Highway Star at Yuya's size"""
+    L = Luma(path, cpath)
+    L.run('func_43')
+    L.slot(1, on=1.0, claim=2.0)
+    L.frame()
+    check('S nothing published yet: his own scale (1), not set', L.scale == 1.0 and L.count(0x14, (0x2713,)) == 0,
+          str(L.scale))
+    L.floats[SHARED + 8 * 1 + 5] = 1.15
+    L.frame()
+    check('S Yuya\'s VAR_29 1.15: his posture scale 1.15', abs(L.scale - 1.15) < 1e-6 and L.count(0x14, (0x2713,)) == 1,
+          str(L.scale))
+    L.frame()
+    check('S the same next frame: not set again', L.count(0x14, (0x2713,)) == 0)
+    L.floats[SHARED + 8 * 1 + 5] = 2.3
+    L.slot(1, on=0.0, hide=1.0, claim=2.0)
+    L.frame()
+    check('S hidden too: follows a change (a mushroom: 2.3)', abs(L.scale - 2.3) < 1e-6, str(L.scale))
+
+
 def main():
     a = sys.argv[1:]
     if len(a) < 2:
@@ -858,6 +887,7 @@ def main():
     luma_checks(a[1], tc)
     motion_checks(a[0], yc)
     pair_checks(a[1], tc)
+    scale_checks(a[1], tc)
     print('%d failed' % len(FAILS))
     sys.exit(1 if FAILS else 0)
 
