@@ -29,7 +29,7 @@ rodata at 0xAAF000, data at 0x13B1000). Smash 4 addresses are cross_f.rpx v288's
   `tools/supamario_ui_cave.py`, exe_v46z_ui10 on): no object steps on a stopped frame, and the owner can be let
   through.
 - **The new command** is `World_Stop(Frames, Keep)` in Sm4shCommand's "Time & stage" group. It goes in a new cave,
-  region `world_stop` 0x04C25000 - 0x04C26000.
+  region `world_stop` 0x04C2D000 - 0x04C2E000 (after the exe chain's yuya_weapons).
 - **Where it hooks:**
   - the same three game words as the existing world stop, by chaining in front of it;
   - two new weapon hooks, only for "keep his articles moving";
@@ -232,8 +232,9 @@ out unless a case needs it.
 
 ### B.3 How it works
 
-A new cave holds `wst_*`, in region `world_stop` 0x04C25000 - 0x04C26000 in tools/exe_layout.py, after
-`kirby_copy_more`; the text grows to 0x04C26000. It holds:
+A new cave holds `wst_*`, in region `world_stop` 0x04C2D000 - 0x04C2E000 in tools/exe_layout.py, after
+`yuya_weapons` (0x04C25000 - 0x04C2D000 is taken on the exe chain by acmd_vars, trail_guard, line_guard, kind_spill
+and yuya_weapons); the text grows to 0x04C2E000. It holds:
 
 - its state, `wst_data`:
   - +0 frames left;
@@ -333,7 +334,7 @@ three: only the words that are already hooked differ.
 |---|---|
 | Fully deterministic | The stop is started by a script command at a game frame and counted by the fill, which runs once per simulated battle step. It reads no clock, input or host state, and every decision comes from the game state. A resimulated frame makes the same calls. |
 | No input delay or buffering | Input is not touched. The stop doesn't read or hold input: stopped fighters' steps don't run, as in a hitstop. |
-| Writable state only in the snapshot regions | `wst_data` is in the cave's own text region (0x04C25000+), inside the `cave` snapshot (0x04B77E20 to the text end, cemu/README.md), as `ws_data` and `ts_data` already are. The paused flags (+0x19E) are in the effect instances, in the `eft` heap (rewound). Stage +0xD0 is in the stage object (root heap). The frame state is in .data (`data`). Nothing else is written. |
+| Writable state only in the snapshot regions | `wst_data` is in the cave's own text region (0x04C2D000+), inside the `cave` snapshot (0x04B77E20 to the text end, cemu/README.md), as `ws_data` and `ts_data` already are. The paused flags (+0x19E) are in the effect instances, in the `eft` heap (rewound). Stage +0xD0 is in the stage object (root heap). The frame state is in .data (`data`). Nothing else is written. |
 | No hooked or read word moves | Nothing moves. Three hooks reuse words that are already hooked (only their branch target changes; the address stays). The two weapon hooks are function entry words (`mflr r0`) replayed in the cave. The cave is new code in a new region. |
 | check_gameplay_sites clean | None of 0x02B73A68, 0x02B6B790, 0x02BFB97C, 0x02E40B90, 0x02E22454, 0x02BF2568, 0x02BAD8C8 or 0x02BB35EC is a checked site, and none is within 0x40 of one (checked against its 3488 sites). |
 | check_loaded_words clean | No import relocation at any hook word (`rpx_reloc_at.py`, exit 0 on all five hooks, in all three exes). It must be re-run on the built exe with the Cemu patches. |
@@ -347,7 +348,7 @@ snapshotted. The list's pointers stay valid, because the effect heap is restored
 | # | Step | Size |
 |---|---|---|
 | 1 | `tools/world_stop_cave.py`: wst_fill, wst_step, wst_post, wst_wstep, wst_wpost, wst_begin, wst_end, wst_clear, the command handler and fallbacks, `wst_data`. About 350 instructions, within the 1024 words of a 0x1000 region. Builder with `--rpx IN`, `--labels`, the `without()` reading of hooked words. | about 700 lines of Python and assembly |
-| 2 | Add the `world_stop` row 0x04C25000 - 0x04C26000 to `tools/exe_layout.py`. | 2 lines |
+| 2 | Add the `world_stop` row 0x04C2D000 - 0x04C2E000 to `tools/exe_layout.py`. | 2 lines |
 | 3 | `tools/world_stop_test.py`: unicorn, with the game's code around each hook. The fill forges and counts; the owner's step and second update run normal frames; a weapon with his id steps; Keep 0 stops all; frames max on a second ask; clear and battle change; World_Stop(0). | about 400 lines |
 | 4 | Sm4shCommand: GROUP / HELP / EXAMPLES in `tools/acmd_ext_help.py` (B.7), the command's parameter tooltips in the cave's command list, regenerate Events.cfg, rebuild, check that each example compiles and round-trips. | about 120 lines plus a rebuild |
 | 5 | Docs: docs/acmd-extra-commands.md (a "World_Stop" section and the group table row), docs/native-notes.md (the hooks and what keeps running), cemu/README.md if a region list names regions. | medium |
@@ -443,3 +444,9 @@ acmd_ext_cave.py):
 - `me`: the ME_ command table at 0x13B6498.
 
 Run them with `python3 -I`; they only read the image.
+
+## Checked on the exe chain (review note)
+
+The five hook words are the same on the current exe chain's output (39fa2062, Yuya phase 1) as on c5f30431:
+0x02BFB97C `b` (0x49FECEA4), 0x02E40B90 `b` (0x49DA7D28), 0x02E22454 `b` (0x49DC65BC), 0x02B73A68 and 0x02B6B790
+`mflr r0`. The region moved to 0x04C2D000 - 0x04C2E000: 0x04C25000 - 0x04C2D000 is taken on the chain.
