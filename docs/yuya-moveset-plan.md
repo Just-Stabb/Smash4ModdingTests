@@ -35,9 +35,11 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
 - **Jab:** his 5M (the user).
 - **Up and back attacks:** ASBR gives Yuya none; the user will decide them later.
 - **Cancel chain (like ASBR's L > M > H > special):** jab > tilt > smash attack (no charge) > specials.
-  - Open: on hit only, or on whiff / shield too; from which frame of each move; any tilt / smash direction; whether a
-    step can be skipped (jab > smash, tilt > special); whether a smash attack outside the chain charges as usual; whether
-    there is an air version.
+  - Only on hit or on shield (not on whiff), from the moment the hit connects; any direction; steps can be skipped
+    (jab > smash, tilt > special...); the chain only goes forward (assumed: no step twice).
+  - A smash attack chained into doesn't charge; one started outside the chain charges as usual.
+  - The same in the air. Open: how the aerials fit the steps (ASBR's air chain is JL > JM > JH > special: which aerials
+    are the light / medium / heavy steps, or aerial > special only).
 
 ## How it is built (outline, to be detailed once every move is described)
 
