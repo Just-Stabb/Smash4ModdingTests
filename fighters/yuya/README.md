@@ -86,7 +86,32 @@ func_82), plus the Stand code at the end (`yy_*`):
   No cooldown. Placeholder lag (user: its own startup and end lag; later the lengths of ASBR's `STY_S_IN` /
   `STY_S_OUT`): counted from the press frame, the **Stand switches on frame 6** (`yy_toggle_startup()`) and Wait is
   asked on **frame 16** (`yy_toggle_total()`). A status change before frame 6 (a hit) cuts the toggle short with the
-  Stand as it was; after frame 6 the new state stays. Not in the air.
+  Stand as it was; after frame 6 the new state stays.
+- **The air switch** (`yy_air_check` / `yy_air_step`, the phase 1 fix: the user's test found the toggle ground-only,
+  and "Airdodge should be able to cancel into Stand On/Off up to frame 5"): in the air shield is the air dodge
+  (EscapeAir 0x22); **special pressed on its frames 1 - 5** (`yy_air_window()`) cancels it into the switch (EscapeAir's
+  loop func_377). **Frame counting**: frame N of the air dodge is the game's own EscapeAir frame count, status int
+  `0x11000002`: its main sets it to 1 on the dodge's first frame (func_376 zeroes it, then calls its per-frame function
+  func_379, which adds 1) and func_379, as `global16`, adds 1 on every later frame in func_11 before the status loop
+  reads it (func_11 also sets the `global18` / `global20` every loop reads). It is the count the vanilla loop times
+  the dodge's techs and item catches by. The cancel ends the dodge's intangibility (`HitModule(0x2710, 0)`, at the
+  press and again at Fall's status change; Rosalina's EscapeAir ACMD has no Body_Collision, the window is the
+  motion's) and asks **Fall (0xE)**, the switch's air host (`yy_tog_air` = 1), whose loop (func_503) then does nothing
+  else until the lag is over: Rosalina's fall motion; his gravity, air drift and the speed he had in the dodge, as at
+  the dodge's own end into Fall; fast fall works (func_553 runs in Fall's per-frame `global16`, not the loop). The
+  same clock and constants as the ground toggle: the press is the switch's frame 1, the Stand flips on frame 6
+  (`yy_toggle_startup()`), and on frame 16 (`yy_toggle_total()`) Fall's own loop runs again (he can act).
+  - **Landing** during it (`global18` 0 in the held Fall, before frame 16) asks GuardOff, and the ground toggle
+    (`yy_toggle_step`) finishes the switch with the count kept: the flip and the end (Wait) on the same frames as in
+    the air. Chosen over ending the switch on landing (a press that silently does nothing when he lands early) and
+    over a landing status of its own (new code, a second landing path): one host per situation, the same total lag.
+    Landing on frame 16 or later is the game's own landing (Fall's loop runs then).
+  - A **hit** (any status change but Fall / the landing's GuardOff) cuts it short as on the ground: before frame 6 the
+    old state, after it the new (`yy_status_shift`).
+  - No limit per airtime, as Smash 4's air dodge has none; no cooldown. Not on the dodge's landing frame (`global18`
+    must be air: the game's landing). No ledge grab during the held frames (Fall's cliff check is in its loop).
+  - Shield + special on the same frame from a fall: the game's own order (specials before the air dodge, func_58 then
+    func_62 in func_41), so most likely a special move, not checked in game.
 - **Hide / show** (`yy_status_shift`, run by func_80 at every status change): `VAR_25` = 1 in every status of
   `yy_hide_status()` and 0 in every other. **The Stand flag `VAR_24` is never touched by a hit**: it is the flag
   saved when the hit landed, so when Yuya leaves the hidden statuses Highway Star comes back if and only if the
@@ -165,7 +190,7 @@ support on a plain copy). Still to see in game.
 
 ## Tests
 
-    python3 tools/yuya_msc_test.py YUYA.mscsb TICO.mscsb     # the Stand's MSC in the interpreter (54 checks)
+    python3 tools/yuya_msc_test.py YUYA.mscsb TICO.mscsb     # the Stand's MSC in the interpreter (83 checks)
     python3 tools/yuya_cave.py test OUT.rpx IN.rpx           # the executable step (and the five tests it runs)
 
 - `tools/yuya_msc_test.py` (Yuya's and the Luma's compiled MSC run in `rolloff_hold_test.py`'s interpreter, modules
@@ -174,10 +199,21 @@ support on a plain copy). Still to see in game.
   C a hit cutting the toggle short (before / after the switch), D every status 0 - 0x156 hidden exactly per the list
   with the Stand flag kept, back after flinch / tumble / down / grab only if the Stand was on, E KO (Stand off at
   Dead, no Luma made at Dead / waiting, one at Rebirth), F the Luma's whole status table and pre, G the pin (offset,
-  facing, turns, not moved while Yuya is dead), H visibility, I owner and claim (dittos), J the idle motion.
+  facing, turns, not moved while Yuya is dead), H visibility, I owner and claim (dittos), J the idle motion, K the air
+  switch (the dodge run as the game runs it: its main, then func_379 and its loop each frame; the cancel on frames 1 - 5
+  only, the count = the frame, the intangibility cleared, nothing without the press / with another button / on the
+  ground; Fall held 2 - 15, the flip on 6, Fall's own loop on 16, both ways; a hit after frames 4, 5, 6, 10; landing on
+  frames 3, 5, 6, 10, 15 -> GuardOff, flip on 6, Wait on 16; landing on 16: the game's; a plain Fall and a Fall after
+  a ground toggle not held; two switches in one airtime).
 - `msc_stack_check`: 0 of 2326 (Yuya) / 0 of 303 (Luma) scripts with stack problems. `msc_fingerprint` against
   vanilla: Yuya's 23 changed functions are exactly the universal mechanics' and the Stand hooks (func_80, 400, 406,
   410, 2161); the Luma's only func_43. Decompile -> recompile round trip: 0 functions differ (both).
+- The air switch (phase 1 fix, `yuya.mscsb` sha1 c5de75b7): `msc_stack_check` 0 of 2329; `msc_fingerprint` against
+  phase 1's (1b2fa2ad) with `--added 3`: 3 functions differ, func_377 (EscapeAir's loop), func_503 (Fall's loop) and
+  func_2322 (`yy_status_shift`), plus 12 flagged "only in function addresses" that are a constant 0x20000 which
+  happens to be func_780's new address (instruction by instruction, with jumps taken relative and pushed function
+  addresses by function number, only those 3 differ). Round trip 0 differ (2329). `rolloff_hold_test.py`: Yuya as
+  Hero's. The Luma's MSC is unchanged (ff9a5d1b).
   `rolloff_hold_test.py`: Yuya as Hero's.
 - `yuya_cave.py test`: the one-call patch = the stepwise build; kind_expand words below the spill boundary or in
   kind_spill; costume_group / sound_alias / kirby_copy_pool unchanged but the 0x4A row; kind_expand_test (584 ok),
@@ -203,6 +239,8 @@ Install the package, pick **Yuya Fungami** (Rosalina's art, id 68), Training mod
    - Nothing ever appears: the Luma isn't made or isn't shown. Tell me (and whether Rosalina's own Luma appears in
      a match with her).
    - Yuya does a special move instead: the toggle input isn't read in the shield.
+   - **In the air** (the fix): air dodge, then special on its frames 1 - 5: the dodge stops, he falls (Rosalina's
+     fall), the Stand switches a few frames in, he can act after ~16 frames; landing during it finishes it standing.
 2. **Move around with the Stand on**: walk, dash, run, turn, jump, double jump, fall off the stage, land, roll, ledge.
    Luma should stay at the same spot relative to Yuya and face his way.
    - **Stays glued: the pin works and the Highway Star plan holds.**
@@ -243,4 +281,7 @@ Tell me which of these differ, and for 2. which of the three you see.
   holds him; the game's own Luma follow does not move him, so no tico vtable slot needs nulling.
 - Test 7 (the user): "Real Rosalina/Luma have no effect on Yuya's base": a real Rosalina's Luma acts as always and
   Yuya's stays his.
-- Still to report: hiding on hits / grabs, the toggle cut by a hit, KO, two Yuyas.
+- Test 1 in the air (the user): "Shield + Special turns off too, but only on the ground, the airdodge cancel doesn't
+  seem like it's in" (phase 1 had no air toggle) and "Airdodge should be able to cancel into Stand On/Off up to frame
+  5": built (the air switch above; package `yuya_air_toggle.zip`, the MSC only).
+- Still to report: hiding on hits / grabs, the toggle cut by a hit, KO, two Yuyas; the air switch.

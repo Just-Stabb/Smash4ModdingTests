@@ -8308,6 +8308,10 @@ void func_376()
 
 void func_377()
 {
+    if (yy_air_check())
+    {
+        return; // Yuya: special in the air dodge's first frames, the Stand switch
+    }
     if (func_378())
     {
         return;
@@ -10440,6 +10444,10 @@ void func_502()
 
 void func_503()
 {
+    if (yy_air_step())
+    {
+        return; // Yuya: the air Stand switch's lag
+    }
     if (func_56())
     {
         return 0x1;
@@ -37273,7 +37281,8 @@ void rolloff_hold_update()
 // Yuya Fungami, phase 1 (fighters/yuya/README.md): Highway Star is his own Luma (weapon kind 0x1AB, article 0),
 // pinned to him by its MSC (weapons/tico.c), shown only while the Stand is on and Yuya isn't hit / grabbed / KO'd.
 // Shared with the Luma through Yuya's VAR_24 - VAR_26 (= SLOTn_SHARED_0 - 2 seen from the Luma):
-//   VAR_24 (0x0F000318) the Stand: 1 on, 0 off. The toggle (shield + special, on the ground) flips it; a KO turns it
+//   VAR_24 (0x0F000318) the Stand: 1 on, 0 off. The toggle (shield + special on the ground, or special in the air
+//          dodge's frames 1 - 5: yy_air_check) flips it; a KO turns it
 //          off (he respawns in Stand off). It is kept untouched while he is hidden, so it is the "saved" Stand flag:
 //          leaving the hit brings Highway Star back only if it was on when the hit landed.
 //   VAR_25 (0x0F000319) hidden: 1 in every status yy_hide_status() lists (any hit, flinches included, grabs, dizzy,
@@ -37282,6 +37291,7 @@ void rolloff_hold_update()
 // ---------------------------------------------------------------------------------------------------------------
 
 int yy_tog_t;               // > 0: frames into the toggle (GuardOff is its animation), 0: not toggling
+int yy_tog_air;             // 1: the toggle started in the air (out of the air dodge): Fall holds it, not GuardOff
 
 // the toggle's placeholder lag (frames): the Stand switches on frame yy_toggle_startup() and Yuya can act after
 // yy_toggle_total(); later STY_S_IN / STY_S_OUT's lengths (ASBR)
@@ -37353,9 +37363,17 @@ void yy_status_shift()
 {
     int s;
     s = global4;
-    if (s != 0x1d)
+    if (s != 0x1d && (s != 0xe || yy_tog_air == 0))
     {
         yy_tog_t = 0;                       // a toggle cut short (hit, ...): the Stand stays as it was
+    }
+    if (s != 0xe)
+    {
+        yy_tog_air = 0;                     // the air switch lives in Fall only (a landing hands it to GuardOff)
+    }
+    else if (yy_tog_air)
+    {
+        HitModule(0x2710, 0);               // the air switch's Fall: the cancelled air dodge's intangibility is over
     }
     if (s == 0xb1)
     {
@@ -37423,6 +37441,74 @@ int yy_toggle_step()
     {
         yy_tog_t = 0;
         func_16(0, 0);
+    }
+    return 0x1;
+}
+
+// The air switch (the user, after phase 1's test: "Airdodge should be able to cancel into Stand On/Off up to frame 5").
+// Shield in the air is the air dodge (EscapeAir 0x22); special pressed on its frames 1 - yy_air_window() cancels it into
+// the switch. Frame N of the air dodge is the game's own EscapeAir frame count (status int 0x11000002, which its main
+// sets to 1 on the dodge's first frame and its per-frame function func_379 adds 1 to on every later frame, before the
+// status loop reads it: the same count the vanilla loop times its techs / item catches by).
+// The switch is then held in Fall (0xE: Rosalina's fall motion, his gravity, air drift, fast fall and the speed he had,
+// as at the dodge's end), counted on the ground toggle's clock: the press frame is the switch's frame 1, the Stand flips
+// on frame yy_toggle_startup() and Fall's own loop (he can act) runs again from frame yy_toggle_total(). Landing during
+// it hands the rest to the ground toggle (GuardOff, the count kept: the flip and the end on the same frames as if he
+// had stayed in the air). A hit cuts it short as on the ground (yy_status_shift). No limit per airtime (Smash 4's air
+// dodge has none either).
+int yy_air_window()
+{
+    return 5;
+}
+
+// EscapeAir's loop (func_377): special on the air dodge's frames 1 - yy_air_window(), in the air
+int yy_air_check()
+{
+    if (global18 == 0x2)
+    {
+        if (WorkModule(0x6, 0x11000002) <= yy_air_window())
+        {
+            if (ControlModule(0x2710, 0x1))
+            {
+                yy_tog_t = 0x1;
+                yy_tog_air = 0x1;
+                HitModule(0x2710, 0);       // the air dodge's intangibility ends with it
+                func_16(0xe, 0);
+                return 0x1;
+            }
+        }
+    }
+    return 0;
+}
+
+// Fall's loop (func_503) while switching in the air: nothing else until the lag is over, the landing excepted
+int yy_air_step()
+{
+    if (yy_tog_t <= 0 || yy_tog_air == 0)
+    {
+        return 0;
+    }
+    yy_tog_t += 0x1;
+    if (yy_tog_t == yy_toggle_startup())
+    {
+        if (yy_var(0) > 0.5f)
+        {
+            yy_set(0, 0.0f);
+        }
+        else
+        {
+            yy_set(0, 1.0f);
+        }
+    }
+    if (yy_tog_t >= yy_toggle_total())
+    {
+        yy_tog_t = 0;
+        yy_tog_air = 0;
+        return 0;                           // the lag is over: Fall's own loop this frame (he can act)
+    }
+    if (global18 == 0)
+    {
+        func_16(0x1d, 0x1);                 // landed: the rest of the switch is the ground toggle's (GuardOff)
     }
     return 0x1;
 }

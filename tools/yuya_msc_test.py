@@ -17,6 +17,13 @@ func_406, GuardOff's loop func_410; func_16, the status request, recorded instea
      in no other; the Stand flag (VAR_24) is kept through the hidden statuses, so he comes back on leaving them only if
      the Stand was on when the hit landed
   E  KO: the Stand goes off at Dead (he respawns in Stand off), no Luma made at Dead / the waiting status, one after it
+  K  the air switch (EscapeAir's loop func_377, Fall's loop func_503): the air dodge run as the game runs it (its main
+     func_375 on its frame 1, then each frame its per-frame function func_379 and its loop); special on air dodge
+     frames 1 - yy_air_window() asks Fall (and ends the dodge's intangibility), on frame 6 or later or without the
+     press nothing; in Fall the switch is held on the ground toggle's clock (the press the switch's frame 1, the Stand
+     flips on frame yy_toggle_startup(), Fall's own loop runs again on frame yy_toggle_total()); a hit before / after
+     the flip; a landing hands the rest to GuardOff with the count kept (flip / Wait on the same frames); a plain Fall,
+     and a Fall after a ground toggle, not held
 Luma (his status table as func_43 leaves it, the per-frame hook global14):
   F  every status 0 - 0x31: pre / main / end Yuya's (yy_pre / yy_main / yy_end), init / exec / the 6th none; yy_pre's
      StatusModule(5, ...) the vanilla status 4's (situation 5, kinetic 2, GC 0)
@@ -44,6 +51,9 @@ VAR = 0x0F000318          # VAR_24 (Stand on), VAR_25 (hidden), VAR_26 (claim)
 SHARED = 0x0F000340       # SLOTn_SHARED_k = 0x0F000340 + 8n + k: slot n's VAR_24 + k seen by another object
 POS, KIND = 0x0F000020, 0x0F0000A0
 STARTUP, TOTAL = 6, 16    # yy_toggle_startup() / yy_toggle_total() (placeholders; README)
+AIR_WINDOW = 5            # yy_air_window(): the air dodge's frames 1 - 5 (the user)
+ESC_FRAME = 0x11000002    # EscapeAir's own frame count (status int)
+PROBE = 0x2000000B        # a flag Fall's vanilla loop answers (func_549: status 0xD8): shows the loop ran
 FWD, UP = -7.0, 6.0       # yy_offset_fwd() / yy_offset_up()
 IDLE = 0x3D
 
@@ -112,6 +122,7 @@ class Yuya(Base):
         Base.__init__(self, path, cpath)
         self.vm.hold = self.fn['func_16']
         self.luma, self.made, self.pressed, self.status = False, 0, set(), 0
+        self.ints, self.flags = {}, set()
 
     def sys(self, sid, a):
         self.calls.append((sid, tuple(a)))
@@ -121,6 +132,16 @@ class Yuya(Base):
         if sid == 0x16 and op == 0:                           # WorkModule(0, value, var): a float var set
             self.floats[a[2]] = i2f(a[1])
             return 0
+        if sid == 0x16 and op == 0x6:                         # WorkModule(6, var): an int
+            return self.ints.get(a[1], 0)
+        if sid == 0x16 and op == 0x7:                         # WorkModule(7, value, var): an int set
+            self.ints[a[2]] = a[1]
+            return 0
+        if sid == 0x16 and op == 0x9:                         # WorkModule(9, var): an int + 1
+            self.ints[a[1]] = self.ints.get(a[1], 0) + 1
+            return 0
+        if sid == 0x16 and op == 0x10:                        # WorkModule(0x10, flag)
+            return int(a[1] in self.flags)
         if sid == 0x20:                                       # ArticleModule
             if op == 0x2717 and a[1] == 0:
                 return int(self.luma)
@@ -132,6 +153,9 @@ class Yuya(Base):
         if sid == 0x15:                                       # PostureModuleF: facing
             return f2i(1.0)
         return 0
+
+    def count(self, sid, args):
+        return sum(1 for c in self.calls if c[0] == sid and c[1][:len(args)] == args)
 
     def shift(self, s):
         """a status change: the hook as func_80 runs it (global4 the new status)"""
@@ -365,6 +389,194 @@ def yuya_checks(path, cpath):
     check('E a Luma that outlived the KO is kept (none made)', y.made == 1)
 
 
+def air_checks(path, cpath):
+    def yuya(stand=0.0):
+        y = Yuya(path, cpath)
+        y.gset('global1', 0x4A)
+        y.shift(0x14F)
+        y.shift(0xE)
+        y.floats[VAR] = stand
+        return y
+
+    def dodge(y, press_on=None, frames=8):
+        """the air dodge from its first frame: frame 1 its main (which runs its loop once, as callFunc3 does here),
+        then per frame func_379 (global16, func_11's per-frame call) and the loop; special pressed on press_on.
+        Returns (the frame a status was asked, the requests, the dodge's frame count then)"""
+        y.gset('global18', 2)
+        y.shift(0x22)
+        y.ints = {}
+        for fr in range(1, frames + 1):
+            y.requests, y.calls = [], []
+            y.pressed = {1} if fr == press_on else set()
+            if fr == 1:
+                y.run('func_375')
+            else:
+                y.vm.steps = 0
+                y.vm.call(y.vm.at[y.G('global16')])
+                y.run('func_377')
+            y.pressed = set()
+            if y.requests:
+                return fr, list(y.requests), y.ints.get(ESC_FRAME)
+        return None, [], y.ints.get(ESC_FRAME)
+
+    # the window: frames 1 - 5 only, and the count is the dodge's frame number
+    got = {}
+    for fr in range(1, 9):
+        y = yuya()
+        at, req, n = dodge(y, fr)
+        got[fr] = (at, req, n, y.G('yy_tog_t'), y.G('yy_tog_air'), y.count(0x2D, (0x2710, 0)))
+    ok = [fr for fr in range(1, 9) if got[fr][:2] == (fr, [(0xE, 0)]) and got[fr][2] == fr and got[fr][3:5] == (1, 1)]
+    check('K special on air dodge frames 1 - %d cancels it into Fall (the switch), the count = the frame' % AIR_WINDOW,
+          ok == list(range(1, AIR_WINDOW + 1)), str({k: v[:3] for k, v in got.items()}))
+    check('K ... and ends its intangibility (HitModule(0x2710, 0)) there',
+          all(got[fr][5] == 1 for fr in range(1, AIR_WINDOW + 1)), str([got[fr][5] for fr in range(1, 9)]))
+    late = [fr for fr in range(AIR_WINDOW + 1, 9) if got[fr][1] or got[fr][3] or got[fr][4]]
+    check('K special on frames %d - 8: no switch (the air dodge goes on)' % (AIR_WINDOW + 1), not late,
+          str({k: got[k] for k in late}))
+    y = yuya()
+    at, req, n = dodge(y, None, 30)
+    check('K no special: no switch through 30 frames of the air dodge', at is None and y.G('yy_tog_t') == 0 and n == 30,
+          'asked %s %s, count %s' % (at, req, n))
+    y = yuya()
+    y.pressed = {3}
+    y.gset('global18', 2)
+    y.shift(0x22)
+    y.ints = {}
+    y.requests = []
+    y.run('func_375')
+    check('K another button (shield) on frame 1: no switch', not y.requests and y.G('yy_tog_t') == 0)
+    y = yuya()
+    y.gset('global18', 0)                                  # the air dodge's landing frame: the game's own landing
+    y.shift(0x22)
+    y.ints = {ESC_FRAME: 2}
+    y.requests = []
+    y.pressed = {1}
+    y.run('func_377')
+    y.pressed = set()
+    check('K on the ground (the dodge\'s landing frame): no switch', (0xE, 0) not in y.requests and y.G('yy_tog_t') == 0,
+          str(y.requests))
+
+    def switch(y, at=3):
+        """cancel on air dodge frame `at`, then the status change to Fall"""
+        dodge(y, at)
+        y.calls = []
+        y.shift(0xE)
+        return y.count(0x2D, (0x2710, 0)), y.G('yy_tog_t'), y.G('yy_tog_air')
+
+    # the switch in Fall: the flip, the end lag, his own loop again
+    for stand in (0.0, 1.0):
+        y = yuya(stand)
+        hits = switch(y)
+        y.flags = {PROBE}
+        flips, held, free, fr = [], [], None, 1
+        for run in range(1, 20):
+            fr = run + 1                                    # the switch's frame (the press its frame 1)
+            y.requests = []
+            before = y.var(0)
+            r = y.run('func_503')
+            if y.var(0) != before:
+                flips.append(fr)
+            if y.requests == [(0xD8, 0)]:
+                free = fr
+                break
+            held.append(bool(r is None and not y.requests))
+        check('K Fall entered for the switch: the intangibility cleared again, the switch kept (frame 1, air)',
+              hits == (1, 1, 1), 'HitModule(0x2710, 0) x %d, t %d, air %d' % hits)
+        check('K Stand %s -> %s: flips on the switch\'s frame %d, nothing else' % (
+              'off' if not stand else 'on', 'on' if not stand else 'off', STARTUP),
+              flips == [STARTUP] and y.var(0) == 1.0 - stand, 'flips %s, stand %s' % (flips, y.var(0)))
+        check('K Fall\'s own loop held on frames 2 - %d, runs again on frame %d (he can act)' % (TOTAL - 1, TOTAL),
+              free == TOTAL and all(held) and len(held) == TOTAL - 2, 'free on %s, held %s' % (free, held))
+        check('K the switch over: no state left', y.G('yy_tog_t') == 0 and y.G('yy_tog_air') == 0)
+        y.requests = []
+        y.run('func_503')
+        check('K the next Fall frame: his own loop', y.requests == [(0xD8, 0)], str(y.requests))
+    y = yuya()
+    y.flags = {PROBE}
+    y.requests = []
+    y.run('func_503')
+    check('K a plain Fall is not held', y.requests == [(0xD8, 0)], str(y.requests))
+
+    # a hit during the switch: before the flip the old state, after it the new; the switch over
+    for hit_fr, want in ((STARTUP - 2, 0.0), (STARTUP - 1, 0.0), (STARTUP, 1.0), (STARTUP + 4, 1.0)):
+        y = yuya()
+        switch(y)
+        for _ in range(hit_fr - 1):
+            y.run('func_503')
+        y.shift(0x46)
+        y.shift(0xE)
+        y.flags = {PROBE}
+        y.requests = []
+        y.run('func_503')
+        check('K hit after the switch\'s frame %d: Stand %s, the switch over (Fall not held)' % (
+              hit_fr, 'on' if want else 'off'),
+              y.var(0) == want and y.G('yy_tog_t') == 0 and y.requests == [(0xD8, 0)],
+              'stand %s, t %s, %s' % (y.var(0), y.G('yy_tog_t'), y.requests))
+
+    # landing: GuardOff takes the rest, the count kept
+    for land_fr in (3, STARTUP - 1, STARTUP, STARTUP + 4, TOTAL - 1):
+        y = yuya()
+        switch(y)
+        flips, fr = [], 1
+        for fr in range(2, land_fr + 1):
+            y.gset('global18', 0 if fr == land_fr else 2)
+            y.requests = []
+            before = y.var(0)
+            y.run('func_503')
+            if y.var(0) != before:
+                flips.append(fr)
+        asked = list(y.requests)
+        y.shift(0x1D)
+        reqs = []
+        for fr in range(land_fr + 1, 40):
+            y.requests = []
+            before = y.var(0)
+            y.run('func_410')
+            if y.var(0) != before:
+                flips.append(fr)
+            if y.requests:
+                reqs.append((fr, y.requests[:]))
+                break
+        check('K landing on the switch\'s frame %d: GuardOff, the Stand flips on frame %d, Wait on frame %d' % (
+              land_fr, STARTUP, TOTAL),
+              asked == [(0x1D, 1)] and flips == [STARTUP] and reqs == [(TOTAL, [(0, 0)])] and y.var(0) == 1.0,
+              'asked %s, flips %s, %s' % (asked, flips, reqs))
+    y = yuya()
+    switch(y)
+    for fr in range(2, TOTAL + 1):
+        y.gset('global18', 0 if fr == TOTAL else 2)
+        y.requests = []
+        y.run('func_503')
+    check('K landing on frame %d (the lag over): the game\'s own landing, no GuardOff' % TOTAL,
+          (0x1D, 1) not in y.requests and y.G('yy_tog_t') == 0 and y.var(0) == 1.0, str(y.requests))
+
+    # the ground toggle's GuardOff then a fall (a platform gone): Fall not held, the toggle over
+    y = yuya()
+    y.gset('global18', 0)
+    y.shift(0x1B)
+    y.pressed = {1}
+    y.run('func_400')
+    y.pressed = set()
+    y.shift(0x1D)
+    y.run('func_410')
+    y.gset('global18', 2)
+    y.shift(0xE)
+    y.flags = {PROBE}
+    y.requests = []
+    y.run('func_503')
+    check('K a ground toggle\'s GuardOff, then Fall: not held, the toggle over',
+          y.requests == [(0xD8, 0)] and y.G('yy_tog_t') == 0 and y.var(0) == 0.0, str(y.requests))
+    # no limit per airtime: a second air dodge in the same airtime switches back
+    y = yuya()
+    switch(y)
+    for _ in range(TOTAL - 1):
+        y.run('func_503')
+    switch(y)
+    for _ in range(TOTAL - 1):
+        y.run('func_503')
+    check('K two switches in one airtime: on, then off again', y.var(0) == 0.0 and y.G('yy_tog_t') == 0)
+
+
 def luma_checks(path, cpath):
     L = Luma(path, cpath)
     L.run('func_43')
@@ -444,6 +656,7 @@ def main():
     yc = a[2] if len(a) > 2 else os.path.join(ROOT, 'fighters', 'yuya', 'yuya.c')
     tc = a[3] if len(a) > 3 else os.path.join(ROOT, 'fighters', 'yuya', 'weapons', 'tico.c')
     yuya_checks(a[0], yc)
+    air_checks(a[0], yc)
     luma_checks(a[1], tc)
     print('%d failed' % len(FAILS))
     sys.exit(1 if FAILS else 0)

@@ -20,6 +20,9 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
    - In the air: shield starts an air dodge; special in its first few frames cancels it into the switch.
      **The user: the air dodge can be cancelled into Stand on / off up to frame 5** (frames 1-5 of the air dodge).
      Phase 1 left it out (ground only); the user's test: "Shield + Special turns off too, but only on the ground".
+     Built in the phase 1 fix (fighters/yuya/README.md, "The air switch"): the cancel ends the dodge's invincibility,
+     no limit per airtime (as Smash 4's air dodge), he falls normally during the switch, a landing finishes it as the
+     ground toggle.
    - Open: the exact air dodge window; whether the cancel uses up the air dodge / keeps its invincibility; whether the
      ground input also works when both are pressed at once from standing / walking / dashing; the switch's animation
      (ASBR's summon / dismiss) and whether he can act during it; cooldowns or anything forcing the Stand off; whether
