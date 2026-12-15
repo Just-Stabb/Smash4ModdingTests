@@ -164,6 +164,44 @@ def pure():
     check('rush: no animation: on joint 12 as it was, the id changed', r.params[:2] == [FX.ID_RUSH, FX.RUSH_BONE])
 
 
+def bits(v):
+    return struct.unpack('>I', struct.pack('>f', v))[0]
+
+
+def turn_of(c):
+    """a print's (XRot, YRot variable, ZRot variable)"""
+    return (c.params[5], hex(bits(c.params[6])), hex(bits(c.params[7])))
+
+
+def feet_turn():
+    """the prints' turn: XRot 90, YRot / ZRot his VAR_0 / VAR_1 (VAR_2 for the up kicks), which tico.c yy_fp_turn sets
+    to -FOOT_TILT x lr, 90 x lr, (90 + FOOT_UP) x lr; with the game's flag-0 turn (R = Rz Ry Rx, Y + 90 x lr) the mesh's
+    sole (+Y) faces up and FOOT_TILT toward the camera (+Z), its toes (+Z) along his facing (and FOOT_UP up)"""
+    def R(rx, ry, rz):
+        def m(a, i, j):
+            c, s_ = math.cos(math.radians(a)), math.sin(math.radians(a))
+            r = np.eye(3)
+            r[i, i], r[i, j], r[j, i], r[j, j] = c, -s_, s_, c
+            return r
+        return m(rz, 0, 1) @ m(ry, 2, 0) @ m(rx, 1, 2)
+    got = []
+    t = math.radians(FX.FOOT_TILT)
+    for lr in (1.0, -1.0):
+        for aim in (0.0, FX.FOOT_UP):
+            ry, rz = -FX.FOOT_TILT * lr, (90.0 + aim) * lr
+            M = R(90.0, ry + 90.0 * lr, rz)
+            a = math.radians(aim)
+            toe = np.array([lr * math.cos(a), math.sin(a), 0.0])
+            sole = M @ [0.0, 1.0, 0.0]
+            good = np.allclose(M @ [0.0, 0.0, 1.0], toe, atol=1e-6) and abs(sole[2] - math.sin(t)) < 1e-6 and \
+                abs(sole @ toe) < 1e-6
+            got.append((lr, aim, good, [round(v, 3) for v in sole]))
+    check('footprints: the turn (XRot 90, YRot -%g x lr, ZRot (90 + aim) x lr): toes along his facing (and %g up), the '
+          'sole tilted %g toward the camera, facing right and left' % (FX.FOOT_TILT, FX.FOOT_UP, FX.FOOT_TILT),
+          all(g[2] for g in got), str(got))
+    check('footprints: tilted 20 - 30 degrees (the user)', 20.0 <= FX.FOOT_TILT <= 30.0)
+
+
 def feet_pure():
     sphere = C('Special_Hitbox', 0, 0, 0, 3.0, 361, 100, 0, 30, 2.0, 0.0, 4.0, 10.0, *([0] * 11 + [6] + [0] * 16 + [0]))
     caps = C('Extended_Special_Hitbox', 1, 0, 0, 3.0, 361, 100, 0, 30, 2.0, 0.0, 4.0, 12.0, *([0] * 11 + [6] + [0] * 16
@@ -171,19 +209,24 @@ def feet_pure():
     game = [C('FRAME', 10.0), sphere, caps, C('FRAME', 12.0), C('Remove_All_Hitboxes'), C('FRAME', 14.0), sphere, caps,
             C('FRAME', 16.0), C('Remove_All_Hitboxes'), C('FRAME', 20.0), sphere, C('FRAME', 22.0),
             C('Remove_All_Hitboxes')]
-    fx = FX.foot_effects(game, -46.0)
-    got = [(f, hex(c.params[0]), c.params[3], c.params[4], c.params[5]) for f, c in fx]
-    want = [(10.0, '0x34a002e', 4.0, 10.0, -46.0), (10.0, '0x34a002e', 4.0, 12.0, -46.0),
-            (10.0, '0x34a002e', 4.0, 20.0, -46.0), (10.0, '0x100008f', 4.0, 20.0, 0.0),
-            (14.0, '0x100008f', 4.0, 20.0, 0.0),
-            (20.0, '0x34a002e', 4.0, 10.0, -46.0), (20.0, '0x100008f', 4.0, 10.0, 0.0)]
+    fx = FX.foot_effects(game, FX.FOOT_UP)
+    up = (90.0, hex(FX.FOOT_VAR_RY), hex(FX.FOOT_VAR_RZ_UP))
+    no = (0.0, '0x0', '0x0')
+    got = [(f, hex(c.params[0]), c.params[3], c.params[4], turn_of(c)) for f, c in fx]
+    want = [(10.0, '0x34a002e', 4.0, 10.0, up), (10.0, '0x34a002e', 4.0, 12.0, up),
+            (10.0, '0x34a002e', 4.0, 20.0, up), (10.0, '0x100008f', 4.0, 20.0, no),
+            (14.0, '0x100008f', 4.0, 20.0, no),
+            (20.0, '0x34a002e', 4.0, 10.0, up), (20.0, '0x100008f', 4.0, 10.0, no)]
     check('footprints: a print at each hit centre (a capsule\'s two ends) when it comes on, not again within 8 frames, '
-          'turned to the aim; the impact at the farthest of the strongest; no AttackLine', got == want, str(got))
-    st = FX.foot_effects([C('FRAME', 7.0), sphere, C('FRAME', 9.0), C('Remove_All_Hitboxes')], 'stomp')
-    check('footprints: a stomp: the sole print standing on the ground, a footmark and the impact at the hit',
-          [(hex(c.params[0]), c.params[3]) for _f, c in st] == [('0x34a002f', FX.SOLE_Y), ('0x34a002e', 4.0),
-                                                                ('0x100008f', 4.0)],
-          str([(hex(c.params[0]), c.params[3]) for _f, c in st]))
+          'flat and turned by his VAR_0 / VAR_2 (the up kicks); the impact at the farthest of the strongest; no '
+          'AttackLine', got == want, str(got))
+    flat = (90.0, hex(FX.FOOT_VAR_RY), hex(FX.FOOT_VAR_RZ))
+    st = FX.foot_effects([C('FRAME', 7.0), caps, C('FRAME', 9.0), C('Remove_All_Hitboxes')], 'stomp')
+    got = [(hex(c.params[0]), c.params[3], c.params[4], turn_of(c)) for _f, c in st]
+    check('footprints: a side special hit: the sole print flat on the ground under its foot, the footmark flat at its '
+          'top (the prints come down from there), the impact at the hit; turned by VAR_0 / VAR_1',
+          got == [('0x34a002f', FX.SOLE_Y, 12.0, flat), ('0x34a002e', 4.0, 20.0, flat), ('0x100008f', 4.0, 20.0, no)],
+          str(got))
     check('footprints: the stomps are told from Luma\'s back air (every hit on bone 0, a kick)',
           FX.is_footprints([sphere]) and not FX.is_footprints([C('Special_Hitbox', *([0, 0, 5] + list(sphere.params[3:])))]))
 
@@ -211,6 +254,12 @@ def bank(d):
                   e.models[x[2] - 1] == name and frames == (life, life) and
                   all(os.path.exists(os.path.join(md, 'model.' + k)) for k in ('nud', 'nut', 'vbn', 'omo', 'mta', 'xmb')),
                   str((x, frames)))
+            import nud
+            pos = np.concatenate([q.pos for m_ in nud.read(os.path.join(md, 'model.nud')) for q in m_.polygons])
+            ext = pos.max(0) - pos.min(0)
+            check('bank: %s lies flat (Y, its sole\'s normal, %.2f thick: under a fifth of X %.2f, Z %.2f; the '
+                  'effect commands tilt it)' % (name, ext[1], ext[0], ext[2]), ext[1] < 0.2 * min(ext[0], ext[2]),
+                  str(ext))
     none = p.find_set('PtcYuyaNone')
     old = e.entries[:FX.OLD_ENTRIES]
     check('bank: every old entry (0x34A0000 - 0x34A0029) on PtcYuyaNone, no model',
@@ -263,13 +312,14 @@ def scripts(d):
         ids = {c.params[0] for _f, c in tl}
         prints = sorted({f for f, c in tl if c.params[0] in (FX.ID_FOOTMARK, FX.ID_FOOTSOLE)})
         ok = imp == win and FX.LINE not in ids and prints and set(prints) <= set(win)
+        want = (90.0, hex(FX.FOOT_VAR_RY), hex(FX.FOOT_VAR_RZ_UP if aim == FX.FOOT_UP else FX.FOOT_VAR_RZ))
+        ok = ok and all(turn_of(c) == want for _f, c in tl if c.params[0] in (FX.ID_FOOTMARK, FX.ID_FOOTSOLE))
         if aim == 'stomp':
             ok = ok and sorted({f for f, c in tl if c.params[0] == FX.ID_FOOTSOLE}) == win and len(win) == 5
-        else:
-            ok = ok and all(c.params[5] == aim for _f, c in tl if c.params[0] == FX.ID_FOOTMARK)
-        check('scripts: %s: an impact each hit window (%s), its prints on them%s, no AttackLine' % (
-            n, ' '.join('%g' % w for w in win), ' (a sole print each stomp)' if aim == 'stomp' else
-            ', turned %g' % aim), ok, str((imp, prints)))
+        check('scripts: %s: an impact each hit window (%s), its prints on them%s, flat (XRot 90, YRot / ZRot his '
+              'VAR_0 / VAR_%d), no AttackLine' % (n, ' '.join('%g' % w for w in win), ' (a sole print each hit)' if
+                                                 aim == 'stomp' else '', 2 if aim == FX.FOOT_UP else 1), ok,
+              str((imp, prints)))
 
 
 def msc(path):
@@ -328,6 +378,7 @@ def main():
     ap.add_argument('--msc')
     a = ap.parse_args()
     pure()
+    feet_turn()
     feet_pure()
     if a.bank:
         bank(a.bank)

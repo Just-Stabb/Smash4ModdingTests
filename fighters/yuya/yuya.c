@@ -37507,6 +37507,7 @@ int yy_toggle_step()
         else
         {
             yy_set(0, 1.0f);
+            yy_fp_stand_on();               // Stand on: every Stand-off footprint over on this frame
         }
     }
     if (yy_tog_t >= yy_toggle_total())
@@ -37572,6 +37573,7 @@ int yy_air_step()
         else
         {
             yy_set(0, 1.0f);
+            yy_fp_stand_on();               // Stand on: every Stand-off footprint over on this frame
         }
     }
     if (yy_tog_t >= yy_toggle_total())
@@ -38561,6 +38563,10 @@ void yy_specials_shift(int s)
     {
         yy_mode_reset();                    // Stand off: Yuya hit, his footprints gone (the others go on)
     }
+    else if (yy_var(7) > 12.5f && yy_var(7) < 13.5f && s == 0x3e && yy_dr_end_on_throw())
+    {
+        yy_mode_reset();                    // Stand off: his throw ends the drain
+    }
     if (s == 0x36 && yy_n_grab)
     {
         yy_n_cmd = 0x1;                     // the game's catch from the command grab's Catch
@@ -38591,16 +38597,18 @@ void yy_specials_shift(int s)
 //       Highway Star (motions 9 / 10 / 11) at Yuya's place + the charge x yy_fn_dist() along the aim, on Yuya's frame.
 //   side (0x153) "It can appear and disappear freely...": SpecialS (spa_02) held on yy_fs_hold_f(), charged; on
 //       yy_fs_spawn_f() the footprints are sent ahead (mode 11, VAR_28 / VAR_30 the place: yy_fs_dmin() -
-//       yy_fs_dmax() ahead by the charge): Highway Star stomps there (motion 16, five stomps) on his own.
+//       yy_fs_dmax() ahead by the charge): Highway Star brings the prints down there (motion 16: spa02's five hits) on his own.
 //   down (0x155) "I got you!": SpecialLw (spa_01); on its first frame the footprints start yy_fl_spawn() ahead (mode
-//       12): they run, home in, leap (tico.c yy_fd_*); caught (mode 13, VAR_30 the victim's slot): Yuya drains
-//       (yy_dr_*) every yy_dr_every() frames for yy_dr_frames(), healing himself if yy_dr_heal().
+//       12): they run, home in, leap (tico.c yy_fd_*: 4fgm_skl_spa01_bullet); caught (mode 13, VAR_30 the victim's
+//       slot): Yuya drains (yy_dr_*: 4fgm01_constParam's Absorb*) every yy_dr_every() frames until it ends (no time
+//       limit), healing himself if yy_dr_heal().
 //   up (0x154) "I figured out what kind of trap it is!": the Stand-on up special's code (yy_hi_*, yy_hi_off 1):
 //       SpecialHi (spa_04) held on yy_hio_hold_f(), Highway Star shown with his rising chop (HsOffSpecialHi), then
 //       sent the stick's way (yy_hio_dist_min() - yy_hi_dist_max()) with the same ledge box and pull.
 // The footprint modes (VAR_31): 11 stomps, 12 run, 13 cling (Highway Star sets it), 19 done (Highway Star: Yuya then
 // puts 0). Yuya alternates 11 / 11.25 and 12 / 12.25 so each new one is new to Highway Star. A footprint mode ends
-// when any Stand-off special starts, the Stand is turned on, Yuya is KO'd or (yy_fp_end_on_hit) hit.
+// when any Stand-off special starts, the Stand is turned on, Yuya is KO'd or (yy_fp_end_on_hit) hit; the drain also
+// when he throws (yy_dr_end_on_throw) and the drain refuses to tick in a hit status (yy_drain).
 // ---------------------------------------------------------------------------------------------------------------
 
 int yy_fn_ph;               // Stand-off neutral: 0 start, 1 charging, 2 released
@@ -38659,8 +38667,8 @@ int yy_fn_charge_max()
     return 60;
 }
 
-// neutral: how much farther the footprints kick at full charge (units x his size; ASBR's skill objects are encrypted:
-// a stand-in)
+// neutral: how much farther the footprints kick at full charge (units x his size; a stand-in: ASBR's L / M / H,
+// 4fgm_skl_spa03_bullet_l / _m / _h, are three buttons, not a charge)
 float yy_fn_dist()
 {
     return 40.0f;
@@ -38706,10 +38714,24 @@ float yy_fl_spawn()
     return 14.0f;
 }
 
-// down: the drain: damage a tick (%), frames between ticks, frames it lasts, Yuya heals what he drains (1) or not (0)
-float yy_dr_tick()
+// down: the drain (4fgm01_constParam, ASBR health: 1000 a bar, x 0.4 = Smash % as every converted hit,
+// tools/yuya_acmd.py DMG_K). ASBR takes AbsorbLifeDamage 0.2 health from the victim every tick (1/30 s: 2 frames) and
+// gives Yuya AbsorbLifeRecover 0.2 (as white health, healed at AbsorbRecoverRate 0.1 a tick after AbsorbRecoverDelay
+// 90 ticks, lost if he is hit: Smash has none, so he heals it at once). Smash %: 0.2 x 0.4 / 2 = 0.04 % a frame
+// (2.4 % a second), dealt in ticks of yy_dr_every() frames (a Smash pace: one number on the counter): 0.8 % a tick
+float yy_dr_absorb()
 {
-    return 1.0f;
+    return 0.2f;            // AbsorbLifeDamage
+}
+
+float yy_dr_recover()
+{
+    return 0.2f;            // AbsorbLifeRecover
+}
+
+float yy_dr_k()
+{
+    return 0.4f;            // ASBR health -> Smash % (yuya_acmd.py DMG_K)
 }
 
 int yy_dr_every()
@@ -38717,9 +38739,22 @@ int yy_dr_every()
     return 20;
 }
 
+// the % one tick deals (heals: yy_dr_heal_tick)
+float yy_dr_tick()
+{
+    return yy_dr_absorb() * yy_dr_k() * (float)yy_dr_every() / 2.0f;
+}
+
+float yy_dr_heal_tick()
+{
+    return yy_dr_recover() * yy_dr_k() * (float)yy_dr_every() / 2.0f;
+}
+
+// frames it lasts at most; 0 = no limit (ASBR's drain ailment, hlthId 78, has none: it ends on Yuya hit, his Stand, a skill, his
+// throw connecting; jojowiki "Drain Nutrients")
 int yy_dr_frames()
 {
-    return 180;
+    return 0;
 }
 
 int yy_dr_heal()
@@ -38727,8 +38762,15 @@ int yy_dr_heal()
     return 0x1;
 }
 
-// a footprint move ends when Yuya is hit (1; 0: it goes on)
+// a footprint move ends when Yuya is hit (1; 0: it goes on): ASBR's OWNER_DAMAGED -> the footprints gone
 int yy_fp_end_on_hit()
+{
+    return 0x1;
+}
+
+// the drain ends when Yuya throws (status Throw 0x3E; 1; 0: it goes on): jojowiki, the ailment ends when he "connects
+// his Throw"
+int yy_dr_end_on_throw()
 {
     return 0x1;
 }
@@ -38997,12 +39039,19 @@ float yy_slot_q(int s, int q)
     return WorkModuleF(0, 0x0f000100 + 0x20 * (s + 0x3) + q);
 }
 
+// a print each tick, flat at the victim's feet (tico.c yy_fp_print: the same turn), toes Yuya's way
+float yy_fp_tilt()
+{
+    return 25.0f;           // tico.c yy_fp_tilt, tools/yuya_fx.py FOOT_TILT
+}
+
 void yy_drain()
 {
     int s;
     int st;
     float h;
     float sc;
+    float lr;
     s = (int)yy_var(6);
     if (yy_dr_on == 0)
     {
@@ -39012,7 +39061,7 @@ void yy_drain()
     yy_dr_t += 0x1;
     st = (int)WorkModuleF(0, 0x0f0000a2 + 0x8 * (s + 0x3));
     if (s < 0 || s > 0x7 || WorkModuleF(0, 0x0f000023 + 0x4 * s) == 0 || st == 0xb1 || st == 0xb2 || st == 0x14c
-        || yy_dr_t > yy_dr_frames())
+        || yy_dr_frames() > 0 && yy_dr_t > yy_dr_frames() || yy_fp_end_on_hit() && yy_hide_status(global4))
     {
         yy_dr_on = 0;
         yy_mode_reset();                    // over: Highway Star back to his hidden place
@@ -39026,10 +39075,14 @@ void yy_drain()
     {
         return;                             // intangible / invincible: this tick misses
     }
+    if (yy_tog_t > 0 && yy_var(0) < 0.5f && yy_tog_t + 0x1 == yy_toggle_startup())
+    {
+        return;                             // the Stand comes on in this frame's status loop (func_82 runs before it,
+    }                                       // func_13): no tick on the flip frame
     WorkModule(0, yy_slot_q(s, 0x17) + yy_dr_tick(), 0x0f000100 + 0x20 * (s + 0x3) + 0x17);
     if (yy_dr_heal())
     {
-        h = yy_dr_tick();
+        h = yy_dr_heal_tick();
         if (h > DamageModuleF(0))
         {
             h = DamageModuleF(0);
@@ -39040,8 +39093,24 @@ void yy_drain()
         }
     }
     sc = yy_size();
-    EffectModule(0x3, 0x34a002e, WorkModuleF(0, 0x0f000020 + 0x4 * s), WorkModuleF(0, 0x0f000021 + 0x4 * s) + 9.0f * sc,
-                 WorkModuleF(0, 0x0f000022 + 0x4 * s), 0, 1.5708f, 0, sc, 0, 0xffffffff);
+    lr = PostureModuleF(0);
+    EffectModule(0x3, 0x34a002e, WorkModuleF(0, 0x0f000020 + 0x4 * s), WorkModuleF(0, 0x0f000021 + 0x4 * s) + 0.3f * sc,
+                 WorkModuleF(0, 0x0f000022 + 0x4 * s), 1.5708f, (90.0f - yy_fp_tilt()) * 0.0174533f * lr,
+                 1.5708f * lr, sc, 0, 0xffffffff);
+}
+
+// the Stand turned on (yy_toggle_step / yy_air_step, on the switch's flip frame yy_toggle_startup()): a footprint mode
+// (11 stomps, 12 run, 13 cling) ends on this frame (VAR_31 0: Highway Star, seeing the Stand on, clears his footprint
+// hits and prints, tico.c yy_fp_clean), the drain with it, his drain prints gone (the user: the Stand on stops every
+// Stand-off footprint at once)
+void yy_fp_stand_on()
+{
+    if (yy_var(7) > 10.5f)
+    {
+        yy_mode_reset();
+        EffectModule(0x2723, 0x34a002e, 0x1, 0x1);
+    }
+    yy_dr_on = 0;
 }
 
 // every frame (yy_specials_frame): the footprint modes' ends Yuya acts on, the drain
