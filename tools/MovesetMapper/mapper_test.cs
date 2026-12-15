@@ -68,10 +68,18 @@ class MapperTest
         string fx = Path.GetFullPath(args[0]);
         string gui = args.Skip(1).Where(a => a.StartsWith("gui=")).Select(a => a.Substring(4)).FirstOrDefault();
         Project.ModAnimNamesPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ModAnimNames.txt");
+        if (args.Contains("only=parts") && gui != null)
+        {
+            PartChecks(fx);
+            PartGuiChecks(fx, gui);
+            Console.WriteLine(string.Format("{0} passed, {1} failed", passes, fails));
+            return fails == 0 ? 0 : 1;
+        }
         if (args.Contains("only=friendly") && gui != null)
         {
             // (just the friendly pages' checks: quicker while working on them)
             FriendlyGuiChecks(fx, gui);
+            PartGuiChecks(fx, gui);
             Console.WriteLine(string.Format("{0} passed, {1} failed", passes, fails));
             return fails == 0 ? 0 : 1;
         }
@@ -83,11 +91,12 @@ class MapperTest
         MappingChecks(fx);
         RateChecks(fx);
         AutoMapChecks(fx);
+        PartChecks(fx);
         HistoryChecks(fx);
         PlayClockChecks();
         PreviewChecks(fx);
         FolderPickerChecks(fx, false);
-        if (gui != null) { FolderPickerChecks(fx, true); GuiChecks(fx, gui); Gui3DChecks(fx, gui); FriendlyGuiChecks(fx, gui); }
+        if (gui != null) { FolderPickerChecks(fx, true); GuiChecks(fx, gui); Gui3DChecks(fx, gui); FriendlyGuiChecks(fx, gui); PartGuiChecks(fx, gui); }
         Console.WriteLine(string.Format("{0} passed, {1} failed", passes, fails));
         return fails == 0 ? 0 : 1;
     }
@@ -901,6 +910,130 @@ class MapperTest
         string err = "";
         try { MapRules.LoadResolved(Path.Combine(lone, "asbr_test.json")); } catch (JsonException e) { err = e.Message; }
         Check("override: one whose base is missing is refused", err, "rules asbr_test extends \"asbr\", which isn't in its folder");
+    }
+
+    // ------------------------------------------------------------ (v0.5.1) slot parts: a Stand's clips, a borrowed move
+    static Project StandProject(string fx, out MapRules rules)
+    {
+        var p = new Project();
+        string fighter = Path.Combine(fx, "base", "testbase");
+        string model, motion, script;
+        BaseFighter.Guess(fighter, out model, out motion, out script);
+        p.SetBase(fighter, model, motion, script);
+        string anims = Path.Combine(fx, "stand_like", "anims");
+        p.AddFolder(anims);
+        rules = MapRules.LoadResolved(Path.Combine(fx, "stand_like", "rules", "stand_test.json"));
+        p.AddPartFolders(rules, anims);
+        return p;
+    }
+
+    static void PartChecks(string fx)
+    {
+        MapRules rules;
+        var p = StandProject(fx, out rules);
+        Check("parts: the rules' part (id, label, folder)", string.Join(",", rules.Parts.Select(x => x.Id + "=" + x.Label + "@" + x.Folder)), "stand=The Stand@../stand/anims");
+        Check("parts: its clips loaded from its own folder (AddPartFolders), once", p.Mapping.Sources.Count + " " + p.AddPartFolders(rules, Path.Combine(fx, "stand_like", "anims")), "9 0");
+        Check("parts: its model (the Stand's, found next to its clips)", Path.GetFileName(Path.GetDirectoryName(p.PartModel(rules, "stand"))) + "/" + Path.GetFileName(p.PartModel(rules, "stand")), "stand/model.fbx");
+        var facts = AutoMap.Facts(p, rules);
+        Check("parts: its clips are their own kind in the gallery", string.Join(",", facts.Where(f => f.Kind == "part").Select(f => f.Raw + ":" + f.KindLabel)),
+              "9xyz01_atk_s_5l:The Stand,9xyz01_atk_s_8l:The Stand,9xyz01_atk_s_8m:The Stand,9xyz01_spa_05:The Stand");
+        Check("parts: Stand Rush windows read from a rate set (stand_rush)", string.Join(";", p.RateSets("9abc01_spa_05").Select(r => r.Entry + "=" + string.Join(",", r.StandRush.Select(w => w[0] + "-" + w[1])))),
+              "PL_ANM_SPA_S_10=5-10;PL_ANM_SPA_S_15=");
+        var slots = p.AllSlots();
+        var sugs = AutoMap.Suggest(rules, facts, slots, "stand_on");
+        Func<string, Suggestion> sg = k => sugs.First(x => x.Slot.Key == k);
+        Check("parts: a pick by PRM entry with the Stand's clip of that entry", sg("C00Attack11").ToString(),
+              "body/C00Attack11 <- 9abc01_atk_s_5l as PL_ANM_ATK_S_5L with The Stand: 9xyz01_atk_s_5l [high 1.00] Stand 5L: the Stand-on jab is 5L → jab 1");
+        Check("parts: one clip, another entry: the Stand's clip of that entry", sg("C05AttackAirN").ToString(),
+              "body/C05AttackAirN <- 9abc01_atk_s_8l as PL_ANM_ATK_S_8M with The Stand: 9xyz01_atk_s_8m [high 1.00] Stand j.L / M / H: the Stand-on neutral air is JM → neutral air");
+        Check("parts: a held pose with a borrowed move, left to the user (choose, with a clip for now)", sg("C03AttackS4S").ToString(),
+              "body/C03AttackS4S <- 9abc01_atk_s_8l (frame 9 held) with The Stand: borrowed AttackS3S from testbase [choose 1.00] you choose forward smash: the character holds a pose meanwhile; for now Stand j.L / M / H: the Stand does testbase's forward tilt → forward smash");
+        Check("parts: part clips are never suggested on their own (the main set)", AutoMap.Suggest(rules, facts, slots).Where(x => x.Use == "source").SelectMany(x => x.Pieces).Count(x => x.Raw.StartsWith("9xyz01")), 0);
+        p.Mapping.Select(p.Mapping.AddSet("Stand on").Id);
+        AutoMap.Record(p, rules, sugs);
+        Func<string, SlotInfo> slot = k => slots.First(x => x.Key == k);
+        var aj = p.Entry(slot("C00Attack11"), false).Auto;
+        Check("parts: recorded: the entry, the part's pieces and its rates' entry", aj.Entry + " " + aj.Parts.Count + " " + aj.Parts[0].Id + " " + aj.Parts[0].Pieces[0].Source + " " + aj.Parts[0].RatesFrom,
+              "PL_ANM_ATK_S_5L 1 stand 9xyz01_atk_s_5l PL_ANM_ATK_S_5L");
+        var a4 = p.Entry(slot("C03AttackS4S"), false).Auto;
+        Check("parts: recorded: the held frame, the borrow (no fighter yet; the part's model filled in)",
+              a4.Hold + " " + a4.Level + " " + (a4.Parts[0].Borrow.Fighter == null) + " " + a4.Parts[0].Borrow.Hint + " " + a4.Parts[0].Borrow.Script + " " + Path.GetFileName(a4.Parts[0].Borrow.Model),
+              "9 choose True testbase AttackS3S model.fbx");
+        AutoMap.Accept(p, slot("C05AttackAirN"));
+        var en = p.Mapping.Slot("body", "C05AttackAirN");
+        Check("parts: Accept: the clip with the picked entry's rates, the part kept", en.Use + " " + en.RatesFrom + " " + string.Join(",", en.Rates.Select(r => r.From + ":" + r.Rate.ToString(IC))) + " " + en.Parts[0].Pieces[0].Source,
+              "source PL_ANM_ATK_S_8M 0:0.5 9xyz01_atk_s_8m");
+        int partN = p.PartFrames(en.Parts[0]);
+        Check("parts: a clip part's game frames (its own clip at its rates)", partN, p.Timing(p.PartEntry(en.Parts[0]), null).Total);
+        // the held pose: as long as the borrowed move (until it is chosen: the Smash 4 move)
+        AutoMap.Accept(p, slot("C03AttackS4S"));
+        var e4 = p.Mapping.Slot("body", "C03AttackS4S");
+        Check("parts: Accept a held pose: one frame, held as long as the Smash 4 move while the borrow has no fighter",
+              e4.Pieces.Count + " " + e4.Pieces[0].First + "-" + e4.Pieces[0].Last + " " + p.Timing(e4, null).Total + " " + p.PartFrames(e4.Parts[0]), "1 9-9 " + p.Base.GameFrames(slot("C03AttackS4S")) + " -1");
+        var pt = e4.Parts[0];
+        string why = p.SetBorrowFighter(pt, Path.Combine(fx, "nowhere"));
+        True("parts: borrow from a folder that isn't a fighter: refused, why", why != null && why.StartsWith("that folder can't be read as a Smash 4 fighter"), why ?? "null");
+        why = p.SetBorrowFighter(pt, Path.Combine(fx, "base", "testbase"));
+        Check("parts: borrow from testbase: its motion found by the script name, bones suggested", (why ?? "null") + " " + pt.Borrow.Motion + " " + (pt.Borrow.Bones.Count(kv => kv.Value.Action == "map") >= 3),
+              "null body/C01AttackS3S True");
+        p.SyncHold(e4, slot("C03AttackS4S"));
+        int s3 = p.Base.GameFrames(slot("C01AttackS3S"));
+        Check("parts: the held pose now lasts as long as the borrowed move", p.PartFrames(pt) + " " + p.Timing(e4, null).Total, s3 + " " + s3);
+        // the borrowed move's hitboxes on the part's bones: the capsule from LShoulderJ (offset 0) starts at the part bone mapped to it
+        foreach (var k in pt.Borrow.Bones.Where(kv => kv.Value.Action == "map" && kv.Value.To == "LShoulderJ").Select(kv => kv.Key).ToList()) pt.Borrow.Bones.Remove(k);
+        pt.Borrow.Bones["arm"] = new BoneEntry { Action = "map", To = "LShoulderJ", By = "user" };
+        var r5 = new RScene();
+        p.AddParts(r5, e4, 4);
+        var skel = r5.Skeletons.FirstOrDefault(x => x.Color == Color.MediumPurple);
+        var cap = r5.Hitboxes.FirstOrDefault(h => h.Shape == "capsule");
+        True("parts: a borrowed move: the part's model posed, its purple skeleton, the fighter's hitboxes", r5.Meshes.Count > 0 && skel != null && cap != null && r5.Hitboxes.Count == 2,
+             r5.Meshes.Count + " " + (skel != null) + " " + r5.Hitboxes.Count + " " + string.Join(" | ", r5.Notes));
+        if (skel != null && cap != null)
+        {
+            int ui = Array.IndexOf(skel.Names, "arm");
+            var at = new Vec3(skel.Pos[3 * ui], skel.Pos[3 * ui + 1], skel.Pos[3 * ui + 2]);
+            double d = (cap.A - at).Length;
+            True("parts: the hitbox on LShoulderJ sits on the part's bone mapped to it (" + d.ToString("0.####", IC) + ")", d < 1e-3, cap.A + " vs " + at);
+        }
+        Check("parts: a borrowed move's note", r5.Notes.Any(n => n.StartsWith("The Stand: testbase's AttackS3S (")), true);
+        var r0 = new RScene();
+        p.AddParts(r0, e4, 20);
+        Check("parts: no hitboxes off the hit frames", r0.Hitboxes.Count, 0);
+        // a clip part: its own clip at the slot's game frame, its own hitboxes
+        AutoMap.Accept(p, slot("C00Attack11"));
+        var ej = p.Mapping.Slot("body", "C00Attack11");
+        var rj = new RScene();
+        p.AddParts(rj, ej, 10);
+        True("parts: a clip part at a hit frame: its model, purple skeleton, hitbox, note", rj.Meshes.Count > 0 && rj.Skeletons.Any(x => x.Color == Color.MediumPurple) && rj.Hitboxes.Count == 1 &&
+             rj.Notes.Contains("The Stand: 9xyz01_atk_s_5l (PL_ANM_ATK_S_5L)"), rj.Meshes.Count + " " + rj.Hitboxes.Count + " " + string.Join(" | ", rj.Notes));
+        Check("parts: the view fits both (FitKey names the part)", rj.FitKey.Contains("|part:The Stand:9xyz01_atk_s_5l"), true);
+        // the summary
+        string sum = MappingSummary.Text(p, Path.Combine(fx, "out", "stand.mapping.json"), "test");
+        True("parts: the summary names the entry and the parts", sum.Contains("as PL_ANM_ATK_S_8M") && sum.Contains("with The Stand: 9xyz01_atk_s_8m") && sum.Contains("borrowed AttackS3S from fighter/testbase (body/C01AttackS3S)"), sum);
+        // the file: saved and read back (paths relative to the mapping)
+        Directory.CreateDirectory(Path.Combine(fx, "out"));
+        string mp = Path.Combine(fx, "out", "stand.mapping.json");
+        p.Save(mp);
+        string text = File.ReadAllText(mp);
+        True("parts: the mapping file holds the parts (relative paths)", text.Contains("\"parts\": [") && text.Contains("\"borrow\": {") && text.Contains("\"fighter\": \"../base/testbase\"") &&
+             text.Contains("\"rates_from\": \"PL_ANM_ATK_S_5L\"") && text.Contains("\"hold_frame\": 9"), text.Length > 400 ? text.Substring(0, 400) : text);
+        var q = Project.Open(mp);
+        q.Mapping.Select("stand_on");
+        var q4 = q.Mapping.Slot("body", "C03AttackS4S");
+        Check("parts: read back: the borrow (fighter, motion, the user's bone), the hold, the auto's parts",
+              Path.GetFileName(q4.Parts[0].Borrow.Fighter) + " " + q4.Parts[0].Borrow.Motion + " " + q4.Parts[0].Borrow.Bones["arm"].To + "/" + q4.Parts[0].Borrow.Bones["arm"].By + " " +
+              q4.Hold + " " + q4.Auto.Parts.Count + " " + q4.Auto.Hold, "testbase body/C01AttackS3S LShoulderJ/user " + e4.Hold + " 1 9");
+        Check("parts: read back: written again the same", q.Mapping.ToJson(mp), p.Mapping.ToJson(mp));
+        // the gallery's "use as": held / looped keep the parts
+        AutoMap.UseClip(p, slot("C05AttackAirN"), "9abc01_atk_s_8l", p.Mapping.Source("9abc01_atk_s_8l").Clips[0].Name, "hold", 3);
+        Check("parts: use a clip held (frame 3): the part kept, as long as it", en.Pieces.Count + " " + en.Pieces[0].First + "-" + en.Pieces[0].Last + " " + en.Parts.Count + " " + p.Timing(en, null).Total, "1 3-3 1 " + partN);
+        AutoMap.UseClip(p, slot("C05AttackAirN"), "9abc01_atk_s_5l", p.Mapping.Source("9abc01_atk_s_5l").Clips[0].Name, "loop", 0);
+        int one = p.Timing(new SlotEntry { Use = "source", Pieces = { new Piece { Source = "9abc01_atk_s_5l", Clip = en.Pieces[0].Clip, First = 0, Last = en.Pieces[0].Last } } }, null).Total;
+        Check("parts: use a clip looped: again and again until the part ends", en.Pieces.Count + " " + (p.Timing(en, null).Total >= partN) + " " + (p.Timing(en, null).Total - one < partN), (partN + one - 1) / one + " True True");
+        AutoMap.KeepBase(p, slot("C05AttackAirN"));
+        Check("parts: keep the Smash 4 move: no parts", en.Parts.Count, 0);
+        // the skeleton map's choices
+        Check("parts: the borrowed parts (for the skeleton map's Map for:)", string.Join(",", p.BorrowParts().Select(kv => kv.Key + ":" + kv.Value.Label)), "body/C03AttackS4S:The Stand");
     }
 
     /// <summary>The real-files run: `automap FOLDER [base=FIGHTER] [rules=FILE] [slots=A,B,...] [set=ID]` prints every suggestion
@@ -1785,7 +1918,7 @@ class MapperTest
         Check("friendly: Advanced editing adds the detailed tabs", form.Tabs.TabPages.Count + " " + form.AdvancedButton.Checked, "7 True");
         form.Advanced = false;
         Check("friendly: and takes them away again", form.Tabs.TabPages.Count, 4);
-        Check("friendly: the version", MainForm.AppVersion, "0.5.0");
+        Check("friendly: the version", MainForm.AppVersion, "0.5.1");
         // the wizard
         var st = form.StartPage;
         Check("wizard: nothing done yet", string.Join(" ", st.Done()), "False False False False");
@@ -1999,6 +2132,118 @@ class MapperTest
         form.NewProject();
         Check("new: nothing to undo, back on Start", form.History.UndoCount + " " + (form.CurrentPage == form.StartPage), "0 True");
         form.Close();
+    }
+
+    /// <summary>(v0.5.1) The friendly pages with slot parts: the review plays the character and the Stand together, a borrowed
+    /// move is chosen and its bones mapped, the gallery's "use as".</summary>
+    static void PartGuiChecks(string fx, string pics)
+    {
+        MapRules.FolderOverride = Path.Combine(fx, "stand_like", "rules");
+        try
+        {
+            var form = new MainForm { StartPosition = FormStartPosition.Manual, Location = Point.Empty, Size = new Size(1600, 1000) };
+            form.Show();
+            Pump();
+            var st = form.StartPage;
+            int n = st.LoadClips(Path.Combine(fx, "stand_like"));
+            Check("parts gui: the clips, then the Stand's from its own folder (the rules' part)", n + " " + form.Project.Mapping.Sources.Count + " " + form.Rules.Name, "5 9 stand_test");
+            True("parts gui: Start says the Stand's clips came too", st.ClipsResult.Text.Contains("with 4 of The Stand's"), st.ClipsResult.Text);
+            st.LoadBase(Path.Combine(fx, "base", "testbase"));
+            form.RunAutoMap(false);
+            Pump();
+            Check("parts gui: the sets", string.Join(",", form.Project.Mapping.Sets.Select(x => x.Id)), "main,stand_on");
+            form.SelectSet("stand_on");
+            form.ShowPage(form.ReviewPage);
+            var rv = form.ReviewPage;
+            Func<string, SlotInfo> slot = k => form.Project.AllSlots().First(x => x.Key == k);
+            rv.SelectSlot(slot("C00Attack11"));
+            Check("parts gui: the review's caption names both", rv.ClipView.Caption.Text, "Suggested clip: 9abc01_atk_s_5l  +  The Stand: 9xyz01_atk_s_5l");
+            rv.ShowGame(10);
+            var sc = rv.ClipView.View.Scene;
+            True("parts gui: the clip view draws the character and the Stand (purple skeleton, its hitbox at its hit frame)",
+                 sc.Skeletons.Any(x => x.Color == Color.MediumPurple) && sc.Hitboxes.Count == 1 && sc.Meshes.Count > 0, sc.Skeletons.Count + " " + sc.Hitboxes.Count + " " + string.Join(" | ", sc.Notes));
+            Check("parts gui: the loop lasts as long as the longest of the three", rv.LoopLength,
+                  Math.Max(form.Project.Base.GameFrames(slot("C00Attack11")), form.Project.PartFrames(rv.ShownEntry.Parts[0])));
+            form.Thumbs.PumpAll();
+            Save(form, Path.Combine(pics, "parts_1_review_both.png"));
+            rv.SelectSlot(slot("D00SpecialN"));
+            Check("parts gui: the strip shows the picked entry's Stand Rush window", rv.ClipView.Strip.Rush.Count + " " + rv.ClipView.Entry, "1 PL_ANM_SPA_S_10");
+            rv.ShowGame(14);
+            Save(form, Path.Combine(pics, "parts_2_review_stand_rush.png"));
+            // the borrow flow
+            var s4 = slot("C03AttackS4S");
+            rv.SelectSlot(s4);
+            Check("parts gui: a held pose left to the user, with a borrow: the buttons", rv.Accept.Text + " | " + rv.Borrow.Visible + " " + rv.Borrow.Text + " | " + rv.MapBones.Visible,
+                  "✔ Use this for now | True Borrow from testbase... | True");
+            True("parts gui: until it is chosen, the view says what to do", rv.ClipView.View.Scene.Notes.Any(x => x.Contains("choose that fighter's folder")), string.Join(" | ", rv.ClipView.View.Scene.Notes));
+            Save(form, Path.Combine(pics, "parts_3_borrow_before.png"));
+            int undo0 = form.History.UndoCount;
+            rv.DoBorrow(Path.Combine(fx, "base", "testbase"));
+            var pt = rv.BorrowPart();
+            Check("parts gui: borrowed: the fighter, the motion, one undo step, the button", Path.GetFileName(pt.Borrow.Fighter) + " " + pt.Borrow.Motion + " " + (form.History.UndoCount - undo0) + " " + rv.Borrow.Text,
+                  "testbase body/C01AttackS3S 1 Borrowed from testbase (change...)");
+            rv.ShowGame(4);
+            sc = rv.ClipView.View.Scene;
+            True("parts gui: the borrowed move on the Stand, with testbase's hitboxes", sc.Hitboxes.Count == 2 && sc.Skeletons.Any(x => x.Color == Color.MediumPurple),
+                 sc.Hitboxes.Count + " " + string.Join(" | ", sc.Notes));
+            Check("parts gui: the held pose lasts the borrowed move", rv.LoopLength, Math.Max(form.Project.Base.GameFrames(s4), form.Project.Base.GameFrames(slot("C01AttackS3S"))));
+            form.Thumbs.PumpAll();
+            Save(form, Path.Combine(pics, "parts_4_borrow_review.png"));
+            rv.MapBones.Links[0].Visited = false;
+            form.ShowBoneMapFor(pt);
+            Pump();
+            var sk = form.SkeletonPage;
+            Check("parts gui: the skeleton map for the part: Map for: (yours, the part), its bones", (sk.Part == pt) + " " + sk.MapFor.Items.Count + " " + sk.MapFor.SelectedItem + " " + sk.Bones.Items.Count,
+                  "True 2 body/C03AttackS4S: The Stand -> testbase's AttackS3S " + Project.BonesOf(form.Project.LoadModel(pt.Borrow.Model).Scene).Count);
+            int mainBones = form.Project.BoneMap.Bones.Count;
+            sk.SetBone("arm", "map", "LShoulderJ");
+            Check("parts gui: a bone set there goes to the part's map, not the bone map", pt.Borrow.Bones["arm"].To + " " + pt.Borrow.Bones["arm"].By + " " + (form.Project.BoneMap.Bones.Count == mainBones) + " " +
+                  pt.Borrow.Bones.Count(kv => kv.Value.Action == "map" && kv.Value.To == "LShoulderJ"), "LShoulderJ user True 1");
+            Save(form, Path.Combine(pics, "parts_5_borrow_skeleton.png"));
+            sk.MapFor.SelectedIndex = 0;
+            Pump();
+            Check("parts gui: back to your character's bone map", (sk.Part == null) + " " + sk.Bones.Items.Count, "True " + form.Project.SourceBones().Count);
+            // accept: the part (and its bones) go into the move
+            form.ShowPage(rv);
+            rv.SelectSlot(s4);
+            rv.Accept.PerformClick();
+            var e4 = form.Project.Mapping.Slot("body", "C03AttackS4S");
+            Check("parts gui: Use this for now: the held pose, the borrow with its bones", e4.Use + " " + e4.Pieces[0].First + "-" + e4.Pieces[0].Last + " " + e4.Parts[0].Borrow.Bones["arm"].To, "source 9-9 LShoulderJ");
+            // the gallery: "use as" for a move with parts
+            form.ShowPage(form.ClipsPage);
+            var cp = form.ClipsPage;
+            cp.StartPick(slot("C05AttackAirN"), null);
+            Pump();
+            Check("parts gui: picking for a move with parts offers held / looped", cp.UseAsRow.Visible, true);
+            cp.Gallery.Select("9abc01_atk_s_8l", form.Project.Mapping.Source("9abc01_atk_s_8l").Clips[0].Name);
+            cp.UseAs.SelectedIndex = 1;
+            cp.Player.Show(6);
+            Save(form, Path.Combine(pics, "parts_6_gallery_use_as.png"));
+            cp.PickUse.PerformClick();
+            var en = form.Project.Mapping.Slot("body", "C05AttackAirN");
+            Check("parts gui: used held (the frame the player shows), the Stand kept", en.Pieces.Count + " " + en.Pieces[0].First + " " + en.Parts.Count + " " + form.History.UndoLabel,
+                  "1 6 1 Use 9abc01_atk_s_8l (frame 6 held) for neutral air");
+            cp.StartPick(form.Project.AllSlots().First(x => x.Folder == "bodyentry"), null);
+            Pump();
+            Check("parts gui: a move without parts doesn't", cp.UseAsRow.Visible, false);
+            cp.EndPick(false);
+            // 1280x720
+            form.Size = new Size(1280, 720);
+            form.ShowPage(rv);
+            rv.SelectSlot(slot("C00Attack11"));
+            rv.ShowGame(10);
+            Pump();
+            True("parts gui 1280x720: the review's buttons on screen", new Control[] { rv.Accept, rv.Pick, rv.KeepBase, rv.SkipButton }.All(c => InClient(form, c)));
+            form.Thumbs.PumpAll();
+            Save(form, Path.Combine(pics, "parts_720_review_both.png"));
+            rv.SelectSlot(s4);
+            rv.ShowGame(4);
+            True("parts gui 1280x720: the borrow button on screen", InClient(form, rv.Borrow) && InClient(form, rv.MapBones));
+            Save(form, Path.Combine(pics, "parts_720_borrow_review.png"));
+            form.Project.Dirty = false;
+            form.Close();
+        }
+        finally { MapRules.FolderOverride = null; }
     }
 
     static void Gui3DChecks(string fx, string pics)

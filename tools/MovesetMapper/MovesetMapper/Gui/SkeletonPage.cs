@@ -229,6 +229,8 @@ namespace MovesetMapper.Gui
                     if (other != null) Fill(other);
                 }
             bm[name] = new BoneEntry { Action = action, To = action == "map" ? to : null, By = "user" };
+            var self = Bones.Items.Cast<ListViewItem>().FirstOrDefault(i => (string)i.Tag == name);
+            if (self != null) Fill(self);
             if (Part == null) main.Project.UpdateRig();
             else main.Project.Dirty = true;
         }

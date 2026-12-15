@@ -37,8 +37,8 @@ Writes into OUTDIR:
                      a sidecar NAME.json holding a rate set: rates, a first hit, a hitbox's height); expected.json
                      "automap": the suggestions the rules must give for testbase's slots
   stand_like/        (v0.5.1) a character with a Stand (slot parts): anims/9abc01_* (Stand-mode clips by their PRM entry,
-                     spa_05 with a Stand Rush window), stand/anims/9xyz01_* (the Stand's clips, rig A's skeleton, with
-                     hitboxes) + stand/model.fbx, rules/ (asbr.json and the override stand_test.json: a "Stand on" set
+                     spa_05 with a Stand Rush window), stand/anims/9xyz01_* (the Stand's clips: the skinned model beside
+                     the character, with hitboxes) + stand/model.fbx, rules/ (asbr.json and the override stand_test.json: a "Stand on" set
                      with the part "stand", picks by entry, a held pose and a move borrowed from testbase)
   expected.json      what a reader must find: per FBX file its version, kind, fps, bones (name, parent), meshes,
                      clips (name, first frame, frame count, fps), the bones' rest world positions; per clip the
@@ -1286,8 +1286,8 @@ def write_asbr_like(root):
 
 
 # (v0.5.1) a character with a Stand (a slot part): stand_like/anims/9abc01_* are the character's clips (Stand-mode ones
-# by their PRM entry, PL_ANM_*_S_*), stand_like/stand/anims/9xyz01_* the Stand's own (rig A's skeleton; its model
-# stand_like/stand/model.fbx), with the same PRM entries; stand_like/rules/ holds asbr.json and an override that makes
+# by their PRM entry, PL_ANM_*_S_*), stand_like/stand/anims/9xyz01_* the Stand's own (the skinned model again, beside
+# the character: its model stand_like/stand/model.fbx), with the same PRM entries; stand_like/rules/ holds asbr.json and an override that makes
 # a "Stand on" set with the part "stand" (tools/MovesetMapper/rules/asbr_4fgm01.json's shape)
 # (name, frames, [rate sets: (entry, rates, hit (first, last) or None, stand rush windows)])
 STAND_CHAR = [
@@ -1332,9 +1332,9 @@ def write_stand_like(root):
         os.makedirs(os.path.join(d, sub), exist_ok=True)
     shutil.copyfile(os.path.join(root, 'skinned', 'model.fbx'), os.path.join(d, 'model.fbx'))
     shutil.copyfile(os.path.join(root, 'skinned', 'tex', 'skin.png'), os.path.join(d, 'tex', 'skin.png'))
-    a = rig_a()
-    write_binary(os.path.join(d, 'stand', 'model.fbx'),
-                 scene_tree(a, [swing_take(a, 'Armature|Rest', 2, 30.0, 0.0)], 6, meshes=[('Body', 'Armature'), ('Sword', 'weapon_r')], cluster_on='weapon_r'))
+    shutil.copyfile(os.path.join(root, 'skinned', 'model.fbx'), os.path.join(d, 'stand', 'model.fbx'))
+    os.makedirs(os.path.join(d, 'stand', 'tex'), exist_ok=True)
+    shutil.copyfile(os.path.join(root, 'skinned', 'tex', 'skin.png'), os.path.join(d, 'stand', 'tex', 'skin.png'))
     sk = skin_scene()
 
     def sidecar(path, name, frames, sets, k, code, bone, offset):
@@ -1347,7 +1347,7 @@ def write_stand_like(root):
             if hit is not None:
                 rs['hits'] = [{'hitbox': 1, 'from': hit[0], 'to': hit[1], 'damage': 'DAMAGE_ID_SMALL_UC'}]
                 rs['hitboxes'] = [{'id': 0, 'group': 1, 'on': hit[0], 'off': hit[1], 'bone': bone, 'offset': offset,
-                                   'shape': 'sphere', 'half_size': None, 'radius': 6.0, 'end': None, 'fields': {}, 'unsure': []}]
+                                   'shape': 'sphere', 'half_size': None, 'radius': 3.0, 'end': None, 'fields': {}, 'unsure': []}]
             side['rate_sets'].append(rs)
         with open(path, 'w') as f:
             json.dump(side, f, indent=1)
@@ -1356,8 +1356,10 @@ def write_stand_like(root):
         write_binary(os.path.join(d, 'anims', name + '.fbx'), scene_tree(sk, [asbr_like_take(name, frames, k)], 6))
         sidecar(os.path.join(d, 'anims', name + '.json'), name, frames, sets, k, '9abc01', 'chest', [0.0, 0.0, 4.0])
     for k, (name, frames, sets) in enumerate(STAND_PART):
-        write_binary(os.path.join(d, 'stand', 'anims', name + '.fbx'), scene_tree(a, [swing_take(a, name, frames, 30.0, 20.0 + 5 * k, phase=0.5 * k)], 6))
-        sidecar(os.path.join(d, 'stand', 'anims', name + '.json'), name, frames, sets, k, '9xyz01', 'hand_r', [0.0, 0.0, 0.0])
+        t = asbr_like_take(name, frames, k + 7)
+        t.set('root', 'Lcl Translation', 0, [-12.0] * frames)        # (the Stand beside the character)
+        write_binary(os.path.join(d, 'stand', 'anims', name + '.fbx'), scene_tree(sk, [t], 6))
+        sidecar(os.path.join(d, 'stand', 'anims', name + '.json'), name, frames, sets, k, '9xyz01', 'hand', [0.0, 0.0, 0.0])
     here = os.path.dirname(os.path.abspath(__file__))
     shutil.copyfile(os.path.join(here, 'MovesetMapper', 'rules', 'asbr.json'), os.path.join(d, 'rules', 'asbr.json'))
     with open(os.path.join(d, 'rules', 'stand_test.json'), 'w') as f:

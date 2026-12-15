@@ -515,10 +515,80 @@ def test_automap(fx, exp):
         change(m2)
         r = run_check(out, m2, bm, 'sets')
         has('sets: %s is an error' % what, r.errors, want)
+    # (v0.5.1) slot parts: a clip part, a borrowed move; what the checker says of each
+    mp = copy.deepcopy(m)
+    del mp['sets']
+    j = mp['slots']['body']['C00Attack11']
+    j['parts'] = [{'id': 'stand', 'label': 'The Stand', 'pieces': [{'source': 'walk', 'clip': 'Armature|Walk', 'first': 0, 'last': 23}], 'rates_from': None},
+                  {'id': 'stand2', 'label': 'The Stand', 'borrow': {'fighter': os.path.relpath(os.path.join(fx, 'base', 'testbase'), out).replace(os.sep, '/'),
+                   'hint': 'testbase', 'script': 'AttackS3S', 'motion': 'body/C01AttackS3S', 'model': '../skinned/model.fbx',
+                   'bones': {'root': {'action': 'map', 'to': 'TransN', 'by': 'name'}, 'arm': {'action': 'extra'}}}}]
+    j['auto'] = {'rules': 'x', 'use': 'source', 'confidence': 1, 'level': 'high', 'why': 'w', 'status': 'accepted', 'entry': 'PL_ANM_ATK_S_5L',
+                 'hold_frame': 3, 'notes': 'n', 'parts': copy.deepcopy(j['parts'])}
+    r = run_check(out, mp, bm, 'parts')
+    check('parts: a good file with a clip part and a borrowed move: no errors, no warnings', (r.errors, r.warnings), ([], []))
+    has('parts: counted in the summary', r.summary, 'slot parts (a Stand\'s clips / borrowed moves, shown with their slot; the build makes the slot\'s own clips): 2')
+    for what, change, want, where in (
+            ('not a list', lambda d: d.update(parts={}), 'body/C00Attack11: parts {} is not a list', 'errors'),
+            ('no id', lambda d: d['parts'][0].pop('id'), 'body/C00Attack11 part 1: no id', 'errors'),
+            ('a piece of no clip', lambda d: d['parts'][0]['pieces'][0].update(clip='nope'), 'part stand piece 1: source walk has no clip', 'errors'),
+            ('a motion without its folder', lambda d: d['parts'][1]['borrow'].update(motion='AttackS3S'), "borrow.motion 'AttackS3S' (FOLDER/KEY", 'errors'),
+            ('a bad bone action', lambda d: d['parts'][1]['borrow']['bones'].update(x={'action': 'nope'}), "borrow.bones x: action 'nope'", 'errors'),
+            ('no fighter chosen yet', lambda d: d['parts'][1]['borrow'].update(fighter=None), 'no fighter folder is chosen yet', 'questions'),
+            ('a missing fighter folder', lambda d: d['parts'][1]['borrow'].update(fighter='../nowhere'), 'borrow.fighter: no folder ../nowhere', 'warnings'),
+            ('a missing model', lambda d: d['parts'][1]['borrow'].update(model='../nowhere.fbx'), 'borrow.model: no file ../nowhere.fbx', 'warnings'),
+            ('no bone mapped', lambda d: d['parts'][1]['borrow'].update(bones={}), 'no part bone is mapped', 'questions'),
+            ('auto: bad parts (only a warning)', lambda d: d['auto'].update(parts='x'), 'body/C00Attack11 auto: parts', 'warnings'),
+            ('auto: a bad hold frame', lambda d: d['auto'].update(hold_frame=-1), 'auto.hold_frame -1', 'warnings')):
+        m2 = copy.deepcopy(mp)
+        change(m2['slots']['body']['C00Attack11'])
+        r = run_check(out, m2, bm, 'parts')
+        has('parts: %s' % what, getattr(r, where), want)
     m2 = copy.deepcopy(m)
     del m2['sets']
     r = run_check(out, m2, bm, 'sets')
     check('sets: a file without sets is as before', (r.errors, r.warnings, any('move set' in x for x in r.summary)), ([], [], False))
+
+
+# ---------------------------------------------------------------- (v0.5.1) slot parts: a Stand's clips, a borrowed move
+STAND_LINES = {
+    'C00Attack11': 'body/C00Attack11 <- 9abc01_atk_s_5l as PL_ANM_ATK_S_5L with The Stand: 9xyz01_atk_s_5l [high 1.00] Stand 5L: the Stand-on jab is 5L → jab 1',
+    'C05AttackAirN': 'body/C05AttackAirN <- 9abc01_atk_s_8l as PL_ANM_ATK_S_8M with The Stand: 9xyz01_atk_s_8m [high 1.00] Stand j.L / M / H: the Stand-on neutral air is JM → neutral air',
+    'C03AttackS4S': "body/C03AttackS4S <- 9abc01_atk_s_8l (frame 9 held) with The Stand: borrowed AttackS3S from testbase [choose 1.00] you choose forward smash: "
+                    "the character holds a pose meanwhile; for now Stand j.L / M / H: the Stand does testbase's forward tilt → forward smash",
+    'D00SpecialN': 'body/D00SpecialN <- 9abc01_spa_05 as PL_ANM_SPA_S_10 with The Stand: 9xyz01_spa_05 [high 1.00] Stand special: the Stand-on neutral special → neutral special',
+}
+
+
+def stand_facts(fx, exp, rules):
+    folder = os.path.join(fx, exp['stand']['folder'])
+    facts = ma.folder_facts(folder, rules)
+    return facts + ma.part_folder_facts(folder, rules, facts)
+
+
+def test_parts(fx, exp):
+    path = os.path.join(fx, exp['stand']['rules'])
+    with open(path) as f:
+        check('parts rules: the fixture\'s override has no problems', ma.check_rules(json.load(f)), [])
+    rules = ma.load_resolved(path)
+    check('parts rules: the part', [(x['id'], x['label'], x['folder']) for x in rules['parts']], [('stand', 'The Stand', '../stand/anims')])
+    facts = stand_facts(fx, exp, rules)
+    check('parts: the part\'s clips loaded from its folder, their own kind',
+          sorted((f['raw'], f['kind'], f['kind_label']) for f in facts if f['kind'] == 'part'),
+          [(n, 'part', 'The Stand') for n in exp['stand']['part']])
+    check('parts: none loaded twice', ma.part_folder_facts(os.path.join(fx, exp['stand']['folder']), rules, facts), [])
+    slots = ma.base_slots(os.path.join(fx, 'base', 'testbase'))
+    lines = {s['slot'].split('/')[-1]: ma.line(s) for s in ma.suggest(rules, facts, slots, 'stand_on') if s['slot'].startswith('body/')}
+    for k, want in STAND_LINES.items():
+        check('parts: %s (a Stand-on pick by PRM entry)' % k, lines[k], want)
+    main = ma.suggest(rules, facts, slots)
+    check('parts: part clips are never suggested on their own', [p['raw'] for s in main for p in s['pieces'] if p['raw'].startswith('9xyz01')], [])
+    bad = {'format': 'moveset-mapper-rules', 'version': 1, 'name': 'x', 'title': 'x', 'detect': 'x',
+           'parts': [{'id': 'stand'}, {'id': 'stand', 'clips': '('}, 'x'],
+           'sets': [{'id': 'on', 'parts': ['nope'], 'pick': [{'slots': 'A', 'clip': 'b', 'hold': 'x', 'borrow': {'part': 'nope'}}]}]}
+    probs = ma.check_rules(bad)
+    for want in ('parts', 'hold', 'borrow'):
+        has('parts rules: a bad file\'s problems name %s' % want, probs, want)
 
 
 # ---------------------------------------------------------------- the C# reader and the Mapper's own files
@@ -649,6 +719,19 @@ def test_csharp(fx, exp, anim_import):
         mine = [ma.line(s) for s in ma.suggest(rs, ma.folder_facts(folder, rs), slots, st[0] if st else None)]
         check('automap: C# = Python (%d slots, %s%s)' % (len(slots), args[1].split('=')[0], ', set ' + st[0] if st else ''),
               rc.stdout.splitlines(), mine)
+    # (v0.5.1) the Stand: C# = Python for both sets, the parts on the slots
+    srules = os.path.join(fx, exp['stand']['rules'])
+    sfolder = os.path.join(fx, exp['stand']['folder'])
+    sr = ma.load_resolved(srules)
+    sslots = ma.base_slots(os.path.join(fx, 'base', 'testbase'))
+    for st in (None, 'stand_on'):
+        rc = subprocess.run(['mono', exe, 'automap', sfolder, 'rules=' + srules, 'base=' + os.path.join(fx, 'base', 'testbase')] +
+                            (['set=' + st] if st else []), capture_output=True, text=True, encoding='utf-8')
+        mine = [ma.line(s) for s in ma.suggest(sr, stand_facts(fx, exp, sr), sslots, st)]
+        check('automap with a Stand: C# = Python (%s)' % (st or 'main'), rc.stdout.splitlines(), mine)
+    r = mm.check(os.path.join(fx, 'out', 'stand.mapping.json'))
+    check('the C# mapping with slot parts: no errors, no warnings', (r.errors, r.warnings), ([], []))
+    has('the C# mapping with slot parts: counted', r.summary, 'slot parts (a Stand\'s clips / borrowed moves, shown with their slot; the build makes the slot\'s own clips): 3')
     names = ma.SMASH_SLOTS + ma.RESULT_SLOTS + ['AppealSR', 'SpecialAirHiFall', 'FinalStart', 'FinalAirEnd', 'Finalx', 'Wait9']
     rc = subprocess.run(['mono', exe, 'friendly', ','.join(names)], capture_output=True, text=True, encoding='utf-8')
     check('friendly names: C# SlotGroups.Friendly = moveset_automap.friendly (%d)' % len(names),
@@ -668,6 +751,7 @@ def main():
         test_base(fx, exp)
         test_mappings(fx)
         test_automap(fx, exp)
+        test_parts(fx, exp)
         test_csharp(fx, exp, ai)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

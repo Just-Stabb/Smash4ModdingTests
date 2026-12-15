@@ -306,7 +306,9 @@ namespace MovesetMapper.Core
         }
 
         /// <summary>The rules folder next to the exe (rules/).</summary>
-        public static string DefaultFolder { get { return System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "rules"); } }
+        public static string DefaultFolder { get { return FolderOverride ?? System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "rules"); } }
+        /// <summary>(tests) Another rules folder in place of the one next to the Mapper.</summary>
+        public static string FolderOverride;
 
         /// <summary>The share of the names the rules' "detect" pattern matches (0 without one).</summary>
         public double DetectShare(ICollection<string> names)
