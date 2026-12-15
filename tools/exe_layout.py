@@ -137,6 +137,10 @@ REGIONS = [
      'his Stand-on motions; written at run time by 0x02EA9008, inside the snapshot\'s cave range), its part list and '
      'grown part tables, and tico 0x1AB\'s entries (121 + Highway Star\'s paired motions; static); the text grows to '
      'here'),
+    ('yuya_stats', 0x04C34000, 0x04C35000, 'tools/yuya_stats_cave.py',
+     'Yuya\'s Stand-on stats (exe_chain.py step yuya_stats, after world_stop): the fighters\' get_float head 0x02F1DBE4 '
+     'answers his movement stats from his vl special_n (m12) while his VAR_24 (Stand) is on; code only (no writable '
+     'data); the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)

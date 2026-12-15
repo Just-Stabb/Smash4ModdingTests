@@ -44,6 +44,9 @@ The chain (docs/kind-expansion.md "The series symbol"):
 - world_stop: tools/world_stop_cave.py (Yuya phase 4: the ACMD command World_Stop(Frames, Keep), the Stand Rush
   start's world stop, chained in front of Supamario's ws_* hooks; region world_stop 0x04C2D000 - 0x04C2E000,
   trampolines 0x037EE4E0 - 0x037EE4F4; test tools/world_stop_test.py OUT IN)
+- yuya_stats: tools/yuya_stats_cave.py (Yuya phase 4: his Stand-on movement stats from his vl special_n while his
+  Stand is on, through the fighters' get_float head 0x02F1DBE4; region yuya_stats 0x04C34000 - 0x04C35000, the text
+  grown to it; test tools/yuya_stats_test.py OUT IN)
 - (next steps go here, each in its own region: tools/exe_layout.py)
 """
 import argparse
@@ -69,6 +72,7 @@ STEPS = [
      ['series_test.py', '{out}', '{rpx}', '--add', '0x2D:jojo']),
     ('yuya_motions', ['yuya_motion_cave.py', '--rpx', '{rpx}'], ['yuya_motion_test.py', '{out}', '{rpx}']),
     ('world_stop', ['world_stop_cave.py', '--rpx', '{rpx}'], ['world_stop_test.py', '{out}', '{rpx}']),
+    ('yuya_stats', ['yuya_stats_cave.py', '--rpx', '{rpx}'], ['yuya_stats_test.py', '{out}', '{rpx}']),
 ]
 
 
