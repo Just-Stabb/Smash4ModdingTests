@@ -37711,7 +37711,7 @@ void yy_smash_hold(float f)
 //      1 its answer, 2 the effect script's flash done); 2 his attack has ended (he says so) -> Stand off
 //   3  up special launch (Yuya: VAR_28 / VAR_30 = the travel vector, world units); 4 he is on his way;
 //   5 / 7  he found a ledge at (VAR_28, VAR_30), the stage on its right (5) / left (7); 6 his travel ended, no ledge
-//   9  he was hit while away (a split or the travel)
+//   9  he was hit while away (a split or the travel), VAR_30 the damage he took; 10 Yuya has taken it
 // ---------------------------------------------------------------------------------------------------------------
 
 int yy_rush_on;             // 1: a Stand Rush asked / running (VAR_31 1 or 2)
@@ -38313,6 +38313,14 @@ void yy_specials_frame()
     float md;
     int st;
     md = yy_var(7);
+    if (md > 8.5f && md < 9.5f)
+    {
+        // Highway Star was hit while away: the damage he took (VAR_30) is Yuya's (DamageModule 9 adds it; ASBR: a
+        // hit on the Stand is a hit on its user). Its knockback / hitstun are not passed on (open). 10: taken
+        DamageModule(0x9, yy_var(6));
+        yy_set(6, 0.0f);
+        yy_set(7, 10.0f);
+    }
     if (yy_rush_on)
     {
         if (md > 1.5f && md < 2.5f || md > 8.5f)

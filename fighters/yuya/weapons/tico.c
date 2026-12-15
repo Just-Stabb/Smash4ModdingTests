@@ -4659,6 +4659,21 @@ float yy_live(int ym, float yf, int c)
         t = yy_pick(c, 50.0f, -40.0f);
         return yy_lerp(base, t, yf / 10.0f);
     }
+    if (ym == 0x25d || ym == 0x25e)
+    {
+        // phase 4: the command grab (4hws01 SPA_S_13 = spa_08_str): ME_FWDVELOCITY (15, 5) M from anm 10 to 16 = 90
+        // forward (the 5 is sideways: dropped as the offset's), GOBACK at anm 35 over 5 anm frames; game frames
+        // through the slot's rates (0-15 x1.15, 16-18 x1.0, 19+ x1.25): 17.39 - 27.83 out, 53.83 - 60.08 back
+        if (c == 0x1)
+        {
+            return base;
+        }
+        if (yf < 53.83f)
+        {
+            return yy_lerp(base, base + yy_n_travel(), (yf - 17.39f) / 10.44f);
+        }
+        return yy_lerp(base + yy_n_travel(), base, (yf - 53.83f) / 6.25f);
+    }
     if (ym == 0x261 || ym == 0x262)
     {
         t = yy_pick(c, 50.0f, 20.0f);
@@ -4794,6 +4809,10 @@ void yy_pin()
         return;
     }
     yy_apply_scale();
+    if (yy_modes())
+    {
+        return;                             // phase 4: a split / the up special's travel holds him (yy_modes)
+    }
     st = yy_slot_status(yy_slot);
     if (st != 0xb1 && st != 0x14c)
     {
@@ -5141,5 +5160,420 @@ void yy_register()
         sv_set_mem(0x1, 0x4, s, 0);
         sv_set_mem(0x1, 0x6, s, 0);
         s += 1;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Phase 4: the Stand-on specials, Highway Star's side (yuya.c "Phase 4: the Stand-on specials": the modes in Yuya's
+// VAR_31 = SLOTn_SHARED_7, their data in VAR_28 / VAR_30 = SHARED_4 / 6).
+// - Stand Rush (mode 1, Yuya's shield in the side / down special's window): he stays where he is and plays his attack
+//   on alone (his motion at rate 1, its own hitboxes, power 1), with a hurtbox; its end -> mode 2 (Yuya: Stand off).
+// - Up special (mode 3 Yuya's launch, VAR_28 / VAR_30 the travel vector): he flies it at yy_tv_speed() a frame with
+//   the up special's paired motion (from its hit frame 27, its 17 frames stretched over the flight), a hurtbox and
+//   its hitboxes. A floor met going down: he slides along it with the distance left. A wall: a floor within reach
+//   over it is a ledge. A solid floor's edge crossed going over it, or slid off: a ledge. A ledge -> mode 5 (the
+//   stage on its right) / 7 (left) with its point in VAR_28 / VAR_30; the distance used up, a ceiling, a wall with
+//   no ledge in reach, a wall met sliding -> mode 6. Modes 5 - 7 he holds where he is until Yuya ends the mode.
+// - Hit while away (a status change: every one of his statuses is the pinned idle, so a hit is the only way one
+//   changes; or his damage going up): VAR_30 = the damage he took, mode 9 -> Yuya takes that damage, Stand off.
+// The line tests are the stage line test's variables (tools/line_test_cave.py; LINE_TEST 1 every line, 3 solid only).
+// ---------------------------------------------------------------------------------------------------------------
+
+int yy_sp_on;               // a split (mode 1 / 2) running
+int yy_sp_st;               // his status at its start (a change = a hit)
+int yy_sp_m;                // his motion at its start (another = his attack ended)
+float yy_sp_x;              // where he stays
+float yy_sp_y;
+float yy_sp_z;
+float yy_sp_dmg;            // his damage at its start
+int yy_tv_on;               // the up special's travel running (mode 4 - 7)
+int yy_tv_st;
+int yy_tv_slide;            // 1: sliding along a floor
+int yy_tv_t;                // its frames
+float yy_tv_x;              // where he is
+float yy_tv_y;
+float yy_tv_z;
+float yy_tv_dx;             // his way (unit)
+float yy_tv_dy;
+float yy_tv_left;           // the distance left
+float yy_tv_sdir;           // sliding: -1 left, 1 right
+float yy_tv_dmg;
+float yy_lt_x;              // the last line test's point
+float yy_lt_y;
+int yy_lt_kind;             // ... its line's kind (1 floor, 2 wall, 3 ceiling)
+
+// forward travel of the command grab (ASBR units, M strength: spa_08_str's FWDVELOCITY 15 x 6 anm frames)
+float yy_n_travel()
+{
+    return 90.0f;
+}
+
+// travel speed (units a frame; at most the distance left): open (ASBR's spa_06 is 30 cm an anm frame over its own
+// window; the charge's distance is ours)
+float yy_tv_speed()
+{
+    return 4.0f;
+}
+
+// a wall's top within this much over the point he met it at counts as a ledge (x his size)
+float yy_tv_reach()
+{
+    return 25.0f;
+}
+
+// safety: the travel's frames at most
+int yy_tv_max()
+{
+    return 0x78;
+}
+
+// a line test in world space (all: passable platforms counted); its point / kind in yy_lt_*
+int yy_lt(float x0, float y0, float x1, float y1, int all)
+{
+    WorkModule(0, x0, 0x0f0003d0);
+    WorkModule(0, y0, 0x0f0003d1);
+    WorkModule(0, x1, 0x0f0003d2);
+    WorkModule(0, y1, 0x0f0003d3);
+    if (all)
+    {
+        WorkModule(0, 1.0f, 0x0f0003d4);
+    }
+    else
+    {
+        WorkModule(0, 3.0f, 0x0f0003d4);
+    }
+    if (WorkModuleF(0, 0x0f0003d4) < 0.5f)
+    {
+        return 0;
+    }
+    yy_lt_x = WorkModuleF(0, 0x0f0003d6);
+    yy_lt_y = WorkModuleF(0, 0x0f0003d7);
+    yy_lt_kind = (int)WorkModuleF(0, 0x0f0003d8);
+    return 0x1;
+}
+
+float yy_sgn(float v)
+{
+    if (v < 0)
+    {
+        return -1.0f;
+    }
+    return 1.0f;
+}
+
+// 1: the mode holds him (the pin's follow is skipped)
+int yy_modes()
+{
+    float md;
+    md = yy_shared(yy_slot, 7);
+    if (md > 0.5f && md < 2.5f)
+    {
+        yy_tv_on = 0;
+        yy_split(md);
+        return 0x1;
+    }
+    yy_sp_on = 0;
+    if (md > 2.5f && md < 8.5f)
+    {
+        yy_travel(md);
+        return 0x1;
+    }
+    yy_tv_on = 0;
+    if (md > 8.5f)
+    {
+        HitModule(0x2710, 0x3);             // hit: he waits where he is for Yuya's Stand off
+        AttackModule(0x2719);
+        return 0x1;
+    }
+    return 0;
+}
+
+// hit while away: 1 (mode 9, VAR_30 = the damage he took)
+int yy_hit(int st, float dmg)
+{
+    float d;
+    d = DamageModuleF(0) - dmg;
+    if (StatusModule(0) != st || d > 0.01f)
+    {
+        if (d < 0)
+        {
+            d = 0;
+        }
+        yy_share(yy_slot, 6, d);
+        yy_share(yy_slot, 7, 9.0f);
+        HitModule(0x2710, 0x3);
+        AttackModule(0x2719);
+        return 0x1;
+    }
+    return 0;
+}
+
+void yy_split(float md)
+{
+    if (yy_sp_on == 0)
+    {
+        yy_sp_on = 0x1;
+        yy_sp_x = PostureModuleF(0x1);
+        yy_sp_y = PostureModuleF(0x2);
+        yy_sp_z = yy_slot_pos(yy_slot, 2);
+        yy_sp_st = StatusModule(0);
+        yy_sp_m = MotionModule(0x7);
+        yy_sp_dmg = DamageModuleF(0);
+    }
+    PostureModule(0x2714, yy_sp_x, yy_sp_y, yy_sp_z);
+    VisibilityModule(0x2710, 0x1);
+    if (md > 1.5f)
+    {
+        HitModule(0x2710, 0x3);             // his attack has ended: he waits for Yuya's Stand off
+        AttackModule(0x2719);
+        return;
+    }
+    if (yy_hit(yy_sp_st, yy_sp_dmg))
+    {
+        return;
+    }
+    HitModule(0x2710, 0);
+    AttackModule(0x2728, 1.0f);
+    MotionModule(0x4, 1.0f);
+    if (MotionModule(0x2712) || MotionModule(0x7) != yy_sp_m)
+    {
+        yy_share(yy_slot, 7, 2.0f);
+        HitModule(0x2710, 0x3);
+        AttackModule(0x2719);
+    }
+}
+
+// mode 3: his flight starts where he is (Yuya has turned to his aim)
+void yy_launch()
+{
+    float dx;
+    float dy;
+    float l;
+    float n;
+    int hm;
+    dx = yy_shared(yy_slot, 4);
+    dy = yy_shared(yy_slot, 6);
+    l = MathF(0, dx * dx + dy * dy);
+    if (l < 0.01f)
+    {
+        dx = 0;
+        dy = 1.0f;
+        l = 1.0f;
+    }
+    yy_tv_dx = dx / l;
+    yy_tv_dy = dy / l;
+    yy_tv_left = l;
+    yy_tv_x = PostureModuleF(0x1);
+    yy_tv_y = PostureModuleF(0x2);
+    yy_tv_z = yy_slot_pos(yy_slot, 2);
+    yy_tv_st = StatusModule(0);
+    yy_tv_dmg = DamageModuleF(0);
+    yy_tv_slide = 0;
+    yy_tv_t = 0;
+    yy_tv_on = 0x1;
+    if ((yy_tv_dx > 0.05f || yy_tv_dx < -0.05f) && PostureModuleF(0) != yy_sgn(yy_tv_dx))
+    {
+        PostureModule(0x1);
+        PostureModule(0x2);
+    }
+    hm = yy_hs_motion((int)yy_shared(yy_slot, 3));
+    if (hm >= 0)
+    {
+        n = l / yy_tv_speed();
+        if (n < 1.0f)
+        {
+            n = 1.0f;
+        }
+        MotionModule(0x1, hm, 27.0f, 17.0f / n);   // SPA_S_11's hit frames (game 27 - 44) over the flight
+    }
+    AttackModule(0x2728, 1.0f);
+    yy_share(yy_slot, 7, 4.0f);
+}
+
+// a ledge at (x, y), the stage on side sd (1 right, -1 left): mode 5 / 7
+void yy_ledge(float x, float y, float sd)
+{
+    yy_share(yy_slot, 4, x);
+    yy_share(yy_slot, 6, y);
+    if (sd > 0)
+    {
+        yy_share(yy_slot, 7, 5.0f);
+    }
+    else
+    {
+        yy_share(yy_slot, 7, 7.0f);
+    }
+    AttackModule(0x2719);
+}
+
+void yy_tv_end()
+{
+    yy_share(yy_slot, 7, 6.0f);
+    AttackModule(0x2719);
+}
+
+// a floor's edge x at height y, between x0 (off it) and x1 (over it): the solid wall under its top; x1 when none
+float yy_edge(float x0, float x1, float y)
+{
+    if (yy_lt(x0, y - 0.5f, x1, y - 0.5f, 0))
+    {
+        return yy_lt_x;
+    }
+    return x1;
+}
+
+// a wall met at (x, y) going way sd: a solid floor over it within reach -> its ledge (1)
+int yy_wall_ledge(float x, float y, float sd)
+{
+    float r;
+    float fy;
+    r = yy_tv_reach() * yy_scale();
+    if (yy_lt(x + sd * 2.0f, y + r, x + sd * 2.0f, y - 0.5f, 0) == 0 || yy_lt_kind != 0x1)
+    {
+        return 0;
+    }
+    fy = yy_lt_y;
+    yy_ledge(yy_edge(x - sd * 5.0f, x + sd * 2.0f, fy), fy, sd);
+    return 0x1;
+}
+
+void yy_fly(float sp)
+{
+    float nx;
+    float ny;
+    float px;
+    float sd;
+    float lo;
+    int all;
+    nx = yy_tv_x + yy_tv_dx * sp;
+    ny = yy_tv_y + yy_tv_dy * sp;
+    all = 0;
+    if (yy_tv_dy < -0.2f)
+    {
+        all = 0x1;                          // going down he lands on platforms too
+    }
+    if (yy_lt(yy_tv_x, yy_tv_y, nx, ny, all))
+    {
+        yy_tv_left = yy_tv_left - MathF(0, (yy_lt_x - yy_tv_x) * (yy_lt_x - yy_tv_x) + (yy_lt_y - yy_tv_y) * (yy_lt_y - yy_tv_y));
+        yy_tv_x = yy_lt_x;
+        yy_tv_y = yy_lt_y;
+        if (yy_lt_kind == 0x1)
+        {
+            if (yy_tv_dx > 0.05f || yy_tv_dx < -0.05f)
+            {
+                yy_tv_sdir = yy_sgn(yy_tv_dx);
+            }
+            else
+            {
+                yy_tv_sdir = PostureModuleF(0);
+            }
+            yy_tv_slide = 0x1;              // aimed at the ground: he slides on with what is left
+            return;
+        }
+        if (yy_lt_kind == 0x2 && yy_wall_ledge(yy_lt_x, yy_lt_y, yy_sgn(yy_tv_dx)))
+        {
+            return;
+        }
+        yy_tv_end();
+        return;
+    }
+    // over a solid floor's edge (none under his last place, one under this one): its ledge
+    if (yy_tv_dx > 0.05f || yy_tv_dx < -0.05f)
+    {
+        sd = yy_sgn(yy_tv_dx);
+        if (yy_lt(nx, ny, nx, ny - 4.0f, 0) && yy_lt_kind == 0x1)
+        {
+            px = yy_lt_y;
+            lo = yy_tv_y - 4.0f;
+            if (ny < yy_tv_y)
+            {
+                lo = ny - 4.0f;
+            }
+            if (yy_lt(yy_tv_x, yy_tv_y, yy_tv_x, lo, 0) == 0)
+            {
+                yy_tv_x = nx;
+                yy_tv_y = ny;
+                yy_ledge(yy_edge(nx - sd * (sp + 2.0f), nx, px), px, sd);
+                return;
+            }
+        }
+    }
+    yy_tv_x = nx;
+    yy_tv_y = ny;
+    yy_tv_left = yy_tv_left - sp;
+}
+
+void yy_slide(float sp)
+{
+    float nx;
+    float lx;
+    nx = yy_tv_x + yy_tv_sdir * sp;
+    if (yy_lt(yy_tv_x, yy_tv_y + 1.0f, nx, yy_tv_y + 1.0f, 0) && yy_lt_kind == 0x2)
+    {
+        yy_tv_x = yy_lt_x - yy_tv_sdir * 0.5f;
+        yy_tv_end();                        // a wall ahead stops him
+        return;
+    }
+    if (yy_lt(nx, yy_tv_y + 3.0f, nx, yy_tv_y - 6.0f, 0x1) && yy_lt_kind == 0x1)
+    {
+        yy_tv_x = nx;
+        yy_tv_y = yy_lt_y;
+        yy_tv_left = yy_tv_left - sp;
+        return;
+    }
+    // off the floor's end: a solid floor's is a ledge (the stage behind him); a platform's has none
+    if (yy_lt(yy_tv_x, yy_tv_y + 1.0f, yy_tv_x, yy_tv_y - 1.0f, 0))
+    {
+        lx = yy_edge(nx, yy_tv_x, yy_tv_y);
+        yy_tv_x = lx;
+        yy_ledge(lx, yy_tv_y, -yy_tv_sdir);
+        return;
+    }
+    yy_tv_end();
+}
+
+void yy_travel(float md)
+{
+    float sp;
+    VisibilityModule(0x2710, 0x1);
+    if (md < 3.5f || yy_tv_on == 0)
+    {
+        if (md > 4.5f)
+        {
+            HitModule(0x2710, 0x3);         // a mode he did not start: hold
+            AttackModule(0x2719);
+            return;
+        }
+        yy_launch();
+    }
+    PostureModule(0x2714, yy_tv_x, yy_tv_y, yy_tv_z);
+    if (md > 4.5f)
+    {
+        HitModule(0x2710, 0x3);             // at his end / ledge: he waits for Yuya
+        return;
+    }
+    if (yy_hit(yy_tv_st, yy_tv_dmg))
+    {
+        return;
+    }
+    HitModule(0x2710, 0);
+    yy_tv_t += 0x1;
+    sp = yy_tv_speed();
+    if (sp > yy_tv_left)
+    {
+        sp = yy_tv_left;
+    }
+    if (yy_tv_slide)
+    {
+        yy_slide(sp);
+    }
+    else
+    {
+        yy_fly(sp);
+    }
+    PostureModule(0x2714, yy_tv_x, yy_tv_y, yy_tv_z);
+    if (yy_shared(yy_slot, 7) > 3.5f && yy_shared(yy_slot, 7) < 4.5f && (yy_tv_left < 0.01f || yy_tv_t >= yy_tv_max()))
+    {
+        yy_tv_end();
     }
 }
