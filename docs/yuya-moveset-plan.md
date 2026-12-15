@@ -35,6 +35,18 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
      meanwhile (move only, or anything, Stand-off moves included); whether hits on Highway Star during the rush hurt
      Yuya (as in ASBR).
 
+## Highway Star's hurtbox
+
+From the user: **when Highway Star is hit, Yuya takes the same hit**, as if Highway Star were an extension of Yuya's
+hurtbox (the same damage, knockback, hitstun and hitlag, applied once). Highway Star has no HP or KO of his own. While
+Stand is off he has no hurtbox at all. How it is built (extra hurtbox parts on Yuya that follow Highway Star, or a hit
+on Luma forwarded to Yuya) is being researched (docs/yuya-build-plan.md).
+
+## Items while Stand is on
+
+From the user: **items Yuya throws while Stand is on are thrown from Highway Star** (from his hand / position, not
+Yuya's). How is being researched (docs/yuya-build-plan.md).
+
 ## Stand on and Stand off are two forms
 
 From the user: **Stand on and Stand off have different stats** (fighter_param: speeds, jumps, weight, etc., which
