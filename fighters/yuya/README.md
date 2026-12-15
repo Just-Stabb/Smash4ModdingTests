@@ -238,5 +238,9 @@ Tell me which of these differ, and for 2. which of the three you see.
 ## In-game results
 
 - Test 1 (the user, Dec 15): no Luma at the match start (by design: Stand off); shield + special spawned "a luma that
-  followed Rosalina's position". The spawn, the toggle and the pin work in game. Still to report: glued (a), a frame
-  behind (b) or drifting (c) while moving; hiding on hits; KO; two Yuyas.
+  followed Rosalina's position". The spawn, the toggle and the pin work in game.
+- Test 2 (the user): "The luma stays glued to the same spot next to the user, no jitter" (a): the MSC pin alone
+  holds him; the game's own Luma follow does not move him, so no tico vtable slot needs nulling.
+- Test 7 (the user): "Real Rosalina/Luma have no effect on Yuya's base": a real Rosalina's Luma acts as always and
+  Yuya's stays his.
+- Still to report: hiding on hits / grabs, the toggle cut by a hit, KO, two Yuyas.

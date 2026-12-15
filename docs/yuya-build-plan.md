@@ -268,7 +268,8 @@ built yet.
 
 **Phase 1 built** (`fighters/yuya/README.md`): kind 0x4A on rosetta with weapon kind 0x1AB (`tools/yuya_cave.py`,
 exe_chain step `yuya`), Luma pinned by MSC alone (every tico status the pinned idle, the position set every frame by
-global14; no vtable slot nulled yet: the in-game test says whether the native follow still moves him), the Stand
+global14; no vtable slot nulled: confirmed in game, the user: "The luma stays glued to the same spot next to the
+user, no jitter", and a real Rosalina's Luma is unaffected), the Stand
 toggle (shield + special), Highway Star hidden on every hit / grab / dizzy / KO / respawn with the Stand flag kept
 through the hit, Stand off after a lost stock. Behaviour checked in the interpreter (`tools/yuya_msc_test.py`).
 
