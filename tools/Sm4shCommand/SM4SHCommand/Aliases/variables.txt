@@ -886,3 +886,15 @@ SLOT8_SHARED_7         = 0x0F00037F
 COSTUME                = 0x0F000500   # this fighter's costume, 0-15 (read only; exe_v46s)
 COSTUME_PARITY         = 0x0F000501   # costume & 1: 1 for c01 / c03 / c05 / c07 (Ultimate's COLOR % 2)
 MOTION_GROUP           = 0x0F000502   # 1 when this fighter plays its second motion set (body2/)
+SELF_TEAM              = 0x0F000510   # team of target t = ID - 0x0F000510 (0 self, 1 opp, 2 last hit, 3-10 slots 1-8, 12 this attack's hit); -1 no fighter (read only; exe step team_vars)
+OPP_TEAM               = 0x0F000511
+LASTHIT_TEAM           = 0x0F000512
+SLOT1_TEAM             = 0x0F000513
+SLOT2_TEAM             = 0x0F000514
+SLOT3_TEAM             = 0x0F000515
+SLOT4_TEAM             = 0x0F000516
+SLOT5_TEAM             = 0x0F000517
+SLOT6_TEAM             = 0x0F000518
+SLOT7_TEAM             = 0x0F000519
+SLOT8_TEAM             = 0x0F00051A
+ATKHIT_TEAM            = 0x0F00051C

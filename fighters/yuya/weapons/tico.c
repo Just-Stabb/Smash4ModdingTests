@@ -6424,21 +6424,31 @@ void yy_fd_begin()
     }
 }
 
-// its target: the nearest other fighter in the match (not KO'd); -1 none
+// slot s's team (TEAM_OF, 0x0F000510 + 3 + s: tools/team_vars_cave.py, the TeamModule team id the game's own hit
+// filter compares); -1 no fighter in it. In a team battle teammates share it; in free-for-all every fighter's differs
+int yy_slot_team(int s)
+{
+    return (int)WorkModuleF(0, 0x0f000513 + s);
+}
+
+// its target: the nearest other fighter in the match (not KO'd, not on Yuya's team); -1 none
 int yy_fd_target()
 {
     int s;
     int best;
     int st;
+    int tm;
     float bd;
     float d;
     best = -1;
     bd = 0;
+    tm = yy_slot_team(yy_slot);
     s = 0;
     while (s < 0x8)
     {
         st = yy_slot_status(s);
-        if (s != yy_slot && yy_slot_pos(s, 3) != 0 && st != 0xb1 && st != 0xb2 && st != 0x14c)
+        if (s != yy_slot && yy_slot_pos(s, 3) != 0 && st != 0xb1 && st != 0xb2 && st != 0x14c
+            && (tm < 0 || yy_slot_team(s) != tm))
         {
             d = (yy_slot_pos(s, 0) - yy_fp_x) * (yy_slot_pos(s, 0) - yy_fp_x)
                 + (yy_slot_pos(s, 1) - yy_fp_y) * (yy_slot_pos(s, 1) - yy_fp_y);
