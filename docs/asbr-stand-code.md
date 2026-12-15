@@ -159,8 +159,9 @@ Atk 0x18F8 / 0x1930, GoBack 0x1900 / 0x1938, SpecialMove 0x1908 / 0x1940 (read).
 ## 6. Stand Rush
 
 - **Mode flags** (read): player slot 0x1878 (0x2AA7BC) starts it: player+0x25EE0 = 1, the Stand's follow and
-  motion-follow off, a camera / parameter block (+0x84C) set, and a "DEF" sphere set on `trall` / `spine1` (0x44D18,
-  id 0x36). Slot 0x1880 (0x2AA938) ends it by zeroing +0x25EDC **and** +0x25EE0. While it is on, the Stand is not
+  motion-follow off, a camera / parameter block (+0x84C) set, and the Stand Rush effect spawned on Yuya at
+  `trall` / `spine1` (0x44D18, effect id 0x36 = `ecmn_stand_rush00`, in the effect group "DEF"; see
+  docs/asbr-stand-effects.md). Slot 0x1880 (0x2AA938) ends it by zeroing +0x25EDC **and** +0x25EE0. While it is on, the Stand is not
   placed by follow (0x692A8) and several player checks refuse (e.g. 0x2A7610).
 - **Being hit** (read): the hit handler (question 1) calls slot 0x1880 first: **Stand Rush ends, Stand-out is
   cleared**, then the Stand goes to Dmg (and vanishes) or NoDisp.
