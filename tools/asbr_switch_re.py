@@ -10,6 +10,10 @@ ADRP+ADD / ADRP+LDR references, branch callers, disassembly. Nothing in the file
   python3 -I tools/asbr_switch_re.py MAIN.bin dis ADDR [COUNT]    # disassemble (capstone), annotating strings
   python3 -I tools/asbr_switch_re.py MAIN.bin func ADDR           # the function holding ADDR (back to the previous RET
                                                                   #  / padding), disassembled to its end
+  python3 -I tools/asbr_switch_re.py MAIN.bin slot VT OFF [OFF..] # the function a vtable slot holds ([VT + OFF])
+  python3 -I tools/asbr_switch_re.py MAIN.bin vcall OFF [OFF..]   # every `ldr xN, [xM, #OFF]` (a vtable slot's calls)
+  python3 -I tools/asbr_switch_re.py MAIN.bin imm IMM             # every `movz wN / xN, #IMM` (a literal's sites)
+  python3 -I tools/asbr_switch_re.py MAIN.bin me                  # the ME_ command table (index, handler, name)
 
 The image (docs/asbr-stand-code.md): text at 0x0 (size 0xAAEE20), rodata at 0xAAF000, data at 0x13B1000; addresses
 are image offsets. The xref index (ADRP followed within 8 instructions by an ADD / LDR / STR on the same register) is
@@ -286,6 +290,32 @@ def main():
         e = img.func_end(a)
         print('; function 0x%X - 0x%X' % (s, e))
         print('\n'.join(annotate(img, img.dis(s, (e - s) // 4))))
+    elif cmd == 'slot':
+        vt = int(args[0], 16)
+        for a in args[1:]:
+            o = int(a, 16)
+            print('vt 0x%X +0x%X -> 0x%X' % (vt, o, img.ptr(vt + o) or 0))
+    elif cmd == 'vcall':
+        for a in args:
+            o = int(a, 16)
+            m = ((img.w & 0xFFC00000) == 0xF9400000) & (((img.w >> 10) & 0xFFF) == o // 8)
+            for i in np.nonzero(m)[0]:
+                print('0x%X  ldr +0x%X  func ~0x%X' % (i * 4, o, img.func_start(i * 4)))
+    elif cmd == 'imm':
+        v = int(args[0], 16)
+        m = ((img.w & 0xFFFFFFE0) == (0x52800000 | (v << 5))) | ((img.w & 0xFFFFFFE0) == (0xD2800000 | (v << 5)))
+        for i in np.nonzero(m)[0]:
+            print('0x%X  func ~0x%X' % (i * 4, img.func_start(i * 4)))
+    elif cmd == 'me':
+        # ME_ table (docs/stand-rush-pause.md): 0x18-byte rows {handler, this adjust, name}, index = the PRM opcode
+        base = 0x13B6498
+        for i in range(0x200):
+            a = base + i * 0x18
+            nm = img.ptr(a + 0x10)
+            name = img.cstr(nm) if nm else ''
+            if not name.startswith('ME_') and i > 5:
+                break
+            print('0x%X  0x%X  %s' % (i, img.ptr(a) or 0, name))
     else:
         raise SystemExit('unknown command ' + cmd)
 
