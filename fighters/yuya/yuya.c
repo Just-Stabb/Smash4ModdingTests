@@ -37617,8 +37617,11 @@ int yy_standon_motion(int m)
 }
 
 // every frame (func_82): what Highway Star pairs with
+//   VAR_29 (0x0F00031D) Yuya's size: fighter_param 44 scale (his row: 1.15) x his posture scale (mushrooms, the
+//   stage's), for Highway Star's own scale and his offsets from Yuya (SLOTn_SHARED_5 seen from him: tico.c yy_scale)
 void yy_publish()
 {
     yy_set(3, (float)MotionModule(0x7));
     yy_set(4, MotionModuleF(0x1));
+    yy_set(5, WorkModuleF(0, 0x300002c) * PostureModuleF(0x7));
 }

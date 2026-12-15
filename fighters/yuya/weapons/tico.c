@@ -4630,6 +4630,32 @@ void yy_share(int s, int k, float v)
     WorkModule(0, v + 0, 0x0f000340 + 8 * s + k);
 }
 
+// Yuya's size (his VAR_29: fighter_param 44 x his posture scale, yuya.c yy_publish); 1 before he has published it.
+// An article is drawn at its own scale (1), not its owner's fighter_param one: Highway Star takes Yuya's as his
+// posture scale (his model, and his hitboxes' radii with it); offsets from Yuya are x this too
+float yy_scale()
+{
+    float k;
+    if (yy_slot < 0 || yy_slot > 7)
+    {
+        return 1.0f;
+    }
+    k = yy_shared(yy_slot, 5);
+    if (k <= 0)
+    {
+        return 1.0f;
+    }
+    return k;
+}
+
+void yy_apply_scale()
+{
+    if (PostureModuleF(0x7) != yy_scale())
+    {
+        PostureModule(0x2713, yy_scale());
+    }
+}
+
 // the Yuya that made him (claim 1 = made, not claimed yet), nearest first; else the nearest Yuya
 int yy_find_owner()
 {
@@ -4691,6 +4717,7 @@ void yy_pin()
         AttackModule(0x2719);
         return;
     }
+    yy_apply_scale();
     st = yy_slot_status(yy_slot);
     if (st != 0xb1 && st != 0x14c)
     {
