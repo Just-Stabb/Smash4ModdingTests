@@ -39,8 +39,8 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
     (jab > smash, tilt > special...); the chain only goes forward (assumed: no step twice).
   - A smash attack chained into doesn't charge; one started outside the chain charges as usual.
   - Normals chained into (a tilt or smash reached through the chain) have lower knockback than when used on their own.
-    Specials chained into keep full knockback (the chain's finisher). Open: how much lower (one factor on base and
-    growth, or set values per move). Built as a "chained" flag set by the cancel (MSC) that the move's ACMD tests to pick its lower
+    Specials chained into keep full knockback (the chain's finisher). For now 0.6x base knockback and growth on every
+    chained normal (the user, provisional: one setting, easy to change or replace per move when tuning). Built as a "chained" flag set by the cancel (MSC) that the move's ACMD tests to pick its lower
     knockback hitboxes.
   - In the air: any aerial that hits (or is shielded) can cancel into a special; aerials don't chain into each other.
 
