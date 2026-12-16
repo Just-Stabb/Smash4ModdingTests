@@ -173,9 +173,10 @@ while his Stand is on, the fighters' get_float head 0x02F1DBE4 -> `b 0x04C34004`
 "Team variables"; position_vars' get / set exits for IDs of 0x400 and more, 0x037EDC94 -> `b 0x04C35004` and
 0x037EDCB4 -> `b 0x04C350C8`) -> e3b19926 (Cemu RPXHash 77f7d3b2), region `team_vars` 0x04C35000 - 0x04C36000, the
 text grown to it; then `yuya_drain_hud` (`tools/yuya_drain_hud_cave.py`: Yuya's drain on the damage panels, ASBR's
-absorb effect and the "+0.8%" / gray "-X.X%" numbers from his VAR_16 - VAR_19, fighters/yuya/README.md "Drain HUD and
-gray health"; the panel update chain under Mewtwo's hook, mewtwo -> yuya_drain_hud -> lucario -> ..., Mewtwo's header
-word 0x04C10008 the only word outside the region) -> 129bf435 (Cemu RPXHash 26d8aa38), region `yuya_drain_hud`
+absorb effect as one ribbon from the victim's percent to his and the "+0.8%" / gray "-X.X%" numbers from his VAR_16 -
+VAR_19, fighters/yuya/README.md "Drain HUD and gray health"; the panel update chain under Mewtwo's hook, mewtwo ->
+yuya_drain_hud -> lucario -> ..., Mewtwo's header word 0x04C10008 the only word outside the region) -> 86e4a2a9 (Cemu
+RPXHash 0fb34c25), region `yuya_drain_hud`
 0x04C36000 - 0x04C37000, the text grown to it; the step list is
 exe_chain.py's docstring), each
 in its own `tools/exe_layout.py` region (the series steps in the series cave 0x04B8B000 - 0x04B8C000), each run through `rpx_patch.py` and its test, so a later step (another

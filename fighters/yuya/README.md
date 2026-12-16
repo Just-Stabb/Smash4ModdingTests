@@ -1615,63 +1615,94 @@ with alpha fading at both ends, NUD blend 1 / 2 (additive). Material curves: U s
 across the strip), V scale 2 and V offset -2 -> 1 eased over 20 frames (c from anm frame 0, b from 4, a from 5;
 clamped): one flame, half the ribbon long, runs from the v = 1 end (the drained gauge's side) to v = 0 (the
 absorber's). 25 anm frames (30 fps). `btl_absorption_life_01` is the same on the life gauges. It spans both gauges, so
-on Smash's panels its first half (the flame leaving) plays on the victim's %, its second half (arriving) on Yuya's,
-mirrored by which panel is left. `tools/yuya_drain_hud.py strip XFBIN OUT.png` renders the 25 frames.
+on Smash's HUD it is drawn as one ribbon across the screen from the victim's damage percent to Yuya's (below).
+`tools/yuya_drain_hud.py strip XFBIN OUT.png` renders the 25 frames (as ASBR draws them).
+**At HUD size** (the only changes to the planes): each plane is drawn `PLANE_THICK` 2x as wide about its middle line
+(the vertex and its partner across the strip, same v, u 0.5 off), so it reads on the panels; the ribbon's height
+(the three planes' span, 0.138 of the length once widened) follows its length on screen, kept within 50 - 90
+units.
 **Colours from ASBR's data:** the effect's own (texture x vertex colour, additive). The gray "-X.X%": the
 recoverable-health bar `btl_life_r` (material `life_recover`: `life_a` x `btl_life_bar` at its uv1 U 0.754 = the bar
 texture's column 48, rows V 0.008 - 0.698), a gradient (238, 238, 238) -> (136, 135, 136) -> (180, 182, 180) top to
 bottom. The victim's "+X.X%": the ribbon's brightest rendered colour (221, 168, 255) to its vertex colour (121, 111,
 255). The glyphs' font (Inter Black Italic, as Lucario's HUD) and their dark outline are ours.
 
-**The panel art** (`tools/yuya_drain_hud.py build SRC_DMG XFBIN OUT`): `yydh_mc` in every panel sprite (1 - 4), alpha
-0, at num_mc's origin: `yydhfx_mc` and `yydhfxm_mc` (mirrored: Flash skew, rot2 180) both the effect sprite (frame 1
-none, 1 + k the leaving half, 26 + k the arriving half, k = 1 - 25; blend 9, 300 x 87 panel units centred on the
-percent, the 3-digit percent being 222 wide), and `yydhnum_mc`: seven glyph clips `yydhg0_mc` - `yydhg6_mc` (frame 1
-none, 2 - 15 gray "0" - "9" . - + %, 16 - 29 the same purple), 30 units tall (the percent's digits about 70), right end
-at the two-digit percent's "%", bottom 2 above its cells. One new texture (slot len(texlist), BC3 512 x 512, id
-0x2800FE35): the 50 half-ribbon cells (128 x 32) and the 28 glyphs. It is additive over the installed dmg folder, so it
-must be built over the user's (the trait badge, Greninja's, Cementoss's, Mewtwo's and Lucario's HUDs in it); none is
-shipped (the package carries the builder).
+**The panel art** (`tools/yuya_drain_hud.py build SRC_DMG XFBIN OUT`):
+- The ribbon `yydhribfx_mc` (a sprite: frame 1 none, 1 + k the whole ribbon at anm frame k = 1 - 25, blend 9): its
+  source end (v = 1, the drained gauge's) at x 0, the absorber's at x 1000, its planes' middle at y 0, 100 tall.
+- The span `yydhrib_mc`, in the panel sprites of the per-player-count layouts (1, 3, 4; not 2, the `dmg_emy*`
+  layouts' small panels), at the top of the panel, alpha 0: frame 1 none, then one frame for every player count n = 2
+  - 8 and every (victim panel v, Yuya's y), 168 in all: `span_frame(n, v, y)` = 2 + n(n-1)(n-2)/3 + v(n-1) + (y if y <
+  v else y-1). Each places the ribbon from the victim's percent to Yuya's in the host panel's units: the host is the
+  later panel of the two (max(v, y): drawn over every panel between), the positions are the root labels `dmg_2` -
+  `dmg_8`'s panel places (translation only) plus each panel sprite's two-digit percent's centre (num_mc's `num_2`
+  cells: panel 3 / 4 (23, 14), panel 1 (-19, 12)), the ribbon scaled to the distance (x) and to its height (y), and
+  mirrored (Flash skew, rot2 180) when Yuya is left of the victim. Frame 1 keeps the ribbon (blank) too, so it is one
+  instance whatever frame the span is on. `tools/yuya_drain_hud.py check OUT` follows every span frame through the
+  root layouts' real matrices: both ends on the two percents' centres (168 spans, worst 0.0001 units).
+- `yydh_mc` in every panel sprite (1 - 4), alpha 0, at num_mc's origin: `yydhnum_mc`, seven glyph clips `yydhg0_mc` -
+  `yydhg6_mc` (frame 1 none, 2 - 15 gray "0" - "9" . - + %, 16 - 29 the same purple), 30 units tall (the percent's
+  digits about 70), right end at the two-digit percent's "%", bottom 2 above its cells (unchanged).
+- One new texture (slot len(texlist), BC3 1024 x 1024, id 0x2800FE35): the 25 ribbon cells (480 x 68, the render's
+  box 682 x 106 units) and the 28 glyphs. It is additive over the installed dmg folder, so it must be built over the
+  user's (the trait badge, Greninja's, Cementoss's, Mewtwo's and Lucario's HUDs in it); none is shipped (the package
+  carries the builder). It refuses a dmg.flx that already has any of its clips.
 
 **Executable** (`tools/yuya_drain_hud_cave.py` / `.c`, `tools/exe_chain.py` step `yuya_drain_hud` after
 `team_vars`, region `yuya_drain_hud` 0x04C36000 - 0x04C37000): the damage panel's update chain mewtwo ->
 `yd_panel_hook` -> lucario -> cementoss -> greninja -> trait badge -> game. For every panel whose fighter is Yuya now
 (kind 0x4A) it reads VAR_16 - VAR_19 (WorkModule get_float, as the MSC does), finds the victim's panel (the fighter
 table [[0x1035184C]]'s entry VAR_17 - 1: its WorkModule matched to a panel's fighter entry's forms) and sets each
-panel's clips: the victim's the leaving half toward Yuya's panel and "+0.8%" (fading over the effect's last 10
-frames), Yuya's the arriving half from the victim's side and his "-X.X%" while he has gray; every other panel alpha
-0. Alpha follows the panel's fade. Its only writable data are the atoms and per-slot tables (.bss, inside the rollback
-snapshot's range); the HUD state is the MSC's. Words written: the region and Mewtwo's header word 0x04C10008 (the
-update he chains); the panel word stays Mewtwo's hook.
+panel's clips: on the later of the two panels (the host) `yydhrib_mc` goes to `yd_span_frame(n, victim, Yuya)` and its
+`yydhribfx_mc` to 1 + k (k = (VAR_16 + 1) / 2), both stopped; every other panel's span frame 1 and ribbon frame 1,
+alpha 0. n, the player count, is the fighter manager's entry count ([[0x102F7024] + 0x18], 2 - 8); panel slot i is
+the layout's panel `dmg_(i+1)`. The victim's panel gets "+0.8%" (fading over the effect's last 10 frames), Yuya's his
+"-X.X%" while he has gray. Alpha follows the panel's fade. Its only writable data are the atoms and per-slot tables
+(.bss, inside the rollback snapshot's range); the HUD state is the MSC's. Words written: the region (header version 2)
+and Mewtwo's header word 0x04C10008 (the update he chains); the panel word stays Mewtwo's hook. Only the flx calls
+the other HUDs use (intern, find, visible, goto, colour): no position is set at run time, the placement is all in the
+span's frames.
 
 **Previews** (`tools/yuya_drain_hud_preview.py`): each frame from the real MSC in `yuya_msc_test.py`'s interpreter,
 the real cave in unicorn on its values, and the panels drawn by `tools/flx_render.py` from a dmg built with
 `--preview` over the unmodified Smash 4 dmg (the real dmg.flx art; run-time textures, e.g. portraits, grey boxes).
+Scenarios 1 - 5 as before (1v1 full drain, hit mid-recovery, Stand on, four players P1 -> P3, a 3-digit victim), 6
+four players with Yuya P4 draining P1 (three panels away), 7 1v1 with Yuya left of his victim, 8 eight players (Yuya
+P3 draining P8); 1 and 6 also one tick close up (3x zoom, 6x slow motion), every scenario a still mid-tick.
 
 **Approximations / unverified in game.** The victim's panel is found through the fighter table entry the MSC uses
-(VAR_30) matched by WorkModule; the effect's direction assumes the panels are left to right in slot order; the
-effect is drawn per panel (ASBR's ribbon crosses the screen from gauge to gauge); the glyph sizes and place are ours;
-the gray rate's reading (above).
+(VAR_30) matched by WorkModule. The ribbon's places come from the game's per-player-count layouts (root labels
+`dmg_2` - `dmg_8`): they assume panel slot i is panel `dmg_(i+1)` and that the layout's player count is the fighter
+manager's entry count; a mode with other panel places (`dmg_emy*`: no span clip, no ribbon; stadium, `dmg_rest`,
+`dmg_fgr_*`: one-fighter modes, the n-player places) would misplace it. Two Yuyas whose ribbons share a host panel show
+one (the later Yuya's). The planes' doubled width and the ribbon's height range are ours (for HUD size); the glyph sizes
+and place are ours; the gray rate's reading (above).
 
 **Checks.**
-- `tools/yuya_msc_test.py ... --base` (the merged cbae605 sources): 333 ok, 0 failed. New U checks: gray +0.8 a tick
+- `tools/yuya_msc_test.py ... --base` (the merged cbae605 sources): 333 ok, 0 failed (the MSC is unchanged by the
+  ribbon: yuya.mscsb bbbdc329, tico.mscsb f668bf4e). New U checks: gray +0.8 a tick
   with no heal, nothing back for 180 frames, then 0.2% a frame, all of it back, lost on a hit (% up), a hit status, his
   KO, capped at his % (and at a low %), each tick restarting the delay; the HUD values on a tick (1, 3, 8, 8), the
   effect's 50 frames and its replay, played out once when the drain ends, nothing written while there is nothing to
   show. W (Stand on unchanged): the same.
 - `tools/msc_stack_check.py`: yuya.mscsb 0 of 2438 scripts, globals 107 of 128 (tico unchanged: yuya_teams').
-- `tools/yuya_drain_hud_cave_test.py OUT IN`: 32 ok, 0 failures (the chain, the header, a rebuild the same, nothing else
-  changed, no relocation; the panel: the victim's / Yuya's clips and frames both ways round, the glyphs, the fade,
-  stale victims cleared, not-live / out-of-range / own slot, other panels hidden, state 2 untouched).
+- `tools/yuya_drain_hud_cave_test.py OUT IN`: 41 ok, 0 failures (the chain, the header, a rebuild the same, nothing else
+  changed, no relocation; `yd_span_frame` against the builder's order for all 168 (n, victim, Yuya); the panel: the
+  ribbon on the host panel at the span frame and 1 + k, both ways round and three panels apart, 6 / 8 / 12 / 1 entries
+  (players 6, 8, 8, 2), a victim past the player count, the glyphs, the fade, stale victims cleared, not-live /
+  out-of-range / own slot, other panels' span frame 1 and alpha 0, state 2 untouched, the clips stopped).
+- `tools/yuya_drain_hud.py check`: the built dmg's 168 spans end on both percents' centres (worst 0.0001 units);
+  `tools/flx.py check`: dmg.flx and texlist.lst round-trip byte for byte.
 - `tools/exe_chain.py`: every step's hash as before (yuya_stats d376fd4c, team_vars e3b19926), yuya_drain_hud
-  129bf435 (Cemu RPXHash 26d8aa38). `tools/rollback/check_gameplay_sites.py`: 0 of 3597 sites differ;
-  `check_loaded_words.py`: 0 ERROR; `rpx_reloc_at.py` over every changed word and the panel word: exit 0 on the vanilla
-  v288, be400445 and the new executable.
-- `tools/port_check.py` over the full install (phase 1 ... yuya_teams, yuya_drain_hud): 0 errors (the same 61 warnings
-  as yuya_teams' install).
+  86e4a2a9 (Cemu RPXHash 0fb34c25). `tools/rollback/check_gameplay_sites.py`: 0 of 3597 sites differ;
+  `check_loaded_words.py`: 0 ERROR; `rpx_reloc_at.py` over the panel word and the hook: exit 0 on the vanilla v288,
+  be400445 and the new executable.
+- `tools/port_check.py` over the full install (phase 1 ... yuya_standoff_asbr, the combined yuya_teams_drain): 0
+  errors (the same 61 warnings as yuya_teams' install).
 
 **Build.**
 
     python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o yuya.mscsb
     python3 tools/exe_chain.py c5f30431.rpx cross_f.rpx
     python3 -I tools/yuya_drain_hud.py build <installed data/ui/info/dmg> <ASBR btl_cmn_launch.xfbin> dmg_out
+    python3 -I tools/yuya_drain_hud.py check dmg_out

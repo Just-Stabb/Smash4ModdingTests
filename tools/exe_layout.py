@@ -147,9 +147,9 @@ REGIONS = [
      'their writes dropped on the set_float path; code only (no writable data); the text grows to here'),
     ('yuya_drain_hud', 0x04C36000, 0x04C37000, 'tools/yuya_drain_hud_cave.py',
      'Yuya\'s drain on the damage panels (exe_chain.py step yuya_drain_hud, after team_vars): the panel update chain '
-     'under Mewtwo\'s hook (yd_panel_hook): ASBR\'s absorb effect on the drained fighter\'s and Yuya\'s percent, the '
-     'victim\'s "+0.8%" and Yuya\'s gray health, from his VAR_16 - VAR_19; its atoms and debug tables in .bss (inside the '
-     'rollback snapshot\'s range); the text grows to here'),
+     'under Mewtwo\'s hook (yd_panel_hook): ASBR\'s absorb effect as one ribbon from the drained fighter\'s percent to '
+     'Yuya\'s, the victim\'s "+0.8%" and Yuya\'s gray health, from his VAR_16 - VAR_19; its atoms and debug tables in .bss '
+     '(inside the rollback snapshot\'s range); the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)

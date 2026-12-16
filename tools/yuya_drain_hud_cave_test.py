@@ -10,15 +10,19 @@ yuya_drain_hud_cave.py's args.
   greninja -> trait badge -> game); the header holds the update it chained; a rebuild over the patched one gives the
   same args; every other word as in MASTER but the region, Mewtwo's header word (the update he chains) and the panel
   word (Mewtwo's hook, as before).
+- the span frames: yd_span_frame(n, v, y) for every player count 2 - 8 and (victim, Yuya) pair is
+  tools/yuya_drain_hud.py's span_frame and the builder's order (n, then v, then y; 2 - 169, each once).
 - the panel (the game's flx calls, the chained update and the WorkModule's get_float stubbed): the chained update first,
-  its result returned; with Yuya (slot 1) draining Mario (slot 0, the fighter table's entry 0: VAR_17 1): the victim's
-  panel the leaving half on the mirrored clip (Yuya's panel right of it: the plain one; here the other way round
-  too), frame 1 + k (k = (VAR_16 + 1) / 2), "+0.8%" in the absorb glyphs (16 + index), right-aligned; Yuya's the
-  arriving half, 26 + k, and "-2.4%" in the gray glyphs (2 + index); the numbers' fade over the effect's last 10
-  frames; a victim on Yuya's left (mirrored clips swapped); VAR_16 0: no effect, the gray stays; VAR_19 0: no numbers;
-  "-123.4%"; a victim not live in the fighter table / a slot no panel shows: Yuya's numbers only; the other panels
-  alpha 0, both effect clips frame 1, glyphs blank; a slot in state 2 untouched; the panel fade x 100; the VAR IDs
-  read are 0x0F000310 - 313 on Yuya's current form's WorkModule only.
+  its result returned; with Yuya (slot 1) draining Mario (slot 0, the fighter table's entry 0: VAR_17 1), 6 players:
+  the ribbon on the later panel of the two (the host, max: Yuya's here), its span clip `yydhrib_mc` at span_frame(6, 0,
+  1), its `yydhribfx_mc` at 1 + k (k = (VAR_16 + 1) / 2), alpha 100; every other panel's span frame 1, ribbon frame
+  1, alpha 0; "+0.8%" on the victim's in the absorb glyphs (16 + index), right-aligned, "-2.4%" on Yuya's in the
+  gray (2 + index); the numbers' fade over the effect's last 10 frames; a victim right of Yuya (host the victim's,
+  span_frame(6, 2, 1)); a Yuya far right of his victim (slot 4 draining slot 0: host 4, span_frame(6, 0, 4)); the
+  player count from the fighter manager (8 -> the 8-player frames; 1 -> 2 (min); 12 -> 8; a victim slot past it:
+  no ribbon, no victim); VAR_16 0: no ribbon, the gray stays; VAR_19 0: no numbers; "-123.4%"; a victim not live in the fighter
+  table: Yuya's numbers only; a slot in state 2 untouched; the panel fade x 100 on the ribbon and the numbers; the
+  clips stopped; the VAR IDs read are 0x0F000310 - 313 on Yuya's current form's WorkModule only.
 Exits 1 on a failure.
 """
 import os
@@ -32,6 +36,7 @@ import kind_expand_test as KT  # noqa: E402
 import exe_layout as R  # noqa: E402
 import mewtwo_cave as M  # noqa: E402
 import yuya_drain_hud_cave as C  # noqa: E402
+import yuya_drain_hud as H  # noqa: E402
 from unicorn.ppc_const import UC_PPC_REG_MSR, UC_PPC_REG_FPR1  # noqa: E402
 
 FAILS = []
@@ -60,7 +65,7 @@ def word_checks(mimg, img):
     check('words: the panel chain mewtwo -> yuya_drain_hud -> the master\'s under Mewtwo', chain,
           ['mewtwo', 'yuya_drain_hud'] + mchain[1:])
     check('words: the header (magic, version, the update it chains: the master\'s under Mewtwo)',
-          tuple(img.w(C.CAVE + o) for o in (0, 4, 8)), (C.MAGIC, 1, M.without(mimg).w(R.PANEL_VT)))
+          tuple(img.w(C.CAVE + o) for o in (0, 4, 8)), (C.MAGIC, 2, M.without(mimg).w(R.PANEL_VT)))
     words2, _i = C.build_all(K.Image(sys.argv[1]))
     check('words: rebuilt over itself, the same args', C.args(words2), a)
     home = M.find(img)
@@ -157,91 +162,129 @@ def panel_checks(path, syms):
         ent = ents + 0x76B0 * i
         e.setw(ent + 0xC, acc)
         e.mu.mem_write(ent + 0x1E, bytes([live]))
-        dh, fx, fxm, row = clip(), clip(), clip(), clip()
+        dh, sp, fx, row = clip(), clip(), clip(), clip()
         children[(root, 'yydh_mc')] = dh
-        children[(dh, 'yydhfx_mc')] = fx
-        children[(dh, 'yydhfxm_mc')] = fxm
+        children[(root, 'yydhrib_mc')] = sp
+        children[(sp, 'yydhribfx_mc')] = fx
         children[(dh, 'yydhnum_mc')] = row
         gs = []
         for g in range(7):
             gs.append(clip())
             children[(row, 'yydhg%d_mc' % g)] = gs[-1]
-        named[i] = dict(slot=slot, wm=wm, dh=dh, fx=fx, fxm=fxm, row=row, g=gs)
+        named[i] = dict(slot=slot, wm=wm, dh=dh, sp=sp, fx=fx, row=row, g=gs, obj=obj, kind=kind)
     hook = syms['yd_panel_hook']
-    Y = named[1]['wm']
 
-    def frame(f=0, v=0, t=0, gray=0, fade=1.0):
+    # the span frames, against the builder's order
+    want, nxt = {}, 2
+    for n in range(2, 9):
+        for v in range(n):
+            for y in range(n):
+                if v != y:
+                    want[(n, v, y)] = nxt
+                    nxt += 1
+    got = {k: e.call(syms['yd_span_frame'], *k) for k in want}
+    check('span frames: yd_span_frame = the builder\'s order for every (players 2 - 8, victim, Yuya), 2 - 169',
+          [k for k in want if got[k] != want[k] or H.span_frame(*k) != want[k]], [])
+    check('span frames: each once, 168 of them', (len(set(got.values())), min(got.values()), max(got.values())),
+          (168, 2, 169))
+
+    def frame(f=0, v=0, t=0, gray=0, fade=1.0, yuya=1, players=6):
+        for i, n in named.items():
+            e.setw(n['obj'] + 4, 0x4A if i in (yuya, 3) else n['kind'] if n['kind'] != 0x4A else 0x01)
+        e.setw(fm + 0x18, players)
+        Y = named[yuya]['wm']
         vals.clear()
         for k, x in enumerate((f, v, t, gray)):
             vals[(Y, 0x0F000310 + k)] = float(x)
-        e.mu.mem_write(named[1]['slot'] + 0x250, struct.pack('>f', fade))
-        e.mu.mem_write(named[0]['slot'] + 0x250, struct.pack('>f', fade))
+        for i in named:
+            e.mu.mem_write(named[i]['slot'] + 0x250, struct.pack('>f', fade))
         del calls[:]
         del reads[:]
         r = e.call(hook, panel, 0x22, 0x33, 0x44, count=4000000)
         out = {}
+        go = {c[1]: c[2] for c in calls if c[0] == 'goto'}
+        col = {c[1]: c[2][0] for c in calls if c[0] == 'colour'}
         for i, n in named.items():
-            go = {c[1]: c[2] for c in calls if c[0] == 'goto'}
-            col = {c[1]: c[2][0] for c in calls if c[0] == 'colour'}
             text = ''.join(('' if go.get(g, 1) == 1 else
                             ('g' if go[g] < 16 else 'p') + GLYPHS[(go[g] - 2) % 14]) for g in n['g'])
-            out[i] = dict(alpha=col.get(n['dh']), fx=go.get(n['fx']), fxm=go.get(n['fxm']), text=text,
-                          text_alpha=col.get(n['row']), touched=any(c[1] in (n['dh'], n['fx'], n['row']) for c in calls
-                                                                    if c[0] != 'prev'))
+            out[i] = dict(alpha=col.get(n['dh']), span=go.get(n['sp']), fx=go.get(n['fx']), rib=col.get(n['sp']),
+                          text=text, text_alpha=col.get(n['row']),
+                          touched=any(c[1] in (n['dh'], n['sp'], n['fx'], n['row']) for c in calls if c[0] != 'prev'))
         return r, out
 
+    def rib(o):
+        return {i: (x['span'], x['fx'], x['rib']) for i, x in o.items()
+                if x['touched'] and (x['span'] != 1 or x['fx'] != 1 or x['rib'])}
+
     r, o = frame(f=1, v=1, t=8, gray=8)
+    Y = named[1]['wm']
     check('hook: the chained update first, with the hook\'s arguments', calls[0], ('prev', panel, 0x22, 0x33, 0x44))
     check('hook: the chained update\'s result returned', r, 0x1234)
     check('hook: VAR_16 - VAR_19 (0x0F000310 - 313) read from Yuya\'s WorkModule only (the state-2 Yuya skipped)',
           sorted(set(reads)), [(Y, 0x0F000310 + k) for k in range(4)])
-    check('tick (VAR_16 1, victim slot 0 + 1): the victim (left of Yuya) the leaving half, plain clip frame 2 '
-          '(1 + k, k 1), the mirrored one 1; alpha 100',
-          (o[0]['fx'], o[0]['fxm'], o[0]['alpha']), (2, 1, 100))
+    check('hook: the player count from the fighter manager', e.w(syms['yd_players']), 6)
+    check('tick (VAR_16 1, Yuya slot 1 drains slot 0): one ribbon, on Yuya\'s panel (the later), span frame '
+          'span_frame(6, 0, 1) = %d, ribbon frame 2 (1 + k, k 1), alpha 100' % H.span_frame(6, 0, 1),
+          rib(o), {1: (H.span_frame(6, 0, 1), 2, 100)})
     check('tick: the victim\'s "+0.8%" in the absorb glyphs, right-aligned, alpha 100',
-          (o[0]['text'], o[0]['text_alpha']), ('p+p0p.p8p%', 100))
-    check('tick: Yuya the arriving half from the victim\'s side (left: plain), frame 27 (26 + k), and "-0.8%" gray',
-          (o[1]['fx'], o[1]['fxm'], o[1]['text'], o[1]['text_alpha'], o[1]['alpha']),
-          (27, 1, 'g-g0g.g8g%', 100, 100))
-    check('tick: the other panels alpha 0, effects frame 1, glyphs blank; the state-2 slot untouched',
-          [(o[i]['alpha'], o[i]['fx'], o[i]['fxm'], o[i]['text']) for i in (2, 4, 5)] + [o[3]['touched']],
-          [(0, 1, 1, '')] * 3 + [False])
+          (o[0]['text'], o[0]['text_alpha'], o[0]['alpha']), ('p+p0p.p8p%', 100, 100))
+    check('tick: Yuya\'s "-0.8%" gray', (o[1]['text'], o[1]['text_alpha'], o[1]['alpha']), ('g-g0g.g8g%', 100, 100))
+    check('tick: the other panels: span frame 1, ribbon 1, alpha 0, glyphs blank; the state-2 slot untouched',
+          [(o[i]['alpha'], o[i]['span'], o[i]['fx'], o[i]['rib'], o[i]['text']) for i in (2, 4, 5)] +
+          [o[3]['touched']], [(0, 1, 1, 0, '')] * 3 + [False])
     for f, k in ((2, 1), (3, 2), (25, 13), (49, 25), (50, 25)):
         r, o = frame(f=f, v=1, t=8, gray=24)
-        check('VAR_16 %d -> anm frame %d: victim %d, Yuya %d' % (f, k, 1 + k, 26 + k), (o[0]['fx'], o[1]['fx']),
-              (1 + k, 26 + k))
+        check('VAR_16 %d -> anm frame %d: the ribbon\'s frame %d' % (f, k, 1 + k), rib(o),
+              {1: (H.span_frame(6, 0, 1), 1 + k, 100)})
     check('Yuya\'s gray 24 -> "-2.4%"', o[1]['text'], 'g-g2g.g4g%')
     alphas = [frame(f=f, v=1, t=8, gray=24)[1][0]['text_alpha'] for f in (40, 41, 45, 49, 50)]
     check('the victim\'s numbers fade over the effect\'s last 10 frames (40 41 45 49 50 -> 100 90 50 10 0)', alphas,
           [100, 90, 50, 10, 0])
     # the victim right of Yuya: Yuya (slot 1) drains Luigi (slot 2)
     r, o = frame(f=7, v=3, t=8, gray=0)
-    check('victim right of Yuya: its leaving half mirrored (frame 5), Yuya\'s arriving half mirrored (frame 30)',
-          (o[2]['fx'], o[2]['fxm'], o[1]['fx'], o[1]['fxm']), (1, 5, 1, 30))
-    check('no gray: Yuya\'s numbers blank (alpha 0), the effect shown (alpha 100)',
-          (o[1]['text'], o[1]['text_alpha'], o[1]['alpha']), ('', 0, 100))
-    check('the old victim (Mario) cleared', (o[0]['alpha'], o[0]['fx'], o[0]['fxm'], o[0]['text']), (0, 1, 1, ''))
+    check('victim right of Yuya (slot 1 drains slot 2): the ribbon on the victim\'s panel (the later), '
+          'span_frame(6, 2, 1), frame 5', rib(o), {2: (H.span_frame(6, 2, 1), 5, 100)})
+    check('no gray: Yuya\'s numbers blank (alpha 0)', (o[1]['text'], o[1]['text_alpha'], o[1]['alpha']), ('', 0, 0))
+    check('the old victim (Mario) cleared', (o[0]['alpha'], o[0]['text']), (0, ''))
+    # far: Yuya in slot 4 drains slot 0
+    r, o = frame(f=9, v=1, t=8, gray=0, yuya=4)
+    check('far (Yuya slot 4 drains slot 0): host 4, span_frame(6, 0, 4) = %d, frame 6' % H.span_frame(6, 0, 4),
+          rib(o), {4: (H.span_frame(6, 0, 4), 6, 100)})
+    check('far: the victim\'s "+0.8%"', o[0]['text'], 'p+p0p.p8p%')
+    r, o = frame(f=9, v=1, t=8, gray=0, yuya=4, players=8)
+    check('8 players: span_frame(8, 0, 4) = %d' % H.span_frame(8, 0, 4), (rib(o), e.w(syms['yd_players'])),
+          ({4: (H.span_frame(8, 0, 4), 6, 100)}, 8))
+    r, o = frame(f=9, v=1, t=8, gray=0, players=12)
+    check('12 entries -> 8 players', (rib(o), e.w(syms['yd_players'])), ({1: (H.span_frame(8, 0, 1), 6, 100)}, 8))
+    r, o = frame(f=9, v=1, t=8, gray=0, players=1)
+    check('1 entry -> 2 players (and Yuya\'s slot 1 past the fighter manager: nothing)',
+          (rib(o), e.w(syms['yd_players']), o[1]['text']), ({}, 2, ''))
+    r, o = frame(f=9, v=3, t=8, gray=8, players=2)
+    check('a victim slot past the player count (slot 2 of 2): no ribbon, no victim; Yuya\'s gray',
+          (rib(o), o[2]['text'], o[1]['text']), ({}, '', 'g-g0g.g8g%'))
     r, o = frame(f=0, v=0, t=0, gray=1234)
-    check('the effect over (VAR_16 0): no effect anywhere, Yuya\'s "-123.4%" stays',
-          (o[0]['fx'], o[0]['fxm'], o[1]['fx'], o[1]['fxm'], o[1]['text'], o[0]['alpha']),
-          (1, 1, 1, 1, 'g-g1g2g3g.g4g%', 0))
+    check('the effect over (VAR_16 0): no ribbon anywhere, Yuya\'s "-123.4%" stays',
+          (rib(o), o[1]['text'], o[0]['alpha']), ({}, 'g-g1g2g3g.g4g%', 0))
     r, o = frame(f=0, v=0, t=0, gray=0)
-    check('nothing (all 0): every panel alpha 0', [o[i]['alpha'] for i in (0, 1, 2, 4, 5)], [0] * 5)
+    check('nothing (all 0): every panel alpha 0, no ribbon', ([o[i]['alpha'] for i in (0, 1, 2, 4, 5)], rib(o)),
+          ([0] * 5, {}))
     r, o = frame(f=5, v=6, t=8, gray=8)
-    check('a victim not live in the fighter table (slot 5, VAR_17 6): no effect, Yuya\'s gray only',
-          (o[5]['fx'], o[5]['fxm'], o[5]['alpha'], o[1]['fx'], o[1]['text']), (1, 1, 0, 1, 'g-g0g.g8g%'))
+    check('a victim not live in the fighter table (slot 5, VAR_17 6): no ribbon, Yuya\'s gray only',
+          (rib(o), o[5]['alpha'], o[1]['text']), ({}, 0, 'g-g0g.g8g%'))
     r, o = frame(f=5, v=8, t=8, gray=0)
-    check('a victim slot past the table (VAR_17 8): nothing', [o[i]['alpha'] for i in (0, 1, 2)], [0, 0, 0])
+    check('a victim slot past the table (VAR_17 8): nothing', ([o[i]['alpha'] for i in (0, 1, 2)], rib(o)),
+          ([0, 0, 0], {}))
     r, o = frame(f=5, v=2, t=8, gray=0)
-    check('VAR_17 his own slot: no effect on his panel', (o[1]['fx'], o[1]['fxm'], o[1]['alpha']), (1, 1, 0))
+    check('VAR_17 his own slot: no ribbon', (rib(o), o[1]['alpha']), ({}, 0))
     r, o = frame(f=3, v=1, t=8, gray=8, fade=0.4)
-    check('the panels faded to 0.4 -> alpha 40', (o[0]['alpha'], o[1]['alpha']), (40, 40))
+    check('the panels faded to 0.4 -> alpha 40 (ribbon, numbers)', (rib(o), o[0]['alpha'], o[1]['alpha']),
+          ({1: (H.span_frame(6, 0, 1), 3, 40)}, 40, 40))
     r, o = frame(f=3, v=1, t=8, gray=8, fade=float('nan'))
-    check('a fade that is no number -> 100', (o[0]['alpha'], o[1]['alpha']), (100, 100))
+    check('a fade that is no number -> 100', (rib(o), o[0]['alpha']), ({1: (H.span_frame(6, 0, 1), 3, 100)}, 100))
     check('the clips stopped after their goto (+0x9C = 1)',
-          [e.mu.mem_read(named[1][k] + 0x9C, 2) == b'\0\1' for k in ('fx', 'fxm')] +
+          [e.mu.mem_read(named[1][k] + 0x9C, 2) == b'\0\1' for k in ('sp', 'fx')] +
           [e.mu.mem_read(g + 0x9C, 2) == b'\0\1' for g in named[1]['g']], [True] * 9)
-    check('the next frame sends it again', frame(f=3, v=1, t=8, gray=8)[1][0]['fx'], 3)
+    check('the next frame sends it again', rib(frame(f=3, v=1, t=8, gray=8)[1]), {1: (H.span_frame(6, 0, 1), 3, 100)})
 
 
 def main():
