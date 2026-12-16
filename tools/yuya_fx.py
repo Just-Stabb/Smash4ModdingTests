@@ -70,33 +70,49 @@ FOREVER = 0x7FFFFFFF
 
 # ---------------------------------------------------------------- the flashes (ASBR's particle records)
 # Each piece: ASBR's record (ecmn.xfbin nuccChunkParticle, 0xD0 records from +0x2C: life u16 at +0x28 in 30 fps
-# frames -> x 2 game frames; three scale keys and three RGBA colour keys, docs/asbr-stand-effects.md) and how it is
-# drawn here. Sizes: ASBR's keys x a base (units at ratio 1) chosen against the Stand (~21 units tall at 1.15): ASBR's
-# billboards' own base sizes are not decoded (approximated). The keys' times aren't decoded either: drawn at 0 %,
-# 50 %, 100 % of the life.
+# frames -> x 2 game frames; count +0x1C (min) / +0x20 (max); three scale keys (x, y, z) at +0x58 / +0x70 / +0x7C, the
+# middle one's time at +0x6C (0.5); three RGBA colour keys at +0x8C / +0x9C / +0xAC, docs/asbr-stand-effects.md) and its
+# billboard's UV track (nuccChunkBillboard: 14 tracks of N samples, UV offset and scale the 2nd / 3rd; a sample every
+# 2 ASBR frames: ring20f's 11 samples are its 20 frames, ring10f's 6 its 10). Drawn here:
+# - size: every billboard's header holds 50 (0x32: a half size in cm, the quad 1 m; ASBR's distortion disc mesh is
+#   +-51.5 cm) -> BILL = 10 units x standAuraScale 0.8 (4hws01_constParam) at the call's size (his scale), x the keys.
+#   That 50 is the same in all 125 billboards of ecmn, so its meaning is inferred, not proven (approximated);
+# - the UV scroll (ring: V offset 0 -> -0.45 over the start ring's life, the end ring -0.75 -> -0.267; shock: V offset
+#   0 -> 0.53, V scale 1 -> 3.6): eft emitters here have no texture animation, so a scrolled piece is SLICES emitters,
+#   one after another (emit_start), each with the texture baked at its slice's middle UV and the keys of its part of
+#   the life (the band thins / moves in steps of a third of the life: approximated);
+# - the keys' times: scale's middle key at its +0x6C (0.5); colour's at 50 % (not found in the record: approximated).
+# Left out: the distortion (record 5, ecmn_ptcl_hitsimble07: a refraction disc; the bank has no refraction shader).
 RING, GLOW, SHOCK, FLAME, LINES, STREAK, WAVE = 'ring', 'glow', 'shock', 'flame', 'lines', 'streak', 'wave'
+STAND_AURA = 0.8         # 4hws01_constParam standAuraScale (Highway Star's: the common Stand effects' size)
+BILL = 10.0 * STAND_AURA  # a billboard's base (units): ASBR's 1 m quad at 0.1
+SLICES = 3
+# a billboard's UV track: (V offset, V scale) at its samples, a sample every 2 ASBR frames (4 game frames)
+UV_RING20 = [(-0.075 * i, 1.0) for i in range(11)]                                 # ecmn_bd_hitsimblering20f_00
+UV_RING10 = [(-0.75 + 0.0966 * i, 1.0) for i in range(6)]                          # ecmn_bd_hitsimblering10f_00
+UV_SHOCK = [(0.0, 1.0), (0.133, 2.17), (0.267, 2.92), (0.4, 3.36), (0.533, 3.58), (0.667, 3.75), (0.8, 4.0)]  # shock00
 STAND_ON = [
-    dict(kind=RING, life=24, base=11.0, scale=(2.0, 2.2, 2.4),
+    dict(kind=RING, life=24, base=BILL, scale=(2.0, 2.2, 2.4), uv=UV_RING20,
          colour=((1, 1, 1), (0.918, 0.875, 0.705), (0.749, 0.728, 0.162)), alpha=(1.0, 1.0, 1.0)),
-    dict(kind=GLOW, life=12, base=5.0, scale=(6.0, 8.0, 10.0),
+    dict(kind=GLOW, life=12, base=BILL, scale=(6.0, 8.0, 10.0),
          colour=((1, 1, 1), (0.851, 0.911, 1.0), (0.839, 0.902, 1.0)), alpha=(1.0, 0.518, 0.0)),
-    dict(kind=SHOCK, life=16, base=10.0, scale=(2.0, 2.4, 2.8),
+    dict(kind=SHOCK, life=16, base=BILL, scale=(2.0, 2.4, 2.8), uv=UV_SHOCK,
          colour=((0.792,) * 3, (0.8,) * 3, (0.8,) * 3), alpha=(1.0, 1.0, 1.0)),
-    dict(kind=FLAME, life=10, base=18.0, scale=(0.5, 1.0, 1.5),
+    dict(kind=FLAME, life=10, base=BILL, scale=(0.5, 1.0, 1.5), count=4,
          colour=((0.988, 0.702, 0.09),) * 3, alpha=(0.432, 0.423, 0.0)),
-    dict(kind=LINES, life=8, base=(8.0, 10.0), scale=((0.2, 1.0), (0.25, 1.5), (0.3, 2.0)), count=40,
+    dict(kind=LINES, life=8, base=(BILL, BILL), scale=((0.2, 1.0), (0.25, 1.5), (0.3, 2.0)), count=50,
          colour=((0, 0, 0),) * 3, alpha=(1.0, 1.0, 1.0)),
 ]
 STAND_OFF = [
-    dict(kind=RING, life=20, base=11.0, scale=(2.5, 1.5, 0.5),
+    dict(kind=RING, life=20, base=BILL, scale=(2.5, 1.5, 0.5), uv=UV_RING10,
          colour=((1, 1, 1), (0.918,) * 3, (1, 1, 1)), alpha=(1.0, 1.0, 1.0)),
-    dict(kind=GLOW, life=16, base=5.0, scale=(10.0, 8.0, 1.0),
+    dict(kind=GLOW, life=16, base=BILL, scale=(10.0, 8.0, 1.0),
          colour=((1.0, 0.949, 0.369), (0.949, 1.0, 0.404), (0.973, 1.0, 0.847)), alpha=(0.06, 0.261, 0.074)),
-    dict(kind=SHOCK, life=16, base=10.0, scale=(0.8, 1.0, 1.2),
+    dict(kind=SHOCK, life=16, base=BILL, scale=(0.8, 1.0, 1.2), uv=UV_SHOCK,
          colour=((0.792,) * 3, (0.8,) * 3, (0.8,) * 3), alpha=(1.0, 1.0, 1.0)),
-    dict(kind=FLAME, life=10, base=18.0, scale=(1.0, 0.6, 0.2),
+    dict(kind=FLAME, life=10, base=BILL, scale=(1.0, 0.6, 0.2), count=5,
          colour=((0.988, 0.702, 0.09),) * 3, alpha=(0.494, 0.486, 0.0)),
-    dict(kind=LINES, life=8, base=(8.0, 10.0), scale=((0.2, 1.0), (0.25, 1.5), (0.3, 2.0)), count=40,
+    dict(kind=LINES, life=8, base=(BILL, BILL), scale=((0.2, 1.0), (0.25, 1.5), (0.3, 2.0)), count=50,
          colour=((0, 0, 0),) * 3, alpha=(1.0, 1.0, 1.0)),
 ]
 STAND_RUSH = [
@@ -113,11 +129,24 @@ FADE_TAIL = 0.7          # alpha held at its last key to 70 % of the life, then 
                          # end; an added fade, approximated)
 
 # ---------------------------------------------------------------- the aura (ecmn_stand_loop_aura00)
-AURA_SCALE = 0.06        # ASBR cm x 0.1 (his model's scale) x the loop's trall scale 0.6
-AURA_DROP = -5.0         # the loop's trall offset (0, 0, -50) cm, not scaled (approximated: scaled it would be -3)
+# Placed as ASBR places it (docs/asbr-stand-effects.md): the rig's mesh bones skin00 / skin01 sit at z -80 under trall
+# (the vertices are in the mesh bone's frame, as xfbin_to_fbx reads every CC2 mesh), the loop's trall at (0, 0, -50)
+# scale 0.6, the whole group x standAuraScale (Highway Star's 4hws01_constParam: 0.8), on the Stand's t0 bone; t0 is
+# Highway Star's RotN (tico_skeleton.json: RotN's source 4hws01t0, frame change C = quaternion (0.5, 0.5, 0.5, 0.5)),
+# so a point p in t0's frame (cm, Z up) is 0.1 C^T p in RotN's (C^T: (x, y, z) -> (y, z, x), up = +Y). The effect
+# follows RotN (tico.c yy_fx_aura, joint 0x7D1). The first build followed HipN (0x7D2: its +Y points down and back
+# in his stances: the shell upside down) and left out the mesh bone's -80 (the shells 4.8 units high).
+AURA_UNIT = 0.1          # ASBR cm -> Smash units (his model's scale, xfbin_skeleton)
+AURA_LOOP_SCALE = 0.6    # ecmn_stand_loop_aura00's trall scale
+AURA_LOOP_POS = (0.0, 0.0, -50.0)    # its trall position (cm, t0's frame)
+AURA_MESH_BONE = (0.0, 0.0, -80.0)   # skin00 / skin01 under trall
+STAND_AURA_SCALE = 0.8   # 4hws01_constParam standAuraScale (0cmn01's default 1)
+AURA_T0 = np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]])   # C^T: t0's frame -> RotN's
 AURA_FRAMES = 401        # 200 ASBR frames = 400 game frames, frame 400 = frame 0 (one period of every scroll)
-# aura04's U, V scroll in one period, per shell
+# aura04's U, V offset over one period (ASBR's curves 0, 1) and its UV scale (the float block [2, 3]), per shell
 AURA_SCROLL = {'ecmn_stand_aura00_skin00': (1.0, 6.0), 'ecmn_stand_aura00_skin01': (1.0, 7.0)}
+AURA_UV_SCALE = {'ecmn_stand_aura00_skin00': (2.0, 0.5), 'ecmn_stand_aura00_skin01': (3.0, 0.5)}
+AURA_MASK_SCALE = {'ecmn_stand_aura00_skin00': (2.0, 1.0), 'ecmn_stand_aura00_skin01': (3.0, 1.0)}   # [6, 7]
 AURA_GAIN = (2.0, 0.5)   # NU_effColorGain rgb (glare / bloom stand-in, approximated), alpha: the loop's opacity 0.5
 AURA_TEX = (0x154AFA00, 0x154AFA01)
 AURA_FLAGS = 0xB0201100  # effect shader: UV transform props, vertex colour
@@ -180,14 +209,15 @@ def bilinear(arr, u, v):
             + arr[yb, xb] * fx * fy)
 
 
-def polar(strip, r_in, r_out, repeats=1, size=128, soft=0.0):
+def polar(strip, r_in, r_out, repeats=1, size=128, soft=0.0, vmap=(0.0, 1.0)):
     """a strip texture (intensity [h, w]: U around, V across) wrapped round a ring: V 0 (the strip's top) at r_out,
-    1 at r_in (r in half-sizes); 0 outside; soft: faded to 0 over that much radius inside r_out (no hard rim)"""
+    1 at r_in (r in half-sizes); 0 outside; soft: faded to 0 over that much radius inside r_out (no hard rim);
+    vmap (offset, scale): the strip sampled at V x scale + offset (a billboard's UV track; clamped)"""
     c = (size - 1) / 2.0
     y, x = np.mgrid[0:size, 0:size]
     r = np.hypot(x - c, y - c) / (size / 2.0)
     ang = (np.arctan2(y - c, x - c) / (2 * math.pi)) % 1.0
-    v = (r_out - r) / (r_out - r_in)
+    v = (r_out - r) / (r_out - r_in) * vmap[1] + vmap[0]
     out = bilinear(strip, ang * repeats, v)
     if soft:
         out = out * np.clip((r_out - r) / soft, 0.0, 1.0)
@@ -228,14 +258,16 @@ def asbr_textures(xfbin_path, names):
     return out
 
 
-def piece_textures(tex):
-    """the pieces' textures (intensity 0..1) from ASBR's"""
+def piece_textures(tex, vmap=(0.0, 1.0)):
+    """the pieces' textures (intensity 0..1) from ASBR's; vmap: the ring's / shock's UV (offset, scale) at a moment"""
     t = {k: intensity(v) for k, v in tex.items()}
     return {
-        RING: polar(t['ecmn_hitring00'], 0.55, 0.98, repeats=2),
+        RING: polar(t['ecmn_hitring00'], 0.55, 0.98, repeats=2, vmap=vmap),
         WAVE: polar(t['ecmn_wave01'], 0.45, 0.98, repeats=2),
-        SHOCK: polar(t['ecmn_shock00'], 0.25, 0.98, repeats=1, soft=0.25),
-        FLAME: polar(t['ecmn_stand_aura01'], 0.3, 0.98, repeats=2) * (0.5 + 0.5 * resize(
+        SHOCK: polar(t['ecmn_shock00'], 0.25, 0.98, repeats=1, soft=0.25, vmap=vmap),
+        # ecmn_bd_stand_aura00 / 01: ecmn_stand_aura04 (the strands) x ecmn_stand_aura02 (the flame mask: the first
+        # build took aura01, the aura's), UV scale (3, 0.25) from V 0.44 (the scroll over its 5 frames negligible)
+        FLAME: polar(t['ecmn_stand_aura02'], 0.3, 0.98, repeats=3, vmap=(0.44, 0.25)) * (0.5 + 0.5 * resize(
             t['ecmn_stand_aura04'] / max(t['ecmn_stand_aura04'].max(), 1e-6), 128, 128)),
         GLOW: resize(mirror_quarter(t['ecmn_particle01']), 128, 128),
         LINES: resize(t['ecmn_line00'], 128, 32),
@@ -243,8 +275,8 @@ def piece_textures(tex):
     }
 
 
-ASBR_TEXTURES = ('ecmn_hitring00', 'ecmn_wave01', 'ecmn_shock00', 'ecmn_stand_aura01', 'ecmn_stand_aura04',
-                 'ecmn_particle01', 'ecmn_particle00', 'ecmn_line00')
+ASBR_TEXTURES = ('ecmn_hitring00', 'ecmn_wave01', 'ecmn_shock00', 'ecmn_stand_aura01', 'ecmn_stand_aura02',
+                 'ecmn_stand_aura04', 'ecmn_particle01', 'ecmn_particle00', 'ecmn_line00')
 
 
 # ================================================================ emitters
@@ -265,16 +297,54 @@ def three_keys(p, em, prefix, keys, sections):
     p.set_field(em, prefix + '_sections', list(sections))
 
 
-def piece_emitter(p, tmpl, piece, texture):
-    """a copy of the template emitter (bytes) made into one piece"""
+def curve3(keys, t, s1=0.5, s2=0.5):
+    """eft's three-key ramp at T (0 - 1 of the life): key 0 -> 1 by s1, held to s2, -> 2 by 1"""
+    k0, k1, k2 = (np.asarray(k, float) for k in keys)
+    if t <= s1:
+        return k0 + (k1 - k0) * (t / s1 if s1 > 0 else 1.0)
+    if t <= s2:
+        return k1
+    return k1 + (k2 - k1) * ((t - s2) / (1.0 - s2))
+
+
+def alpha_ramp(piece):
+    """(a0, a1, a2, section 1, section 2) as drawn: a held last key fades out from FADE_TAIL of the life"""
+    a0, a1, a2 = piece['alpha']
+    if a2 >= a1 - 1e-6 and a2 > 0:
+        return a0, a1, 0.0, 0.5, FADE_TAIL
+    return a0, a1, a2, 0.5, 0.5
+
+
+def slices(piece):
+    """[(t0, t1)] the parts of the life drawn by separate emitters (a scrolled billboard: SLICES; else one)"""
+    if not piece.get('uv'):
+        return [(0.0, 1.0)]
+    return [(k / SLICES, (k + 1) / SLICES) for k in range(SLICES)]
+
+
+def uv_at(piece, t):
+    """the billboard's UV (V offset, V scale) at T of the piece's life (a sample every 4 game frames, held at the
+    last)"""
+    tr = piece['uv']
+    x = min(t * piece['life'] / 4.0, len(tr) - 1.0)
+    i = min(int(x), len(tr) - 2)
+    f = x - i
+    return tuple(a + (b - a) * f for a, b in zip(tr[i], tr[i + 1]))
+
+
+def piece_emitter(p, tmpl, piece, texture, part=(0.0, 1.0)):
+    """a copy of the template emitter (bytes) made into one piece (or its PART of the life: t0, t1)"""
     em = bytearray(tmpl)
     kind = piece['kind']
-    life = piece['life']
+    t0, t1 = part
+    start = int(round(t0 * piece['life']))
+    life = int(round(t1 * piece['life'])) - start
+    whole = part == (0.0, 1.0)
     p.set_field(em, 'ptcl_life', life)
     p.set_field(em, 'ptcl_life_random', 0)
     p.set_field(em, 'one_time', 1)
-    p.set_field(em, 'emit_start', 0)
-    p.set_field(em, 'end_frame', 1)
+    p.set_field(em, 'emit_start', start)
+    p.set_field(em, 'end_frame', start + 1)
     p.set_field(em, 'emit_rate', float(piece.get('count', 1)))
     p.set_field(em, 'emit_rate_random', 0)
     p.set_key_anims(em, [])
@@ -296,28 +366,28 @@ def piece_emitter(p, tmpl, piece, texture):
         p.set_field(em, 'rotation_random', [0.0, 0.0, 0.0])
     else:
         b = piece['base']
-        p.set_field(em, 'scale', [b, b])
-        r0 = piece['scale'][0]
-        three_keys(p, em, 'scale', [(s / r0 * 1.0,) * 2 for s in piece['scale']], (50, 50))
+        ks = [float(curve3(piece['scale'], t)) for t in (t0, (t0 + t1) / 2, t1)]
+        r0 = ks[0]
+        three_keys(p, em, 'scale', [(s / r0 * 1.0,) * 2 for s in ks], (50, 50))
         p.set_field(em, 'scale', [b * r0, b * r0])
         p.set_field(em, 'volume_type', 0)
         p.set_field(em, 'figure_velocity', 0.0)
         p.set_field(em, 'emitter_velocity', 0.0)
         p.set_field(em, 'blend_type', 1)
         p.set_emitter_srt(em, (1, 1, 1), (0, 0, 0), (0, 0, 0))
-        p.set_field(em, 'rotation_random', [0.0, 0.0, 2 * math.pi if kind in (RING, SHOCK, WAVE, FLAME) else 0.0])
-    a0, a1, a2 = piece['alpha']
-    if a2 >= a1 - 1e-6 and a2 > 0:
-        a2 = 0.0                       # held keys: fade at the end (FADE_TAIL)
-        s2 = FADE_TAIL
-    else:
-        s2 = 0.5
+        # turned at random, but a sliced piece's parts alike (one piece: unturned)
+        spin = kind in (RING, SHOCK, WAVE, FLAME) and whole
+        p.set_field(em, 'rotation_random', [0.0, 0.0, 2 * math.pi if spin else 0.0])
+    a0, a1, a2, s1, s2 = alpha_ramp(piece)
+    if not whole:
+        a0, a1, a2 = (float(curve3((a0, a1, a2), t, s1, s2)) for t in (t0, (t0 + t1) / 2, t1))
+        s1 = s2 = 0.5
     p.set_field(em, 'alpha_init', float(a0))
     p.set_field(em, 'alpha_diff21', float(a1 - a0))
     p.set_field(em, 'alpha_diff32', float(a2 - a1))
-    p.set_field(em, 'alpha_section1', 0.5)
+    p.set_field(em, 'alpha_section1', float(s1))
     p.set_field(em, 'alpha_section2', float(max(s2, 0.5)))
-    keys = [tuple(c) + (1.0,) for c in piece['colour']]
+    keys = [tuple(float(x) for x in curve3(piece['colour'], t)) + (1.0,) for t in (t0, (t0 + t1) / 2, t1)]
     p.set_color_keys(em, 0, keys, typ=2)
     p.set_color_keys(em, 1, [keys[0]], typ=0)          # combiner 2's colour 1 (the shape's falloff): the first key
     for n, s in ((1, 0), (2, 50), (3, 100)):
@@ -343,10 +413,24 @@ def null_emitter(p, tmpl):
 
 
 # ================================================================ the aura model
+def aura_place(p):
+    """points [n, 3] in the aura rig's mesh-bone frame (ASBR cm) -> RotN's frame (Smash units, at size 1)"""
+    t0 = np.asarray(AURA_LOOP_POS) + AURA_LOOP_SCALE * (np.asarray(p, float) + AURA_MESH_BONE)
+    return (STAND_AURA_SCALE * AURA_UNIT * t0) @ AURA_T0.T
+
+
+def aura_uv_trans(name, frame):
+    """NU_effTransUV (u, v) at FRAME giving ASBR's uv x scale + offset: Smash's effect shader samples
+    ((u + t.x) s.x, 1 - s.y (1 - (v + t.y))), so t.x = o.x / s.x, t.y = (o.y - 1 + s.y) / s.y"""
+    su, sv = AURA_UV_SCALE[name]
+    ou, ov = (k * frame / (AURA_FRAMES - 1) for k in AURA_SCROLL[name])
+    return ou / su, (ov - 1.0 + sv) / sv
+
+
 def aura_meshes(xfbin_path):
-    """[(mesh name, pos [n, 3] Smash, uv0 [n, 2], uv1 [n, 2], alpha [n], faces [m, 3])] of the aura's shells"""
+    """[(mesh name, pos [n, 3] in RotN's frame, uv0 [n, 2], uv1 [n, 2], alpha [n], faces [m, 3])] of the aura's
+    shells"""
     import xfbin as X
-    from xfbin_skeleton import A
     xf = X.load(xfbin_path)
     out = []
     for cl in xf.clumps():
@@ -357,8 +441,8 @@ def aura_meshes(xfbin_path):
                 continue
             for g in m.parsed()['nud']['groups']:
                 for me in g['meshes']:
-                    pos = (np.asarray(me['pos'], float) * AURA_SCALE) @ A.T + [0.0, AURA_DROP, 0.0]
-                    nrm = np.asarray(me['nrm'], float)[:, :3] @ A.T if me.get('nrm') is not None else None
+                    pos = aura_place(np.asarray(me['pos'], float)[:, :3])
+                    nrm = np.asarray(me['nrm'], float)[:, :3] @ AURA_T0.T if me.get('nrm') is not None else None
                     col = np.asarray(me['color'], float)
                     out.append(dict(name=m.name, pos=pos, nrm=nrm, uv0=np.asarray(me['uv'][0], float),
                                     uv1=np.asarray(me['uv'][1], float), alpha=col[:, 3],
@@ -382,7 +466,8 @@ def write_aura(xfbin_path, tex, out_dir):
         poly = nud.Polygon()
         poly.pos = sh['pos']
         poly.nrm = sh['nrm'] if sh['nrm'] is not None else np.tile([0.0, 1.0, 0.0], (len(sh['pos']), 1))
-        a = sh['alpha'] * bilinear(mask, sh['uv1'][:, 0], sh['uv1'][:, 1])
+        mu, mv = AURA_MASK_SCALE[sh['name']]
+        a = sh['alpha'] * bilinear(mask, sh['uv1'][:, 0] * mu, sh['uv1'][:, 1] * mv)
         poly.col = np.stack([np.full(len(a), 127.0)] * 3 + [np.round(np.clip(a, 0, 1) * 127.0)], 1)
         poly.uvs = [sh['uv0']]
         poly.idx = sh['faces'].reshape(-1)
@@ -391,9 +476,8 @@ def write_aura(xfbin_path, tex, out_dir):
         mat.textures.append(dict(hash=AURA_TEX[0], map_mode=0, wrap_s=1, wrap_t=1, min_f=3, mag_f=2, mip=6,
                                  unk=0, unk2=0))
         hbits, hval = XV.float_hash(name)
-        su, sv = AURA_SCROLL[sh['name']]
-        trans = [[su * f / (AURA_FRAMES - 1), sv * f / (AURA_FRAMES - 1), 0.0, 0.0] for f in range(AURA_FRAMES)]
-        mat.props = [('NU_effRotUV', [0.0] * 4), ('NU_effScaleUV', [1.0, 1.0, 0.0, 0.0]),
+        trans = [list(aura_uv_trans(sh['name'], f)) + [0.0, 0.0] for f in range(AURA_FRAMES)]
+        mat.props = [('NU_effRotUV', [0.0] * 4), ('NU_effScaleUV', list(AURA_UV_SCALE[sh['name']]) + [0.0, 0.0]),
                      ('NU_effTransUV', trans[0]), ('NU_effColorGain', [AURA_GAIN[0]] * 3 + [AURA_GAIN[1]]),
                      ('NU_materialHash', [hval, 0.0, 0.0, 0.0])]
         poly.materials = [mat]
@@ -542,8 +626,14 @@ def build_bank(in_dir, xfbin_path, out_dir, log=print, foot_xfbin=None):
     sets = {}
     for name, pieces in (('PtcYuyaStandOn', STAND_ON), ('PtcYuyaStandOff', STAND_OFF),
                          ('PtcYuyaStandRush', STAND_RUSH)):
-        ems = [piece_emitter(p, line if pc['kind'] in (LINES, STREAK) else glow, pc, pt[pc['kind']]) for pc in pieces]
-        sets[name] = p.new_set(name, ems, [pc['kind'] for pc in pieces])
+        ems, names = [], []
+        for pc in pieces:
+            for k, part in enumerate(slices(pc)):
+                t = pt[pc['kind']] if part == (0.0, 1.0) else \
+                    piece_textures(tex, uv_at(pc, (part[0] + part[1]) / 2))[pc['kind']]
+                ems.append(piece_emitter(p, line if pc['kind'] in (LINES, STREAK) else glow, pc, t, part))
+                names.append(pc['kind'] + ('' if part == (0.0, 1.0) else str(k)))
+        sets[name] = p.new_set(name, ems, names)
     assert p.shader_count() == shaders, 'a new emitter brought a shader'
     for i in range(OLD_ENTRIES):
         e.entries[i] = [e.entries[i][0], none + 1, 0, 0, 0]

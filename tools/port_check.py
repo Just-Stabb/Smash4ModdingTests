@@ -6,7 +6,7 @@ fixes, Squirtle v1-v5, Sephiroth's tests, Steve's, Incineroar's).
   python3 tools/port_check.py NAME PKG [PKG ...] [--vanilla DIR] [--ult-param PRC] [--labels CSV]
                               [--motion-list BIN] [--rpx RPX] [--strict]
   python3 tools/port_check.py --results NAME PKG [PKG ...] [--vanilla DIR] [--rpx RPX]
-      only the results-screen, select-screen and Kirby-copy checks (R1 / R2 / R3 / R4 / R6 / U3 / U4 / U5 / U6 / U7 / R5), for any fighter put on
+      only the results-screen, select-screen and Kirby-copy checks (R1 / R2 / R3 / R4 / R6 / U3 / U4 / U5 / U6 / U7 / U9 / R5), for any fighter put on
       the character select screen (a vanilla kind such as littlemacg as well as a port)
 
 NAME: the port (an extra_kinds.json record: brave, pzenigame, ...). PKG: zips or folders, in the
@@ -1749,6 +1749,38 @@ def check_hex_icons(inst, name, rep):
                 'grid: it sticks out over its neighbours): %s' % ', '.join(bad))
     elif seen:
         rep.add('INFO', 'U7 hex-icon', '%d chr_00 / chr_10 icons, every corner clear (hexagon)' % seen)
+
+
+def check_flx_transforms(inst, rep):
+    """U9 flx-transform (Yuya drain HUD, the user: "the drain effect on the hud also seems to not connect Yuya's % to
+    the opponent % visually"): the game's flx2 transform decoder (0x034024A8) switches on the whole flag byte and
+    decodes only 0x03 / 0x07 / 0x0F / 0x13 / 0x17 / 0x1F / 0x33 / 0x37 / 0x3F (flx.GAME_FLAGS); any other (the first
+    drain art's mirrored spans had 0x2F) stores x / y alone and leaves the instance's matrix as it was (identity at
+    the origin when created), so a mirrored or rotated piece is drawn unmirrored, unrotated and in the wrong place.
+    ERROR for every placement of a packaged ui .flx whose transform flags the game does not decode (a mirror is
+    0x3F with angles 0 / 0x8000, docs/flx2-format.md)."""
+    sys.path.insert(0, HERE)
+    import flx
+    bad, seen = [], 0
+    for rel in inst.glob(r'(?:data\(\w+\)/)?ui/.*\.flx'):
+        try:
+            f = flx.read(inst.get(rel))
+        except Exception as e:                             # noqa: BLE001  a file flx.py can't parse: not this check's
+            rep.add('WARN', 'U9 flx-transform', '%s (%s): unreadable by flx.py (%s): its transforms not checked'
+                    % (rel, inst.where(rel), e))
+            continue
+        seen += 1
+        b = flx.bad_transforms(f)
+        if b:
+            fl = sorted(set('0x%02X' % x[3] for x in b))
+            bad.append('%s (%s): %d placements, flags %s (e.g. sprite %d frame %d %s)'
+                       % (rel, inst.where(rel), len(b), '/'.join(fl), b[0][0], b[0][1], b[0][2]))
+    for m in bad:
+        rep.add('ERROR', 'U9 flx-transform', '%s: transform flags the game does not decode (the piece keeps its '
+                'earlier matrix: drawn unmirrored / unrotated at the wrong place); write 0x3F (flx.Transform)' % m)
+    if seen and not bad:
+        rep.add('INFO', 'U9 flx-transform', '%d packaged ui .flx, every transform\'s flags ones the game decodes'
+                % seen)
 
 
 def check_weapon_motion(inst, name, rec, rep):
@@ -5769,7 +5801,7 @@ def main():
     ap.add_argument('--motion-list')
     ap.add_argument('--strict', action='store_true')
     ap.add_argument('--results', action='store_true', help='only the results-screen checks (R1 win cameras, R2 '
-                    'result_param, R3 result motions, R4 select-screen id, R6 select-screen grid, U4 select-screen faces, U7 hexagon icons, U3 portrait texture ids, U5 series, U6 select-screen preloads, R5 Kirby copy), for any fighter made playable (a vanilla kind too: littlemacg)')
+                    'result_param, R3 result motions, R4 select-screen id, R6 select-screen grid, U4 select-screen faces, U7 hexagon icons, U9 flx transforms, U3 portrait texture ids, U5 series, U6 select-screen preloads, R5 Kirby copy), for any fighter made playable (a vanilla kind too: littlemacg)')
     ap.add_argument('--rpx', help='the executable (motion tables) when the packages hold none (code/cross_f.rpx)')
     a = ap.parse_args()
     import port_sources
@@ -5792,6 +5824,7 @@ def main():
         check_css_grid(inst, src, rep)
         check_css_faces(inst, a.name, kind, src, rep, a.rpx)
         check_hex_icons(inst, a.name, rep)
+        check_flx_transforms(inst, rep)
         check_portrait_ids(inst, src, rep)
         check_series(inst, a.name, kind, src, rep, a.rpx)
         check_css_preload(inst, a.pkgs, rep, a.rpx)
@@ -5859,6 +5892,7 @@ def main():
     check_assets(inst, a.name, base, rep)
     check_portraits(inst, a.name, rep)
     check_hex_icons(inst, a.name, rep)
+    check_flx_transforms(inst, rep)
     check_lod_and_camera(inst, a.name, src, base['ult'], rep)
     check_motion_groups(inst, a.name, src, base['ult'], kind, rep)
     check_slot_moves(inst, a.name, src, base['ult'], rep)

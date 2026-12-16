@@ -89,7 +89,8 @@ The Stand-off specials (README "Stand-off specials"):
      with him, Yuya set up again in place with his VARs forgotten or kept: no second Highway Star, he keeps his
      Yuya, reads no slot past 0 - 7, requests effects only from bank 0x34A's 0x00 - 0x2F, is placed at Yuya's new
      place; VARs forgotten: hidden, the off flash, the aura killed, and the on flash and a new aura when the Stand
-     comes on again; VARs kept: still shown, the aura (killed by the game's clear-all) back by its 0x190-frame renewal
+     comes on again; VARs kept: still shown, the aura (killed by the game's clear-all) made again the frame after the
+     reset (its handle no longer live: EffectModule 0x1A), then only by its 0x190-frame renewal
 Each check prints ok / FAIL; exit 1 on a failure.
 """
 import csv
@@ -329,6 +330,7 @@ class Luma(Base):
         self.reg, self.vis, self.pos, self.lr = {}, None, (100.0, 50.0, 0.0), 1.0
         self.motion, self.ended, self.slots, self.pre = None, False, {}, None
         self.mframe, self.rate, self.sets = 0.0, None, []
+        self.fx, self.fx_next, self.fx_last = {}, 1, 0     # live effects {handle: id}, the last request's handle
         self.scale = 1.0
         self.teams = {}                 # slot -> its team (TEAM_OF); unset: the slot number (free-for-all: all differ)
 
@@ -353,6 +355,19 @@ class Luma(Base):
             return f2i(math.sqrt(max(i2f(a[1]), 0.0)))
         self.calls.append((sid, tuple(a)))
         op = a[0] if a else None
+        if sid == 0x1C:                                       # EffectModule: the effect system's records
+            if op in (0x3, 0x2710, 0x2711, 0x2712, 0x2717, 0x272C, 0x2730):   # a request: a new record, its handle
+                self.fx_last, self.fx_next = self.fx_next, self.fx_next + 1
+                self.fx[self.fx_last] = a[1]
+            elif op == 0x30:                                  # the last request's handle (vt +0x2FC: +0x14)
+                return self.fx_last
+            elif op == 0x1A:                                  # is_exist(handle) (0x0334C78C)
+                return int(a[1] in self.fx)
+            elif op in (0x6, 0x8):                            # kill by handle
+                self.fx.pop(a[1], None)
+            elif op == 0x2723 and a[2]:                       # end every effect of this id at once (a fade: kept)
+                self.fx = {h: i for h, i in self.fx.items() if i != a[1]}
+            return 0
         if sid == 0x3 and op == 1:                            # sv_set_mem(1, kind, status, fn)
             self.reg[(a[1], a[2])] = a[3]
             return 0
@@ -410,6 +425,11 @@ class Luma(Base):
 
     def count(self, sid, args):
         return sum(1 for c in self.calls if c[0] == sid and c[1][:len(args)] == args)
+
+    def clear_effects(self):
+        """the game's clear-all (0x02FB3498: match start / end, Training's Reset): every effect killed (the manager's
+        kill-all 0x032EE7F8: each live record -> 0x0334D568, its handle word zeroed by 0x0334CDB4)"""
+        self.fx = {}
 
 
 # The values moved from MSC constants into fighter_param_vl_yuya.bin (README "Editing Yuya / Highway Star's params"):
@@ -2663,6 +2683,8 @@ def reset_checks(ypath, ycpath, tpath, tcpath):
             L.frame()
         check('RS before: shown, the on flash and the aura once', on0 == (1, 1, 1) and L.vis == 1, str(on0))
         what = 'VARs cleared' if wm else 'VARs kept'
+        alive = L.fx_last in L.fx and L.fx.get(L.fx_last) == 0x34A002D
+        L.clear_effects()                                    # the reset's clear-all
         if wm:
             L.slot(2, x=-60.0, y=0.0, on=0.0, hide=0.0, claim=0.0, scale=0.0)
         else:
@@ -2688,20 +2710,28 @@ def reset_checks(ypath, ycpath, tpath, tcpath):
             check('RS after (VARs cleared): the Stand on again: shown, the on flash and a new aura',
                   (L.vis, fx(L, 0x3, 0x34A002A), fx(L, 0x2712, 0x34A002D)) == (1, 1, 1))
         else:
-            # the clear-all killed the aura; nothing in his MSC sees it: the aura's renewal (every 0x190 frames)
-            # brings it back. A known gap (README "Training reset"), not the crash
-            n, t = 0, 0
-            while n == 0 and t < 0x200:
+            # the clear-all killed the aura while he stays shown: yy_vis sees its handle gone (EffectModule 0x1A,
+            # is_exist) and makes it again on the first frame after the reset, with no flash
+            check('RS before: the aura live (its handle from EffectModule 0x30)', alive, str(L.fx))
+            check('RS reset (VARs kept): still shown, no flash, the aura made again the frame after the reset',
+                  (L.vis, fx(L, 0x3, 0x34A002A), fx(L, 0x3, 0x34A002B), fx(L, 0x2712, 0x34A002D),
+                   L.count(0x1C, (0x1A,)) >= 1) == (1, 0, 0, 1, True),
+                  'vis %s, on / off flash %d / %d, aura %d' % (L.vis, fx(L, 0x3, 0x34A002A), fx(L, 0x3, 0x34A002B),
+                                                               fx(L, 0x2712, 0x34A002D)))
+            n = []
+            for _ in range(0x1A0):
+                L.slot(2, x=-60.0, y=0.0, on=1.0, claim=2.0)
                 L.frame()
-                n, t = fx(L, 0x2712, 0x34A002D), t + 1
-            check('RS reset (VARs kept): still shown, no flash; the aura back by its renewal (%d frames)' % t,
-                  L.vis == 1 and n == 1 and t <= 0x190)
+                n.append(fx(L, 0x2712, 0x34A002D))
+            check('RS after (VARs kept): the aura alive: made again only by its renewal (frame %s)'
+                  % [i + 1 for i, k in enumerate(n) if k],
+                  [i + 1 for i, k in enumerate(n) if k] == [0x190], str(sum(n)))
 
 
 def is_read(sid, a):
     op = a[0] if a else None
     return sid in READS or sid == 0x12 and op in (0x7, 0x2712) or sid == 0x18 and op in (0, 0x1, 0x6) or sid == 0xE \
-        or sid == 0x16 and op == 0x6
+        or sid == 0x16 and op == 0x6 or sid == 0x1C and op in (0x1A, 0x30)
 
 
 def norm(sim, calls):

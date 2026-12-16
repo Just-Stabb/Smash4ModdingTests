@@ -18,6 +18,8 @@ Scenarios (60 fps game time; all by default):
   6 four players, Yuya (P4) draining P1 (the victim three panels away); also its tick close up
   7 1v1, Yuya (P1) left of his victim (P2)
   8 eight players, Yuya (P3) draining P8
+A 1v1 (and 3 players) is drawn in dmg_4, the layout a normal 4-player Smash shows (the panel's layout count +0xA0 is 4:
+the user's clip); 8 players in dmg_8.
 Writes sN_*.mp4 (60 fps, H.264, when ffmpeg is there), .webp (60 fps) and .gif (30 fps: GIF's delays are in 1/100 s),
 and sN_still.png (a frame mid-tick).
 """
@@ -64,7 +66,7 @@ class Movie(FR.Movie):
             else:
                 name = f.instance_name(p) or '#%d' % p.char
                 cpath = (path + '/' if path else '') + name
-                cm = FR._mul(m, f.transforms[p.xform].matrix()) if p.xform != flx.NONE16 else m
+                cm = FR._mul(m, f.transforms[p.xform].game_matrix()) if p.xform != flx.NONE16 else m
                 cc = FR._ctx(ct, f.colors[p.color]) if p.color != flx.NONE16 else ct
                 for k, a in self.alpha.items():
                     if fnmatch.fnmatchcase(cpath, k):
@@ -78,9 +80,10 @@ class Movie(FR.Movie):
 
 # ------------------------------------------------------------------------------------------------ the cave
 class Cave:
-    """the executable's cave over fake panels: slot i = fighter entry i = fighter-table entry i (Yuya's kind 0x4A)"""
+    """the executable's cave over fake panels: slot i = fighter entry i = fighter-table entry i (Yuya's kind 0x4A), all
+    live (panel i = dmg_(i+1)), the panel's layout count (+0xA0, the root label dmg_n the game shows) `layout`"""
 
-    def __init__(self, exe, kinds):
+    def __init__(self, exe, kinds, layout):
         import kind_expand as K
         import kind_expand_test as KT
         import yuya_drain_hud_cave as C
@@ -112,7 +115,8 @@ class Cave:
             v = self.vals.get((e_.r(3), e_.r(4)), 0.0)
             e_.mu.reg_write(UC_PPC_REG_FPR1, struct.unpack('>Q', struct.pack('>d', v))[0])
         e.stub(gf, get_float)
-        self.panel = e.alloc(0xC0 + 0x30C0 * 8, b'\0')
+        self.panel = e.alloc(0x186D0, b'\0')
+        e.setw(self.panel + 0xA0, layout)
         fm = e.alloc(0x100, b'\0')
         e.setw(0x102F7024, fm)
         e.setw(fm + 0x18, len(kinds))
@@ -221,6 +225,8 @@ def state_key(layout, pcts, cave):
 
 def draw(mv, layout, pcts, cave, crop, scale=None):
     over = {k: '-' for k in HIDE}
+    for i in range(len(pcts), 8):
+        over['dmg_%d' % (i + 1)] = '-'          # no player: the game hides the panel
     alpha = {}
     for i, (p, c) in enumerate(zip(pcts, cave)):
         path = 'dmg_%d' % (i + 1)
@@ -262,6 +268,9 @@ SCEN = {
     8: ('eight players: Yuya (P3) drains P8', [0x01, 0x05, 0x4A, 0x07, 0x04, 0x02, 0x03, 0x06], 2, 7, (40.0, 71.0), 5,
         {0: 12.0, 1: 130.0, 3: 5.0, 4: 47.0, 5: 99.0, 6: 63.0}),
 }
+
+
+LAYOUT = {1: 4, 2: 4, 3: 4, 5: 4, 7: 4}    # the root label dmg_n the game shows (else the player count)
 
 
 def scenario(n, T, paths):
@@ -308,7 +317,7 @@ def scenario(n, T, paths):
         else:
             run(60, 'the drain ended (Yuya\'s throw)')
     first = next(k for k, fr in enumerate(frames) if fr[2][0] >= 1)
-    return frames, kinds, ys, 'dmg_%d' % len(kinds), '%d  %s' % (n, title), first
+    return frames, kinds, ys, 'dmg_%d' % LAYOUT.get(n, len(kinds)), '%d  %s' % (n, title), first
 
 
 def layout_x(mv, layout):
@@ -354,7 +363,7 @@ def _save(ims, base, fps, gif=True):
 
 def make(n, T, paths, exe, dmg, out_dir, slow=False, zoom=False):
     frames, kinds, ys, layout, title, first = scenario(n, T, paths)
-    cave = Cave(exe, kinds)
+    cave = Cave(exe, kinds, int(layout[4:]))
     mv = Movie(dmg)
     crop = (int(250 * SCALE), int(780 * SCALE), int(1670 * SCALE), int(1080 * SCALE)) if layout == 'dmg_2' else \
         (0, int(780 * SCALE), int(1920 * SCALE), int(1080 * SCALE))

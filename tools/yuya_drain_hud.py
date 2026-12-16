@@ -27,7 +27,9 @@ layouts' ones) has a frame for every player count 2 - 8 and (victim panel, Yuya'
 ribbon from the victim's percent to Yuya's (the root labels dmg_2 - dmg_8's panel places + each panel's two-digit
 percent's centre) in the units of the later panel of the two (the host: drawn over the panels between), scaled to the
 distance, its height RIB_RATIO x the distance kept in RIB_MIN - RIB_MAX, mirrored (Flash's skew, rot2 180 degrees)
-when Yuya is left of the victim. The cave sends the host's span to that frame and the ribbon to 1 + k.
+when Yuya is left of the victim (flags 0x3F: the game decodes only flx.GAME_FLAGS). The cave sends the host's span
+to that frame and the ribbon to 1 + k; n is the layout the game shows (the panel's +0xA0: dmg_4 in a 1v1) and a
+panel's index its ordinal among the live slots (tools/yuya_drain_hud_cave.c).
 
 THE NUMBERS (yydhnum_mc, 7 glyph children yydhg0_mc - yydhg6_mc, right-aligned by the cave): each glyph clip's frame
 1 none, 2 - 15 the gray glyphs "0" - "9" "." "-" "+" "%", 16 - 29 the same in the absorb colour. Gray: btl_life_r's
@@ -423,8 +425,10 @@ def _ops_bounds(f, sprite, frame, m=(1, 0, 0, 1, 0, 0), depth=0):
 
 
 def mirror(x, y, sx, sy):
-    """a transform mirrored left to right (Flash skew: rot2 180 degrees; rot 0)"""
-    return flx.Transform(0x3 | 0x4 | 0x8 | 0x20, x, y, sx, sy, 0, 0x8000)
+    """a transform mirrored left to right (Flash skew: rot2 180 degrees; rot 0), flags 0x3F: both angles written, as
+    the game decodes it (0x034024A8 handles only flx.GAME_FLAGS; the first build's 0x2F, angle B alone, left the
+    ribbon's matrix unwritten: drawn unscaled at the host panel's origin, the purple streak right of its percent)"""
+    return flx.Transform(0x3F, x, y, sx, sy, 0, 0x8000)
 
 
 def build(src, xfbin_path, out, preview=False, font_path=FONT):
@@ -523,13 +527,13 @@ def check(out_dir):
                     continue
                 host = max(v, y)
                 pl = next(f.places[pi] for pi in root.places if f.instance_name(f.places[pi]) == 'dmg_%d' % (host + 1))
-                m = f.transforms[pl.xform].matrix()
+                m = f.transforms[pl.xform].game_matrix()
                 ps = f.frame_key(pl.char, 0)
                 sp = next(f.places[pi] for pi in ps.places if f.instance_name(f.places[pi]) == 'yydhrib_mc')
-                m = FR._mul(m, f.transforms[sp.xform].matrix())
+                m = FR._mul(m, f.transforms[sp.xform].game_matrix())
                 kp = [f.places[pi] for pi in f.frame_key(sp.char, span_frame(n, v, y) - 1).places]
                 assert len(kp) == 1 and f.instance_name(kp[0]) == 'yydhribfx_mc'
-                m = FR._mul(m, f.transforms[kp[0].xform].matrix())
+                m = FR._mul(m, f.transforms[kp[0].xform].game_matrix())     # as the game decodes it
                 a, b = _apply(m, (0.0, 0.0)), _apply(m, (RIB_LEN, 0.0))
                 cv, cy_ = percent_centre(f, lay[n][v][0]), percent_centre(f, lay[n][y][0])
                 want_a = (lay[n][v][1][0] + cv[0], lay[n][v][1][1] + cv[1])
@@ -559,6 +563,10 @@ if __name__ == '__main__':
     elif args[:1] == ['check'] and len(args) == 2:
         res = check(args[1])
         worst = max(e for *_k, e in res)
+        bad = flx.bad_transforms(flx.read(open(os.path.join(args[1], 'dmg.flx'), 'rb').read()))
+        for si, fi, nm, fl in bad:
+            print('TRANSFORM sprite %d frame %d %s flags 0x%02X: the game does not decode it' % (si, fi + 1, nm, fl))
+        worst = worst if not bad else max(worst, 1e9)
         print('%d (players, victim, Yuya) spans checked through the root layouts: the ribbon\'s ends on both '
               'percents\' centres, worst error %.4f units' % (len(res), worst))
         sys.exit(0 if worst < 0.01 else 1)

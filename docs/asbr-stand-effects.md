@@ -536,6 +536,24 @@ and the loop aura as an effect model (Option B), played from Highway Star's MSC.
 among them), the three RGBA colour keys at +0x8C / +0x9C / +0xAC. Still open: the keys' times, the billboards' base
 sizes, speeds and emission shapes (the build sizes and spreads them by eye, README "Approximations").
 
+### Rebuilt (fighters/yuya/README.md "Visual fixes")
+
+- **Aura placement.** The shells' vertices are in their mesh bone's frame: skin00 / skin01 at z -80 under trall
+  (table above), so a vertex goes t0 <- trall (0, 0, -50) x 0.6 <- mesh bone (0, 0, -80) <- vertex, the whole group x
+  `standAuraScale` (Highway Star's 4hws01_constParam: 0.8). t0 is Highway Star's RotN in Smash (frame change C =
+  q(0.5, 0.5, 0.5, 0.5): a t0 point p is 0.1 C^T p in RotN's frame); its MSC joint id is 0x7D1 (0x7D0 + jtb entry 1),
+  not 0x7D2 (HipN, the first build's: upside down). UV: aura04 at (2, 0.5) inner / (3, 0.5) outer, the mask at
+  (2, 1) / (3, 1), scrolled (1, 6) / (1, 7) per 200 ASBR frames.
+- **Particle record fields used:** life u16 +0x28; count +0x1C / +0x20; scale keys (x, y, z) at +0x58 / +0x70 /
+  +0x7C with the middle key's time at +0x6C (0.5); colour RGBA keys +0x8C / +0x9C / +0xAC. Not decoded: +0x88 and
+  +0xBC (the latter holds /255-looking values, not a time), so the colour keys' middle time is taken as 50 %.
+- **Billboards (`nuccChunkBillboard`):** a 16-byte header, then 14 tracks x N samples; the UV offset is the 2nd track,
+  the UV scale the 3rd; taken as a sample every 2 ASBR frames (ring20f's 11 samples are its 20 frames, ring10f's 6 its
+  10). ring20f: V offset 0 -> -0.75; ring10f: -0.75 -> -0.267; shock00: V offset 0 -> 0.8, V scale 1 -> 4. Every one of
+  ecmn's 125 billboards has header field 50 (0x32), read as a half size in cm (a 1 m quad; the distortion disc mesh is
+  +-51.5 cm): inferred, not proven. The flame billboards (bd_stand_aura00 / 01) draw `stand_aura02` (the flame mask)
+  over `stand_aura04` (gold strands).
+
 ## The helper: `tools/asbr_eff_info.py`
 
 Usage:

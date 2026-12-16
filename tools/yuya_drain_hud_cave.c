@@ -20,11 +20,13 @@
 //     panels (the host, max(victim, Yuya): drawn over every panel between them) goes to the frame for (players,
 //     victim's panel, his) (yd_span_frame: tools/yuya_drain_hud.py span_frame; its frames hold the ribbon placed,
 //     stretched and turned from that layout's victim percent to his), and its child `yydhribfx_mc` to the effect's
-//     frame 1 + k (k = (VAR_16 + 1) / 2, anm frame 1 - 25). Players: the fighter
-//     manager's entry count ([[0x102F7024] + 0x18], 2 - 8), for the game's per-player-count layouts (root labels
-//     dmg_2 - dmg_8; panel slot i is panel dmg_(i+1)). The special modes' layouts are not these: the dmg_emy* ones'
-//     panel sprite (2) has no span clip, so no ribbon there (the numbers still show); stadium / dmg_rest / dmg_fgr_*
-//     (one-player modes) would place it as the n-player layout does.
+//     frame 1 + k (k = (VAR_16 + 1) / 2, anm frame 1 - 25). The layout is the one the game shows (its root label
+//     chooser 0x0265F904 and panel assignment 0x0265FD28, version 3; version 2 took the fighter count and the slot
+//     index, so a 1v1, shown in dmg_4, got dmg_2's spans): players n = the panel's layout count (W32(panel + 0xA0),
+//     the root label dmg_n, 2 - 8; a 1v1 is 4 in a normal Smash), and a slot's panel is dmg_(k+1), k its ordinal
+//     among the slots not in state 2 (s16 slot + 8). No ribbon when the chooser takes another layout: mode
+//     W32(panel + 0x186C8) 2 - 8 (dmg_emy*, dmg_emy_r, dmg_fgr_*: placed by kind) or sub W32(panel + 0x186CC) 6
+//     (dmg_rest) / 0xF (stadium); sub 0xC (stadium or dmg_n by a flag) keeps it (stadium is a one-player layout).
 // Every other panel's `yydh_mc` gets alpha 0 (the glyphs blank) and its `yydhrib_mc` frame 1 (none). Alpha: the
 // panel's fade (slot +0x250) x 100. A missing clip is skipped (the special modes' panel sprite has no span clip);
 // other panels' clips are never touched.
@@ -48,6 +50,9 @@ typedef unsigned char u8;
 #define PANEL_SLOT 0x30C0u
 #define SLOT_FADE 0x250u
 #define NSLOT 8
+#define PANEL_LAYOUT 0xA0u              // the root label dmg_n's n (0x0265C310)
+#define PANEL_MODE 0x186C8u             // 2 - 8: the special layouts
+#define PANEL_SUB 0x186CCu              // 6 dmg_rest, 0xF stadium
 #define FLX_INTERN 0x032CB1B8u
 #define FLX_POOL 0x102FCAA4u
 #define FLX_FIND 0x032CCAA0u
@@ -83,7 +88,7 @@ struct yd_head_t {
     u32 panel_prev;                     // the panel update yd_panel_hook chains (also its far call's target)
 };
 extern char yd_prev[];
-__attribute__((section(".ydhead"), used)) struct yd_head_t yd_head = {0x59444831u, 2, (u32)yd_prev};
+__attribute__((section(".ydhead"), used)) struct yd_head_t yd_head = {0x59444831u, 3, (u32)yd_prev};
 
 // per panel slot, rebuilt every frame (the tests read them): the span clip's frame (1 none) and the ribbon's (1 none)
 // and alpha, the 7 glyph frames (1 blank), the numbers' alpha, the panel's alpha (0: hidden)
@@ -94,6 +99,7 @@ u8 yd_glyph[NSLOT][N_GLYPH];
 u32 yd_text_alpha[NSLOT];
 u32 yd_alpha[NSLOT];
 u32 yd_players;
+u32 yd_panel_of[NSLOT];                 // the slot's panel k (dmg_(k+1)), NSLOT none
 u32 yd_atoms[11];
 
 
@@ -255,13 +261,15 @@ __attribute__((minsize)) void yd_panel(u32 panel)
         for (g = 0; g < N_GLYPH; g++)
             yd_glyph[i][g] = 1;
     }
-    if ((slot = W32(FM_PTR)))
-        n = W32(slot + 0x18);
-    if (n < 2)
-        n = 2;
-    if (n > MAX_PLAYERS)
-        n = MAX_PLAYERS;
+    // the layout the game shows (0x0265F904) and each slot's panel in it (0x0265FD28): 0 no span frames
+    n = W32(panel + PANEL_LAYOUT);
+    g = W32(panel + PANEL_MODE);
+    k = (s32)W32(panel + PANEL_SUB);
+    if (n < 2 || n > MAX_PLAYERS || (g >= 2 && g <= 8) || k == 6 || k == 0xF)
+        n = 0;
     yd_players = n;
+    for (i = 0, g = 0; i < NSLOT; i++)
+        yd_panel_of[i] = (s16)W16(panel + 0xC0 + PANEL_SLOT * i + 8) == 2 ? NSLOT : g++;
     // every Yuya: his own panel and his victim's
     for (i = 0; i < NSLOT; i++) {
         slot = panel + 0xC0 + PANEL_SLOT * i;
@@ -292,9 +300,9 @@ __attribute__((minsize)) void yd_panel(u32 panel)
                 yd_alpha[j] = 1;
             }
             // the ribbon, on the later panel of the two
-            if (i < n && j < n) {
-                host = i > j ? i : j;
-                yd_rib_frame[host] = yd_span_frame(n, j, i);
+            if (yd_panel_of[i] < n && yd_panel_of[j] < n) {
+                host = i > j ? i : j;       // the later panel (the ordinal keeps the slots' order)
+                yd_rib_frame[host] = yd_span_frame(n, yd_panel_of[j], yd_panel_of[i]);
                 yd_rib_k[host] = RIB_FRAME + (u32)k;
                 yd_rib_alpha[host] = 1;
             }

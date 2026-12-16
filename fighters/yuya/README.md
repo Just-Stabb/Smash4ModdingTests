@@ -1227,7 +1227,7 @@ effects on every attack, and Rosalina's / Luma's effects taken off him and Highw
 | `ecmn_stand_start00` (Stand on): ring `bd_hitsimblering20f_00`, sparks `bd_add_particle00`, shock, flame billboard, distortion, black lines | `0x34A002A` PtcYuyaStandOn: ring, glow, shock, flame, 40 black lines | `tico.c` yy_vis: Highway Star shown |
 | `ecmn_stand_end00` (Stand off) | `0x34A002B` PtcYuyaStandOff: the ring shrinking, yellow-white glow, shock, flame, lines | yy_vis: Highway Star hidden (Stand off, a hit, a KO) |
 | `ecmn_stand_rush00` (Stand Rush) | `0x34A002C` PtcYuyaStandRush: 8 streaks, shock, wave ring, ring | body effect.bin, the Stand-on side / down specials (phase 4's placeholder 0x1000010 on joint 12) |
-| `ecmn_stand_loop_aura00` (the two `ecmn_stand_aura00` shells, `aura04` gold scrolled, `aura01` mask) | `0x34A002D` the effect model `EffYuyaStandAura` (model-only entry, flags 0x200 as Luma's FlyrollAura) | yy_vis: following RotN (bone 2002) while Highway Star is shown |
+| `ecmn_stand_loop_aura00` (the two `ecmn_stand_aura00` shells, `aura04` gold scrolled, `aura01` mask) | `0x34A002D` the effect model `EffYuyaStandAura` (model-only entry, flags 0x200 as Luma's FlyrollAura) | yy_vis: while Highway Star is shown; meant to follow RotN, but the first build's joint 0x7D2 is HipN (fixed: "Visual fixes" below) |
 | Rosalina's 42 entries `0x34A0000` - `0x34A0029` | each on `PtcYuyaNone` (one emitter that draws nothing) | whatever still asks for one (Luma's native twinkles / attack glow) gets nothing |
 | (Smash 4's own) | AttackLine `0x100008D` the frame before each hit window, AttackImpact `0x100008F` on the hit | 30 body attack scripts (65 commands), 28 Highway Star scripts (81) |
 
@@ -1258,7 +1258,7 @@ weapon/tico/effect.bin change):
 
 `tico.c` (new functions before `yy_pin`, the visibility sites in yy_pin / yy_split / yy_travel calling `yy_vis(on)`
 instead of `VisibilityModule(0x2710, on)`): on shown, the on flash world-placed at Highway Star (x, y + 10.25 x
-yy_scale(), z; world-placed so it isn't hidden with him) and the aura (`0x2723` kill at once, then `0x2712` on RotN,
+yy_scale(), z; world-placed so it isn't hidden with him) and the aura (`0x2723` kill at once, then `0x2712` on joint 0x7D2 (HipN, not RotN: "Visual fixes"),
 size yy_scale()), renewed every 400 frames (its model's 401); on hidden, the off flash and the aura killed at once.
 Two globals (yy_fx_vis, yy_fx_t; 49 of 128).
 
@@ -1751,7 +1751,8 @@ bottom. The victim's "+X.X%": the ribbon's brightest rendered colour (221, 168, 
   later panel of the two (max(v, y): drawn over every panel between), the positions are the root labels `dmg_2` -
   `dmg_8`'s panel places (translation only) plus each panel sprite's two-digit percent's centre (num_mc's `num_2`
   cells: panel 3 / 4 (23, 14), panel 1 (-19, 12)), the ribbon scaled to the distance (x) and to its height (y), and
-  mirrored (Flash skew, rot2 180) when Yuya is left of the victim. Frame 1 keeps the ribbon (blank) too, so it is one
+  mirrored when Yuya is left of the victim (written with flags 0x2F, which the game does not decode: fixed to 0x3F,
+  "Visual fixes" below). Frame 1 keeps the ribbon (blank) too, so it is one
   instance whatever frame the span is on. `tools/yuya_drain_hud.py check OUT` follows every span frame through the
   root layouts' real matrices: both ends on the two percents' centres (168 spans, worst 0.0001 units).
 - `yydh_mc` in every panel sprite (1 - 4), alpha 0, at num_mc's origin: `yydhnum_mc`, seven glyph clips `yydhg0_mc` -
@@ -1770,7 +1771,7 @@ table [[0x1035184C]]'s entry VAR_17 - 1: its WorkModule matched to a panel's fig
 panel's clips: on the later of the two panels (the host) `yydhrib_mc` goes to `yd_span_frame(n, victim, Yuya)` and its
 `yydhribfx_mc` to 1 + k (k = (VAR_16 + 1) / 2), both stopped; every other panel's span frame 1 and ribbon frame 1,
 alpha 0. n, the player count, is the fighter manager's entry count ([[0x102F7024] + 0x18], 2 - 8); panel slot i is
-the layout's panel `dmg_(i+1)`. The victim's panel gets "+0.8%" (fading over the effect's last 10 frames), Yuya's his
+the layout's panel `dmg_(i+1)` (version 2; both wrong, version 3 reads the game's layout and ordinals: "Visual fixes"). The victim's panel gets "+0.8%" (fading over the effect's last 10 frames), Yuya's his
 "-X.X%" while he has gray. Alpha follows the panel's fade. Its only writable data are the atoms and per-slot tables
 (.bss, inside the rollback snapshot's range); the HUD state is the MSC's. Words written: the region (header version 2)
 and Mewtwo's header word 0x04C10008 (the update he chains); the panel word stays Mewtwo's hook. Only the flx calls
@@ -1847,8 +1848,8 @@ his Yuya, reads no slot past 0 - 7, asks only bank 0x34A's effects 0x00 - 0x2F (
 place. VARs forgotten: hidden, the off flash, the aura killed; the Stand on again brings the on flash and a new aura.
 Nothing in the MSC draws, removes or asks anything the crash could come from. **One gap (not the crash):** with the
 VARs kept, the clear-all kills the aura and nothing tells Highway Star (`yy_fx_vis` stays 1), so it is missing until
-its renewal (up to 0x190 frames). Not fixed: it needs a reset signal Highway Star can read (an article reads
-`PLAYER_KEEP` 0), and it is cosmetic.
+its renewal (up to 0x190 frames). Fixed in "Visual fixes" below: Highway Star asks the effect system whether his
+aura's handle is still live (EffectModule 0x1A, is_exist) and makes it again the next frame.
 
 The vl build (`yy_vl`: category 4 reads on Highway Star's WorkModule) postdates the crashing build. Its reads are
 fixed fields of group 17 (no index from game state), and an article kept through the reset keeps its WorkModule, so
@@ -1867,3 +1868,110 @@ who asked), `rst` the training restart step. `--sizes NUD...` lists the vertex b
 (Highway Star's model, the aura, the prints), so a `gx2` line's size names the polygon or rules ours out. Checks on it:
 check_gameplay_sites 0 differ (the `made` hook sits past the rollback patches' `0x032F0250`), check_loaded_words 0
 ERROR, rpx_reloc_at 0 on every hook.
+
+## Visual fixes (the aura, the Stand on / off flashes, the drain HUD ribbon)
+
+The user: "Highway Star's aura is upside down", "The stand summoning/off effect looks nothing like the real thing",
+"the drain effect on the hud also seems to not connect Yuya's % to the opponent % visually".
+
+**The aura (upside down).** The cause: `tico.c` yy_fx_aura asked joint 0x7D2. A weapon's MSC joint id is 0x7D0 + its
+jtb entry, and Highway Star's jtb is the identity (u16 14, entries 0 - 13), so 0x7D2 is bone 2, **HipN**, not RotN
+(0x7D1; ACMD's hitbox numbering, 2000 + entry + 1, is a different convention). HipN's +Y in Wait1 is (-0.67, -0.74,
+0.06): down and back, so the shell hung upside down and its flames ran down; RotN's is (-0.64, 0.75, -0.17), within
+about 12 degrees of the torso. ASBR's aura follows the Stand's t0, whose Smash bone is RotN (source 4hws01t0, frame
+change C = q(0.5, 0.5, 0.5, 0.5): a t0 point p is 0.1 C^T p in RotN's frame, C^T (x, y, z) -> (y, z, x)). The first
+build also left out the rig's mesh bone (skin00 / skin01 at z -80 under trall), used the skeleton's A matrix where
+t0's frame change applies, and drew both shells with one UV scale. Now (`tools/yuya_fx.py` aura_place /
+aura_uv_trans): the mesh bone's -80, the loop's trall (0, 0, -50) at 0.6, Highway Star's standAuraScale 0.8
+(4hws01_constParam), C^T, each shell's own aura04 scale (inner 2 x 0.5, outer 3 x 0.5) and mask scale (2 x 1, 3 x 1),
+ASBR's uv x s + o written through Smash's effect UV (U = (u + t.x) s.x, V = 1 - s.y (1 - (v + t.y))). The ASBR-data
+render of the loop at bind (t0 at (0, 1, 102.5) cm) runs from the ground to about y 21, as ours on RotN does.
+
+**Training's Reset with the Stand on (the gap in "Training reset" above).** If the reset keeps Yuya's VARs, the
+game's clear-all kills every effect (the effect manager's kill-all 0x032EE7F8: every record with a live handle word
+-> 0x0334D568 -> the record reset 0x0334CDB4, which zeroes the handle word) while Highway Star stays shown
+(`yy_fx_vis` 1). yy_vis now asks every shown frame whether the aura still exists: `EffectModule(0x1A, handle)` is the
+effect system's is_exist (MSC case 0x02C2E64C -> EffectModule vt +0x15C 0x02C2C144 -> 0x0334C78C -> 0x032F0744: the
+handle's record, its index in the top byte, still holds that handle), the handle being `EffectModule(0x30)` read
+right after the request (vt +0x2FC: the module's +0x14, which the following request vt +0x64 sets to the manager's
+new handle). Gone: the aura is made again at once (no flash: a flash every time the effect system drops it would
+read wrong); otherwise the 0x190-frame renewal as before. Deterministic: effects are simulated state (a rollback
+restores them with the rest), the query only reads. If the request itself fails (handle 0: is_exist 0) it is asked
+again every shown frame (a kill and a request of one effect: no other effect). One global (`yy_fx_h`, 72 of 128).
+
+**The Stand on / off flashes.** What ASBR plays: `ecmn_stand_start00` / `ecmn_stand_end00` (launch_eff/ecmn.xfbin),
+five particle records each (ring `bd_hitsimblering20f_00` / `10f_00`, glow `bd_add_particle00`, shock `shock00`, the
+flame billboard on `stand_aura02`, the black lines `line00`) plus a distortion disc (`ptcl_hitsimble07`). The first
+build sized every piece by eye (ring 11, glow 5 ... units), drew the scrolled textures still and the flame as a ring.
+Rebuilt from the data (`tools/yuya_fx.py` "the flashes"):
+- size: every one of ecmn's 125 billboards has header field 50 (0x32): read as a half size in cm, a 1 m quad
+  (ASBR's distortion disc mesh is +-51.5 cm), so a billboard's base is 10 units x standAuraScale 0.8 = `BILL` 8, times
+  the record's scale keys (+0x58 / +0x70 / +0x7C, the middle key's time +0x6C 0.5) at the call's size;
+- the UV tracks (the billboard's 2nd / 3rd of 14 tracks, a sample every 2 ASBR frames): ring20f V 0 -> -0.75 over its
+  11 samples, ring10f -0.75 -> -0.267 over 6, shock00 V offset 0 -> 0.8 and V scale 1 -> 4 over 7. eft emitters here
+  have no texture animation, so a scrolled piece is `SLICES` 3 emitters one after another (emit_start / end_frame),
+  each baked at its slice's middle UV with the keys of its part of the life;
+- the flame: `stand_aura02` (bd_stand_aura00 / 01's flame mask) in polar form, 3 repeats, V mapped (0.44, 0.25), x
+  aura04's brightness; 4 flames on, 5 off. The lines: 50 streaks, base (8, 8);
+- colours: the records' three RGBA keys (+0x8C / +0x9C / +0xAC) as the emitter's colour keys; lives u16 +0x28 x 2.
+`tools/yuya_fx_preview.py flash` renders the first build, the rebuild and an ASBR reference drawn from the same data
+(continuous scroll, cut at the life) side by side; the rebuild matches the reference but for the stepped scroll.
+
+**The drain HUD ribbon (it did not join the two percents).** Two causes:
+- The mirrored span frames (Yuya left of his victim) had transform flags 0x2F. The game's flx2 decoder
+  (0x034024A8) switches on the whole flag byte and decodes only 0x03 / 0x07 / 0x0F / 0x13 / 0x17 / 0x1F / 0x33 /
+  0x37 / 0x3F; any other stores x / y alone (clip +0xD8 / +0xDC) and leaves the matrix (+0x44) as it was: identity
+  at the host panel's origin when created. That is the purple streak right of the other fighter's % in the user's
+  frame. A mirror is now 0x3F with angles A 0, B 0x8000 (m0 = sx cos B, m1 = -sx sin B, m2 = sy sin A, m3 = sy cos A;
+  `yuya_drain_hud.py` mirror). `flx.Transform.game_matrix` decodes as the game does (used by the builder's check and
+  `flx_render`), `flx.py check` and port_check U9 report any other flags (the old art: 84 placements; the vanilla UI:
+  none in 48 movies).
+- The cave (version 2) took the player count from the fighter manager (2 in a 1v1: `dmg_2`'s places) and slot i as
+  panel i. The panel's root label is `dmg_[P+0xA0]` (chooser 0x0265F904: mode W32(P+0x186C8) 2 - 8 the `dmg_emy*` /
+  `dmg_fgr_*` layouts; modes 0, 1, > 8 by sub W32(P+0x186CC): 0xC stadium or `dmg_n`, 0xF stadium, 6 `dmg_rest`, else
+  `dmg_[P+0xA0]`); a 1v1 in a normal Smash is `dmg_4` (the user's frame: the two panels at `dmg_4`'s x 330 / 750). Panels
+  go to the non-empty slots in order (0x0265FD28: slot+8 != 2 gets the next ordinal k, panel `dmg_(k+1)`). Version 3
+  (`tools/yuya_drain_hud_cave.c`): n = W32(P+0xA0) (no ribbon unless 2 - 8, mode not 2 - 8, sub not 6 / 0xF), each
+  slot's ordinal in `yd_panel_of` (.bss), the span frame `yd_span_frame(n, victim's ordinal, Yuya's)`, drawn only when
+  both ordinals are under n. The art's 168 frames are unchanged in meaning (n = 2 - 8).
+
+**Still approximated.** The billboard size reading (50 = half size in cm: inferred, the same in all 125; the glow,
+6 -> 10 x 8 = 48 - 80 units, is the piece it matters most for), the colour keys' middle time (50 %; not found in the
+record: +0x88 / +0xBC undecoded), the scroll in three steps, the flame record type's other fields; the distortion is
+left out (the bank has no refraction shader). The aura's falloff05 ramp and glare (the gain stand-in) as before. Not
+traced in game: whether the HUD's sub 0xC with its flag set (`dmg_n`) ever reaches a 1v1.
+
+**Checks.**
+- `tools/yuya_fx_test.py`: 37 pure ok; `--bank --msc`: 0 failed (the aura on 2001 RotN, its handle kept, asked alive
+  each shown frame, made again the frame after the clear-all with no flash, renewed at 400).
+- `tools/yuya_msc_test.py ... --vl` (the merged vl and Training reset build): 346 ok, 0 failed; RS: with Yuya's VARs
+  kept the aura is made again the frame after the reset, then only at its renewal (frame 400).
+- `tools/msc_stack_check.py`: tico.mscsb 0 of 397 scripts, globals 72 of 128; yuya.mscsb 0 of 2438 (unchanged,
+  e5fc4e18).
+- ptcl validate clean, no shader added; `effect_ref_check`: no ERROR of ours (R11 0x15122004 is Rosalina's vanilla
+  pair, as above).
+- `tools/yuya_drain_hud_cave_test.py`: 54 ok, 0 failures (version 3: the ordinals with an empty slot, far and dmg_8
+  spans, the 1v1 in dmg_4, layout counts 12 / 1 / 0 and the special modes / subs with no ribbon).
+- `tools/yuya_drain_hud.py check`: 168 spans through the game's decoding, worst 0.0001 units; `flx.py check`: 0
+  mismatches / bad transforms (the earlier art: 84 bad).
+- `tools/exe_chain.py`: every earlier step's hash unchanged, yuya_drain_hud 43597cd2 (Cemu RPXHash cd9931eb);
+  check_gameplay_sites 0 of 3597 differ, check_loaded_words 0 ERROR, rpx_reloc_at exit 0 on vanilla v288, be400445
+  and the new executable; only the region's words changed, its .bss ends 0x04C36EE0 (inside the snapshot range).
+- `tools/port_check.py` over phase 1 ... yuya_vl_params, this package and the HUD art: 0 errors, 61 warnings (as
+  before), U9 clean.
+
+**Previews.** `tools/yuya_fx_preview.py aura NEW_EFFECT_DIR OLD_EFFECT_DIR ECMN TICO_VBN TICO_MAIN_PAC OUT` (the aura
+on his poses and at bind, ours next to the first build), `tools/yuya_fx_preview.py flash NEW_PTCL OLD_PTCL ECMN OUT`
+(first build / rebuild / ASBR data), `tools/yuya_drain_hud_preview.py` (scenarios 1, 4, 7, 8: 1v1 both ways round,
+4 and 8 players, with the version-3 cave and `dmg_4` for a 1v1).
+
+**Build.**
+
+    python3 -I tools/yuya_fx.py bank PHASE1/fighter/yuya/effect/yuya ASBR/launch_eff/ecmn.xfbin OUT/fighter/yuya/effect/yuya
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb
+    python3 tools/exe_chain.py c5f30431.rpx cross_f.rpx
+    python3 -I tools/yuya_drain_hud.py build <the dmg before the drain HUD> <ASBR btl_cmn_launch.xfbin> dmg_out
+    python3 -I tools/yuya_drain_hud.py check dmg_out
+
+The package holds the executable, tico.mscsb, the ptcl and model/EffYuyaStandAura (the .efc and the foot models are
+unchanged); the HUD art, built over the user's dmg, ships on its own.
