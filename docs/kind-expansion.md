@@ -175,8 +175,10 @@ while his Stand is on, the fighters' get_float head 0x02F1DBE4 -> `b 0x04C34004`
 text grown to it; then `yuya_drain_hud` (`tools/yuya_drain_hud_cave.py`: Yuya's drain on the damage panels, ASBR's
 absorb effect as one ribbon from the victim's percent to his and the "+0.8%" / gray "-X.X%" numbers from his VAR_16 -
 VAR_19, fighters/yuya/README.md "Drain HUD and gray health"; the panel update chain under Mewtwo's hook, mewtwo ->
-yuya_drain_hud -> lucario -> ..., Mewtwo's header word 0x04C10008 the only word outside the region) -> 86e4a2a9 (Cemu
-RPXHash 0fb34c25), region `yuya_drain_hud`
+yuya_drain_hud -> lucario -> ..., Mewtwo's header word 0x04C10008 the only word outside the region; version 3 takes the
+layout the game shows, the panel's +0xA0 count and each slot's ordinal among the live slots, no ribbon in the special
+layouts: only the region's words changed) -> 43597cd2 (Cemu RPXHash cd9931eb; version 2 was 86e4a2a9, 0fb34c25), region
+`yuya_drain_hud`
 0x04C36000 - 0x04C37000, the text grown to it; the step list is
 exe_chain.py's docstring), each
 in its own `tools/exe_layout.py` region (the series steps in the series cave 0x04B8B000 - 0x04B8C000), each run through `rpx_patch.py` and its test, so a later step (another

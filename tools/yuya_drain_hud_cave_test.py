@@ -18,9 +18,11 @@ yuya_drain_hud_cave.py's args.
   1), its `yydhribfx_mc` at 1 + k (k = (VAR_16 + 1) / 2), alpha 100; every other panel's span frame 1, ribbon frame
   1, alpha 0; "+0.8%" on the victim's in the absorb glyphs (16 + index), right-aligned, "-2.4%" on Yuya's in the
   gray (2 + index); the numbers' fade over the effect's last 10 frames; a victim right of Yuya (host the victim's,
-  span_frame(6, 2, 1)); a Yuya far right of his victim (slot 4 draining slot 0: host 4, span_frame(6, 0, 4)); the
-  player count from the fighter manager (8 -> the 8-player frames; 1 -> 2 (min); 12 -> 8; a victim slot past it:
-  no ribbon, no victim); VAR_16 0: no ribbon, the gray stays; VAR_19 0: no numbers; "-123.4%"; a victim not live in the fighter
+  span_frame(6, 2, 1)); a Yuya far right of his victim (slot 4 draining slot 0, slot 3 in state 2 before it: host 4,
+  its panel the 4th, span_frame(6, 0, 3)); the layout the game shows (version 3): the players from the panel's
+  layout count (+0xA0: a 1v1 in dmg_4 -> span_frame(4, 0, 1), not dmg_2's; 8 -> the 8-player frames; 1 or 12 -> no
+  ribbon; a victim's panel past it: no ribbon, the numbers stay), mode (+0x186C8) 2 - 8 or sub (+0x186CC) 6 / 0xF ->
+  no ribbon, sub 0xC keeps it; VAR_16 0: no ribbon, the gray stays; VAR_19 0: no numbers; "-123.4%"; a victim not live in the fighter
   table: Yuya's numbers only; a slot in state 2 untouched; the panel fade x 100 on the ribbon and the numbers; the
   clips stopped; the VAR IDs read are 0x0F000310 - 313 on Yuya's current form's WorkModule only.
 Exits 1 on a failure.
@@ -65,7 +67,7 @@ def word_checks(mimg, img):
     check('words: the panel chain mewtwo -> yuya_drain_hud -> the master\'s under Mewtwo', chain,
           ['mewtwo', 'yuya_drain_hud'] + mchain[1:])
     check('words: the header (magic, version, the update it chains: the master\'s under Mewtwo)',
-          tuple(img.w(C.CAVE + o) for o in (0, 4, 8)), (C.MAGIC, 2, M.without(mimg).w(R.PANEL_VT)))
+          tuple(img.w(C.CAVE + o) for o in (0, 4, 8)), (C.MAGIC, 3, M.without(mimg).w(R.PANEL_VT)))
     words2, _i = C.build_all(K.Image(sys.argv[1]))
     check('words: rebuilt over itself, the same args', C.args(words2), a)
     home = M.find(img)
@@ -123,7 +125,7 @@ def panel_checks(path, syms):
         e_.mu.reg_write(UC_PPC_REG_FPR1, f2d(vals.get((e_.r(3), e_.r(4)), 0.0)))
     e.stub(get_float, gf)
     clip = lambda: e.alloc(0x100, b'\0')                  # noqa: E731
-    panel = e.alloc(0xC0 + 0x30C0 * 8, b'\0')
+    panel = e.alloc(0x186D0, b'\0')
     fm = e.alloc(0x100, b'\0')
     e.setw(FM_PTR, fm)
     e.setw(fm + 0x18, 6)
@@ -188,10 +190,12 @@ def panel_checks(path, syms):
     check('span frames: each once, 168 of them', (len(set(got.values())), min(got.values()), max(got.values())),
           (168, 2, 169))
 
-    def frame(f=0, v=0, t=0, gray=0, fade=1.0, yuya=1, players=6):
+    def frame(f=0, v=0, t=0, gray=0, fade=1.0, yuya=1, players=6, mode=0, sub=0):
         for i, n in named.items():
             e.setw(n['obj'] + 4, 0x4A if i in (yuya, 3) else n['kind'] if n['kind'] != 0x4A else 0x01)
-        e.setw(fm + 0x18, players)
+        e.setw(panel + 0xA0, players)
+        e.setw(panel + 0x186C8, mode)
+        e.setw(panel + 0x186CC, sub)
         Y = named[yuya]['wm']
         vals.clear()
         for k, x in enumerate((f, v, t, gray)):
@@ -222,7 +226,9 @@ def panel_checks(path, syms):
     check('hook: the chained update\'s result returned', r, 0x1234)
     check('hook: VAR_16 - VAR_19 (0x0F000310 - 313) read from Yuya\'s WorkModule only (the state-2 Yuya skipped)',
           sorted(set(reads)), [(Y, 0x0F000310 + k) for k in range(4)])
-    check('hook: the player count from the fighter manager', e.w(syms['yd_players']), 6)
+    check('hook: the players from the panel\'s layout count (+0xA0)', e.w(syms['yd_players']), 6)
+    check('hook: each slot\'s panel, its ordinal among the slots not in state 2 (slot 3 none)',
+          [e.w(syms['yd_panel_of'] + 4 * i) for i in range(8)], [0, 1, 2, 8, 3, 4, 5, 6])
     check('tick (VAR_16 1, Yuya slot 1 drains slot 0): one ribbon, on Yuya\'s panel (the later), span frame '
           'span_frame(6, 0, 1) = %d, ribbon frame 2 (1 + k, k 1), alpha 100' % H.span_frame(6, 0, 1),
           rib(o), {1: (H.span_frame(6, 0, 1), 2, 100)})
@@ -248,20 +254,29 @@ def panel_checks(path, syms):
     check('the old victim (Mario) cleared', (o[0]['alpha'], o[0]['text']), (0, ''))
     # far: Yuya in slot 4 drains slot 0
     r, o = frame(f=9, v=1, t=8, gray=0, yuya=4)
-    check('far (Yuya slot 4 drains slot 0): host 4, span_frame(6, 0, 4) = %d, frame 6' % H.span_frame(6, 0, 4),
-          rib(o), {4: (H.span_frame(6, 0, 4), 6, 100)})
+    check('far (Yuya slot 4, the 4th panel, drains slot 0): host 4, span_frame(6, 0, 3) = %d, frame 6'
+          % H.span_frame(6, 0, 3), rib(o), {4: (H.span_frame(6, 0, 3), 6, 100)})
     check('far: the victim\'s "+0.8%"', o[0]['text'], 'p+p0p.p8p%')
     r, o = frame(f=9, v=1, t=8, gray=0, yuya=4, players=8)
-    check('8 players: span_frame(8, 0, 4) = %d' % H.span_frame(8, 0, 4), (rib(o), e.w(syms['yd_players'])),
-          ({4: (H.span_frame(8, 0, 4), 6, 100)}, 8))
-    r, o = frame(f=9, v=1, t=8, gray=0, players=12)
-    check('12 entries -> 8 players', (rib(o), e.w(syms['yd_players'])), ({1: (H.span_frame(8, 0, 1), 6, 100)}, 8))
-    r, o = frame(f=9, v=1, t=8, gray=0, players=1)
-    check('1 entry -> 2 players (and Yuya\'s slot 1 past the fighter manager: nothing)',
-          (rib(o), e.w(syms['yd_players']), o[1]['text']), ({}, 2, ''))
+    check('dmg_8: span_frame(8, 0, 3) = %d' % H.span_frame(8, 0, 3), (rib(o), e.w(syms['yd_players'])),
+          ({4: (H.span_frame(8, 0, 3), 6, 100)}, 8))
+    r, o = frame(f=9, v=1, t=8, gray=0, players=4)
+    check('a 1v1 shown in dmg_4 (layout count 4): span_frame(4, 0, 1) = %d (version 2: dmg_2\'s)'
+          % H.span_frame(4, 0, 1), rib(o), {1: (H.span_frame(4, 0, 1), 6, 100)})
+    for pl in (12, 1, 0):
+        r, o = frame(f=9, v=1, t=8, gray=8, players=pl)
+        check('layout count %d: no span frames, no ribbon; the numbers stay' % pl,
+              (rib(o), e.w(syms['yd_players']), o[0]['text'], o[1]['text']), ({}, 0, 'p+p0p.p8p%', 'g-g0g.g8g%'))
     r, o = frame(f=9, v=3, t=8, gray=8, players=2)
-    check('a victim slot past the player count (slot 2 of 2): no ribbon, no victim; Yuya\'s gray',
-          (rib(o), o[2]['text'], o[1]['text']), ({}, '', 'g-g0g.g8g%'))
+    check('a victim\'s panel past the layout (the 3rd of dmg_2): no ribbon; the numbers stay',
+          (rib(o), o[2]['text'], o[1]['text']), ({}, 'p+p0p.p8p%', 'g-g0g.g8g%'))
+    for md, sb in ((2, 0), (5, 0), (6, 0), (8, 0), (0, 6), (1, 0xF), (9, 6)):
+        r, o = frame(f=9, v=1, t=8, gray=8, mode=md, sub=sb)
+        check('mode %d sub %d (another layout): no ribbon; the numbers stay' % (md, sb),
+              (rib(o), o[0]['text'], o[1]['text']), ({}, 'p+p0p.p8p%', 'g-g0g.g8g%'))
+    for md, sb in ((1, 0xC), (9, 0), (0, 3)):
+        r, o = frame(f=9, v=1, t=8, gray=8, mode=md, sub=sb)
+        check('mode %d sub %d (dmg_n): the ribbon' % (md, sb), rib(o), {1: (H.span_frame(6, 0, 1), 6, 100)})
     r, o = frame(f=0, v=0, t=0, gray=1234)
     check('the effect over (VAR_16 0): no ribbon anywhere, Yuya\'s "-123.4%" stays',
           (rib(o), o[1]['text'], o[0]['alpha']), ({}, 'g-g1g2g3g.g4g%', 0))

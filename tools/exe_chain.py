@@ -53,8 +53,9 @@ The chain (docs/kind-expansion.md "The series symbol"):
   (0x037EDCB4); region team_vars 0x04C35000 - 0x04C36000, the text grown to it; test tools/team_vars_test.py OUT IN)
 - yuya_drain_hud: tools/yuya_drain_hud_cave.py (Yuya's drain on the damage panels: ASBR's absorb effect as one
   ribbon from the drained fighter's percent to his, the victim's "+0.8%" and his gray health "-X.X%", from his
-  VAR_16 - VAR_19; the panel update chain under Mewtwo's hook (mewtwo -> yuya_drain_hud -> lucario -> ...); region
-  yuya_drain_hud 0x04C36000 - 0x04C37000, the text grown to it; test tools/yuya_drain_hud_cave_test.py OUT IN)
+  VAR_16 - VAR_19; the panel update chain under Mewtwo's hook (mewtwo -> yuya_drain_hud -> lucario -> ...); version 3:
+  the layout the game shows (the panel's +0xA0) and each slot's panel by its ordinal; region yuya_drain_hud 0x04C36000 -
+  0x04C37000, the text grown to it; test tools/yuya_drain_hud_cave_test.py OUT IN)
 - (next steps go here, each in its own region: tools/exe_layout.py)
 """
 import argparse

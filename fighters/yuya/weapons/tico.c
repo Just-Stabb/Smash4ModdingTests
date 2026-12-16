@@ -4942,10 +4942,17 @@ int yy_find_owner()
 // (0x34A002A, ecmn_stand_start00) where he is and the gold aura (0x34A002D, EffYuyaStandAura, following his RotN:
 // ASBR's t0) at his size; hidden after shown: the Stand-off flash (0x34A002B) and the aura ended. The flashes are
 // world-placed (EffectModule 0x3, as Luma's own KO effect after hiding him: a following effect is hidden with him).
-// The aura model is 401 frames (one period of its scroll): renewed every 400 (0x190) frames while he is shown.
+// The aura model is 401 frames (one period of its scroll): renewed every 400 (0x190) frames while he is shown, and
+// at once when it is gone while he is shown (Training's Reset keeping Yuya's VARs: the game's clear-all kills every
+// effect, the aura with them, while Highway Star stays shown). Gone: EffectModule(0x1A, handle) is the effect
+// system's is_exist (MSC case 0x02C2E64C -> vt +0x15C -> 0x0334C78C: the handle matches its record's live handle
+// word, which the record reset 0x0334CDB4 zeroes on every kill); the handle is EffectModule(0x30), the last request's
+// (vt +0x2FC: the module's +0x14, set by the following request vt +0x64). Effects are simulated state, so this is
+// as deterministic (rollback-safe) as the effect itself.
 // ---------------------------------------------------------------------------------------------------------------
 int yy_fx_vis;              // shown on the last yy_vis (0 / 1)
 int yy_fx_t;                // frames since the aura was made
+int yy_fx_h;                // the aura's effect handle
 
 void yy_fx_flash(int id)
 {
@@ -4956,7 +4963,10 @@ void yy_fx_flash(int id)
 void yy_fx_aura()
 {
     EffectModule(0x2723, 0x34a002d, 0x1, 0x1);
-    EffectModule(0x2712, 0x34a002d, 0x7d2, 0, 0, 0, 0, 0, 0, yy_scale(), 0);
+    // joint 0x7D0 + his jtb entry (one table, entry n = bone n): 0x7D1 RotN (ASBR's t0); the first build's 0x7D2 was
+    // HipN, whose +Y points down in his stances (the aura upside down)
+    EffectModule(0x2712, 0x34a002d, 0x7d1, 0, 0, 0, 0, 0, 0, yy_scale(), 0);
+    yy_fx_h = EffectModule(0x30);
     yy_fx_t = 0;
 }
 
@@ -4973,7 +4983,7 @@ void yy_vis(int on)
         else
         {
             yy_fx_t += 0x1;
-            if (yy_fx_t >= 0x190)
+            if (yy_fx_t >= 0x190 || EffectModule(0x1a, yy_fx_h) == 0)
             {
                 yy_fx_aura();
             }

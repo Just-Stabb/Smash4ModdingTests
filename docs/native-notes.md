@@ -2239,6 +2239,12 @@ From the MSC handler `0x02C2CEC8` (int ops 3 - 0x35 switch at `0x02C2CF94`, the 
 - `0x17` (handle, x, y, z) world position (vt `+0x11C`), `0x18` (handle, rx, ry, rz) rotation in degrees,
   `0x19` (handle, sx, sy, sz) scale, `0x6` / `0x8` kill by handle, `0x30` the last request's handle (vt `+0x2FC`:
   `+0x14`).
+- `0x1A` (handle): **is the effect alive** (case `0x02C2E64C` -> vt `+0x15C` `0x02C2C144` -> EffectSystem is_exist
+  `0x0334C78C` -> `0x032F0744`: the record at the handle's top byte (< 100) still holds that handle word; returns
+  1 / 0, handle 0 -> 0). A kill zeroes the word (record reset `0x0334CDB4`, from kill-at-once `0x0334D568`; the
+  manager's kill-all `0x032EE7F8` runs it on every live record), so it reads 0 after the effect ends or the game's
+  clear-all. The following request (vt `+0x64`) sets `+0x14` to the new handle, so `0x30` right after a `0x2712` /
+  `0x2717` gives it (Highway Star's aura, `tico.c` yy_vis: made again when the Training reset's clear-all removed it).
 - `0x272C` / `0x273C`: `0x2710`'s request on a bone (id, bone, pos, rot, size, random pos, random rot, flag)
   plus r, g, b in 0 - 255 (divided by 255, vt `+0x27C` on the new handle: `LAST_EFFECT_SET_COLOR`'s);
   `0x2730` / `0x273D` the same after the following request (vt `+0x64`). They return 1, not the handle: read

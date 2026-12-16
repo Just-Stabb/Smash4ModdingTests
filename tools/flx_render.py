@@ -144,7 +144,7 @@ class Movie:
             else:
                 name = f.instance_name(p) or '#%d' % p.char
                 cpath = (path + '/' if path else '') + name
-                cm = _mul(m, f.transforms[p.xform].matrix()) if p.xform != flx.NONE16 else m
+                cm = _mul(m, f.transforms[p.xform].game_matrix()) if p.xform != flx.NONE16 else m   # as the game
                 cc = _ctx(ct, f.colors[p.color]) if p.color != flx.NONE16 else ct
                 cf = self._child_frame(sprite, frame, p, cpath, over)
                 if cf is None:

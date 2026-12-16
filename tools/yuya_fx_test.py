@@ -63,6 +63,34 @@ def pure():
           m.shape == (16, 16) and m[7, 7] == 1.0 and m[8, 8] == 1.0 and (m == m[::-1, ::-1]).all())
     del c
 
+    # the aura's placement (ASBR: mesh bone z -80, trall (0, 0, -50) x 0.6, standAuraScale 0.8, on t0 = his RotN)
+    o = FX.aura_place(np.array([[0.0, 0.0, 80.0], [0.0, 0.0, 180.0], [10.0, 20.0, 80.0]]))
+    check('aura: the mesh bone\'s origin at trall: 50 cm under t0 x 0.8 x 0.1 = 4 units under RotN, on his +Y',
+          np.allclose(o[0], [0.0, -4.0, 0.0]), str(o[0]))
+    check('aura: +100 cm up the rig (its +Z) = +100 x 0.6 x 0.8 x 0.1 = 4.8 units up RotN\'s +Y (not down: upright)',
+          np.allclose(o[1] - o[0], [0.0, 4.8, 0.0]), str(o[1] - o[0]))
+    check('aura: the rig\'s X / Y -> RotN\'s Z / X (t0\'s frame change C^T)', np.allclose(o[2] - o[0], [0.96, 0.0, 0.48]),
+          str(o[2] - o[0]))
+    tu, tv = FX.aura_uv_trans('ecmn_stand_aura00_skin00', 0)
+    tu2, tv2 = FX.aura_uv_trans('ecmn_stand_aura00_skin00', FX.AURA_FRAMES - 1)
+    su, sv = FX.AURA_UV_SCALE['ecmn_stand_aura00_skin00']
+    v = 0.3
+    check('aura: the UV transform gives ASBR\'s uv x (2, 0.5) + offset (frame 0: V 0.15; the period\'s end: + (1, 6))',
+          abs(1 - sv * (1 - (v + tv)) - sv * v) < 1e-9 and abs((tu2 - tu) * su - 1.0) < 1e-9 and
+          abs(sv * (tv2 - tv) - 6.0) < 1e-9, str((tu, tv, tu2, tv2)))
+    # the flashes' scrolled billboards: SLICES emitters one after another
+    ring = FX.STAND_ON[0]
+    parts = FX.slices(ring)
+    check('flash: the start ring in %d parts covering its life' % FX.SLICES,
+          len(parts) == FX.SLICES and parts[0][0] == 0.0 and parts[-1][1] == 1.0 and
+          all(a[1] == b[0] for a, b in zip(parts, parts[1:])))
+    check('flash: the start ring\'s V offset 0 -> -0.45 over its 24 frames (ring20f, a sample every 4 frames)',
+          abs(FX.uv_at(ring, 0.0)[0]) < 1e-9 and abs(FX.uv_at(ring, 1.0)[0] + 0.45) < 1e-9, str(FX.uv_at(ring, 1.0)))
+    check('flash: every billboard 10 units x standAuraScale 0.8 (ASBR\'s 1 m quad)', FX.BILL == 8.0 and
+          all(pc['base'] in (FX.BILL, (FX.BILL, FX.BILL)) for pc in FX.STAND_ON + FX.STAND_OFF))
+    a = FX.alpha_ramp(ring)
+    check('flash: a held alpha fades from FADE_TAIL', a == (1.0, 1.0, 0.0, 0.5, FX.FADE_TAIL), str(a))
+
     # clean: flat
     old = [ge2(0x34A0004), C('LAST_EFFECT_SET_COLOR', 1.0, 0.5, 0.5), C('FRAME', 3.0), ge2(0x100008F),
            C('LAST_EFFECT_SET_RATE', 2.0)]
@@ -328,8 +356,8 @@ def msc(path):
     L = T.Luma(path, cpath)
     L.run('func_43')
 
-    def fx():
-        return [c[1] for c in L.calls if c[0] == 0x1C]
+    def fx():                                       # the effect calls but the reads (0x30 the handle, 0x1A is_exist)
+        return [c[1] for c in L.calls if c[0] == 0x1C and c[1][0] not in (0x1A, 0x30)]
     L.slot(2, x=30.0, y=10.0, on=1.0, claim=1.0)
     L.frame()
     f = fx()
@@ -338,11 +366,16 @@ def msc(path):
           L.vis == 1 and len(on) == 1 and on[0][1] == FX.ID_ON and
           abs(T.i2f(on[0][2]) - L.pos[0]) < 1e-4 and abs(T.i2f(on[0][3]) - (L.pos[1] + 10.25)) < 1e-4,
           str([hex(a[1]) for a in on]))
-    check('MSC Stand on: the aura (0x34A002D) killed (1, 1) then made on RotN (2002)',
+    check('MSC Stand on: the aura (0x34A002D) killed (1, 1) then made on RotN (2001: 0x7D0 + his jtb entry 1; 2002 is '
+          'HipN, the first build\'s: upside down)',
           [a[:2] for a in f if a[1] == FX.ID_AURA] == [(0x2723, FX.ID_AURA), (0x2712, FX.ID_AURA)] and
-          [a for a in f if a[0] == 0x2712][0][2] == 2002)
+          [a for a in f if a[0] == 0x2712][0][2] == 2001)
+    h = L.fx_last
+    check('MSC Stand on: the aura\'s handle kept (EffectModule 0x30 after its request)',
+          L.G('yy_fx_h') == h and L.fx.get(h) == FX.ID_AURA, '%s %s' % (L.G('yy_fx_h'), L.fx))
     L.frame()
-    check('MSC held on: nothing new', fx() == [])
+    check('MSC held on: nothing new; the aura asked alive by its handle (EffectModule 0x1A)',
+          fx() == [] and L.count(0x1C, (0x1A, h)) == 1)
     n = 0
     for _ in range(398):
         L.frame()
@@ -350,6 +383,10 @@ def msc(path):
     L.frame()
     check('MSC the aura renewed 400 frames after it was made (its model\'s 401 frames), nothing before',
           n == 0 and [a[0] for a in fx()] == [0x2723, 0x2712])
+    L.clear_effects()                               # every effect killed (the game's clear-all: Training's Reset)
+    L.frame()
+    check('MSC the aura gone while shown (the clear-all): made again the next frame, no flash',
+          [(a[0], a[1]) for a in fx()] == [(0x2723, FX.ID_AURA), (0x2712, FX.ID_AURA)] and L.vis == 1)
     L.slot(2, x=30.0, y=10.0, on=1.0, hide=1.0, claim=2.0)
     L.frame()
     f = fx()

@@ -131,7 +131,15 @@ A flag byte, then the fields that are present, in this order:
   `0x33 … 0, 0x8000` mirrors horizontally; `0x33 … 0x8000, 0` mirrors vertically. This was checked on
   `go_us_en`'s mirrored quarters.
 - The matrix is `a = sx·cos B, b = sx·sin B, c = −sy·sin A, d = sy·cos A`.
-- Flag combinations seen: 0x03, 0x07, 0x0F, 0x13, 0x17, 0x1F, 0x33, 0x37, 0x3F.
+- Flag combinations seen: 0x03, 0x07, 0x0F, 0x13, 0x17, 0x1F, 0x33, 0x37, 0x3F. **They are the only ones the game
+  decodes** (0x034024A8, called at an instance's creation 0x032CC648 and on a transform change 0x032CCF9C, switches on
+  the whole byte). Any other byte (e.g. 0x2F, scale x / y with angle B alone) only stores x / y aside (clip +0xD8 /
+  +0xDC); the instance's matrix (+0x44) is not written, so it keeps its earlier one: identity at (0, 0) if it was
+  created on that frame. Yuya's first drain HUD mirrored its spans with 0x2F and the game drew the ribbon unscaled at
+  the host panel's origin (a purple streak right of the percent). A mirror is `0x33`/`0x3F … A 0, B 0x8000`.
+  `flx.GAME_FLAGS` lists them; `flx.py check` and `port_check` (U9) flag any other; `flx_render` draws as the game.
+- The game's 0x3F case (and 0x1F, 0x33 alike): `m0 = sx·cos B, m1 = −sx·sin B, m2 = sy·sin A, m3 = sy·cos A` (A the
+  first u16, B the second; y up), the matrix above in screen coordinates.
 - Records are **byte-packed** (not aligned). Placements reference a transform by its **byte offset**
   into this section.
 

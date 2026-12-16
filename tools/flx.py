@@ -6,7 +6,8 @@ Format: docs/flx2-format.md.
   python3 tools/flx.py info FILE.flx [-v] [SPRITE...]  header, tables and the sprites' timelines
                                                    (-v: whole display list at every keyframe)
   python3 tools/flx.py tlst texlist.lst            the texture list's images
-  python3 tools/flx.py check DIR...                round trip every .flx / texlist.lst under DIR
+  python3 tools/flx.py check DIR...                round trip every .flx / texlist.lst under DIR (and every
+                                                   transform's flag byte one the game decodes: GAME_FLAGS)
 
 A movie is Flash-like: sprites (movie clips; sprite 0 is the root) with frames, frame labels and
 keyframes; each keyframe is the full display list of that frame: placements of images, sprites
@@ -29,6 +30,11 @@ NONE16 = 0xFFFF
 NONE32 = 0xFFFFFFFF
 KIND_IMAGE, KIND_SPRITE, KIND_NAMED_SPRITE, KIND_TEXT = 0, 1, 2, 4
 KIND_NAMES = {0: 'image', 1: 'sprite', 2: 'sprite', 4: 'text'}
+# the transform flag bytes the game decodes (0x034024A8: a switch on the whole byte). Any other byte (0x2F: scale x and
+# y with angle B alone, 0x23, 0x0B ...) only stores x / y aside; the instance's matrix is never written, so it keeps
+# the one it had (identity at (0, 0) when the instance was created on it): drawn unscaled at its parent's origin
+# (Yuya's drain HUD's first mirrored spans, docs/flx2-format.md). Write only these.
+GAME_FLAGS = frozenset((0x03, 0x07, 0x0F, 0x13, 0x17, 0x1F, 0x33, 0x37, 0x3F))
 
 
 def _pad4(b):
@@ -80,6 +86,11 @@ class Transform:
         rx = self.rot2 * math.pi / 0x8000 if f & 0x20 else ry
         return (sx * math.cos(rx), sx * math.sin(rx), -sy * math.sin(ry), sy * math.cos(ry),
                 self.x if f & 1 else 0.0, self.y if f & 2 else 0.0)
+
+    def game_matrix(self, prev=(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)):
+        """the matrix as the game sets it: matrix() for a flag byte it decodes (GAME_FLAGS), else PREV (the
+        instance's earlier matrix: identity at (0, 0) on its creation)"""
+        return self.matrix() if self.flags in GAME_FLAGS else tuple(prev)
 
     def encode(self):
         f = self.flags
@@ -293,6 +304,7 @@ class Flx:
         return len(self.infos) - 1
 
     def add_transform(self, t):
+        assert t.flags in GAME_FLAGS, 'transform flags 0x%02X: the game does not decode them (GAME_FLAGS)' % t.flags
         if t in self.transforms:
             return self.transforms.index(t)
         self.transforms.append(t)
@@ -644,8 +656,27 @@ def dump(f, only=None, full=False, out=sys.stdout):
             prev = k
 
 
+def bad_transforms(f):
+    """[(sprite, frame index, instance name or '#char', flags)]: the placements whose transform's flag byte the game
+    does not decode (GAME_FLAGS; such an instance keeps its earlier matrix)"""
+    out = []
+    seen = set()
+    for si in range(len(f.sprites)):
+        for fi in range(f.sprites[si].nframes):
+            for pi in f.frame_key(si, fi).places:
+                p = f.places[pi]
+                if p.xform == NONE16 or (si, pi) in seen:
+                    continue
+                seen.add((si, pi))
+                fl = f.transforms[p.xform].flags
+                if fl not in GAME_FLAGS:
+                    out.append((si, fi, f.instance_name(p) or '#%d' % p.char, fl))
+    return out
+
+
 def check(paths):
-    """byte-exact round trip of every .flx / texlist.lst under paths"""
+    """byte-exact round trip of every .flx / texlist.lst under paths, and every placement's transform flags ones the
+    game decodes"""
     n = bad = 0
     for top in paths:
         for root, _, files in os.walk(top):
@@ -653,7 +684,12 @@ def check(paths):
                 p = os.path.join(root, fn)
                 if fn.endswith('.flx'):
                     d = open(p, 'rb').read()
-                    ok = write(read(d)) == d
+                    f = read(d)
+                    ok = write(f) == d
+                    for si, fi, nm, fl in bad_transforms(f):
+                        bad += 1
+                        print('TRANSFORM %s: sprite %d frame %d %s flags 0x%02X (not decoded by the game: it keeps '
+                              'its earlier matrix)' % (p, si, fi + 1, nm, fl))
                 elif fn == 'texlist.lst':
                     d = open(p, 'rb').read()
                     ok = Tlst(d).build() == d
@@ -663,7 +699,7 @@ def check(paths):
                 if not ok:
                     bad += 1
                     print('MISMATCH', p)
-    print('%d files, %d mismatches' % (n, bad))
+    print('%d files, %d mismatches / bad transforms' % (n, bad))
     return bad == 0
 
 
