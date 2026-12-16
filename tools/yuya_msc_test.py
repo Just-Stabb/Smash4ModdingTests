@@ -85,6 +85,11 @@ The Stand-off specials (README "Stand-off specials"):
   W  (with --base, the previous build) Stand on unchanged: the same Stand-on scenarios (every special: charges, Stand
      Rush, the command grab, the travel and ledge pull; the publish, the shifts; Highway Star's follow, split,
      travel, hit, hidden) run in both builds give the same calls (all but the reads), requests, motions, VARs, places
+  RS Training Mode's Reset with the Stand on (README "Training reset"; reset_checks): Highway Star kept, his globals
+     with him, Yuya set up again in place with his VARs forgotten or kept: no second Highway Star, he keeps his
+     Yuya, reads no slot past 0 - 7, requests effects only from bank 0x34A's 0x00 - 0x2F, is placed at Yuya's new
+     place; VARs forgotten: hidden, the off flash, the aura killed, and the on flash and a new aura when the Stand
+     comes on again; VARs kept: still shown, the aura (killed by the game's clear-all) back by its 0x190-frame renewal
 Each check prints ok / FAIL; exit 1 on a failure.
 """
 import csv
@@ -2617,6 +2622,82 @@ def standoff_hs_checks(path, cpath):
 READS = {0x17, 0x15, 0x13, 0x1D, 0x25, 0xA, 0x2F}
 
 
+def reset_checks(ypath, ycpath, tpath, tcpath):
+    """Training Mode's Reset with the Stand on (fighters/yuya/README.md "Training reset"): what the game does, as read in
+    the executable: Highway Star stays (the reset's article removal, 0x02E48080 -> ArticleModule vt +0x3C(4), takes
+    only kinds whose article flags have bit 0x80; Luma's 0x1C4C has not), his MSC globals with him; the effect
+    manager's clear-all kills every effect; Yuya is set up again in place, or not (not settled: both are replayed). If
+    his object set-up runs, the WorkModule reset (acmd_ext_cave's hk_wmreset) forgets his VARs: VAR_24 - 31 read 0,
+    so Highway Star sees SLOTn_SHARED 0 - 7 at 0."""
+    # Yuya: one Highway Star made, Stand on
+    for wm in (True, False):
+        y = Yuya(ypath, ycpath)
+        y.gset('global1', 0x4A)
+        y.shift(0x14F)
+        y.floats[VAR] = 1.0
+        y.shift(0x0)
+        if wm:                                               # his object set-up: the VARs forgotten
+            y.floats = {k: v for k, v in y.floats.items() if not 0x0F000300 <= k < 0x0F000340}
+            y.gset('global4', 0x14F)
+            y.run('func_2161')
+        for st in (0x14F, 0x0, 0x0):
+            y.shift(st)
+        what = 'VARs cleared' if wm else 'VARs kept'
+        check('RS reset (%s): no second Highway Star (he stays: ArticleModule 0x2717 says so)' % what, y.made == 1,
+              'made %d' % y.made)
+        check('RS reset (%s): the Stand %s' % (what, 'off (VAR_24 0)' if wm else 'still on'),
+              y.var(0) == (0.0 if wm else 1.0), str(y.var(0)))
+
+    def fx(L, op, idx):
+        return L.count(0x1C, (op, idx))
+
+    # Highway Star across the reset
+    for wm in (True, False):
+        L = Luma(tpath, tcpath)
+        L.run('func_43')
+        L.slot(2, x=30.0, y=10.0, on=1.0, claim=1.0)
+        L.frame()
+        on0 = (L.vis, fx(L, 0x3, 0x34A002A), fx(L, 0x2712, 0x34A002D))
+        for _ in range(3):
+            L.slot(2, x=30.0, y=10.0, on=1.0, claim=2.0)
+            L.frame()
+        check('RS before: shown, the on flash and the aura once', on0 == (1, 1, 1) and L.vis == 1, str(on0))
+        what = 'VARs cleared' if wm else 'VARs kept'
+        if wm:
+            L.slot(2, x=-60.0, y=0.0, on=0.0, hide=0.0, claim=0.0, scale=0.0)
+        else:
+            L.slot(2, x=-60.0, y=0.0, on=1.0, claim=2.0)
+        L.frame()
+        calls = list(L.calls)
+        reads = sorted({c[1][1] for c in calls if c[0] == 0x17 and c[1][0] == 0 and 0x0F000000 <= c[1][1] < 0x10000000})
+        bad = [hex(r) for r in reads if not (POS <= r < POS + 32 or KIND + 8 * 3 <= r < KIND + 8 * 11 or
+                                             SHARED <= r < SHARED + 64 or TEAM_OF + 3 <= r <= TEAM_OF + 10)]
+        check('RS reset (%s): Highway Star keeps his Yuya (slot 2) and reads only slots 0 - 7' % what,
+              L.G('yy_slot') == 2 and reads and not bad, 'slot %s, %d reads, out of range %s' % (L.G('yy_slot'), len(reads),
+                                                                                         bad))
+        ids = sorted({c[1][1] for c in calls if c[0] == 0x1C and c[1][0] in (0x3, 0x2712, 0x2723)})
+        check('RS reset (%s): effects only from his bank (0x34A00xx, the .efc\'s 0x00 - 0x2F)' % what,
+              all(0x34A0000 <= i <= 0x34A002F for i in ids), ' '.join('0x%X' % i for i in ids))
+        check('RS reset (%s): placed at Yuya\'s new place' % what, abs(L.pos[0] - (-60.0 + FWD)) < 1e-3, str(L.pos))
+        if wm:
+            check('RS reset (VARs cleared): hidden, the off flash once, the aura killed, attacks cleared',
+                  (L.vis, fx(L, 0x3, 0x34A002B), L.count(0x1C, (0x2723, 0x34A002D, 1, 1)), L.count(0x2E, (0x2719,)))
+                  == (0, 1, 1, 1))
+            L.slot(2, x=-60.0, y=0.0, on=1.0, claim=0.0)       # his Stand turned on again
+            L.frame()
+            check('RS after (VARs cleared): the Stand on again: shown, the on flash and a new aura',
+                  (L.vis, fx(L, 0x3, 0x34A002A), fx(L, 0x2712, 0x34A002D)) == (1, 1, 1))
+        else:
+            # the clear-all killed the aura; nothing in his MSC sees it: the aura's renewal (every 0x190 frames)
+            # brings it back. A known gap (README "Training reset"), not the crash
+            n, t = 0, 0
+            while n == 0 and t < 0x200:
+                L.frame()
+                n, t = fx(L, 0x2712, 0x34A002D), t + 1
+            check('RS reset (VARs kept): still shown, no flash; the aura back by its renewal (%d frames)' % t,
+                  L.vis == 1 and n == 1 and t <= 0x190)
+
+
 def is_read(sid, a):
     op = a[0] if a else None
     return sid in READS or sid == 0x12 and op in (0x7, 0x2712) or sid == 0x18 and op in (0, 0x1, 0x6) or sid == 0xE \
@@ -2768,6 +2849,7 @@ def main():
     hs_special_checks(a[1], tc)
     standoff_checks(a[0], yc)
     standoff_hs_checks(a[1], tc)
+    reset_checks(a[0], yc, a[1], tc)
     if 'float yy_vl(' in open(tc).read():
         vl_checks(a[0], yc, a[1], tc, vl, base)
     else:

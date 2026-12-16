@@ -1820,3 +1820,50 @@ and place are ours; the gray rate's reading (above).
     python3 tools/exe_chain.py c5f30431.rpx cross_f.rpx
     python3 -I tools/yuya_drain_hud.py build <installed data/ui/info/dmg> <ASBR btl_cmn_launch.xfbin> dmg_out
     python3 -I tools/yuya_drain_hud.py check dmg_out
+
+## Training reset (crash report: Reset in Training Mode with the Stand on)
+
+**The report.** Training Mode, Stand on, Reset: the game crashed. Cemu's log (exe 86e4a2a9, RPX hash 0fb34c25): 40
+lines `GX2RSetAttributeBuffer(): Offset exceeds buffer size`, five a frame for 8 frames, then nothing (no crash log:
+Cemu itself died, as in docs/rollback-netplay.md's case). The game's only caller is NU's attribute-buffer setter
+`0x036F3CE4`, which binds a model polygon's vertex streams: something is drawn from a buffer too small for it. Past cases
+of the same line: an effect from a bank not loaded (Hero's Whack), heap corruption (Supamario's eft sizing, Sephiroth's
+joint overrides, an article hitbox Part past its groups: docs/ultimate-port-guide.md's catalogue).
+
+**What the reset does, read in the executable (vanilla v288; not run in game).**
+- Highway Star is **not removed**. The reset's per-fighter step (`0x02FB7960` -> `0x02E48080`) removes only the
+  articles whose kind flags (u16 table `0x1018A970`) have bit 0x80 (ArticleModule vt +0x3C(4) -> `0x02C0283C`);
+  Luma's are 0x1C4C (26 of 388 kinds have the bit), and weapon kind 0x1AB copies tico's. So he keeps his MSC globals
+  (`yy_slot`, `yy_fx_vis`, `yy_fx_t`, the footprint state).
+- Object set-up (`0x02BF57B0`) removes no articles (ArticleModule vt +0x24 is `blr`) and its EffectModule reset kills no
+  effects; it does run acmd_ext_cave's `hk_wmreset`, so **if** the reset sets Yuya up again his VARs (VAR_24 - 31:
+  Stand on, the claim, the shared values) read 0. Whether it does is not settled (docs/hot-reload-research.md section
+  4 reads the fighters as reset in place).
+- The game's clear-all (`0x02FB3498`, every cave's `*_clear` chained on it) kills every effect: the aura goes.
+- The bank 0x34A is released only at the fighter's teardown (`0x02E13A54`), which the reset doesn't reach.
+
+**Replayed** (`tools/yuya_msc_test.py` RS, both ways: Yuya's VARs forgotten / kept): no second Highway Star, he keeps
+his Yuya, reads no slot past 0 - 7, asks only bank 0x34A's effects 0x00 - 0x2F (the .efc's 48), is put at Yuya's new
+place. VARs forgotten: hidden, the off flash, the aura killed; the Stand on again brings the on flash and a new aura.
+Nothing in the MSC draws, removes or asks anything the crash could come from. **One gap (not the crash):** with the
+VARs kept, the clear-all kills the aura and nothing tells Highway Star (`yy_fx_vis` stays 1), so it is missing until
+its renewal (up to 0x190 frames). Not fixed: it needs a reset signal Highway Star can read (an article reads
+`PLAYER_KEEP` 0), and it is cosmetic.
+
+The vl build (`yy_vl`: category 4 reads on Highway Star's WorkModule) postdates the crashing build. Its reads are
+fixed fields of group 17 (no index from game state), and an article kept through the reset keeps its WorkModule, so
+it adds nothing here.
+
+**Not pinned down from code.** Five streams a frame fit five polygons drawn at once that are not drawn before the
+reset: Highway Star's five one-triangle VIS meshes (Luma's eye / mouth slots), the footmark (3) and sole (2) prints
+together, or the aura (2) with a footmark (3). Native Luma code asking an effect of Rosalina's bank 0x327 (not loaded),
+drawn only because Highway Star is visible in Stand on, also fits.
+
+**Diagnostic build** (`tools/diag_yuya_reset_cave.py`, test `tools/diag_yuya_reset_test.py`: 0 failed; not in the
+chain): the release executable with OSReport lines `S4YR ...` (cave 0x04C37000 - 0x04C38000, the text grown to it):
+`gx2` every bad offset in NU's setter (offset, the buffer's size, the buffer, stream / stride, three return
+addresses: who draws it), `req` / `made` / `kill` for banks 0x34A / 0x327 and any request to a bank not registered (with
+who asked), `rst` the training restart step. `--sizes NUD...` lists the vertex buffer size of each of our polygons
+(Highway Star's model, the aura, the prints), so a `gx2` line's size names the polygon or rules ours out. Checks on it:
+check_gameplay_sites 0 differ (the `made` hook sits past the rollback patches' `0x032F0250`), check_loaded_words 0
+ERROR, rpx_reloc_at 0 on every hook.
