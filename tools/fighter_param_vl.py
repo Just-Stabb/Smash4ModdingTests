@@ -5,7 +5,9 @@ The game parses each fighter's vl file into a C++ struct whose layout is compile
 executable, one layout per fighter kind (docs/params/fighter_param_vl.md). This tool walks the
 file with that exact layout (reference/params/vl/vl_schema.json, recovered by running the game's
 own parser), so every value gets a stable path, its WorkModule ID when MSC can read it, and the
-labels from reference/params/vl/<Character>.csv.
+labels from reference/params/vl/<Character>.csv. A new kind whose file has a base fighter's layout is
+known by its file name too (ALIASES: fighter_param_vl_yuya.bin = Rosalina's layout, kind 0x4A,
+labels Yuya_and_Highway_Star.csv).
 
 Paths
   m<i>                 top-level member i (m0-m15 = groups 1-16, m16 = the "category 4" block at
@@ -49,6 +51,8 @@ WIDTH_TYPES = {1: (1, 2), 2: (3, 4), 4: (5, 6, 7)}
 TNAME = {1: 's8', 2: 'u8', 3: 's16', 4: 'u16', 5: 'u32', 6: 's32', 7: 'f32', 8: 'str'}
 SCALAR = {'u8': 2, 's8': 1, 'u16': 4, 's32': 6, 'u32': 5, 'f32': 7, 'str': 8, 'str2': 8}
 SPECIAL_CAT = {12: 5, 13: 6, 14: 7, 15: 8}      # member index -> WorkModule category
+# new kinds (tools/kind_expand.py) whose vl file has a base fighter's layout: name -> (base, kind, label CSV)
+ALIASES = {'yuya': ('rosetta', 0x4A, 'Yuya_and_Highway_Star')}
 
 
 class VlError(Exception):
@@ -127,6 +131,8 @@ def schema():
     if _SCHEMA is None:
         with open(SCHEMA_PATH) as f:
             _SCHEMA = json.load(f)['kinds']
+        for name, (base, kind, sheet) in ALIASES.items():
+            _SCHEMA[name] = dict(_SCHEMA[base], kind=kind, csv=sheet)
     return _SCHEMA
 
 
@@ -141,8 +147,12 @@ def resolve_kind(name):
     s = schema()
     if name in s:
         return name
+    try:
+        num = int(str(name), 0)
+    except ValueError:
+        num = None
     for k, v in s.items():
-        if v['csv'].lower() == name.lower() or str(v['kind']) == str(name):
+        if v['csv'].lower() == name.lower() or str(v['kind']) == str(name) or v['kind'] == num:
             return k
     raise VlError('unknown fighter kind %r (use the file name, e.g. kirby, or the CSV name)' % name)
 

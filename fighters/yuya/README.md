@@ -285,6 +285,35 @@ Tell me which of these differ, and for 2. which of the three you see.
 - The toggle's lag becomes the lengths of ASBR's `STY_S_IN` / `STY_S_OUT`; the offsets ASBR's `STAND_OFFSET_SET`.
 - `docs/yuya-build-plan.md` (the plan) and `docs/yuya-moveset-plan.md` (the moves).
 
+## Editing Yuya / Highway Star's params
+
+**The sheet:** `reference/params/vl/Yuya_and_Highway_Star.csv`: every value of `fighter_param_vl_yuya.bin` with what it
+does for Yuya / Highway Star now, a status (Stand on stat, Highway Star: used, Yuya: used, Stand-off special, Unused now
+(Rosalina/Luma only), Unknown), its evidence and confidence. `tools/fighter_param_vl.py` labels his file with it
+(`dump fighter_param_vl_yuya.bin`, no `--kind` needed). `tools/yuya_param_labels.py` writes it from the shipped files,
+plus a spreadsheet (a sheet per section, his fighter_param row 74, and what is not in a param file: Highway Star's
+game.bin scripts per move, Yuya's body script flags, the MSC constants) and the **Smash Forge labels**
+(`reference/params/vl/smashforge/`: copy the two .ini files into Forge's `param_labels` folder, README.txt there;
+`tools/forge_labels.py check` reads them as Forge does).
+
+| Change | File | Where | Rebuild |
+|---|---|---|---|
+| Stand-off stats: walk / run / jumps / air / gravity / weight, size (44) | `param/fighter/fighter_param.bin` | row 74 (kind 0x4A); `tools/fighter_param.py set FILE OUT 74 INDEX=VALUE` | none |
+| Stand-on stats | `param/fighter/fighter_param_vl_yuya.bin` | group 13 (m12) fields 0 - 3, 5 - 14, 16 - 18, all 4 entries alike; `tools/yuya_stats.py set` (-1 = the Stand-off value) | none |
+| A move's cancel frame, intangibility, blend | the vl file | group 1, entry = motion id (StandOn* 0x253 - 0x264), value 2 / 3 - 4 / 1 | none |
+| His hurtboxes, ledge-grab boxes, ground box, idle odds | the vl file | groups 5, 7, 4, 2 | none |
+| Air down special drift and gravity (both Stands) | the vl file | group 16 (m15) fields 0 - 2, all 4 entries | none |
+| Highway Star's HP (9999) and the knockback he takes | the vl file | group 17 (m18) fields 6, 8, 9 | none |
+| Highway Star's hurtbox, the Power Star (his Final Smash), his crawl speeds | `fighter_param_vl_rosetta.bin` (Rosalina's: the game reads hers for him, his copies do nothing) | groups 18, 23+, 16+ | none; changes Rosalina too |
+| Hitboxes: damage, angle, knockback, size, frames | `fighter/yuya/script/animcmd/body` and `weapon/tico` game.bin | Sm4shCommand (the spreadsheet lists Highway Star's script per move) | none |
+| Special timings, distances, charge, drain, Stand toggle and Stand Rush windows | MSC constants (`yy_*()` in `yuya.c` / `weapons/tico.c`) | the spreadsheet's "MSC constants" sheet | MSC recompile: send the values |
+
+Values that do nothing now (status "Unused now"): groups 14 and 15 (Rosalina's side / up specials), group 13 fields 4
+and 15, group 16 fields 3 - 17, most of group 17 (Luma's own fields, read only by Luma's MSC, which Highway Star no longer
+runs), and groups 18 - 23 and the members after them (the game reads Rosalina's file for those). Group 12's stat-boost
+modifiers (Rosalina's) name group 13 fields 7 and 8 (now the Stand-on jump speed max and jump height) x 1.2: a "Special"
+stat boost (equipment / Smash Tour) may scale them (not checked in game).
+
 ## Phase 2: models
 
 Yuya's and Highway Star's own models from ASBR in place of Rosalina's and Luma's (`docs/yuya-build-plan.md` phase 2).
@@ -923,7 +952,9 @@ NAME is the fighter_param name (`tools/fighter_param.py`'s: `walk_speed_max`, `r
 negative) means "the same as Stand off" (the executable then answers the fighter_param value). For example
 `python3 tools/yuya_stats.py set fighter_param_vl_yuya.bin out.bin run_speed_max=2.0 weight=-1`. A Sm4sh param editor
 shows the same values as group 13 (special_n) entries 0 - 3, fields 0 - 18 (field 4, `0x05000004`, and field 15, a
-u32, are not stats: field 4 is the Stand-off neutral special's max charge, which his MSC reads).
+u32, are not stats. Field 4 was the Stand-off neutral special's max charge while that was Rosalina's status; since the
+Stand-off specials pass it is `yy_fn_charge_max()` in `yuya.c` and field 4 is read only by Rosalina's own neutral
+special code, which his guards skip: "Editing Yuya / Highway Star's params" below).
 
 How it works: the fighters' WorkModule get_float head (0x02F1DBE4, on the chain `b 0x037EDC78`) is extended by the
 `yuya_stats` cave (0x04C34000 - 0x04C35000, no writable data): a fighter_param read (category 3) at one of the 17
