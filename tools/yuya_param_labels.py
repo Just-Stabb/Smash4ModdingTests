@@ -203,7 +203,8 @@ TUNABLE = {
               '(about Smashville\'s width)', 'yuya.c yy_hi_dist_max(), tico.c yy_tv_dmax()', '139.297'),
     (15, 9): (ST_OFF, 'Up special (Stand off)', 'Stand off: up special shortest travel',
               'units (x his size): the Stand-off up special\'s travel uncharged (ASBR SPA_04\'s M travel); its flight '
-              'speed goes from 0.5 (here) to 1.5 a frame (the longest travel, field 8). Default 23.5',
+              'speed goes from 1 (here) to 2 a frame (the longest travel, field 8; bug 1216: was 0.5 - 1.5; tico.c '
+              'yy_tvo_speed_l / _h). Default 23.5',
               'yuya.c yy_hio_dist_min(), tico.c yy_tvo_speed_of()', '23.5'),
     (15, 10): (ST_OFF, 'Side special (Stand off)', 'Stand off: side stomps, nearest',
                'units (x his size) ahead of Yuya where the footprints stomp uncharged. Default 13',
@@ -267,11 +268,13 @@ for _k, _v in {
              'how far forward he goes in the Stand-on neutral (the command grab), %s. Default 90' % ASBR,
              'tico.c yy_n_travel()', '90'),
         35: (ST_HS, 'Highway Star (Stand on)', 'HS: up special flight speed, uncharged',
-             'Smash units a frame (x Yuya\'s size) at the shortest travel (group 16 field 6). Default 1',
-             'tico.c yy_tv_speed_l()', '1'),
+             'Smash units a frame (x Yuya\'s size) at the shortest travel (group 16 field 6): ASBR SPA_S_11\'s M speed '
+             '(bug 1216: was 1, too slow). Default 1.5',
+             'tico.c yy_tv_speed_l()', '1.5'),
         37: (ST_HS, 'Highway Star (Stand on)', 'HS: up special flight speed, full',
-             'Smash units a frame (x Yuya\'s size) at the longest travel (group 16 field 8). Default 2',
-             'tico.c yy_tv_speed_h()', '2'),
+             'Smash units a frame (x Yuya\'s size) at the longest travel (group 16 field 8) (bug 1216: was 2, too slow). '
+             'Default 3',
+             'tico.c yy_tv_speed_h()', '3'),
         41: (ST_HS, 'Highway Star (Stand on)', 'HS: up special ledge box, front',
              'Smash units (x Yuya\'s size) ahead of his feet along his way that he finds a ledge in. Default 15',
              'tico.c yy_tv_box_front()', '15'),

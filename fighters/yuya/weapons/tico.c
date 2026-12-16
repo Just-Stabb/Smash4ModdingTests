@@ -5071,6 +5071,62 @@ void yy_charge_shake(int ym)
     PostureModule(0x2714, PostureModuleF(0x1) + j, PostureModuleF(0x2), yy_slot_pos(yy_slot, 2));
 }
 
+// up special, Stand on (bug 1216 G6): before the launch Highway Star's pair (D02SpecialHi / HsSpecialAirHi) never goes
+// past this frame: its hit is on FRAME 26 (tico game specialhi / hsspecialairhi), Yuya's pose holds on 25 while he
+// charges (yuya.c yy_hi_hold_f), and the rate-1 follow, a frame ahead of Yuya's, ran into the hit during the hold
+float yy_hi_pre_last()
+{
+    return 25.0f;
+}
+
+// bug 1216 G9, the cancel chain (yuya.c yy_chain_*): his side. Yuya's VAR_26 (SLOTn_SHARED_2: 2 claimed) + 4 while
+// Yuya's move is a chained normal: his VAR_3 = yy_chain_kb() then (0 otherwise), which his paired attacks' game scripts
+// test (tools/yuya_chain_acmd.py: VAR_3 > 0 -> REACTION_MUL = VAR_3, else 1); a hit of his (hurtbox or shield) adds 1
+// there (3 / 7), Yuya's chain opens on it (Yuya puts 2 / 6 back on his next status). yy_chain_kb: yuya.c's value (the
+// test checks they are the same)
+float yy_chain_kb()
+{
+    return 0.6f;
+}
+
+void yy_chain_report()
+{
+    int k;
+    k = (int)(yy_shared(yy_slot, 2) + 0.5f);
+    if (k >= 0x6)
+    {
+        WorkModule(0, yy_chain_kb(), 0x0f000303);
+    }
+    else
+    {
+        WorkModule(0, 0.0f, 0x0f000303);
+    }
+    if ((k == 0x2 || k == 0x6) && AttackModule(0x2726, 0x6))
+    {
+        yy_share(yy_slot, 2, (float)k + 1.0f);
+    }
+}
+
+// the frame cap of a paired motion (yy_hi_pre_last: the Stand-on up special's before its launch); -1 none
+float yy_pre_cap(int hm)
+{
+    if (hm == 0x6a || hm == 0x92)
+    {
+        return yy_hi_pre_last();
+    }
+    return -1.0f;
+}
+
+// ... kept: at the cap he stands on it (rate 0), so the next frame's step never reaches the hit
+void yy_pre_clamp(float cap)
+{
+    if (cap > 0 && MotionModuleF(0x1) > cap - 0.001f)
+    {
+        MotionModule(0x2713, cap);
+        MotionModule(0x4, 0);
+    }
+}
+
 // Hitboxes phase: Yuya's motion (SLOTn_SHARED_3, after his Stand-on map) and frame (SLOTn_SHARED_4) pick and time his
 // own. A paired motion starts on Yuya's frame and runs at rate 1 beside his; it is put back on Yuya's frame when the
 // two drift more than a frame apart (hitlag on one side). A motion with no pair: the idle.
@@ -5080,6 +5136,7 @@ void yy_follow()
     int hm;
     float yf;
     float yr;
+    float cap;
     ym = (int)yy_shared(yy_slot, 3);
     yf = yy_shared(yy_slot, 4);
     yr = yy_shared(yy_slot, 3) - (float)ym;  // phase 4: Yuya's smash charge (his AttackModule power - 1) in the fraction
@@ -5088,6 +5145,7 @@ void yy_follow()
         yr = 0;                             // (the side special's fraction is its charge: his travel, yy_trav)
     }
     AttackModule(0x2728, 1.0f + yr);        // his hits take Yuya's charge (Luma's come natively; HS's statuses are MSC)
+    yy_chain_report();                      // bug 1216 G9
     hm = yy_hs_motion(ym);
     if (hm < 0)
     {
@@ -5098,10 +5156,17 @@ void yy_follow()
         }
         return;
     }
+    cap = yy_pre_cap(hm);
+    if (cap > 0 && yf > cap)
+    {
+        yf = cap;
+    }
     if (MotionModule(0x7) != hm)
     {
+        AttackModule(0x272e, 1.0f);         // REACTION_MUL back to 1: a chained normal's script sets its own (G9)
         MotionModule(0x1, hm, yf, 1.0f);
         yy_last_yf = yf;
+        yy_pre_clamp(cap);
         return;
     }
     // phase 4: Yuya's frame standing still (a smash attack's charge hold, hitlag): Highway Star holds that frame too
@@ -5123,6 +5188,7 @@ void yy_follow()
         }
     }
     yy_last_yf = yf;
+    yy_pre_clamp(cap);
 }
 
 // a Stand-on attack (Yuya's StandOn motions 0x253 - 0x264), shown (phase 2: it set offset 0; phase 4: no longer used for
@@ -5446,8 +5512,10 @@ float yy_n_travel()
 
 // up special: his travel speed (units a frame, x Yuya's size), ASBR's SPA_S_11 ME_FWDVELOCITY_SET L 20 / M 30 / H 40 cm
 // per 1/30 s (v / 2 cm = v / 20 units a 60 fps frame: L 1, M 1.5, H 2), by the charge: the distance's place between
-// yuya.c's yy_hi_dist_min() and yy_hi_dist_max() (the same values here) picks it from L (uncharged) to H (full).
-// Phase 4 had 4 (open then): too fast (the user).
+// yuya.c's yy_hi_dist_min() and yy_hi_dist_max() (the same values here) picks it from yy_tv_speed_l() (uncharged) to
+// yy_tv_speed_h() (full). Phase 4 had 4 (open then): too fast (the user); the phase 4 fix 1 (L) - 2 (H): "extremely
+// slow" (bug 1216 G2). Now 1.5 - 3: the uncharged flight is ASBR's M one (M's 33 units at M's 1.5: 22 frames, SPA_S_11's
+// anm 13 - 24), the full charge's 139.3 in 46 frames (a stand-in: ASBR has no charge).
 float yy_tv_sp;             // this travel's speed (yy_launch)
 
 float yy_tv_dmin()
@@ -5462,12 +5530,12 @@ float yy_tv_dmax()
 
 float yy_tv_speed_l()
 {
-    return yy_vl(35);   // vl group 17 field 35 (1.0)
+    return yy_vl(35);   // vl group 17 field 35 (1.5; bug 1216 G2, was 1.0)
 }
 
 float yy_tv_speed_h()
 {
-    return yy_vl(37);   // vl group 17 field 37 (2.0)
+    return yy_vl(37);   // vl group 17 field 37 (3.0; bug 1216 G2, was 2.0)
 }
 
 float yy_tv_speed_of(float l)
@@ -5674,7 +5742,6 @@ void yy_launch()
     float dx;
     float dy;
     float l;
-    float n;
     int hm;
     dx = yy_shared(yy_slot, 4);
     dy = yy_shared(yy_slot, 6);
@@ -5706,21 +5773,19 @@ void yy_launch()
         PostureModule(0x1);
         PostureModule(0x2);
     }
+    // bug 1216 G2: the flight's motion plays at rate 1 (ASBR's clip speed over its FWDVELOCITY anm frames: SPA_S_11
+    // 1.0 over anm 14 - 24, SPA_04 1.0 over anm 3 - 20); phase 4 stretched its hit frames over the flight (17 / n,
+    // 23 / n: 0.24 - 0.6). It stands on yy_tv_hold_f() / yy_tvo_hold_f() for the rest of the flight (yy_tv_pose).
     hm = yy_hs_motion((int)yy_shared(yy_slot, 3));
     if (hm >= 0)
     {
-        n = l / yy_tv_speed();
-        if (n < 1.0f)
-        {
-            n = 1.0f;
-        }
         if (hm == 0x91)
         {
-            MotionModule(0x1, hm, 34.0f, 23.0f / n);   // Stand off: SPA_04's three hits (game 35 / 45 / 55)
+            MotionModule(0x1, hm, 34.0f, 1.0f);    // Stand off: SPA_04's three hits (game 35 / 45 / 55)
         }
         else
         {
-            MotionModule(0x1, hm, 27.0f, 17.0f / n);   // SPA_S_11's hit frames (game 27 - 44) over the flight
+            MotionModule(0x1, hm, 27.0f, 1.0f);    // SPA_S_11's hit (game 27 - 44)
         }
     }
     AttackModule(0x2728, 1.0f);
@@ -5988,6 +6053,7 @@ void yy_travel(float md)
     if (md > 4.5f)
     {
         HitModule(0x2710, 0x3);             // at his end / ledge: he waits for Yuya
+        yy_tv_pose(md);
         return;
     }
     if (yy_hit(yy_tv_st, yy_tv_dmg))
@@ -6014,6 +6080,40 @@ void yy_travel(float md)
     {
         yy_tv_end();
     }
+    yy_tv_pose(yy_shared(yy_slot, 7));
+}
+
+// bug 1216 G2: the flight's pose. While he flies (mode 4) his motion stands on its last hit frame (Stand on: game 43,
+// its 26% hit live until 44's Remove_All_Hitboxes; Stand off: 57, after SPA_04's third hit); at his end / ledge it
+// plays on at rate 1 (the hit is cleared there: yy_tv_end / yy_ledge)
+float yy_tv_hold_f()
+{
+    return 43.0f;
+}
+
+float yy_tvo_hold_f()
+{
+    return 57.0f;
+}
+
+void yy_tv_pose(float md)
+{
+    float last;
+    if (md > 4.5f)
+    {
+        MotionModule(0x4, 1.0f);
+        return;
+    }
+    last = yy_tv_hold_f();
+    if (MotionModule(0x7) == 0x91)
+    {
+        last = yy_tvo_hold_f();
+    }
+    if (MotionModuleF(0x1) > last - 0.001f)
+    {
+        MotionModule(0x2713, last);
+        MotionModule(0x4, 0);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -6036,11 +6136,16 @@ void yy_travel(float md)
 float yy_fp_md;             // the footprint mode he set up (a new value from Yuya: a new one); 1 the neutral carrier
 float yy_fp_x;
 float yy_fp_y;
+float yy_fs_x0;             // side: the walk's start (yy_fs_from) and its place (yy_fp_x / _y at the start)
+float yy_fs_y0;
+float yy_fs_x1;
+float yy_fs_y1;
 float yy_fp_lr;
 int yy_fd_t;                // the runner: frames
 int yy_fd_air;              // ... 1 in the air (falling or leaping)
 int yy_fd_leap;             // ... the leap's next frame (1 - yy_fd_leap_max(); 0: none)
 int yy_fd_tr;               // ... frames since the last print
+int yy_fd_lk;               // ... 1: the leap has reached its aim point and missed (no more aiming: on straight)
 float yy_fd_vx;
 float yy_fd_vy;
 float yy_fd_dist;           // ... distance run
@@ -6063,6 +6168,21 @@ float yy_fn_dist()
 float yy_fs_life()
 {
     return 30.0f;
+}
+
+// side (bug 1216 G3: "the footprints don't move"): the stomps walk along the ground from in front of Yuya to their
+// place, a stomp on each step: they start yy_fs_from() ahead of him (x his size: Highway Star's own place in front of
+// him, ASBR's STAND_MODE preset (40, 50) cm = 6.4 units, yy_offset_fwd) and reach their place on the last stomp's
+// frame (attackairb: hits on 9 / 13 / 17 / 21 / 25), on the ground under their way (else on the line between). ASBR's
+// spa02 bullet stands where it is spawned (its stomps are a leg coming straight down): the walk is the user's.
+float yy_fs_from()
+{
+    return 6.4f;
+}
+
+float yy_fs_path_end()
+{
+    return 25.0f;
 }
 
 // down (4fgm_skl_spa01_bullet): its run, action 0 (SHA_S search) Velocity 30 cm a tick: 30 / 20 = 1.5 units a frame
@@ -6236,6 +6356,28 @@ void yy_fp_follow(int hm, float yf)
     yy_last_yf = yf;
 }
 
+// neutral (bug 1216 G5): the charge's extra distance is covered while the footprints kick, not added at their start:
+// none on the first hit's frame, all of it on the last's (the carriers' game scripts: attack12 / attack100 hits on 20 -
+// 36, attack13 on 28 - 44, one every 4), so a charged release starts where an uncharged one does and its kicks travel
+// farther in the same frames (faster). Phase 4 put the whole distance on from frame 0 ("appears further away").
+float yy_fn_path_from(int hm)
+{
+    if (hm == 0xa)
+    {
+        return 28.0f;
+    }
+    return 20.0f;
+}
+
+float yy_fn_path_to(int hm)
+{
+    if (hm == 0xa)
+    {
+        return 44.0f;
+    }
+    return 36.0f;
+}
+
 // the neutral's footprints (pin, hidden): 1 when carrying them
 int yy_fp_neutral()
 {
@@ -6246,6 +6388,7 @@ int yy_fp_neutral()
     float uy;
     float d;
     float lr;
+    float p;
     if (yy_shared(yy_slot, 0) > 0.5f || yy_shared(yy_slot, 1) > 0.5f)
     {
         return 0;
@@ -6273,7 +6416,16 @@ int yy_fp_neutral()
     {
         return 0;
     }
-    d = (ymq - (float)ym) * yy_fn_dist() * yy_scale();
+    p = (yy_shared(yy_slot, 4) - yy_fn_path_from(hm)) / (yy_fn_path_to(hm) - yy_fn_path_from(hm));
+    if (p < 0)
+    {
+        p = 0;
+    }
+    if (p > 1.0f)
+    {
+        p = 1.0f;
+    }
+    d = (ymq - (float)ym) * yy_fn_dist() * yy_scale() * p;
     lr = yy_slot_pos(yy_slot, 3);
     if (lr == 0)
     {
@@ -6312,12 +6464,24 @@ int yy_off_up()
 }
 
 // up special, Stand off: ASBR SPA_04's ME_FWDVELOCITY_SET L 10 / M 20 / H 30 cm per 1/30 s (0.5 / 1 / 1.5 units a
-// frame), L uncharged to H full (yuya.c yy_hio_dist_min() - yy_hi_dist_max())
+// frame), yy_tvo_speed_l() uncharged to yy_tvo_speed_h() full (yuya.c yy_hio_dist_min() - yy_hi_dist_max()). Bug 1216
+// G2: was L 0.5 - H 1.5 (23.5 uncharged in 47 frames); now M 1 (the uncharged 23.5 is M's distance: 23.5 frames, as
+// ASBR's) - 2 (139.3 in 70 frames; a stand-in, no charge in ASBR)
+float yy_tvo_speed_l()
+{
+    return 1.0f;
+}
+
+float yy_tvo_speed_h()
+{
+    return 2.0f;
+}
+
 float yy_tvo_speed_of(float l)
 {
     float d0;
     d0 = WorkModuleF(0, 0x8000009);         // Yuya's vl group 16 field 9 (yuya.c yy_hio_dist_min, 23.5)
-    return yy_lerp(0.5f, 1.5f, (l - d0) / (yy_tv_dmax() - d0)) * yy_scale();
+    return yy_lerp(yy_tvo_speed_l(), yy_tvo_speed_h(), (l - d0) / (yy_tv_dmax() - d0)) * yy_scale();
 }
 
 // the Stand turned on with footprints out (any mode, the neutral's carrier: yy_fp_md not 0): their hits and every
@@ -6389,6 +6553,15 @@ void yy_fp(float md)
             {
                 yy_fp_y = yy_lt_y;          // the stomps on the ground under it (in the air: there)
             }
+            yy_fs_x1 = yy_fp_x;
+            yy_fs_y1 = yy_fp_y;
+            yy_fs_x0 = yy_slot_pos(yy_slot, 0) + yy_fp_lr * yy_fs_from() * yy_scale();
+            yy_fs_y0 = yy_slot_pos(yy_slot, 1);
+            if (yy_fp_ground(yy_fs_x0, yy_fs_y0, 6.0f))
+            {
+                yy_fs_y0 = yy_lt_y;
+            }
+            yy_fs_walk(0);
             MotionModule(0x1, 0x10, 0, 1.0f);
         }
         else
@@ -6401,6 +6574,8 @@ void yy_fp(float md)
     HitModule(0x2710, 0x3);
     if (md < 11.5f)
     {
+        yy_fs_walk(MotionModuleF(0x1));
+        PostureModule(0x2714, yy_fp_x, yy_fp_y, yy_slot_pos(yy_slot, 2));
         AttackModule(0x2728, 1.0f);
         MotionModule(0x4, 1.0f);
         if (MotionModuleF(0x1) >= yy_fs_life() || MotionModule(0x7) != 0x10)
@@ -6414,11 +6589,36 @@ void yy_fp(float md)
     PostureModule(0x2714, yy_fp_x, yy_fp_y, yy_slot_pos(yy_slot, 2));
 }
 
+// the side's walk on its frame f: along the line from its start to its place, put on the ground under it when there is
+// one within reach (a step down 6 / up 3, so it keeps to the floor it walks on; off the floor's end: on the line)
+void yy_fs_walk(float f)
+{
+    float p;
+    float y;
+    p = f / yy_fs_path_end();
+    if (p > 1.0f)
+    {
+        p = 1.0f;
+    }
+    if (p < 0)
+    {
+        p = 0;
+    }
+    yy_fp_x = yy_fs_x0 + (yy_fs_x1 - yy_fs_x0) * p;
+    y = yy_fs_y0 + (yy_fs_y1 - yy_fs_y0) * p;
+    if (p < 1.0f && yy_fp_ground(yy_fp_x, y, 6.0f))
+    {
+        y = yy_lt_y;
+    }
+    yy_fp_y = y;
+}
+
 // ---- the down special's runner
 void yy_fd_begin()
 {
     yy_fd_t = 0;
     yy_fd_leap = 0;
+    yy_fd_lk = 0;
     yy_fd_tr = 0;
     yy_fd_dist = 0;
     yy_fd_vx = yy_fp_lr * yy_fd_speed() * yy_scale();
@@ -6555,6 +6755,56 @@ void yy_fd_fly()
     yy_fd_dist = yy_fd_dist + MathF(0, (nx - yy_fp_x) * (nx - yy_fp_x) + (ny - yy_fp_y) * (ny - yy_fp_y));
     yy_fp_x = nx;
     yy_fp_y = ny;
+    yy_fd_trail_step();                     // bug 1216 G3: its prints go on in the air (the leap shows)
+}
+
+// a print every yy_fd_trail() frames of its way, on the ground and (bug 1216 G3) in the air
+void yy_fd_trail_step()
+{
+    yy_fd_tr += 0x1;
+    if (yy_fd_tr >= yy_fd_trail())
+    {
+        yy_fd_tr = 0;
+        yy_fp_print(0x34a002f, yy_fp_x, yy_fp_y + 0.3f, yy_slot_pos(yy_slot, 2), yy_sgn(yy_fd_vx));
+    }
+}
+
+// down (bug 1216 G3: "doesn't jump"): the leap follows its target (aimed again every frame at its spine: a target
+// that jumps or stands on a platform is reached; ASBR's action 1 is aimed once, InductiveNoUpdate) and lasts while the
+// target is out of reach, ASBR's yy_fd_leap_max() frames at least, yy_fd_leap_far() at most (40 frames at 1.25: 50
+// units x his size; a stand-in), then the drop
+int yy_fd_leap_far()
+{
+    return 40;
+}
+
+// the leap's way toward s this frame (yy_fd_leap_speed() along it); its aim point within two frames' way, or passed
+// sideways (an intangible target, one it can't touch): no more aiming, on straight (yy_fd_lk)
+void yy_fd_aim(int s)
+{
+    float dx;
+    float dy;
+    float l;
+    float sc;
+    if (yy_fd_lk)
+    {
+        return;
+    }
+    sc = yy_scale();
+    dx = yy_slot_pos(s, 0) - yy_fp_x;
+    dy = yy_slot_pos(s, 1) + (yy_fd_spine() + yy_fd_aim_up()) * sc - yy_fp_y;
+    l = MathF(0, dx * dx + dy * dy);
+    if (yy_fd_leap > 0x1 && (l < 2.0f * yy_fd_leap_speed() * sc || dx * yy_fd_vx < 0))
+    {
+        yy_fd_lk = 0x1;
+        return;
+    }
+    if (l < 0.01f)
+    {
+        l = 0.01f;
+    }
+    yy_fd_vx = dx / l * yy_fd_leap_speed() * sc;
+    yy_fd_vy = dy / l * yy_fd_leap_speed() * sc;
 }
 
 // one frame on the ground: along the floor (platforms too), held at a wall or a floor's end
@@ -6571,12 +6821,7 @@ void yy_fd_run()
         yy_fd_dist = yy_fd_dist + yy_sgn(yy_fd_vx) * yy_fd_vx;
         yy_fp_x = nx;
         yy_fp_y = yy_lt_y;
-        yy_fd_tr += 0x1;
-        if (yy_fd_tr >= yy_fd_trail())
-        {
-            yy_fd_tr = 0;
-            yy_fp_print(0x34a002f, yy_fp_x, yy_fp_y + 0.3f, yy_slot_pos(yy_slot, 2), yy_sgn(yy_fd_vx));
-        }
+        yy_fd_trail_step();
     }
 }
 
@@ -6586,10 +6831,7 @@ void yy_fd_step()
     int c;
     float sc;
     float tx;
-    float ty;
     float dx;
-    float dy;
-    float l;
     sc = yy_scale();
     yy_fd_t += 0x1;
     if (yy_fd_life() > 0 && yy_fd_t > yy_fd_life() || yy_fd_range() > 0 && yy_fd_dist > yy_fd_range() * sc
@@ -6613,27 +6855,23 @@ void yy_fd_step()
             return;
         }
         tx = yy_slot_pos(s, 0);
-        ty = yy_slot_pos(s, 1);
         if (yy_fd_air == 0)
         {
             yy_fd_home(tx);
             dx = tx - yy_fp_x;
             if (dx < yy_fd_leap_x() * sc && dx > -yy_fd_leap_x() * sc)
             {
-                yy_fd_air = 0x1;            // a target this close sideways: the leap, aimed once at its start
+                yy_fd_air = 0x1;            // a target this close sideways: the leap
                 yy_fd_leap = 0x1;
-                dy = ty + (yy_fd_spine() + yy_fd_aim_up()) * sc - yy_fp_y;
-                l = MathF(0, dx * dx + dy * dy);
-                if (l < 0.01f)
-                {
-                    l = 0.01f;
-                }
-                yy_fd_vx = dx / l * yy_fd_leap_speed() * sc;
-                yy_fd_vy = dy / l * yy_fd_leap_speed() * sc;
+                yy_fd_lk = 0;
             }
         }
+        if (yy_fd_leap > 0)
+        {
+            yy_fd_aim(s);                   // aimed at it every frame of the leap
+        }
     }
-    if (yy_fd_leap > yy_fd_leap_max())
+    if (yy_fd_leap > yy_fd_leap_max() && (s < 0 || yy_fd_lk || yy_fd_leap > yy_fd_leap_far()))
     {
         yy_fd_leap = 0;                     // the leap is over: on its way at the drop's speed, falling
         yy_fd_vx = yy_fd_vx * yy_fd_drop() / yy_fd_leap_speed();

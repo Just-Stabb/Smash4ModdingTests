@@ -604,7 +604,14 @@ def check_scripts(inst, name, kind, base, joints, vanilla, rep):
 
             def unsized(cmds):
                 # radii left out: a fighter drawn at another fighter_param 44 scales the base's radii (Yuya's
-                # yuya_acmd --scale) and its moves are still the base's
+                # yuya_acmd --scale) and its moves are still the base's; a leading knockback-multiplier test
+                # (tools/yuya_chain_acmd.py: Float_Var_Compare, True{SET_FLOAT REACTION_MUL}, Else{...}) left out too:
+                # the hitboxes after it are still the base's
+                head = [str(c) for c in cmds[:5]]
+                if len(head) == 5 and head[0].startswith('Float_Var_Compare') and head[1].startswith('True') and \
+                        head[3].startswith('Else') and all(h.startswith('SET_FLOAT') and '0xF0003FB' in h
+                                                           for h in (head[2], head[4])):
+                    cmds = cmds[5:]
                 out = []
                 for c in cmds:
                     syn = c.info.get('syntax') or []
