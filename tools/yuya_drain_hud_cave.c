@@ -13,14 +13,21 @@
 //   VAR_18  the tick's amount in tenths of a percent while the effect plays (8: "+0.8%"), else 0
 //   VAR_19  his gray (recoverable) health in tenths of a percent, 0 none
 // For every panel slot whose fighter is Yuya (kind 0x4A now):
-//   - his own panel: `yydhfx_mc` / `yydhfxm_mc` (tools/yuya_drain_hud.py: one of them mirrored) the effect's arriving
-//     half (frame 26 + k, k = (VAR_16 + 1) / 2), from the victim's side (the plain one when the victim's panel is left
-//     of his), and `yydhnum_mc`'s seven glyphs "-X.X%" in the gray (frames 2 - 15) right-aligned, while VAR_19 > 0;
-//   - the victim's panel (the slot whose fighter has that fighter-table entry's WorkModule): the leaving half (frame
-//     1 + k) toward his side and "+X.X%" in the absorb colour (frames 16 - 29) while the effect plays, the numbers
-//     fading over its last 10 frames.
-// Every other panel's `yydh_mc` gets alpha 0 (both effect clips frame 1 and the glyphs blank). Alpha: the panel's
-// fade (slot +0x250) x 100. A missing clip is skipped; other panels are never touched.
+//   - his own panel: `yydhnum_mc`'s seven glyphs "-X.X%" in the gray (frames 2 - 15), right-aligned, while VAR_19 > 0;
+//   - the victim's panel (the slot whose fighter has that fighter-table entry's WorkModule): "+X.X%" in the absorb
+//     colour (frames 16 - 29) while the effect plays, fading over its last 10 frames;
+//   - the ribbon, one piece from the victim's percent to his: the span clip `yydhrib_mc` of the later of the two
+//     panels (the host, max(victim, Yuya): drawn over every panel between them) goes to the frame for (players,
+//     victim's panel, his) (yd_span_frame: tools/yuya_drain_hud.py span_frame; its frames hold the ribbon placed,
+//     stretched and turned from that layout's victim percent to his), and its child `yydhribfx_mc` to the effect's
+//     frame 1 + k (k = (VAR_16 + 1) / 2, anm frame 1 - 25). Players: the fighter
+//     manager's entry count ([[0x102F7024] + 0x18], 2 - 8), for the game's per-player-count layouts (root labels
+//     dmg_2 - dmg_8; panel slot i is panel dmg_(i+1)). The special modes' layouts are not these: the dmg_emy* ones'
+//     panel sprite (2) has no span clip, so no ribbon there (the numbers still show); stadium / dmg_rest / dmg_fgr_*
+//     (one-player modes) would place it as the n-player layout does.
+// Every other panel's `yydh_mc` gets alpha 0 (the glyphs blank) and its `yydhrib_mc` frame 1 (none). Alpha: the
+// panel's fade (slot +0x250) x 100. A missing clip is skipped (the special modes' panel sprite has no span clip);
+// other panels' clips are never touched.
 
 typedef unsigned int u32;
 typedef int s32;
@@ -51,8 +58,8 @@ typedef unsigned char u8;
 #define VAR_HUD 0x0F000310u             // VAR_16 - VAR_19
 #define FX_LEN 50                       // VAR_16's last frame
 #define FX_ANM 25
-#define SRC_FRAME 1                     // + k: the leaving half
-#define DST_FRAME 26                    // + k: the arriving half
+#define RIB_FRAME 1                     // + k: the ribbon's frame (1: none)
+#define MAX_PLAYERS 8
 #define N_GLYPH 7
 #define GLYPH_GRAY 2                    // + the glyph's index ("0" - "9" . - + %)
 #define GLYPH_ABSORB 16
@@ -76,16 +83,19 @@ struct yd_head_t {
     u32 panel_prev;                     // the panel update yd_panel_hook chains (also its far call's target)
 };
 extern char yd_prev[];
-__attribute__((section(".ydhead"), used)) struct yd_head_t yd_head = {0x59444831u, 1, (u32)yd_prev};
+__attribute__((section(".ydhead"), used)) struct yd_head_t yd_head = {0x59444831u, 2, (u32)yd_prev};
 
-// per panel slot, rebuilt every frame (the tests read them): effect clip (0 none, 1 plain, 2 mirrored) and its frame,
-// the 7 glyph frames (1 blank), the numbers' alpha, the panel's alpha (0: hidden)
-u32 yd_fx_clip[NSLOT];
-u32 yd_fx_frame[NSLOT];
+// per panel slot, rebuilt every frame (the tests read them): the span clip's frame (1 none) and the ribbon's (1 none)
+// and alpha, the 7 glyph frames (1 blank), the numbers' alpha, the panel's alpha (0: hidden)
+u32 yd_rib_frame[NSLOT];
+u32 yd_rib_k[NSLOT];
+u32 yd_rib_alpha[NSLOT];
 u8 yd_glyph[NSLOT][N_GLYPH];
 u32 yd_text_alpha[NSLOT];
 u32 yd_alpha[NSLOT];
+u32 yd_players;
 u32 yd_atoms[11];
+
 
 // --- the hook (the panel update: the chained update first, its result returned)
 __asm__(
@@ -113,9 +123,9 @@ __asm__(
     "    addi 1, 1, 0x20\n"
     "    blr\n");
 
-static const char *const NAMES[] = {"yydh_mc", "yydhfx_mc", "yydhfxm_mc", "yydhnum_mc", "yydhg0_mc", "yydhg1_mc",
+static const char *const NAMES[] = {"yydh_mc", "yydhrib_mc", "yydhribfx_mc", "yydhnum_mc", "yydhg0_mc", "yydhg1_mc",
                                     "yydhg2_mc", "yydhg3_mc", "yydhg4_mc", "yydhg5_mc", "yydhg6_mc"};
-static const u8 LENS[] = {7, 9, 10, 10, 9, 9, 9, 9, 9, 9, 9};
+static const u8 LENS[] = {7, 10, 12, 10, 9, 9, 9, 9, 9, 9, 9};
 
 static int ptr_ok(u32 a)
 {
@@ -216,6 +226,13 @@ void yd_text(u8 *g, u32 sign, s32 tenths, u32 set)
         g[N_GLYPH - 1 - i] = i < n ? (u8)(set + c[i]) : 1;
 }
 
+// the span clip's frame for n players (2 - 8), the victim's panel v and Yuya's y (0-based, v != y): frame 1 none,
+// then every n's pairs, v major (tools/yuya_drain_hud.py span_frame)
+u32 yd_span_frame(u32 n, u32 v, u32 y)
+{
+    return 2 + n * (n - 1) * (n - 2) / 3 + v * (n - 1) + (y < v ? y : y - 1);
+}
+
 u32 yd_alpha_of(float fade)
 {
     if (!(fade >= 0.0f && fade <= 1.0f))
@@ -225,17 +242,26 @@ u32 yd_alpha_of(float fade)
 
 __attribute__((minsize)) void yd_panel(u32 panel)
 {
-    u32 i, j, g;
+    u32 i, j, g, n, host;
     u32 slot, obj, acc, wm, vt, vwm;
     s32 f, v, t, gray, k;
+    n = 0;
     for (i = 0; i < NSLOT; i++) {
-        yd_fx_clip[i] = 0;
-        yd_fx_frame[i] = 1;
+        yd_rib_frame[i] = 1;
+        yd_rib_k[i] = RIB_FRAME;
+        yd_rib_alpha[i] = 0;
         yd_text_alpha[i] = 0;
         yd_alpha[i] = 0;
         for (g = 0; g < N_GLYPH; g++)
             yd_glyph[i][g] = 1;
     }
+    if ((slot = W32(FM_PTR)))
+        n = W32(slot + 0x18);
+    if (n < 2)
+        n = 2;
+    if (n > MAX_PLAYERS)
+        n = MAX_PLAYERS;
+    yd_players = n;
     // every Yuya: his own panel and his victim's
     for (i = 0; i < NSLOT; i++) {
         slot = panel + 0xC0 + PANEL_SLOT * i;
@@ -259,43 +285,51 @@ __attribute__((minsize)) void yd_panel(u32 panel)
             u32 vs = panel + 0xC0 + PANEL_SLOT * j;
             if (j == i || (s16)W16(vs + 8) == 2 || !entry_has_wm(slot_entry(vs), vwm))
                 continue;
-            // the victim's panel: the leaving half toward Yuya's (plain: his is to the right)
-            yd_fx_clip[j] = i > j ? 1 : 2;
-            yd_fx_frame[j] = SRC_FRAME + (u32)k;
-            yd_alpha[j] = 1;
+            // the victim's numbers
             if (t > 0) {
                 yd_text(yd_glyph[j], G_PLUS, t, GLYPH_ABSORB);
                 yd_text_alpha[j] = f > FX_LEN - TEXT_FADE ? (u32)(100 * (FX_LEN - f) / TEXT_FADE) : 100;
+                yd_alpha[j] = 1;
             }
-            // his: the arriving half from the victim's side (plain: the victim's is to the left)
-            yd_fx_clip[i] = j < i ? 1 : 2;
-            yd_fx_frame[i] = DST_FRAME + (u32)k;
-            yd_alpha[i] = 1;
+            // the ribbon, on the later panel of the two
+            if (i < n && j < n) {
+                host = i > j ? i : j;
+                yd_rib_frame[host] = yd_span_frame(n, j, i);
+                yd_rib_k[host] = RIB_FRAME + (u32)k;
+                yd_rib_alpha[host] = 1;
+            }
             break;
         }
     }
     // the clips
     for (i = 0; i < NSLOT; i++) {
-        u32 dh, fx, fxm, row, gc;
+        u32 pc, dh, sp, fx, row, gc, a;
         slot = panel + 0xC0 + PANEL_SLOT * i;
-        if ((s16)W16(slot + 8) == 2 || !(dh = child(W32(slot + 0x5C), 0)))
+        if ((s16)W16(slot + 8) == 2 || !(pc = W32(slot + 0x5C)))
+            continue;
+        a = yd_alpha_of(WF(slot + SLOT_FADE));
+        yd_alpha[i] = yd_alpha[i] ? a : 0;
+        yd_rib_alpha[i] = yd_rib_alpha[i] ? a : 0;
+        // sent every frame (a panel's clips are rebuilt between matches): goto, stopped
+        if ((sp = child(pc, 1))) {
+            u8 ctf[12] = {0, 100, 100, 100, 0, 0, 0, 0, 0, 0, 0, 0};
+            ctf[0] = (u8)yd_rib_alpha[i];
+            ((visible_t)FLX_VISIBLE)(sp, 1);
+            ((colour_t)FLX_COLOUR)(sp, ctf);
+            ((goto_t)FLX_GOTO)(sp, yd_rib_frame[i]);
+            W16(sp + 0x9C) = 1;
+            if ((fx = child(sp, 2))) {
+                ((goto_t)FLX_GOTO)(fx, yd_rib_alpha[i] ? yd_rib_k[i] : RIB_FRAME);
+                W16(fx + 0x9C) = 1;
+            }
+        }
+        if (!(dh = child(pc, 0)))
             continue;
         {
             u8 ctf[12] = {0, 100, 100, 100, 0, 0, 0, 0, 0, 0, 0, 0};
-            if (yd_alpha[i])
-                ctf[0] = (u8)yd_alpha_of(WF(slot + SLOT_FADE));
-            yd_alpha[i] = ctf[0];
+            ctf[0] = (u8)yd_alpha[i];
             ((visible_t)FLX_VISIBLE)(dh, 1);
             ((colour_t)FLX_COLOUR)(dh, ctf);
-        }
-        // sent every frame (a panel's clips are rebuilt between matches): goto, stopped
-        if ((fx = child(dh, 1))) {
-            ((goto_t)FLX_GOTO)(fx, yd_fx_clip[i] == 1 ? yd_fx_frame[i] : 1);
-            W16(fx + 0x9C) = 1;
-        }
-        if ((fxm = child(dh, 2))) {
-            ((goto_t)FLX_GOTO)(fxm, yd_fx_clip[i] == 2 ? yd_fx_frame[i] : 1);
-            W16(fxm + 0x9C) = 1;
         }
         if ((row = child(dh, 3))) {
             u8 ctf[12] = {0, 100, 100, 100, 0, 0, 0, 0, 0, 0, 0, 0};

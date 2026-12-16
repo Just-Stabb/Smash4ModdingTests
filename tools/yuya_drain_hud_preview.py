@@ -8,13 +8,18 @@ plates are grey boxes).
 
   python3 tools/yuya_drain_hud_preview.py YUYA.mscsb TICO.mscsb YUYA.c TICO.c EXE.rpx DMG_DIR OUT_DIR [SCENARIO...]
 
-Scenarios (60 fps game time, numbered 1 - 5; all by default):
+Scenarios (60 fps game time; all by default):
   1 1v1 full drain (8 ticks, ended by Yuya's throw, the 180-frame delay, the recovery); also a 2x slow-motion copy
+    and one tick close up (3x zoom, 6x slow motion: s1_one_tick_zoom3x_slowmo6x)
   2 Yuya hit mid-recovery (the gray lost at once)
   3 the drain cut by the Stand turning on (the gray kept, recovered after the delay)
   4 four players, Yuya (P1) draining P3
   5 a 3-digit victim and a 0% Yuya (no gray: it can't take him below 0%)
-Writes sN_*.mp4 (60 fps, H.264, when ffmpeg is there), .webp (60 fps) and .gif (30 fps: GIF's delays are in 1/100 s).
+  6 four players, Yuya (P4) draining P1 (the victim three panels away); also its tick close up
+  7 1v1, Yuya (P1) left of his victim (P2)
+  8 eight players, Yuya (P3) draining P8
+Writes sN_*.mp4 (60 fps, H.264, when ffmpeg is there), .webp (60 fps) and .gif (30 fps: GIF's delays are in 1/100 s),
+and sN_still.png (a frame mid-tick).
 """
 import fnmatch
 import os
@@ -96,7 +101,8 @@ class Cave:
             name = [k for k, v in atoms.items() if v == atom][0]
             return self.children.get((e_.r(3), name), 0)
         for a, fn in ((0x032CB1B8, intern), (0x032CCAA0, find), (0x032CDFFC, lambda e_: None),
-                      (0x032CCC44, lambda e_: None), (0x032CDF80, lambda e_: None), (self.syms['yd_prev'], lambda e_: 0)):
+                      (0x032CCC44, lambda e_: None), (0x032CDF80, lambda e_: None),
+                      (self.syms['yd_prev'], lambda e_: 0)):
             e.stub(a, fn)
         e.setw(0x102FCAA4, e.alloc(0x40, b'\0'))
         self.vals = {}
@@ -134,10 +140,10 @@ class Cave:
             e.setw(vt + 0x44, gf)
             e.setw(ents + 0x76B0 * i + 0xC, acc)
             e.mu.mem_write(ents + 0x76B0 * i + 0x1E, bytes([4]))
-            dh, row = e.alloc(0x100, b'\0'), e.alloc(0x100, b'\0')
+            dh, row, sp = e.alloc(0x100, b'\0'), e.alloc(0x100, b'\0'), e.alloc(0x100, b'\0')
             self.children[(root, 'yydh_mc')] = dh
-            self.children[(dh, 'yydhfx_mc')] = e.alloc(0x100, b'\0')
-            self.children[(dh, 'yydhfxm_mc')] = e.alloc(0x100, b'\0')
+            self.children[(root, 'yydhrib_mc')] = sp
+            self.children[(sp, 'yydhribfx_mc')] = e.alloc(0x100, b'\0')
             self.children[(dh, 'yydhnum_mc')] = row
             for g in range(7):
                 self.children[(row, 'yydhg%d_mc' % g)] = e.alloc(0x100, b'\0')
@@ -153,7 +159,8 @@ class Cave:
         s, e = self.syms, self.e
         out = []
         for i in range(self.n):
-            out.append(dict(clip=e.w(s['yd_fx_clip'] + 4 * i), frame=e.w(s['yd_fx_frame'] + 4 * i),
+            out.append(dict(span=e.w(s['yd_rib_frame'] + 4 * i), rib=e.w(s['yd_rib_k'] + 4 * i),
+                            rib_alpha=e.w(s['yd_rib_alpha'] + 4 * i),
                             glyphs=list(e.mu.mem_read(s['yd_glyph'] + 7 * i, 7)),
                             text_alpha=e.w(s['yd_text_alpha'] + 4 * i), alpha=e.w(s['yd_alpha'] + 4 * i)))
         return out
@@ -208,24 +215,25 @@ HIDE = ('*/shtdwn_mc', '*/ko_mc', '*/score_mc', '*/sp_mc', '*/mnd_mc', '*/lv_mc'
 
 
 def state_key(layout, pcts, cave):
-    return (layout, tuple(int(p) for p in pcts), tuple((c['clip'], c['frame'], tuple(c['glyphs']), c['text_alpha'],
-                                                        c['alpha']) for c in cave))
+    return (layout, tuple(int(p) for p in pcts), tuple((c['span'], c['rib'], c['rib_alpha'], tuple(c['glyphs']),
+                                                        c['text_alpha'], c['alpha']) for c in cave))
 
 
-def draw(mv, layout, pcts, cave, crop):
+def draw(mv, layout, pcts, cave, crop, scale=None):
     over = {k: '-' for k in HIDE}
     alpha = {}
     for i, (p, c) in enumerate(zip(pcts, cave)):
         path = 'dmg_%d' % (i + 1)
         over.update(digits(path, p))
-        over['%s/yydh_mc/yydhfx_mc' % path] = (c['frame'] - 1) if c['clip'] == 1 else 0
-        over['%s/yydh_mc/yydhfxm_mc' % path] = (c['frame'] - 1) if c['clip'] == 2 else 0
+        over['%s/yydhrib_mc' % path] = c['span'] - 1
+        over['%s/yydhrib_mc/yydhribfx_mc' % path] = c['rib'] - 1
+        alpha['%s/yydhrib_mc' % path] = c['rib_alpha'] / 100.0
         for g in range(7):
             over['%s/yydh_mc/yydhnum_mc/yydhg%d_mc' % (path, g)] = c['glyphs'][g] - 1
         alpha['%s/yydh_mc' % path] = c['alpha'] / 100.0
         alpha['%s/yydh_mc/yydhnum_mc' % path] = c['text_alpha'] / 100.0
     mv.alpha = alpha
-    im = mv.render(0, layout, over, SCALE, (48, 64, 80, 255))
+    im = mv.render(0, layout, over, scale or SCALE, (48, 64, 80, 255))
     return im.crop(crop)
 
 
@@ -241,63 +249,111 @@ def label(im, title, lines, fno, font, small):
 
 
 # ------------------------------------------------------------------------------------------------ scenarios
+SCEN = {
+    # n: (title, kinds (slot order), Yuya's slot, the victim's, (Yuya's %, the victim's), ticks, the others' %)
+    1: ('1v1 full drain', [0x01, 0x4A], 1, 0, (38.0, 47.0), 8, {}),
+    2: ('Yuya hit mid-recovery', [0x01, 0x4A], 1, 0, (38.0, 47.0), 8, {}),
+    3: ('drain cut by the Stand turning on', [0x01, 0x4A], 1, 0, (38.0, 47.0), 3, {}),
+    4: ('four players: Yuya (P1) drains P3', [0x4A, 0x01, 0x05, 0x07], 0, 2, (61.0, 22.0), 5, {1: 74.0, 3: 12.0}),
+    5: ('3-digit victim, 0% Yuya', [0x01, 0x4A], 1, 0, (0.0, 145.0), 6, {}),
+    6: ('four players: Yuya (P4) drains P1, three panels away', [0x01, 0x05, 0x07, 0x4A], 3, 0, (54.0, 33.0), 5,
+        {1: 88.0, 2: 15.0}),
+    7: ('1v1: Yuya (P1) left of his victim (P2)', [0x4A, 0x01], 0, 1, (21.0, 64.0), 5, {}),
+    8: ('eight players: Yuya (P3) drains P8', [0x01, 0x05, 0x4A, 0x07, 0x04, 0x02, 0x03, 0x06], 2, 7, (40.0, 71.0), 5,
+        {0: 12.0, 1: 130.0, 3: 5.0, 4: 47.0, 5: 99.0, 6: 63.0}),
+}
+
+
 def scenario(n, T, paths):
-    """[(caption, layout, yuya slot, [percents], hud)] a frame each, and the player kinds, title"""
+    """[(caption, [percents], hud, mode)] a frame each, the player kinds, Yuya's slot, the layout, the title, the
+    frame the first tick's effect starts on"""
     frames = []
-    if n in (1, 2, 3, 4, 5):
-        four = n == 4
-        kinds = [0x4A, 0x01, 0x05, 0x07] if four else [0x01, 0x4A]
-        ys, vs = (0, 2) if four else (1, 0)
-        own, vd = {1: (38.0, 47.0), 2: (38.0, 47.0), 3: (38.0, 47.0), 4: (61.0, 22.0), 5: (0.0, 145.0)}[n]
-        others = {1: 74.0, 3: 12.0}
-        sim = Sim(T, paths, own, vs, vd)
-        ticks = {1: 8, 2: 8, 3: 3, 4: 5, 5: 6}[n]
-        events = []
-        t = 0
+    title, kinds, ys, vs, (own, vd), ticks, others = SCEN[n]
+    sim = Sim(T, paths, own, vs, vd)
+    t = 0
 
-        def run(k, what, hook=None):
-            nonlocal t
-            for _ in range(k):
-                if hook:
-                    hook(t)
-                sim.step()
-                pc = [0.0] * len(kinds)
-                pc[ys], pc[vs] = sim.y.own, sim.victim_dmg()
-                for i, v in others.items() if four else ():
-                    pc[i] = v
-                frames.append((what, pc, sim.hud(), sim.mode()))
-                t += 1
-        run(20, 'Yuya\'s footprints have caught the victim')
-        sim.start()
-        events.append('drain on')
-        run(ticks * 20, 'the drain: 0.8% a tick (20 frames) into the victim; Yuya at 0%: no gray to take' if n == 5 else
-            'the drain: 0.8% a tick (20 frames) into the victim, 0.8% gray on Yuya')
-        if n == 3:
-            sim.y.floats[T.VAR] = 1.0
-            run(12, 'the Stand turns on: the drain stops (the gray stays)')
-            run(180 + 30 + 40, 'gray: 180 frames after the last tick, then 0.2% a frame back')
-        else:
-            sim.y.shift(0x3E)
+    def run(k, what):
+        nonlocal t
+        for _ in range(k):
+            sim.step()
+            pc = [0.0] * len(kinds)
+            for i, v in others.items():
+                pc[i] = v
+            pc[ys], pc[vs] = sim.y.own, sim.victim_dmg()
+            frames.append((what, pc, sim.hud(), sim.mode()))
+            t += 1
+    run(20, 'Yuya\'s footprints have caught the victim')
+    sim.start()
+    run(ticks * 20, 'the drain: 0.8% a tick (20 frames) into the victim; Yuya at 0%: no gray to take' if n == 5 else
+        'the drain: 0.8% a tick (20 frames) from the victim to Yuya, 0.8% gray on Yuya')
+    if n == 3:
+        sim.y.floats[T.VAR] = 1.0
+        run(12, 'the Stand turns on: the drain stops (the gray stays)')
+        run(180 + 30 + 40, 'gray: 180 frames after the last tick, then 0.2% a frame back')
+    else:
+        sim.y.shift(0x3E)
+        sim.y.shift(0)
+        if n == 5:
+            run(90, 'Yuya at 0%: no gray (it can\'t take him below 0%)')
+        elif n == 2:
+            run(180 + 12, 'the drain ended (Yuya\'s throw): the 180-frame delay, then the recovery')
+            sim.y.own += 9.0
+            sim.y.shift(0x45)
+            run(6, 'Yuya hit (+9%): the gray is lost at once')
             sim.y.shift(0)
-            if n == 5:
-                run(90, 'Yuya at 0%: no gray (it can\'t take him below 0%)')
-            elif n == 2:
-                run(180 + 12, 'the drain ended (Yuya\'s throw): the 180-frame delay, then the recovery')
-                sim.y.own += 9.0
-                sim.y.shift(0x45)
-                run(6, 'Yuya hit (+9%): the gray is lost at once')
-                sim.y.shift(0)
-                run(60, 'the gray is gone')
-            else:
-                g = ticks * 0.8
-                run(180 + int(g / 0.2) + 40, 'the drain ended (Yuya\'s throw): the 180-frame delay, then 0.2% a frame')
-        title = {1: '1  1v1 full drain', 2: '2  Yuya hit mid-recovery', 3: '3  drain cut by the Stand turning on',
-                 4: '4  four players: Yuya (P1) drains P3', 5: '5  3-digit victim, 0% Yuya'}[n]
-        return frames, kinds, ys, ('dmg_4' if four else 'dmg_2'), title
+            run(60, 'the gray is gone')
+        elif n in (1, 4):
+            g = ticks * 0.8
+            run(180 + int(g / 0.2) + 40, 'the drain ended (Yuya\'s throw): the 180-frame delay, then 0.2% a frame')
+        else:
+            run(60, 'the drain ended (Yuya\'s throw)')
+    first = next(k for k, fr in enumerate(frames) if fr[2][0] >= 1)
+    return frames, kinds, ys, 'dmg_%d' % len(kinds), '%d  %s' % (n, title), first
 
 
-def make(n, T, paths, exe, dmg, out_dir, slow=False):
-    frames, kinds, ys, layout, title = scenario(n, T, paths)
+def layout_x(mv, layout):
+    """the panels' x (root units) in a layout"""
+    f = mv.f
+    k = f.frame_key(0, f.sprite_labels(0)[layout])
+    out = {}
+    for pi in k.places:
+        nm = f.instance_name(f.places[pi])
+        if nm and nm.startswith('dmg_'):
+            out[int(nm[4:]) - 1] = f.transforms[f.places[pi].xform].matrix()[4]
+    return out
+
+
+def _save(ims, base, fps, gif=True):
+    """ims (PIL) -> base.mp4 (fps, when ffmpeg is there), .webp, .gif (at most 30 fps); the paths"""
+    outs = []
+    tmp = tempfile.mkdtemp(prefix='.frames_', dir=os.path.dirname(base))
+    try:
+        for k, im in enumerate(ims):
+            im.save(os.path.join(tmp, '%05d.png' % k))
+        if shutil.which('ffmpeg'):
+            subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-framerate', str(fps), '-i',
+                            os.path.join(tmp, '%05d.png'), '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-c:v', 'libx264',
+                            '-pix_fmt', 'yuv420p', '-crf', '16', base + '.mp4'], check=True)
+            outs.append(base + '.mp4')
+    finally:
+        shutil.rmtree(tmp)
+    if fps == 60:
+        durs = [17 if k % 3 != 2 else 16 for k in range(len(ims))]
+    else:
+        durs = int(round(1000.0 / fps))
+    ims[0].save(base + '.webp', save_all=True, append_images=ims[1:], duration=durs, loop=0, quality=82, method=4)
+    outs.append(base + '.webp')
+    if gif:
+        step = 2 if fps > 30 else 1
+        g = [im.convert('P', palette=Image.ADAPTIVE, colors=255) for im in ims[::step]]
+        d = [30 if k % 3 else 40 for k in range(len(g))] if fps == 60 else int(round(100.0 / fps)) * 10
+        g[0].save(base + '.gif', save_all=True, append_images=g[1:], duration=d, loop=0)
+        outs.append(base + '.gif')
+    return outs
+
+
+def make(n, T, paths, exe, dmg, out_dir, slow=False, zoom=False):
+    frames, kinds, ys, layout, title, first = scenario(n, T, paths)
     cave = Cave(exe, kinds)
     mv = Movie(dmg)
     crop = (int(250 * SCALE), int(780 * SCALE), int(1670 * SCALE), int(1080 * SCALE)) if layout == 'dmg_2' else \
@@ -305,43 +361,49 @@ def make(n, T, paths, exe, dmg, out_dir, slow=False):
     font = ImageFont.truetype(FONT, 22)
     small = ImageFont.truetype(FONT, 15)
     cache = {}
-    tmp = tempfile.mkdtemp(prefix='.frames_', dir=out_dir)
+    ims = []
+    cv = []
     for fno, (what, pc, hud, mode) in enumerate(frames):
         c = cave.frame(ys, hud)
+        cv.append(c)
         key = state_key(layout, pc, c)
         if key not in cache:
             cache[key] = draw(mv, layout, pc, c, crop)
         g = hud[3] / 10.0
         lines = [what, 'Yuya %d%%  gray %.1f' % (int(pc[ys]), g)]
-        label(cache[key], title, lines, fno, font, small).save(os.path.join(tmp, '%05d.png' % fno))
-    base = os.path.join(out_dir, 's%d_%s' % (n, title.split('  ')[1].replace(' ', '_').replace(':', '').replace(
-        '(', '').replace(')', '').replace(',', '').replace('%', 'pc').replace('\'', '')))
-    outs = []
-    pngs = sorted(os.listdir(tmp))
-    if shutil.which('ffmpeg'):
-        subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-framerate', '60', '-i', os.path.join(tmp, '%05d.png'),
-                        '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '16', base + '.mp4'], check=True)
-        outs.append(base + '.mp4')
-        if slow:
-            subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-framerate', '30', '-i',
-                            os.path.join(tmp, '%05d.png'), '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '16',
-                            base + '_slowmo_2x.mp4'], check=True)
-            outs.append(base + '_slowmo_2x.mp4')
-    ims = [Image.open(os.path.join(tmp, p)) for p in pngs]
-    durs = [17 if k % 3 != 2 else 16 for k in range(len(ims))]
-    ims[0].save(base + '.webp', save_all=True, append_images=ims[1:], duration=durs, loop=0, quality=80, method=4)
-    outs.append(base + '.webp')
-    gif = [im.convert('P', palette=Image.ADAPTIVE, colors=255) for im in ims[::2]]
-    gif[0].save(base + '.gif', save_all=True, append_images=gif[1:], duration=[30 if k % 3 else 40 for k in
-                                                                               range(len(gif))], loop=0)
-    outs.append(base + '.gif')
+        ims.append(label(cache[key], title, lines, fno, font, small))
+    slug = title.split('  ')[1].replace(' ', '_')
+    for a_, b_ in ((':', ''), ('(', ''), (')', ''), (',', ''), ('%', 'pc'), ('\'', '')):
+        slug = slug.replace(a_, b_)
+    base = os.path.join(out_dir, 's%d_%s' % (n, slug))
+    outs = _save(ims, base, 60)
+    ims[first + 24].save(base + '_still.png')
+    outs.append(base + '_still.png')
     if slow:
-        im = [ims[k] for k in range(0, len(ims))]
-        im[0].save(base + '_slowmo_2x.webp', save_all=True, append_images=im[1:], duration=33, loop=0, quality=80,
-                   method=4)
-        outs.append(base + '_slowmo_2x.webp')
-    shutil.rmtree(tmp)
+        outs += _save(ims, base + '_slowmo_2x', 30, gif=False)
+    if zoom:
+        outs += tick_zoom(n, mv, layout, frames, cv, first, base, title, font, small)
     return outs, len(frames), len(cache)
+
+
+def tick_zoom(n, mv, layout, frames, cv, first, base, title, font, small, z=3.0, slow=6):
+    """the first tick's 50 frames close up (z x the preview's scale) and slow (slow x: 60 / slow fps), cropped to the
+    two panels' percents: the ribbon leaving the victim's and arriving at Yuya's"""
+    xs = layout_x(mv, layout)
+    _t, kinds, ys, vs = SCEN[n][:4]
+    sc = SCALE * z
+    x0 = min(xs[ys], xs[vs]) - 150
+    x1 = max(xs[ys], xs[vs]) + 200
+    crop = (int(x0 * sc), int(860 * sc), int(x1 * sc), int(1040 * sc))
+    ims = []
+    for fno in range(first, first + 50):
+        what, pc, hud, mode = frames[fno]
+        im = draw(mv, layout, pc, cv[fno], crop, sc)
+        k = (int(hud[0]) + 1) // 2
+        lines = ['one tick, %dx zoom, %dx slow motion' % (z, slow), 'effect frame %d of 50 (anm frame %d of 25)' % (
+            int(hud[0]), k), 'P%d -> P%d (Yuya)' % (vs + 1, ys + 1)]
+        ims.append(label(im, title, lines, fno, font, small))
+    return _save(ims, base + '_one_tick_zoom3x_slowmo%dx' % slow, 60 // slow)
 
 
 def main():
@@ -349,11 +411,11 @@ def main():
     if len(a) < 7:
         sys.exit(__doc__)
     paths, exe, dmg, out = a[:4], a[4], a[5], a[6]
-    which = [int(x) for x in a[7:]] or [1, 2, 3, 4, 5]
+    which = [int(x) for x in a[7:]] or sorted(SCEN)
     os.makedirs(out, exist_ok=True)
     T = msc(paths)
     for n in which:
-        outs, nf, nr = make(n, T, paths, exe, dmg, out, slow=n == 1)
+        outs, nf, nr = make(n, T, paths, exe, dmg, out, slow=n == 1, zoom=n in (1, 6))
         print('scenario %d: %d frames (%d drawn), %s' % (n, nf, nr, ' '.join(outs)))
 
 
