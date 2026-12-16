@@ -3,7 +3,10 @@
 tools/rolloff_hold_test.py with the game's modules mocked:
 
   python3 tools/yuya_msc_test.py YUYA.mscsb TICO.mscsb [fighters/yuya/yuya.c] [fighters/yuya/weapons/tico.c]
-      [--base OLD_YUYA.mscsb OLD_TICO.mscsb OLD_yuya.c OLD_tico.c]
+      [--vl fighter_param_vl_yuya.bin] [--base OLD_YUYA.mscsb OLD_TICO.mscsb OLD_yuya.c OLD_tico.c]
+
+--vl: the param file the WorkModule reads of categories 4 - 8 are served from (custom slot 0); default the repo's dump of
+the shipped one (reference/params/vl/Yuya_and_Highway_Star.csv, Default column).
 
 Yuya (the status-shift hook func_80 -> yy_status_shift, the Entry init func_2161, GuardOn / Guard's loops func_400 /
 func_406, GuardOff's loop func_410; func_16, the status request, recorded instead of run):
@@ -74,6 +77,11 @@ The Stand-off specials (README "Stand-off specials"):
      Stand turned on in every mode and the neutral's carrier (hits cleared, prints killed, shown); done (19); teams
      (SLOTn_TEAM, tools/team_vars_cave.py, mocked: unset = the slot number, free-for-all): Yuya's teammates never
      targeted or caught (an ally nearer than the enemy, only allies left = no target), free-for-all as before
+  X  the values read from fighter_param_vl_yuya.bin (README "Editing Yuya / Highway Star's params"): each moved function
+     (VL_MOVED) and Highway Star's offsets / speeds (yy_vl, VL_INLINE) give the old constant bit for bit, the file holds
+     them; with --base his place (every Stand-on motion's frames) and the up special's travel speeds as the previous
+     build's; a copy of the file with one value changed changes the move: his down smash forward offset, the down
+     special runner's speed, the drain's amount, the gray health's delay, the neutral's charge distance
   W  (with --base, the previous build) Stand on unchanged: the same Stand-on scenarios (every special: charges, Stand
      Rush, the command grab, the travel and ledge pull; the publish, the shifts; Highway Star's follow, split,
      travel, hit, hidden) run in both builds give the same calls (all but the reads), requests, motions, VARs, places
@@ -89,6 +97,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import rolloff_hold_test as rh  # noqa: E402
+import fighter_param_vl as FV  # noqa: E402
 
 f2i, i2f = rh.f2i, rh.i2f
 FAILS = []
@@ -100,6 +109,8 @@ STARTUP, TOTAL = 6, 16    # yy_toggle_startup() / yy_toggle_total() (placeholder
 AIR_WINDOW = 5            # yy_air_window(): the air dodge's frames 1 - 5 (the user)
 ESC_FRAME = 0x11000002    # EscapeAir's own frame count (status int)
 PROBE = 0x2000000B        # a flag Fall's vanilla loop answers (func_549: status 0xD8): shows the loop ran
+VL_CSV = os.path.join(ROOT, 'reference', 'params', 'vl', 'Yuya_and_Highway_Star.csv')
+VL = {}                   # (who, category, field) -> the vl word (u32): who 'y' Yuya, 'h' Highway Star (load_vl)
 FWD, UP = math.hypot(40.0, 50.0) * 0.1, 1.0   # ASBR's STAND_MODE preset (40, 50, 10) x 0.1 x his scale 1: forward
                           # (phase 4 fix: the sideways 50 turned into distance in front: tico.c yy_flatten_depth), up
 
@@ -137,6 +148,54 @@ def names(cpath):
         else:
             gls.append(m.group(4))
     return fns, gls
+
+
+def load_vl(path=None, edits=()):
+    """VL from a fighter_param_vl_yuya.bin (custom slot 0's entries) or, by default, the repo's dump of the shipped one
+    (reference/params/vl/Yuya_and_Highway_Star.csv: its Default column, generated from the file by
+    tools/yuya_param_labels.py). Yuya's WorkModule: category 4 = m16, 5 - 8 = m12 - m15 entry 0; Highway Star's: category
+    4 = m18 entry 0 (his param getter), 5 - 8 = his owner's (tico native 0x031E358C copies them). edits: (who, cat,
+    field, value) overrides (a float, or an int for a u32 field)"""
+    VL.clear()
+    if path and not path.endswith('.csv'):
+        vf = FV.load(path, 'yuya')
+        for lp, tok, top, entry, f in vf.leaves():
+            if tok.t not in (5, 6, 7):
+                continue
+            w = int.from_bytes(tok.raw, 'big')
+            if top in (12, 13, 14, 15) and entry == 0:
+                VL[('y', top - 7, f)] = VL[('h', top - 7, f)] = w
+            elif top == 16:
+                VL[('y', 4, f)] = w
+            elif top == 18 and entry == 0:
+                VL[('h', 4, f)] = w
+    else:
+        with open(path or VL_CSV, newline='', encoding='utf-8') as fh:
+            for r in csv.DictReader(fh):
+                m = re.match(r'm(\d+)(?:\[(\d+|\*)\])?\.?(\d+)?$', r['Path'])
+                if not m or r['Type'] not in ('u32', 's32', 'f32') or m.group(2) not in (None, '0', '*'):
+                    continue
+                top, f = int(m.group(1)), int(m.group(3) or 0)
+                v = r['Default']
+                w = f2i(float(v)) if r['Type'] == 'f32' else int(float.fromhex(v) if v.startswith('0x') else float(v)) \
+                    & 0xFFFFFFFF
+                if top in (12, 13, 14, 15):
+                    VL[('y', top - 7, f)] = VL[('h', top - 7, f)] = w
+                elif top == 16 and m.group(3) is None:
+                    VL[('y', 4, 0)] = w
+                elif top == 18:
+                    VL[('h', 4, f)] = w
+    for who, cat, f, v in edits:
+        w = f2i(float(v)) if isinstance(v, float) else int(v) & 0xFFFFFFFF
+        for o in (('y', 'h') if cat > 4 else (who,)):
+            VL[(o, cat, f)] = w
+
+
+def vl_word(who, i):
+    """the word a WorkModule read of ID i gets from the vl (categories 4 - 8), None for any other ID"""
+    if not isinstance(i, int) or not 4 <= (i >> 24) & 0xF <= 8 or i >> 29 or i & 0xFF0000:
+        return None
+    return VL.get((who, (i >> 24) & 0xF, i & 0xFFFF), 0)
 
 
 def hidden_list():
@@ -194,11 +253,15 @@ class Yuya(Base):
     def sys(self, sid, a):
         self.calls.append((sid, tuple(a)))
         op = a[0] if a else None
+        if sid == 0x17 and op == 0 and vl_word('y', a[1]) is not None:   # WorkModuleF(0, a vl param)
+            return vl_word('y', a[1])
         if sid == 0x17:                                       # WorkModuleF(0, var)
             return f2i(self.floats.get(a[1], 0.0)) if op == 0 else f2i(0.0)
         if sid == 0x16 and op == 0:                           # WorkModule(0, value, var): a float var set
             self.floats[a[2]] = i2f(a[1])
             return 0
+        if sid == 0x16 and op == 0x6 and vl_word('y', a[1]) is not None:  # WorkModule(6, a vl param)
+            return vl_word('y', a[1])
         if sid == 0x16 and op == 0x6:                         # WorkModule(6, var): an int
             return self.ints.get(a[1], 0)
         if sid == 0x16 and op == 0x7:                         # WorkModule(7, value, var): an int set
@@ -291,6 +354,8 @@ class Luma(Base):
         if sid == 0x17 and op == 0 and TEAM_OF + 3 <= a[1] <= TEAM_OF + 10:   # TEAM_OF slot n (team_vars_cave.py)
             n = a[1] - TEAM_OF - 3
             return f2i(float(self.teams.get(n, n)))
+        if sid in (0x16, 0x17) and op in (0, 0x6) and len(a) == 2 and vl_word('h', a[1]) is not None:  # a vl param
+            return vl_word('h', a[1])
         if sid == 0x17:
             return f2i(self.floats.get(a[1], 0.0)) if op == 0 else f2i(0.0)
         if sid == 0x16 and op == 0:
@@ -340,6 +405,192 @@ class Luma(Base):
 
     def count(self, sid, args):
         return sum(1 for c in self.calls if c[0] == sid and c[1][:len(args)] == args)
+
+
+# The values moved from MSC constants into fighter_param_vl_yuya.bin (README "Editing Yuya / Highway Star's params"):
+# the function, whose script ('y' yuya.c, 'h' tico.c), the vl word it reads ((who, category, field)), the old constant
+VL_MOVED = [
+    ('yy_toggle_startup', 'y', ('y', 8, 5), 6), ('yy_toggle_total', 'y', ('y', 8, 11), 16),
+    ('yy_s_charge_max', 'y', ('y', 8, 17), 60), ('yy_hi_charge_max', 'y', ('y', 8, 17), 60),
+    ('yy_fn_charge_max', 'y', ('y', 8, 17), 60), ('yy_fs_charge_max', 'y', ('y', 8, 17), 60),
+    ('yy_hi_dist_min', 'y', ('y', 8, 6), 33.0), ('yy_hi_dist_max', 'y', ('y', 8, 8), 139.297),
+    ('yy_hio_dist_min', 'y', ('y', 8, 9), 23.5), ('yy_fs_dmin', 'y', ('y', 8, 10), 13.0),
+    ('yy_fs_dmax', 'y', ('y', 8, 12), 69.6), ('yy_dr_absorb', 'y', ('y', 8, 13), 0.2),
+    ('yy_dr_recover', 'y', ('y', 8, 14), 0.2), ('yy_gr_recover_cmn', 'y', ('y', 8, 15), 1.0),
+    ('yy_gr_delay', 'y', ('y', 8, 16), 180), ('yy_dr_every', 'y', ('y', 5, 15), 20),
+    ('yy_tv_dmin', 'h', ('y', 8, 6), 33.0), ('yy_tv_dmax', 'h', ('y', 8, 8), 139.297),
+    ('yy_flatten_depth', 'h', ('h', 4, 47), 1), ('yy_shake_amp', 'h', ('h', 4, 44), 0.3),
+    ('yy_n_travel', 'h', ('h', 4, 52), 90.0), ('yy_tv_speed_l', 'h', ('h', 4, 35), 1.0),
+    ('yy_tv_speed_h', 'h', ('h', 4, 37), 2.0), ('yy_tv_box_front', 'h', ('h', 4, 41), 15.0),
+    ('yy_tv_box_back', 'h', ('h', 4, 42), 9.0), ('yy_tv_box_high', 'h', ('h', 4, 43), 23.0),
+    ('yy_fn_dist', 'h', ('h', 4, 45), 40.0), ('yy_fd_speed', 'h', ('h', 4, 46), 1.5),
+    ('yy_fd_turn', 'h', ('h', 4, 48), 0.2), ('yy_fd_life', 'h', ('h', 4, 38), 0),
+    ('yy_fd_leap_x', 'h', ('h', 4, 49), 15.0), ('yy_fd_leap_speed', 'h', ('h', 4, 50), 1.25),
+    ('yy_fd_leap_max', 'h', ('h', 4, 39), 14), ('yy_fd_reach', 'h', ('h', 4, 53), 5.0),
+    ('yy_fd_guard', 'h', ('h', 4, 51), 0), ('yy_fd_trail', 'h', ('h', 4, 40), 6),
+]
+VL_U32 = {('y', 8, 5), ('y', 8, 11), ('y', 5, 15), ('h', 4, 38), ('h', 4, 39), ('h', 4, 40), ('h', 4, 47), ('h', 4, 51)}
+# tico.c's STAND_MODE offsets and travel speeds, read through yy_vl(field) (yy_live / yy_trav_out): field -> old constant
+VL_INLINE = {0: 40.0, 1: 10.0, 2: 50.0, 3: 50.0, 4: -10.0, 11: 30.0, 12: 80.0, 19: 10.0, 20: 50.0, 21: 50.0, 26: -40.0,
+             27: 50.0, 30: 50.0, 36: 20.0, 54: 30.0, 13: 25.0, 14: 15.0, 15: 70.0, 16: 40.0, 17: 10.0, 18: 5.0, 31: 30.0,
+             32: 5.0, 33: 10.0, 34: 12.0}
+
+
+def ftype(cpath, n):
+    m = re.search(r'^(int|float) %s\(' % n, open(cpath).read(), re.M)
+    return m.group(1)
+
+
+def vl_variant(src, edits):
+    """VL from a temporary copy of the vl file with edits [(who, category, field, value)] applied (fighter_param_vl.py's
+    own writer; the CSV default: the same edits over its values)"""
+    if not src or src.endswith('.csv'):
+        load_vl(src, edits)
+        return
+    import tempfile
+    vf = FV.load(src, 'yuya')
+    for who, cat, f, v in edits:
+        for lp, tok, top, entry, fi in vf.leaves():
+            if fi == f and (who == 'h' and cat == 4 and top == 18 and entry == 0 or
+                            cat in (5, 6, 7, 8) and top == cat + 7):
+                tok.set(v)
+    d = tempfile.mkdtemp()
+    out = os.path.join(d, 'fighter_param_vl_yuya.bin')
+    with open(out, 'wb') as fh:
+        fh.write(vf.build())
+    load_vl(out)
+
+
+def vl_checks(ypath, yc, tpath, tc, src, base=None):
+    """X: the values read from fighter_param_vl_yuya.bin (README "Editing Yuya / Highway Star's params")"""
+    def yuya_of(path, cpath):
+        return spec_yuya(path, cpath, on=0.0)
+
+    def hs_of(path, cpath, **k):
+        L = LumaSp(path, cpath)
+        L.run('func_43')
+        L.slot(1, **dict(dict(x=10.0, y=20.0, on=1.0, claim=2.0, scale=1.0), **k))
+        return L
+    y, L = yuya_of(ypath, yc), hs_of(tpath, tc)
+    bad, words = [], []
+    for n, who, key, old in VL_MOVED:
+        sim, cp = (y, yc) if who == 'y' else (L, tc)
+        r = sim.run(n)
+        fl = ftype(cp, n) == 'float'
+        want = f2i(old) if fl else old
+        if r != want:
+            bad.append((n, i2f(r) if fl else r, old))
+        if VL[key] != (old if key in VL_U32 else f2i(float(old))):
+            words.append((key, VL[key], old))
+    check('X every value moved into the vl reads back as its old constant, bit for bit (%d functions: %s)' % (
+        len(VL_MOVED), ', '.join(n for n, _w, _k, _o in VL_MOVED)), not bad, str(bad))
+    check('X the vl file holds each old constant (%d words; Yuya\'s categories 5 / 8 = groups 13 / 16, Highway Star\'s 4 = '
+          'group 17)' % len(VL_MOVED), not words, str(words))
+    bad = [(f, i2f(L.run('yy_vl', f)), old) for f, old in sorted(VL_INLINE.items()) if L.run('yy_vl', f) != f2i(old)]
+    check('X Highway Star\'s STAND_MODE offsets and travel speeds (yy_vl, group 17 fields %s) read back as the old '
+          'constants' % sorted(VL_INLINE), not bad, str(bad))
+    if base:
+        # the same answers as the previous build's constants, over every Stand-on motion's frames
+        L0 = hs_of(base[1], base[3])
+        bad = []
+        for ym in (0x0, 0x253, 0x254, 0x255, 0x256, 0x257, 0x258, 0x259, 0x25D, 0x25E, 0x25F, 0x260, 0x261, 0x262,
+                   0x263, 0x264, 0x50):
+            for k in range(0, 280):
+                yf = k * 0.25
+                for c in (0, 1, 2):
+                    a, b = L.run('yy_live', ym, f2i(yf), c), L0.run('yy_live', ym, f2i(yf), c)
+                    if a != b:
+                        bad.append(('live', hex(ym), yf, c))
+                for q in (0.0, 0.5, 1.0):
+                    a = L.run('yy_place_fwd', f2i(ym + q), f2i(yf))
+                    if a != L0.run('yy_place_fwd', f2i(ym + q), f2i(yf)):
+                        bad.append(('place', hex(ym), q, yf))
+        check('X Highway Star\'s place (yy_live, yy_place_fwd: every Stand-on motion, frames 0 - 70 by 0.25, charge 0 / '
+              '0.5 / 1) the same as the previous build\'s, bit for bit', not bad, str(bad[:5]))
+        bad = [l for l in [x * 0.5 for x in range(0, 320)]
+               if L.run('yy_tv_speed_of', f2i(l)) != L0.run('yy_tv_speed_of', f2i(l))
+               or L.run('yy_tvo_speed_of', f2i(l)) != L0.run('yy_tvo_speed_of', f2i(l))]
+        check('X the up special\'s travel speeds (Stand on yy_tv_speed_of, Stand off yy_tvo_speed_of, distances 0 - 160) '
+              'the same as the previous build\'s', not bad, str(bad[:5]))
+
+    # changing one value in a copy of the file changes the move
+    def place(pos_of):
+        Lx = hs_of(tpath, tc, motion=0x258, frame=12.0)
+        Lx.frame()
+        return pos_of(Lx)
+    fx0 = place(lambda Lx: Lx.pos[0] - 10.0)
+    vl_variant(src, [('h', 4, 12, 100.0)])
+    fx1 = place(lambda Lx: Lx.pos[0] - 10.0)
+    load_vl(src)
+    check('X a copy with Highway Star\'s down smash forward offset (group 17 field 12) 80 -> 100: he stands 9.434 -> '
+          '11.180 in front of Yuya (hypot(forward, sideways 50) x 0.1) on its frame 12',
+          abs(fx0 - math.hypot(80, 50) * 0.1) < 1e-3 and abs(fx1 - math.hypot(100, 50) * 0.1) < 1e-3, str((fx0, fx1)))
+
+    def runner_steps():
+        Lx = LumaSp(tpath, tc)
+        Lx.run('func_43')
+        Lx.slot(1, x=-60.0, y=0.0, on=0.0, claim=2.0, motion=0x249, frame=2.0, scale=1.0, mode=12.0)
+        s2 = 2
+        Lx.floats[POS + 4 * s2], Lx.floats[POS + 4 * s2 + 1], Lx.floats[POS + 4 * s2 + 3] = 80.0, 0.0, 1.0
+        Lx.floats[KIND + 8 * (s2 + 3) + 5] = 3.0
+        xs = []
+        for _ in range(6):
+            Lx.frame()
+            xs.append(Lx.pos[0])
+        return [round(xs[i + 1] - xs[i], 4) for i in range(2, 5)]
+    st0 = runner_steps()
+    vl_variant(src, [('h', 4, 46, 3.0)])
+    st1 = runner_steps()
+    load_vl(src)
+    check('X a copy with the down special runner\'s speed (group 17 field 46) 1.5 -> 3: it runs 3 units a frame',
+          st0 == [1.5] * 3 and st1 == [3.0] * 3, str((st0, st1)))
+
+    def drained(frames):
+        yx = spec_yuya(ypath, yc, on=0.0)
+        yx.own = 10.0
+        s2 = 2
+        yx.floats[POS + 4 * s2 + 3] = 1.0
+        yx.floats[POS + 4 * s2], yx.floats[POS + 4 * s2 + 1] = 30.0, 0.0
+        yx.floats[SLOTIN + 0x20 * (s2 + 3) + 0x17] = 50.0
+        yx.floats[VAR + 7], yx.floats[VAR + 6] = 13.0, float(s2)
+        for _ in range(frames):
+            yx.calls = []
+            yx.run('func_82')
+        return yx, yx.floats[SLOTIN + 0x20 * (s2 + 3) + 0x17] - 50.0
+    _y, d0 = drained(DR_EVERY)
+    vl_variant(src, [('y', 8, 13, 0.4)])
+    _y, d1 = drained(DR_EVERY)
+    load_vl(src)
+    check('X a copy with the drain\'s amount (AbsorbLifeDamage, group 16 field 13) 0.2 -> 0.4: a tick deals 0.8 -> 1.6 %',
+          abs(d0 - 0.8) < 1e-4 and abs(d1 - 1.6) < 1e-4, str((d0, d1)))
+
+    def gray_back():
+        yx, _d = drained(3 * DR_EVERY)
+        yx.floats[VAR + 7], yx.floats[VAR + 6] = 0.0, 0.0
+        for f in range(400):
+            yx.calls = []
+            yx.run('func_82')
+            if yx.own < 10.0 - 1e-6:
+                return f
+        return None
+    g0 = gray_back()
+    vl_variant(src, [('y', 8, 16, 60.0)])
+    g1 = gray_back()
+    load_vl(src)
+    check('X a copy with the gray health\'s delay (group 16 field 16) 180 -> 60: it starts coming back 60 frames after '
+          'the last tick', g0 == 180 and g1 == 60, str((g0, g1)))
+
+    def carrier():
+        Lx = hs_of(tpath, tc, on=0.0, motion=0x21D, frame=21.0)
+        Lx.floats[SHARED + 8 + 3] = 0x21D + 0.5
+        Lx.frame()
+        return round(Lx.pos[0] - 10.0, 4)
+    c0 = carrier()
+    vl_variant(src, [('h', 4, 45, 80.0)])
+    c1 = carrier()
+    load_vl(src)
+    check('X a copy with the neutral\'s charge distance (group 17 field 45) 40 -> 80: half a charge puts its kick 20 -> '
+          '40 ahead', c0 == 20.0 and c1 == 40.0, str((c0, c1)))
 
 
 def status_names():
@@ -2368,7 +2619,8 @@ READS = {0x17, 0x15, 0x13, 0x1D, 0x25, 0xA, 0x2F}
 
 def is_read(sid, a):
     op = a[0] if a else None
-    return sid in READS or sid == 0x12 and op in (0x7, 0x2712) or sid == 0x18 and op in (0, 0x1, 0x6) or sid == 0xE
+    return sid in READS or sid == 0x12 and op in (0x7, 0x2712) or sid == 0x18 and op in (0, 0x1, 0x6) or sid == 0xE \
+        or sid == 0x16 and op == 0x6
 
 
 def norm(sim, calls):
@@ -2494,7 +2746,11 @@ def standon_same_checks(new_y, new_yc, old_y, old_yc, new_t, new_tc, old_t, old_
 
 def main():
     a = sys.argv[1:]
-    base = None
+    base, vl = None, None
+    if '--vl' in a:
+        i = a.index('--vl')
+        vl, a = a[i + 1], a[:i] + a[i + 2:]
+    load_vl(vl)
     if '--base' in a:
         i = a.index('--base')
         base, a = a[i + 1:i + 5], a[:i]
@@ -2512,6 +2768,10 @@ def main():
     hs_special_checks(a[1], tc)
     standoff_checks(a[0], yc)
     standoff_hs_checks(a[1], tc)
+    if 'float yy_vl(' in open(tc).read():
+        vl_checks(a[0], yc, a[1], tc, vl, base)
+    else:
+        print('--   X skipped: this tico.c has no yy_vl (a build from before the vl params)')
     if base:
         standon_same_checks(a[0], yc, base[0], base[2], a[1], tc, base[1], base[3])
     print('%d failed' % len(FAILS))

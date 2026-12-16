@@ -4644,21 +4644,28 @@ float yy_pick3(int c, float f, float u, float d)
     return d;
 }
 
+// field f of his own vl block (fighter_param_vl_yuya.bin group 17 entry 0; Smash Forge: Group [17] > Entry [0] > f):
+// the game gives a Luma article's WorkModule category 4 this block (README "Editing Yuya / Highway Star's params")
+float yy_vl(int f)
+{
+    return WorkModuleF(0, 0x4000000 + f);
+}
+
 // component c (0 forward, 1 up, 2 sideways: ASBR's depth) of the live STAND_MODE offset for Yuya's motion ym at his
 // frame yf, ASBR units
 float yy_live(int ym, float yf, int c)
 {
     float base;
     float t;
-    base = yy_pick3(c, 40.0f, 10.0f, 50.0f);
+    base = yy_pick3(c, yy_vl(0), yy_vl(1), yy_vl(2));   // vl group 17 fields 0 - 2 (40, 10, 50)
     if (ym == 0x254)
     {
-        t = yy_pick3(c, 50.0f, -10.0f, 30.0f);
+        t = yy_pick3(c, yy_vl(3), yy_vl(4), yy_vl(11));   // fields 3, 4, 11 (50, -10, 30)
         return yy_lerp(base, t, (yf - 4.44f) / 8.89f);
     }
     if (ym == 0x258)
     {
-        t = yy_pick3(c, 80.0f, 10.0f, 50.0f);
+        t = yy_pick3(c, yy_vl(12), yy_vl(19), yy_vl(20));   // fields 12, 19, 20 (80, 10, 50)
         if (yf < 9.33f)
         {
             return base;
@@ -4671,7 +4678,7 @@ float yy_live(int ym, float yf, int c)
     }
     if (ym == 0x259)
     {
-        t = yy_pick3(c, 50.0f, -40.0f, 50.0f);
+        t = yy_pick3(c, yy_vl(21), yy_vl(26), yy_vl(27));   // fields 21, 26, 27 (50, -40, 50)
         return yy_lerp(base, t, yf / 10.0f);
     }
     if (ym == 0x25d || ym == 0x25e)
@@ -4691,7 +4698,7 @@ float yy_live(int ym, float yf, int c)
     }
     if (ym == 0x261 || ym == 0x262)
     {
-        t = yy_pick3(c, 50.0f, 20.0f, 0);
+        t = yy_pick3(c, yy_vl(30), yy_vl(36), 0);   // fields 30, 36 (50, 20)
         if (yf < 52.73f)
         {
             return yy_lerp(base, t, (yf - 10.08f) / 6.73f);
@@ -4744,30 +4751,33 @@ float yy_trav_out(int ym, float yf, float q)
     if (ym == 0x255)
     {
         // StandOnAttackS3S: ATK_S_5M, follow off anm 0, v 30 anm 2 - 6 (game 3 - 9): 90
-        return yy_v(yf, 3.0f, 9.0f, 30.0f);
+        return yy_v(yf, 3.0f, 9.0f, yy_vl(54));   // vl group 17 field 54 (30)
     }
     if (ym == 0x257)
     {
         // StandOnAttackS4S: ATK_S_5H, v 25 anm 4 - 8 (game 5.33 - 11.33): 75
-        return yy_v(yf, 5.333f, 11.333f, 25.0f);
+        return yy_v(yf, 5.333f, 11.333f, yy_vl(13));   // field 13 (25)
     }
     if (ym == 0x254)
     {
         // StandOnAttackDash: SPA_S_15, follow off anm 5, v 15 / 70 / 40 / 10 / 0 at anm 6 / 8 / 10 / 15 / 20 (game
         // 13.33 / 17.78 / 21.11 / 27.78 / 37.11): 330
-        return yy_v(yf, 13.333f, 17.778f, 15.0f) + yy_v(yf, 17.778f, 21.111f, 70.0f) + yy_v(yf, 21.111f, 27.778f, 40.0f)
-               + yy_v(yf, 27.778f, 37.111f, 10.0f);
+        // fields 14 - 17 (15, 70, 40, 10)
+        return yy_v(yf, 13.333f, 17.778f, yy_vl(14)) + yy_v(yf, 17.778f, 21.111f, yy_vl(15))
+               + yy_v(yf, 21.111f, 27.778f, yy_vl(16)) + yy_v(yf, 27.778f, 37.111f, yy_vl(17));
     }
     if (ym == 0x25f || ym == 0x260)
     {
         // StandOnSpecial(Air)S: SPA_S_10, follow off anm 1, v L 5 / M 20 / H 35 from anm 4 (game 6.4) up to its GOBACK
         // (anm 32, game 51.43): L 112.6, H 788 (the charge picks the speed: L - H)
-        return yy_v(yf, 6.4f, 51.429f, 5.0f + 30.0f * q);
+        return yy_v(yf, 6.4f, 51.429f, yy_vl(18) + yy_vl(31) * q);   // fields 18, 31 (5, 30)
     }
     if (ym == 0x263 || ym == 0x264)
     {
         // StandOnSpecial(Air)Lw: SPA_S_12 (M), v 5 / 10 / 12 / 0 at anm 2 / 4 / 5 / 10 (game 5 / 10 / 12.5 / 24.5): 97
-        return yy_v(yf, 5.0f, 10.0f, 5.0f) + yy_v(yf, 10.0f, 12.5f, 10.0f) + yy_v(yf, 12.5f, 24.5f, 12.0f);
+        // fields 32 - 34 (5, 10, 12)
+        return yy_v(yf, 5.0f, 10.0f, yy_vl(32)) + yy_v(yf, 10.0f, 12.5f, yy_vl(33))
+               + yy_v(yf, 12.5f, 24.5f, yy_vl(34));
     }
     return 0;
 }
@@ -4801,7 +4811,7 @@ float yy_trav(int ym, float yf, float q)
 // from Yuya as in ASBR: (40, 50) -> 64); 0 dropped (phase 4: 40)
 int yy_flatten_depth()
 {
-    return 0x1;
+    return WorkModule(0x6, 0x1400002f);   // vl group 17 field 47 (1)
 }
 
 // his distance in front of Yuya (ASBR units) for Yuya's motion ym (the charge in its fraction) at his frame yf
@@ -5042,7 +5052,7 @@ int yy_shake_t;
 
 float yy_shake_amp()
 {
-    return 0.3f;
+    return yy_vl(44);   // vl group 17 field 44 (0.3)
 }
 
 void yy_charge_shake(int ym)
@@ -5431,7 +5441,7 @@ int yy_lt_kind;             // ... its line's kind (1 floor, 2 wall, 3 ceiling)
 // forward travel of the command grab (ASBR units, M strength: spa_08_str's FWDVELOCITY 15 x 6 anm frames)
 float yy_n_travel()
 {
-    return 90.0f;
+    return yy_vl(52);   // vl group 17 field 52 (90)
 }
 
 // up special: his travel speed (units a frame, x Yuya's size), ASBR's SPA_S_11 ME_FWDVELOCITY_SET L 20 / M 30 / H 40 cm
@@ -5442,22 +5452,22 @@ float yy_tv_sp;             // this travel's speed (yy_launch)
 
 float yy_tv_dmin()
 {
-    return 33.0f;
+    return WorkModuleF(0, 0x8000006);   // Yuya's vl group 16 field 6 (yuya.c yy_hi_dist_min, 33)
 }
 
 float yy_tv_dmax()
 {
-    return 139.297f;
+    return WorkModuleF(0, 0x8000008);   // Yuya's vl group 16 field 8 (yy_hi_dist_max, 139.297)
 }
 
 float yy_tv_speed_l()
 {
-    return 1.0f;
+    return yy_vl(35);   // vl group 17 field 35 (1.0)
 }
 
 float yy_tv_speed_h()
 {
-    return 2.0f;
+    return yy_vl(37);   // vl group 17 field 37 (2.0)
 }
 
 float yy_tv_speed_of(float l)
@@ -5479,12 +5489,12 @@ float yy_tv_speed()
 // at his own height or just under him is in reach). Phase 4 had a point (his feet) and 25 over a wall he touched.
 float yy_tv_box_front()
 {
-    return 15.0f;
+    return yy_vl(41);   // vl group 17 field 41 (15)
 }
 
 float yy_tv_box_back()
 {
-    return 9.0f;
+    return yy_vl(42);   // vl group 17 field 42 (9)
 }
 
 float yy_tv_box_low()
@@ -5494,7 +5504,7 @@ float yy_tv_box_low()
 
 float yy_tv_box_high()
 {
-    return 23.0f;
+    return yy_vl(43);   // vl group 17 field 43 (23)
 }
 
 // the box's probes: one every this much (x his size)
@@ -6044,7 +6054,7 @@ float yy_fd_y0;             // ... its start's height (fallen this far under it:
 // stand-in: ASBR's L / M / H (4fgm_skl_spa03_bullet_l / _m / _h) are three buttons, not a charge
 float yy_fn_dist()
 {
-    return 40.0f;
+    return yy_vl(45);   // vl group 17 field 45 (40)
 }
 
 // side: the stomps' motion runs this many frames: 4fgm_skl_spa02_bullet action 0 (appear) FRAME_ELAPSED 4 (5 ticks),
@@ -6059,14 +6069,14 @@ float yy_fs_life()
 // (x his size)
 float yy_fd_speed()
 {
-    return 1.5f;
+    return yy_vl(46);   // vl group 17 field 46 (1.5)
 }
 
 // down: how fast it turns toward its target (x speed change a frame, x his size). A STAND-IN: action 0's
 // Inductivity 2 (InductiveType 1, ViewingAngle 360) has no unit we could pin (the set's only other value is 0.8)
 float yy_fd_turn()
 {
-    return 0.2f;
+    return yy_vl(48);   // vl group 17 field 48 (0.2)
 }
 
 // down: its lifetime (frames) and range (units run, x his size); 0 = none. Action 0 has no FRAME_ELAPSED or
@@ -6074,7 +6084,7 @@ float yy_fd_turn()
 // time"): it ends only on the catch, Yuya hit (OWNER_DAMAGED) or his next special / Stand (yuya.c)
 int yy_fd_life()
 {
-    return 0;
+    return WorkModule(0x6, 0x14000026);   // vl group 17 field 38 (0)
 }
 
 float yy_fd_range()
@@ -6086,7 +6096,7 @@ float yy_fd_range()
 // within this far sideways (units x his size)
 float yy_fd_leap_x()
 {
-    return 15.0f;
+    return yy_vl(49);   // vl group 17 field 49 (15)
 }
 
 // ... action 1 Velocity 25 cm a tick: 1.25 units a frame (x his size), aimed once at its start (InductiveNoUpdate) at
@@ -6094,7 +6104,7 @@ float yy_fd_leap_x()
 // (yy_fd_aim_up: 2 units)
 float yy_fd_leap_speed()
 {
-    return 1.25f;
+    return yy_vl(50);   // vl group 17 field 50 (1.25)
 }
 
 float yy_fd_spine()
@@ -6113,7 +6123,7 @@ float yy_fd_aim_up()
 // -> action 0 (it runs again)
 int yy_fd_leap_max()
 {
-    return 14;
+    return WorkModule(0x6, 0x14000027);   // vl group 17 field 39 (14)
 }
 
 float yy_fd_drop()
@@ -6135,7 +6145,7 @@ float yy_fd_fall()
 // skill's hitRadius 20 cm (2 units) around a STAND-IN body (3 sideways, 14 high: Smash has no ASBR capsule to test)
 float yy_fd_reach()
 {
-    return 5.0f;
+    return yy_vl(53);   // vl group 17 field 53 (5)
 }
 
 float yy_fd_height()
@@ -6147,7 +6157,7 @@ float yy_fd_height()
 // GUARD events -> action 5 never fire on a GuardImp hit)
 int yy_fd_guard()
 {
-    return 0;
+    return WorkModule(0x6, 0x14000033);   // vl group 17 field 51 (0)
 }
 
 // down: a print every this many frames on the ground (the effect's own pace: 4hws01_eff_footprints01 loops 15 anm
@@ -6155,7 +6165,7 @@ int yy_fd_guard()
 // has no pit). Both STAND-INS
 int yy_fd_trail()
 {
-    return 6;
+    return WorkModule(0x6, 0x14000028);   // vl group 17 field 40 (6)
 }
 
 float yy_fd_lost()
@@ -6305,7 +6315,9 @@ int yy_off_up()
 // frame), L uncharged to H full (yuya.c yy_hio_dist_min() - yy_hi_dist_max())
 float yy_tvo_speed_of(float l)
 {
-    return yy_lerp(0.5f, 1.5f, (l - 23.5f) / (yy_tv_dmax() - 23.5f)) * yy_scale();
+    float d0;
+    d0 = WorkModuleF(0, 0x8000009);         // Yuya's vl group 16 field 9 (yuya.c yy_hio_dist_min, 23.5)
+    return yy_lerp(0.5f, 1.5f, (l - d0) / (yy_tv_dmax() - d0)) * yy_scale();
 }
 
 // the Stand turned on with footprints out (any mode, the neutral's carrier: yy_fp_md not 0): their hits and every

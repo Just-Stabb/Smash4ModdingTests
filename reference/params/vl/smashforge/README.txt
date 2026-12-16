@@ -30,6 +30,12 @@ Groups 13-16 have 4 entries, the custom slots 0-3 (slot 0 unless a custom specia
 stats (group 13) the same value in all four.
 Forge numbers the value types as SALT does (5 = int32), so a u32 value shows signed (0xFFFFFFFF as -1).
 
+The Stand and Highway Star values the MSC used to hard-code (README "Editing Yuya / Highway Star's params"):
+  group 13 field 15 and group 16 fields 5, 6, 8-17 (Yuya's toggle, up special travel, charge, side stomps,
+  drain, gray health: give all 4 entries the same value), group 17 (Highway Star's offsets from Yuya, travel
+  speeds, up special ledge box, smash shake, the Stand-off neutral / down special footprints). The game reads
+  them at the match's start: edit, save, start a new match. Units are in each value's tooltip.
+
 Forge hides some values: group 16 shows 18 values an entry and leaves out the last 3 (the category 4 value and
 the crawl speeds: unknown / unused); group 23 is cut into entries of 10 values (the labels follow that cut) and its last
 2 values are not shown. Group 17's values 55-59 and group 18's values 10-21 are the members after those groups.

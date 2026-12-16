@@ -77,8 +77,12 @@ HS_M18 = {
          '(dead); the MSC pin sets his place each frame'),
     28: (ST_UK, 'low', 'native 0x031E595C in the per-frame follow 0x031E4238 (vtable +0x74); the MSC pin sets his '
          'place each frame'),
-    13: (ST_UN, 'medium', 'read only by Luma\'s kinetic class (+0x1C 0x031EEC7C, Luma kinetic types 0x22 - 0x31); '
-         'Highway Star keeps kinetic 5 (tico.c yy_pre: StatusModule(5, 5, 2, ...))'),
+    22: (ST_UK, 'low', 'native 0x031E558C / 0x031E5B7C (base register r20 = 0x14000016) in the per-frame follow '
+         '0x031E4238 (vtable +0x74); the MSC pin sets his place each frame'),
+    23: (ST_UK, 'low', 'native 0x031E5B94 (r20 + 1) in the per-frame follow 0x031E4238 (vtable +0x74); the MSC pin '
+         'sets his place each frame'),
+    29: (ST_UK, 'low', 'native 0x031E56F0 / 0x031E584C (r20 + 7) in the per-frame follow 0x031E4238 (vtable +0x74); '
+         'also Luma MSC func_192 (dead); the MSC pin sets his place each frame'),
 }
 DEAD_TICO = {7: 'func_53', 11: 'func_66', 19: 'func_169', 20: 'func_169', 21: 'func_73', 29: 'func_192',
              30: 'func_205', 36: 'func_204', 37: 'func_204', 38: 'func_192', 47: 'func_202', 51: 'func_196'}
@@ -157,10 +161,178 @@ def m0_field_note(f, i):
     return {0: 'non-zero: no loop (motion entry +6 bit 0x80)', 1: 'blend (transition) frames into this motion',
             3: 'intangibility start frame', 4: 'intangibility end frame', 5: 'disable hitlag animation'}[f]
 
+# ---------------------------------------------------------------- the MSC's tunable values (README "Editing Yuya / Highway
+# Star's params"): yuya.c / tico.c read them from this file. (member, field) -> (status, move, Forge name, description
+# with units, the MSC function(s) that read it, the old constant). Fields picked so that nothing else reads them (SAFE_*)
+VL_SRC = ('yuya.c reads it through his WorkModule (category %d = this group, his custom slot\'s entry: keep the 4 '
+          'entries alike)')
+HS_SRC = ('tico.c (Highway Star) reads it through his WorkModule category 4 (his param getter 0x04C2C408: this file\'s '
+          'm18 entry 0)')
+HS_OWNER = ('; Highway Star reads it too: tico native 0x031E358C (Luma class vtable 0x101833C4 +0x20) copies his owner\'s '
+            'WorkModule categories 2, 3, 5 - 8 into his, so his category 8 is Yuya\'s')
+SAFE_Y8 = ('nothing else reads it for Yuya: no category-8 read of fields 5 - 17 in Rosalina\'s native code (her code '
+           'unit 0x02F70DC4 - 0x02F76D00, every function her data 0x101431A0 - 0x10143608 reaches) or in yuya.c '
+           '(Rosalina\'s down special reads fields 0 - 4 only); not in the stat-boost list (group 12)')
+SAFE_Y5 = ('nothing else reads it for Yuya: no native read in Rosalina\'s code; only Luma\'s dead MSC (tico.c func_257: '
+           'yy_register replaces every status) and Rosalina\'s neutral code never touch field 15')
+SAFE_HA = ('nothing else reads it: no constant or base-register read of this ID in the Luma / tico native code '
+           '(0x031E0000 - 0x031F8000); Luma\'s MSC reads it only in dead functions, if at all')
+SAFE_HB = ('nothing else reads it for Highway Star: tico native reads it only in Luma\'s kinetic class (vtable '
+           '0x101838D8: 0x031ECDFC / 0x031EEC7C switch on the kinetic type, 0x21 - 0x31, 2, 0x20) and Highway Star\'s '
+           'kinetic is always 5 (tico.c yy_pre: StatusModule(5, 5, 2, ...))')
+SET_B = {13, 14, 15, 16, 17, 18, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 46, 48, 49, 50, 53}
+ASBR = 'ASBR units (cm: x 0.1 = Smash units, x Yuya\'s size)'
+SPD = ('ASBR cm per 1/30 s (Smash units a frame = this / 20, x his size; his distance = this x 0.5 a frame over the '
+       'move\'s window)')
+TUNABLE = {
+    (12, 15): (ST_OFF, 'Down special (Stand off)', 'Stand off: drain tick interval',
+               'frames between two drain ticks (a tick deals field 13 of group 16 x 0.4 x this / 2 %, heals Yuya '
+               'field 14 x 0.4 x this / 2 as gray health). Default 20', 'yuya.c yy_dr_every()', '20'),
+    (15, 5): (ST_YU, 'Stand toggle', 'Stand toggle: switch frame',
+              'frames: the Stand turns on / off on this frame of the toggle (shield + special, or special in the air '
+              'dodge\'s first frames). Default 6', 'yuya.c yy_toggle_startup()', '6'),
+    (15, 11): (ST_YU, 'Stand toggle', 'Stand toggle: total frames',
+               'frames: Yuya can act again from this frame of the toggle (its lag). Default 16',
+               'yuya.c yy_toggle_total()', '16'),
+    (15, 6): (ST_YU, 'Up special', 'Up special: shortest travel',
+              'units (x his size): Highway Star\'s up special travel uncharged (Stand on); also where both up '
+              'specials\' flight speed is slowest (fields 35 / 37 of group 17). Default 33',
+              'yuya.c yy_hi_dist_min(), tico.c yy_tv_dmin()', '33'),
+    (15, 8): (ST_YU, 'Up special', 'Up special: longest travel',
+              'units (x his size): Highway Star\'s up special travel at full charge, both Stands. Default 139.297 '
+              '(about Smashville\'s width)', 'yuya.c yy_hi_dist_max(), tico.c yy_tv_dmax()', '139.297'),
+    (15, 9): (ST_OFF, 'Up special (Stand off)', 'Stand off: up special shortest travel',
+              'units (x his size): the Stand-off up special\'s travel uncharged (ASBR SPA_04\'s M travel); its flight '
+              'speed goes from 0.5 (here) to 1.5 a frame (the longest travel, field 8). Default 23.5',
+              'yuya.c yy_hio_dist_min(), tico.c yy_tvo_speed_of()', '23.5'),
+    (15, 10): (ST_OFF, 'Side special (Stand off)', 'Stand off: side stomps, nearest',
+               'units (x his size) ahead of Yuya where the footprints stomp uncharged. Default 13',
+               'yuya.c yy_fs_dmin()', '13'),
+    (15, 12): (ST_OFF, 'Side special (Stand off)', 'Stand off: side stomps, farthest',
+               'units (x his size) ahead of Yuya where the footprints stomp at full charge. Default 69.6',
+               'yuya.c yy_fs_dmax()', '69.6'),
+    (15, 13): (ST_OFF, 'Down special (Stand off)', 'Stand off: drain amount',
+               'AbsorbLifeDamage: ASBR health taken from the caught fighter a tick of 1/30 s (Smash % a frame = this '
+               'x 0.4 / 2, dealt every field 15 of group 13 frames). Default 0.2', 'yuya.c yy_dr_absorb()', '0.2'),
+    (15, 14): (ST_OFF, 'Down special (Stand off)', 'Stand off: drain heal',
+               'AbsorbLifeRecover: ASBR health Yuya gets back a tick as gray health (Smash % = this x 0.4 / 2 a '
+               'frame). Default 0.2', 'yuya.c yy_dr_recover()', '0.2'),
+    (15, 15): (ST_OFF, 'Down special (Stand off)', 'Stand off: gray health recovery',
+               'cureLifeRecoverValue: ASBR health a tick the gray health comes back into his % (Smash % a frame = '
+               'this x 0.4 / 2). Default 1', 'yuya.c yy_gr_recover_cmn()', '1'),
+    (15, 16): (ST_OFF, 'Down special (Stand off)', 'Stand off: gray health delay',
+               'frames after the last drain tick before the gray health starts coming back (whole frames). '
+               'Default 180', 'yuya.c yy_gr_delay()', '180'),
+    (15, 17): (ST_YU, 'Specials', 'Specials: max charge frames',
+               'frames special can be held to charge: Stand-on side and up specials, Stand-off neutral and side '
+               '(whole frames). Default 60',
+               'yuya.c yy_s_charge_max(), yy_hi_charge_max(), yy_fn_charge_max(), yy_fs_charge_max()', '60'),
+}
+for _f, _c, _mv, _v, _w in ((0, 'forward', 'preset', 40, 'every motion without its own (the STAND_MODE preset); with '
+                             'field 47 on he stands hypot(forward, sideways) in front'),
+                            (1, 'up', 'preset', 10, 'every motion without its own'),
+                            (2, 'sideways', 'preset', 50, 'every motion without its own; ASBR\'s depth, turned into '
+                             'distance in front by field 47'),
+                            (3, 'forward', 'dash attack', 50, 'blended in over Yuya\'s frames 4.44 - 13.33'),
+                            (4, 'up', 'dash attack', -10, 'blended in over Yuya\'s frames 4.44 - 13.33'),
+                            (11, 'sideways', 'dash attack', 30, 'blended in over Yuya\'s frames 4.44 - 13.33'),
+                            (12, 'forward', 'down smash', 80, 'Yuya\'s frames 9.33 - 19.33, back over 4'),
+                            (19, 'up', 'down smash', 10, 'Yuya\'s frames 9.33 - 19.33, back over 4'),
+                            (20, 'sideways', 'down smash', 50, 'Yuya\'s frames 9.33 - 19.33, back over 4'),
+                            (21, 'forward', 'forward air', 50, 'blended in over Yuya\'s frames 0 - 10'),
+                            (26, 'up', 'forward air', -40, 'blended in over Yuya\'s frames 0 - 10'),
+                            (27, 'sideways', 'forward air', 50, 'blended in over Yuya\'s frames 0 - 10'),
+                            (30, 'forward', 'up special', 50, 'Stand-on up special: Yuya\'s frames 10.08 - 52.73'),
+                            (36, 'up', 'up special', 20, 'Stand-on up special: Yuya\'s frames 10.08 - 52.73')):
+    TUNABLE[(18, _f)] = (ST_HS, 'Highway Star (Stand on)', 'HS: %s offset, %s' % (_mv, _c),
+                         'his place from Yuya, %s, %s: %s. Default %g' % (_c, ASBR, _w, _v),
+                         'tico.c yy_live() (yy_vl(%d))' % _f, '%g' % _v)
+for _f, _mv, _v, _w in ((54, 'forward tilt', 30, 'Yuya\'s frames 3 - 9 (90 out)'),
+                        (13, 'forward smash', 25, 'Yuya\'s frames 5.33 - 11.33 (75 out)'),
+                        (14, 'dash attack 1', 15, 'Yuya\'s frames 13.33 - 17.78'),
+                        (15, 'dash attack 2', 70, 'Yuya\'s frames 17.78 - 21.11'),
+                        (16, 'dash attack 3', 40, 'Yuya\'s frames 21.11 - 27.78'),
+                        (17, 'dash attack 4', 10, 'Yuya\'s frames 27.78 - 37.11'),
+                        (18, 'side special uncharged', 5, 'Yuya\'s frames 6.4 - 51.43; the speed is this + field 31 x '
+                         'the charge'),
+                        (31, 'side special, added at full charge', 30, 'the speed is field 18 + this x the charge'),
+                        (32, 'down special 1', 5, 'Yuya\'s frames 5 - 10'),
+                        (33, 'down special 2', 10, 'Yuya\'s frames 10 - 12.5'),
+                        (34, 'down special 3', 12, 'Yuya\'s frames 12.5 - 24.5')):
+    TUNABLE[(18, _f)] = (ST_HS, 'Highway Star (Stand on)', 'HS: travel speed, %s' % _mv,
+                         'how fast he goes off on his own in this move, %s: %s. Default %g' % (SPD, _w, _v),
+                         'tico.c yy_trav_out() (yy_vl(%d))' % _f, '%g' % _v)
+for _k, _v in {
+        52: (ST_HS, 'Highway Star (Stand on)', 'HS: command grab reach',
+             'how far forward he goes in the Stand-on neutral (the command grab), %s. Default 90' % ASBR,
+             'tico.c yy_n_travel()', '90'),
+        35: (ST_HS, 'Highway Star (Stand on)', 'HS: up special flight speed, uncharged',
+             'Smash units a frame (x Yuya\'s size) at the shortest travel (group 16 field 6). Default 1',
+             'tico.c yy_tv_speed_l()', '1'),
+        37: (ST_HS, 'Highway Star (Stand on)', 'HS: up special flight speed, full',
+             'Smash units a frame (x Yuya\'s size) at the longest travel (group 16 field 8). Default 2',
+             'tico.c yy_tv_speed_h()', '2'),
+        41: (ST_HS, 'Highway Star (Stand on)', 'HS: up special ledge box, front',
+             'Smash units (x Yuya\'s size) ahead of his feet along his way that he finds a ledge in. Default 15',
+             'tico.c yy_tv_box_front()', '15'),
+        42: (ST_HS, 'Highway Star (Stand on)', 'HS: up special ledge box, back',
+             'Smash units (x Yuya\'s size) behind his feet. Default 9', 'tico.c yy_tv_box_back()', '9'),
+        43: (ST_HS, 'Highway Star (Stand on)', 'HS: up special ledge box, top',
+             'Smash units (x Yuya\'s size) over his feet (its bottom, 4 under them, stays in tico.c). Default 23',
+             'tico.c yy_tv_box_high()', '23'),
+        44: (ST_HS, 'Highway Star (Stand on)', 'HS: smash charge shake',
+             'Smash units (x Yuya\'s size) he is put to each side in turn every frame while a Stand-on smash '
+             'charges. Default 0.3', 'tico.c yy_shake_amp()', '0.3'),
+        47: (ST_HS, 'Highway Star (Stand on)', 'HS: sideways offset counts as distance',
+             'switch (1 / 0): 1 the sideways (ASBR depth) offsets are turned into distance in front of Yuya '
+             '(hypot(forward, sideways)); 0 dropped. Default 1', 'tico.c yy_flatten_depth()', '1'),
+        45: (ST_OFF, 'Neutral special (Stand off)', 'Stand off: neutral kick distance',
+             'Smash units (x Yuya\'s size) the footprints\' kick lands farther along the aim at full charge '
+             '(charge x this). Default 40', 'tico.c yy_fn_dist()', '40'),
+        46: (ST_OFF, 'Down special (Stand off)', 'Stand off: down runner speed',
+             'Smash units a frame (x Yuya\'s size) the footprints run. Default 1.5', 'tico.c yy_fd_speed()', '1.5'),
+        48: (ST_OFF, 'Down special (Stand off)', 'Stand off: down runner turn',
+             'how fast the runner turns to its target: its speed change a frame (Smash units, x his size). '
+             'Default 0.2', 'tico.c yy_fd_turn()', '0.2'),
+        49: (ST_OFF, 'Down special (Stand off)', 'Stand off: down runner leap distance',
+             'Smash units (x his size): it leaps at a target this near sideways. Default 15', 'tico.c yy_fd_leap_x()',
+             '15'),
+        50: (ST_OFF, 'Down special (Stand off)', 'Stand off: down runner leap speed',
+             'Smash units a frame (x his size) of the leap. Default 1.25', 'tico.c yy_fd_leap_speed()', '1.25'),
+        53: (ST_OFF, 'Down special (Stand off)', 'Stand off: down runner reach',
+             'Smash units (x his size) sideways it catches a fighter in (16 high from his feet). Default 5',
+             'tico.c yy_fd_reach()', '5'),
+        38: (ST_OFF, 'Down special (Stand off)', 'Stand off: down runner lifetime',
+             'frames it runs at most; 0 = no limit (ASBR\'s has none). Default 0', 'tico.c yy_fd_life()', '0'),
+        39: (ST_OFF, 'Down special (Stand off)', 'Stand off: down runner leap frames',
+             'frames the leap flies before it falls (0.75 a frame, gravity 0.05). Default 14',
+             'tico.c yy_fd_leap_max()', '14'),
+        40: (ST_OFF, 'Down special (Stand off)', 'Stand off: down runner print interval',
+             'frames between two of its prints on the ground. Default 6', 'tico.c yy_fd_trail()', '6'),
+        51: (ST_OFF, 'Down special (Stand off)', 'Stand off: down runner stopped by shield',
+             'switch (1 / 0): 1 a shield ends it; 0 it catches through a shield (ASBR: unblockable). Default 0',
+             'tico.c yy_fd_guard()', '0')}.items():
+    TUNABLE[(18, _k)] = _v
+
+
+def tunable(mi, f, path):
+    """a TUNABLE row -> (status, move, meaning, confidence, evidence), and its Forge name"""
+    st, move, name, desc, fn, old = TUNABLE[(mi, f)]
+    if mi == 18:
+        src = HS_SRC
+        safe = SAFE_HB if f in SET_B else SAFE_HA
+    else:
+        src = VL_SRC % {12: 5, 15: 8}[mi] + (HS_OWNER if 'tico.c' in fn else '')
+        safe = SAFE_Y5 if mi == 12 else SAFE_Y8
+    ev = '%s: %s (was the MSC constant %s); %s' % (fn, src, old, safe)
+    return (st, move, '%s: %s' % (name, desc), 'high', ev), name
+
 
 def classify(path, mi, entry, f, val, comm):
     """-> (status, move, meaning, confidence, evidence)"""
     cdesc = (comm.get('Description') or '').split(' -- code: ')[0]
+    if (mi, f) in TUNABLE:
+        return tunable(mi, f, path)[0]
     if mi == 12:
         if f in M12:
             idx, nm, d = M12[f]
@@ -170,7 +342,7 @@ def classify(path, mi, entry, f, val, comm):
                     M12_CAVE + '; Rosalina: %s' % (cdesc or '-'))
         if f == 4:
             return (ST_UN, 'Stand-on stats', 'not a stat (Rosalina: max charge time). The Stand-off neutral uses '
-                    'yy_fn_charge_max() 60 (yuya.c) instead', 'medium',
+                    'group 16 field 17 (Specials: max charge frames) instead', 'medium',
                     'read only by Rosalina\'s neutral special code (yuya.c func_2259 / 2265 / 2270); ' + GUARD +
                     '; tools/yuya_stats_cave.py leaves slot 4 out')
         return (ST_UN, 'Stand-on stats', 'not a stat (u32); Rosalina: %s' % (cdesc or 'unnamed'), 'medium',
@@ -487,7 +659,9 @@ def build(a):
             else:
                 nm = (cm.get('Description') or '').split(' -- code: ')[0].strip()
                 nm = nm if nm and not nm.startswith('[auto]') else ''
-            if top in ROS_READS:
+            if (top, f) in TUNABLE:
+                label = '%s %s' % (TUNABLE[(top, f)][2], sp)
+            elif top in ROS_READS:
                 label = 'unused (Rosalina file): %s %s' % (short(nm or move.replace(" (Rosalina's copy)", ''), 34), sp)
             else:
                 label = '%s%s %s' % (TAG[st], short(nm or move.replace(' (Rosalina)', '') + ' value', 40), sp)
@@ -639,9 +813,9 @@ def write_forge(rows, fgroups, bnames, fprows, out):
     gnames = {1: 'Motions (Yuya)', 2: 'Idle odds', 3: 'Crouch idle odds', 4: 'Ground box bones', 5: 'Hurtboxes (Yuya)',
               6: '? unknown u32s', 7: 'Ledge-grab boxes', 8: 'Final Smash aura bones', 9: 'Item attach points',
               10: 'Gooey bomb points', 11: '? unknown floats', 12: 'Stat-boost modifiers',
-              13: 'Stand-on stats (+ unused)', 14: 'unused: side special (Rosalina)',
-              15: 'unused: up special (Rosalina)', 16: 'Down special (fields 0-2 used)',
-              17: 'Highway Star (Luma block)', 18: 'unused: HS hurtbox (Rosalina file)',
+              13: 'Stand-on stats (+ 15: drain interval)', 14: 'unused: side special (Rosalina)',
+              15: 'unused: up special (Rosalina)', 16: 'Down special 0-2, Stand specials 5-17',
+              17: 'Highway Star (offsets, speeds, specials)', 18: 'unused: HS hurtbox (Rosalina file)',
               19: 'unused: Luma subactions (Rosalina file)', 20: 'unused: Luma g20 (Rosalina file)',
               21: 'unused: Luma g21 (Rosalina file)', 22: 'unused: Luma g22 (Rosalina file)',
               23: 'unused: star bits / Power Star (Rosalina file)'}
@@ -746,6 +920,12 @@ Groups 13-16 have 4 entries, the custom slots 0-3 (slot 0 unless a custom specia
 stats (group 13) the same value in all four.
 Forge numbers the value types as SALT does (5 = int32), so a u32 value shows signed (0xFFFFFFFF as -1).
 
+The Stand and Highway Star values the MSC used to hard-code (README "Editing Yuya / Highway Star's params"):
+  group 13 field 15 and group 16 fields 5, 6, 8-17 (Yuya's toggle, up special travel, charge, side stomps,
+  drain, gray health: give all 4 entries the same value), group 17 (Highway Star's offsets from Yuya, travel
+  speeds, up special ledge box, smash shake, the Stand-off neutral / down special footprints). The game reads
+  them at the match's start: edit, save, start a new match. Units are in each value's tooltip.
+
 Forge hides some values: group 16 shows 18 values an entry and leaves out the last 3 (the category 4 value and
 the crawl speeds: unknown / unused); group 23 is cut into entries of 10 values (the labels follow that cut) and its last
 2 values are not shown. Group 17's values 55-59 and group 18's values 10-21 are the members after those groups.
@@ -769,12 +949,14 @@ def write_xlsx(rows, fprows, hs, body, cons, out):
     intro = [
         ['Yuya Fungami / Highway Star: params'],
         ['Files: data/param/fighter/fighter_param_vl_yuya.bin (sheets "vl ..."), data/param/fighter/fighter_param.bin '
-         'row 74 (sheet "fighter_param row 74"). Values are the shipped ones (Stand-off specials package).'],
+         'row 74 (sheet "fighter_param row 74"). Values are the shipped ones (vl params package).'],
         ['Edit vl values with Smash Forge (labels: SmashForge/param_labels) or python3 tools/fighter_param_vl.py set '
          'fighter_param_vl_yuya.bin OUT PATH=VALUE (PATH from the Path column); the Stand-on stats with '
          'tools/yuya_stats.py set; fighter_param with tools/fighter_param.py set FILE OUT 74 INDEX=VALUE. No rebuild.'],
         ['Not in a param file (sheets "Not in params ..."): Highway Star\'s hitboxes are in his game.bin '
-         '(Sm4shCommand), and the MSC constants need a recompile: send the new values and they get rebuilt.'],
+         '(Sm4shCommand), and the MSC constants need a recompile: send the new values and they get rebuilt. The '
+         'Stand / Highway Star values the MSC reads from the vl file (offsets, speeds, specials, drain) are in the vl '
+         'sheets: group 13 field 15, group 16 fields 5, 6, 8 - 17, group 17.'],
         [''],
         ['Status', 'Meaning'],
     ]
@@ -869,7 +1051,9 @@ def write_xlsx(rows, fprows, hs, body, cons, out):
                 '%s:%d' % (c['file'], c['line'])] for c in cons], [24, 20, 10, 22, 6, 110, 36])
     s.insert_rows(1)
     s['A1'] = ('MSC constants: need a recompile (msclang) of yuya.mscsb / tico.mscsb. Send the new values and they '
-               'get rebuilt; nothing else changes.')
+               'get rebuilt; nothing else changes. The values moved into the vl file are not here: vl sheets, group '
+               '13 field 15, group 16 fields 5, 6, 8 - 17, group 17 (their Evidence names the function that reads '
+               'them).')
     s['A1'].font = bold
     s.freeze_panes = 'C3'
     p = os.path.join(out, 'Yuya_and_Highway_Star_labels.xlsx')
