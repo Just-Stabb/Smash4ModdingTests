@@ -37456,6 +37456,7 @@ void yy_status_shift()
         yy_set(0, 0.0f);                    // KO: he respawns in Stand off
     }
     yy_specials_shift(s);                   // phase 4: Stand Rush's hit, the modes' ends
+    yy_chain_shift(s);                      // bug 1216 G9: the cancel chain
     if (yy_hide_status(s))
     {
         yy_set(1, 1.0f);
@@ -37739,6 +37740,238 @@ void yy_publish()
     }
     yy_set(5, WorkModuleF(0, 0x300002c) * PostureModuleF(0x7));
     yy_specials_frame();                    // phase 4: the Stand-on specials' per-frame part
+    yy_chain_frame();                       // bug 1216 G9: the cancel chain
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The cancel chain (bug 1216 G9; docs/yuya-moveset-plan.md "Cancel chain", README "The cancel chain"): jab > tilt >
+// smash attack > special, like ASBR's L > M > H > special, Stand on and off.
+// - It opens when the move hits or is shielded (Yuya's own hit: AttackModule(0x2726, 6), hurtbox or shield, latched
+//   for the move; Highway Star's: he reports it in VAR_26, tico.c yy_chain_report), never on a whiff, and fires on
+//   the first frame the game runs his status (not in hitlag: a press there waits).
+// - Any direction; steps can be skipped; only forward (a step higher than the move's: no step twice). In the air an
+//   aerial goes only into a special. Each step is a status (yy_chain_step); the target is asked with func_16.
+// - The input: the game's command flags (global24: each press kept yy_chain_buf() = 10 frames, Smash's buffer window,
+//   docs/native-notes.md "The input buffer"; its category, so its direction, is the press's: the game's own buffered
+//   attacks are) and his own copy of each new press (VAR_21 the press, VAR_22 frames left + 64 x the last frame's
+//   flags), counted down only while the game runs his status, so a press made during hitlag or the move's startup
+//   fires on the chain's first open frame. Nothing waits: a press with the chain open acts on its own frame.
+// - Chained normals (a tilt or smash reached through the chain): VAR_20 = yy_chain_kb() (0 otherwise), which their
+//   game scripts test (tools/yuya_chain_acmd.py: VAR_20 > 0 -> REACTION_MUL = VAR_20, else 1: their knockback x 0.6,
+//   base and growth alike; Highway Star's copy his VAR_3). A chained smash doesn't charge: its hold goes to the attack
+//   at once. Chained specials keep their full knockback.
+// - VAR_23: the move's step + 8 (it hit / was shielded) + 16 (chained) + 32 x the step asked (the frame's func_16).
+// ---------------------------------------------------------------------------------------------------------------
+float yy_chain_kb()
+{
+    return 0.6f;
+}
+
+int yy_chain_buf()
+{
+    return 10;
+}
+
+// the chain step of status s: 1 jab, 2 tilt, 3 smash attack (start, charge, attack), 4 special, 5 aerial (into a
+// special only); 0 none
+int yy_chain_step(int s)
+{
+    if (s == 0x25 || s == 0x26)
+    {
+        return 0x1;
+    }
+    if (s >= 0x28 && s <= 0x2a)
+    {
+        return 0x2;
+    }
+    if (s >= 0x2b && s <= 0x33)
+    {
+        return 0x3;
+    }
+    if (s >= 0x152 && s <= 0x155)
+    {
+        return 0x4;
+    }
+    if (s == 0x34)
+    {
+        return 0x5;
+    }
+    return 0;
+}
+
+// VAR_26 (the Luma's claim, 1 made / 2 claimed) carries the chain to Highway Star and back once he has claimed it:
+// + 1 he hit (his report), + 4 the move is a chained normal (his VAR_3: tico.c)
+void yy_chain_share(int chained)
+{
+    if (yy_var(2) > 1.5f && yy_var(2) != 2.0f + 4.0f * (float)chained)
+    {
+        yy_set(2, 2.0f + 4.0f * (float)chained);
+    }
+}
+
+// every status change (yy_status_shift): the new move's step, chained or not
+void yy_chain_shift(int s)
+{
+    int st;
+    int step;
+    int go;
+    int ns;
+    int hit;
+    int ch;
+    st = (int)WorkModuleF(0, 0x0f000317);
+    step = st % 0x8;
+    go = st / 0x20;
+    ch = st / 0x10 % 0x2;
+    hit = 0;
+    ns = yy_chain_step(s);
+    if (go > 0 && ns == go)
+    {
+        ch = 0x1;                           // the chain's own request
+    }
+    else if (ns == step && ns == 0x3 && step == 0x3 || ns == 0x1 && step == 0x1)
+    {
+        hit = st / 0x8 % 0x2;               // the same move going on (a smash's start / charge / attack, the jabs)
+    }
+    else
+    {
+        ch = 0;
+    }
+    WorkModule(0, (float)(ns + 0x8 * hit + 0x10 * ch), 0x0f000317);
+    if (ch && (ns == 0x2 || ns == 0x3))
+    {
+        WorkModule(0, yy_chain_kb(), 0x0f000314);
+        yy_chain_share(0x1);
+    }
+    else
+    {
+        WorkModule(0, 0.0f, 0x0f000314);
+        yy_chain_share(0);
+    }
+    AttackModule(0x272e, 1.0f);             // REACTION_MUL back to 1: each chained normal's script sets its own
+}
+
+// the chain target for the command flags b from step k (its status; 0 none): a special, else a smash, else a tilt
+int yy_chain_pick(int b, int k)
+{
+    if ((k < 0x4 || k == 0x5) && yy_rush_on == 0)
+    {
+        if (b & 0x2000 && func_72(global25))
+        {
+            return 0x153;
+        }
+        if (b & 0x4000 && func_72(global26))
+        {
+            return 0x154;
+        }
+        if (b & 0x8000 && func_72(global27))
+        {
+            return 0x155;
+        }
+        if (b & 0x1000 && func_72(global28))
+        {
+            return 0x152;
+        }
+    }
+    if (k == 0x5 || global18 != 0)
+    {
+        return 0;                           // in the air: specials only
+    }
+    if (k < 0x3)
+    {
+        if (b & 0x10)
+        {
+            return 0x2b;
+        }
+        if (b & 0x20)
+        {
+            return 0x31;
+        }
+        if (b & 0x40)
+        {
+            return 0x2e;
+        }
+    }
+    if (k < 0x2)
+    {
+        if (b & 0x4)
+        {
+            return 0x29;
+        }
+        if (b & 0x8)
+        {
+            return 0x2a;
+        }
+        if (b & 0x2)
+        {
+            return 0x28;
+        }
+    }
+    return 0;
+}
+
+// every frame (func_82, hitlag too): the press buffer, the hit latch, the chain's cancel, a chained smash's charge
+void yy_chain_frame()
+{
+    int st;
+    int step;
+    int cur;
+    int last;
+    int buf;
+    int t;
+    int k;
+    int tgt;
+    cur = global24 & 0xf07e;
+    buf = (int)WorkModuleF(0, 0x0f000315);
+    k = (int)WorkModuleF(0, 0x0f000316);
+    t = k % 0x40;
+    last = k / 0x40;
+    if (cur & ~last)
+    {
+        buf = cur & ~last;                  // a new press: kept yy_chain_buf() frames of his status
+        t = yy_chain_buf();
+    }
+    st = (int)WorkModuleF(0, 0x0f000317);
+    step = st % 0x8;
+    if (step > 0 && st / 0x8 % 0x2 == 0)
+    {
+        k = (int)(yy_var(2) + 0.5f);
+        if (AttackModule(0x2726, 0x6) || k == 0x3 || k == 0x7)
+        {
+            st = st + 0x8;                  // it hit / was shielded (his or Highway Star's): the chain is open
+            WorkModule(0, (float)st, 0x0f000317);
+        }
+    }
+    if (!global3)
+    {
+        if (st / 0x10 % 0x2 && (global4 == 0x2c || global4 == 0x2f || global4 == 0x32))
+        {
+            func_16(global4 + 0x1, 0x1);    // a chained smash: no charge
+        }
+        else if (step > 0 && st / 0x8 % 0x2)
+        {
+            tgt = yy_chain_pick(cur | buf, step);
+            if (tgt > 0)
+            {
+                buf = 0;
+                t = 0;
+                WorkModule(0, (float)(st % 0x20 + 0x20 * yy_chain_step(tgt)), 0x0f000317);
+                WorkModule(0, 0.0f, 0x0f000315);
+                WorkModule(0, (float)(0x40 * cur), 0x0f000316);
+                func_16(tgt, 0x1);
+                return;
+            }
+        }
+        if (t > 0)
+        {
+            t = t - 0x1;
+        }
+        if (t <= 0)
+        {
+            buf = 0;
+        }
+    }
+    WorkModule(0, (float)buf, 0x0f000315);
+    WorkModule(0, (float)(t + 0x40 * cur), 0x0f000316);
 }
 
 // phase 4: a smash attack's charge hold (Stand on): Yuya holds his StandOn pose at the start's hold frame (the hold
@@ -37820,8 +38053,11 @@ float yy_hi_lx;             // ... and end (his place hanging under Highway Star
 float yy_hi_ly;
 
 // ---- the open decisions (ASBR's behaviour where it is known; README "Open decisions")
-// what Yuya can do while Highway Star finishes a Stand Rush alone: 0 move only (walk, dash, run, jump, dodge, shield:
-// no attack, special, grab or item throw), 1 anything (his Stand-off moves)
+// what Yuya can do while Highway Star finishes a Stand Rush alone: 0 everything but the moves that need Highway Star
+// (bug 1216 G8, the user: "it should only disable special moves and moves that require Highway Star"): no special,
+// ground or air (every Stand-off special is his: the neutral / side / down footprints are his hits, the up special his
+// chop and flight); his Stand-off normals, aerials, grabs, throws and item throws are Yuya's own clips and hits; 1
+// anything; 2 move only (phase 4's 0: walk, dash, run, jump, dodge, shield; no attack, special, grab or item throw)
 int yy_rush_free()
 {
     return 0;
@@ -38525,6 +38761,11 @@ void yy_specials_frame()
         }
         else if (yy_rush_free() == 0)
         {
+            WorkModule(0x1a, 0x1f000000);   // no specials (each one needs Highway Star), ground
+            WorkModule(0x1a, 0x1f00000a);   // or air
+        }
+        else if (yy_rush_free() == 0x2)
+        {
             WorkModule(0x1a, 0x1f000000);   // move only: no specials,
             WorkModule(0x1a, 0x1f000001);   // item throws,
             WorkModule(0x1a, 0x1f000002);   // grabs,
@@ -39176,7 +39417,13 @@ void yy_fp_stand_on()
 
 // gray health, every frame before the drain (yy_fp_frame): lost when he is hit (his % rose, or a hit / KO status:
 // yy_hide_status, the drain's own "Yuya hit"), never more than his %; yy_gr_delay() frames after the last tick it comes
-// back at yy_gr_rate() a frame (DamageModule 9: his % goes down)
+// back at yy_gr_rate() a frame (DamageModule 9: his % goes down).
+// Bug 1216 G4 ("only heals 1 %"): DamageModule 9 doesn't change his % at once: the exe (v288 0x02C22E94, its vt +0x74)
+// adds the value to the damage entry's pending sum (+0xC4), which the damage module's update (0x02C220EC, run from the
+// fighter's phase 0x02E411EC, not every frame: skipped by its shield / reflector / absorber and game-state tests) puts
+// into his % later. Phase 4 took the heal as done (yy_gr_dmg = his % - the heal): when it wasn't yet, the next frame
+// read his % as risen, a hit, and the gray was lost after one step (0.2 %, one number on the counter). The rise is now
+// against the % read last frame (our own heal only ever lowers it, whenever it lands).
 void yy_gray_frame()
 {
     float d;
@@ -39202,7 +39449,6 @@ void yy_gray_frame()
             }
             DamageModule(0x9, -r);
             yy_gr = yy_gr - r;
-            d = d - r;
             if (yy_gr < 0.0001f)
             {
                 yy_gr = 0;

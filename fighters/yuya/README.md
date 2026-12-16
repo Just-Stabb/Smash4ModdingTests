@@ -314,7 +314,8 @@ game.bin scripts per move, Yuya's body script flags, the MSC constants) and the 
 The MSC reads these from `fighter_param_vl_yuya.bin` (they were constants in `yuya.c` / `weapons/tico.c`), so Smash
 Forge edits them: open the file, change the value, save, start a new match (the game copies them when the match starts).
 **Groups 13 and 16 have four entries (the custom slots 0 - 3): give all four the same value.** Group 17 has one entry.
-The shipped values are the old constants, so nothing plays differently until one is changed.
+The shipped values were the old constants (yuya_vl_params); the bug 1216 gameplay package changes group 17 fields 35 / 37
+(1 / 2 -> 1.5 / 3, "Bug 1216 gameplay fixes" G2).
 
 How they are read: Yuya's WorkModule categories 5 / 8 are his custom slot's entry of groups 13 / 16 (`WorkModuleF(0,
 0x080000xx)` / `WorkModule(0x6, 0x1X0000xx)` in `yuya.c`); Highway Star's category 4 is group 17 entry 0 (his param
@@ -355,7 +356,7 @@ Smash units, x his size); ASBR speeds are cm per 1/30 s (Smash units a frame = s
 | Group [17] > Entry [0] > 14 / 15 / 16 / 17 | `0x0400000E` - `11` | HS: travel speed, dash attack 1 - 4 (13.33 / 17.78 / 21.11 / 27.78 - 37.11) | 15 / 70 / 40 / 10 | ASBR speed | `yy_trav_out()` |
 | Group [17] > Entry [0] > 18 / 31 | `0x04000012`, `1F` | HS: travel speed, side special uncharged / added at full charge | 5 / 30 | ASBR speed | `yy_trav_out()` |
 | Group [17] > Entry [0] > 32 / 33 / 34 | `0x04000020` - `22` | HS: travel speed, down special 1 - 3 (5 / 10 / 12.5 - 24.5) | 5 / 10 / 12 | ASBR speed | `yy_trav_out()` |
-| Group [17] > Entry [0] > 35 / 37 | `0x04000023`, `25` | HS: up special flight speed, uncharged / full | 1 / 2 | units a frame x size | `yy_tv_speed_l()` / `_h()` |
+| Group [17] > Entry [0] > 35 / 37 | `0x04000023`, `25` | HS: up special flight speed, uncharged / full | 1.5 / 3 (bug 1216 G2; were 1 / 2) | units a frame x size | `yy_tv_speed_l()` / `_h()` |
 | Group [17] > Entry [0] > 41 / 42 / 43 | `0x04000029` - `2B` | HS: up special ledge box, front / back / top | 15 / 9 / 23 | units x size | `yy_tv_box_front()` / `_back()` / `_high()` |
 | Group [17] > Entry [0] > 44 | `0x0400002C` | HS: smash charge shake | 0.3 | units x size | `yy_shake_amp()` |
 | Group [17] > Entry [0] > 45 | `0x0400002D` | Stand off: neutral kick distance (charge x this) | 40 | units x size | `yy_fn_dist()` |
@@ -1160,7 +1161,7 @@ grab.**
 
 | Decision | Default | Where |
 |---|---|---|
-| Yuya during a Stand Rush | move only (walk / run / jump / dodge / shield); 1 = anything | `yy_rush_free()` |
+| Yuya during a Stand Rush | no specials (bug 1216 G8; 2 = move only, the old default; 1 = anything) | `yy_rush_free()` |
 | the window's last anm frame | included | `yy_rush_last_in()` |
 | frames Yuya waits for the pause's answer | 3 | `yy_rush_wait()` |
 | the pause | 30 frames, Keep 4 (everyone, Yuya and Highway Star too, frozen) | `tools/yuya_specials_acmd.py` PAUSE / KEEP |
@@ -1975,3 +1976,136 @@ on his poses and at bind, ours next to the first build), `tools/yuya_fx_preview.
 
 The package holds the executable, tico.mscsb, the ptcl and model/EffYuyaStandAura (the .efc and the foot models are
 unchanged); the HUD art, built over the user's dmg, ships on its own.
+
+## Bug 1216 gameplay fixes
+
+The user's in-game reports (G1 - G9). Package `yuya_p13/gameplay` (install after `yuya_vl_params`): `yuya.mscsb`,
+`tico.mscsb`, body and tico `game.bin` (the chain's knockback test), `fighter_param_vl_yuya.bin` (group 17 fields 35 /
+37). The MSC is built on the vl merge (1df2fbe): the moved values still read the vl file.
+
+**G1 neutral special (Stand on) throws with the forward throw; G7 the dash attack has no follow-up on a hit: not done.**
+Both need a motion the game has no slot for: the command grab's spa_08_hit (PL_ANM_SPA_S_14, ME_DAMAGE_SET_DIRECT at
+anm 8, 24, 36, 48, 69; Yuya's and Highway Star's) and the dash attack's spa_09_hit (PL_ANM_SPA_S_16). New motion
+slots are motion-table kinds (extra_kinds.json "motions" + kind_expand: an executable change), or an unused kept slot
+of Rosalina's / Luma's repurposed with a `tools/yuya_motions.py` conversion. The command grab keeps ThrowF 0x78
+(`yy_cmd_throw_pick`), the dash attack its single hit.
+
+**G2 up special (Stand on and off): Highway Star's motion and travel "extremely slow".**
+- Cause: phase 4 stretched the flight motion's hit frames over the whole flight (rate 17 / n Stand on, 23 / n Stand
+  off: 0.24 - 0.6), and its speeds were ASBR's L speeds over the M distance (Stand on 1 - 2, Stand off 0.5 - 1.5 a
+  frame x his size).
+- Now: the flight motion plays at rate 1 from its hit frame (Stand on D02SpecialHi / HsSpecialAirHi from 27; Stand off
+  HsOffSpecialHi from 34), stands on its last hit frame (`yy_tv_hold_f()` 43: the 26% hit live until FRAME 44;
+  `yy_tvo_hold_f()` 57: after SPA_04's third hit) while he flies, plays on at rate 1 at its end / ledge (`yy_tv_pose`).
+  Speeds: Stand on 1.5 (uncharged, ASBR SPA_S_11's M FWDVELOCITY 30 cm a tick: 33 units in 22 frames, its anm 13 -
+  24) to 3 (full charge, 139.3 in 46 frames), vl group 17 fields 35 / 37; Stand off 1 (SPA_04's M 20 cm a tick: the
+  uncharged 23.5 in 23.5 frames) to 2, `yy_tvo_speed_l()` / `_h()` (were inline 0.5 / 1.5). The full-charge values
+  are stand-ins (ASBR's moves don't charge).
+
+**G3 the footprint attacks don't move (down special: no jump).**
+- Side (Stand off, mode 11): the stomps now walk from in front of Yuya (`yy_fs_from()` 6.4 x his size: Highway Star's
+  own place, ASBR's STAND_MODE preset (40, 50) cm) to their place, reached on the last stomp's frame
+  (`yy_fs_path_end()` 25: attackairb hits 9 / 13 / 17 / 21 / 25), on the ground under their way (a step down 6 / up 3),
+  on the line between off the floor's end. ASBR's spa02 bullet stands where it is spawned: the walk is the user's ask.
+- Down (mode 12): the leap was there but showed nothing (prints only on the ground) and was aimed once (ASBR's
+  InductiveNoUpdate) at 17.5 x his size. Now its prints go on in the air (`yy_fd_trail_step`), the leap is aimed at the
+  target's spine every frame (`yy_fd_aim`; a target that jumps or stands on a platform is reached) and lasts while the
+  target is out of reach, `yy_fd_leap_max()` frames at least and `yy_fd_leap_far()` 40 at most (50 x his size at
+  1.25), then the drop. Once its aim point is within two frames' way or passed sideways (an intangible target) the
+  aiming stops (`yy_fd_lk`). The per-frame aim is ours (ASBR's is aimed once).
+
+**G4 the drain heals only 1%.** `DamageModule(9, -x)` is deferred: v288 0x02C22E94 adds it to the damage entry's
+pending (+0xC4), the update 0x02C220EC applies it (0x02C215C8: entry +0 += it, clamped) and clears it, and returns
+early on byte +0xF2; it runs from 0x02E411EC only under its conditions (0x02E41358). So `DamageModuleF(0)` reads the
+old % the frame the heal was asked, and `yy_gray_frame` took `d - r` (his % less the heal asked) as the % seen: the
+next frame's real % looked like a hit and dropped the gray health. Now the observed % is kept as is (`yy_gr_dmg =
+d`): a heal that lands one to three frames late still gives all 7.6 back (tests U). Not checked in game whether the
+update can skip several frames.
+
+**G5 neutral special (Stand off) charged appears farther away.** The charge's extra distance was added from frame 0.
+Now it is covered while the footprints kick: none on the first hit's frame, all of it on the last's
+(`yy_fn_path_from()` / `_to()`: attack12 / attack100 20 - 36, attack13 28 - 44), so a charged release starts where an
+uncharged one does and travels farther (faster) in the same frames.
+
+**G6 up special (Stand on): the hitbox is live while it charges.** Highway Star's pair follows Yuya's frame at rate 1
+a frame ahead; with Yuya's pose held on 25 (the charge) he reached FRAME 26 (the 26% hit, tico game specialhi /
+hsspecialairhi). Now his pair never passes `yy_hi_pre_last()` 25 before the launch (`yy_pre_cap` / `yy_pre_clamp`:
+frame capped, rate 0); the launch puts him on 27.
+
+**G8 Stand Rush blocks most of Yuya's moves.** `yy_rush_free()` 0 blocked eight transition groups (specials, item
+throws, attacks, aerials, catch...). Now 0 (default) blocks only the specials (0x1F000000 / 0x1F00000A: each needs
+Highway Star); 2 is the old move-only set; 1 anything.
+
+### The cancel chain (G9)
+
+docs/yuya-moveset-plan.md "Cancel chain", Stand on and off: **jab > tilt > smash attack (no charge) > special.**
+
+| From (status) | Into | Not into |
+|---|---|---|
+| jab 0x25 / rapid jab 0x26 | tilt, smash, special | jab |
+| tilt 0x28 - 0x2A | smash, special | tilt |
+| smash 0x2B - 0x33 (start, hold, attack) | special | tilt, smash |
+| special 0x152 - 0x155 | nothing | |
+| aerial 0x34 | special | aerial, tilt, smash |
+
+- **Opens** on a hit or a shield hit, from the hit's frame (Yuya's: `AttackModule(0x2726, 6)`, latched for the move;
+  Highway Star's: his `yy_chain_report` adds 1 to Yuya's VAR_26, 2 -> 3 / 6 -> 7, while Yuya's VAR_26 says he has
+  claimed it). A whiff never opens it. The cancel is a status request (`func_16`) on the first frame the game runs
+  Yuya's status (`global3` 0: not in hitlag).
+- **Any direction; steps can be skipped; forward only** (no step twice). Several pressed at once: the highest step
+  (special S / Hi / Lw / N, as the game's own order; then side / up / down smash; then up / down / forward tilt). In
+  Stand Rush no special (G8's rule). In the air only the specials.
+- **Chained normals** (a tilt or smash reached through the chain): knockback x `yy_chain_kb()` 0.6, base and growth
+  alike, through one value: Yuya's VAR_20 (0x0F000314) = 0.6 on a chained normal (0 otherwise), Highway Star's copy
+  his VAR_3 (0x0F000303). Each tilt / smash game script (body attacks3 / attackhi3 / attacklw3 / attacks4 / attacks4hi
+  / attacks4lw / attackhi4 / attacklw4; Highway Star's of the same names) starts with
+  `Float_Var_Compare(VAR, 5 (>), 0) True{ SET_FLOAT(Value=VAR, Variable=REACTION_MUL) } Else{ SET_FLOAT(1,
+  REACTION_MUL) }` (`tools/yuya_chain_acmd.py`; REACTION_MUL 0x0F0003FB, power_mul v1; SET_FLOAT's Value takes a
+  variable, acmd_vars v1: nothing new in the executable or ACMD). Yuya's MSC puts REACTION_MUL back to 1 on every
+  status change, Highway Star's on every new paired motion. Set-knockback hitboxes are not scaled. A script can be
+  given its own value by writing a number in place of the VAR. Chained specials keep their full knockback.
+- **A chained smash doesn't charge:** its hold status (0x2C / 0x2F / 0x32) asks its attack at once.
+- VAR_23 (0x0F000317): the move's step (1 jab, 2 tilt, 3 smash, 4 special, 5 aerial) + 8 hit + 16 chained + 32 x the
+  step asked.
+
+**Buffering.** The input is the game's command flags (`global24`: tilts 0x2 / 0x4 / 0x8, smashes 0x10 / 0x20 / 0x40,
+specials 0x1000 - 0x8000). Each new press is kept in Yuya's own VARs (VAR_21 the press, VAR_22 the frames left + 64 x
+the last frame's flags; fighter VARs, so rollback restores them) for `yy_chain_buf()` = 10 frames, Smash's own buffer
+window (docs/native-notes.md "The input buffer"): its own frame and the 9 after. The frames count only while the
+game runs his status, so hitlag doesn't age it. A press made in the move's startup, its active frames before the hit,
+or hitlag fires on the chain's first open frame; a press older than the buffer is dropped; a whiff does nothing; a
+press made with the chain open acts on its own frame (no delay). **Direction: the press's** (as Smash's own buffer:
+the command flag's category, so its direction, is fixed when it is pressed; the stick at fire time is not read again).
+
+**Open.** Whether the Stand toggle or Stand Rush are chain steps; whether the dash attack and grabs take part (now
+they don't: dash attack 0x27 and grabs neither open nor end a chain). The chain bypasses each move's transition terms
+(it's a cancel), except Stand Rush's specials. Highway Star's `AttackModule(0x2726, 6)` (a weapon's AttackModule) is
+assumed to answer as a fighter's.
+
+**Constants.** Changed vl values: group 17 field 35 1 -> 1.5, field 37 2 -> 3. New `yy_*()`: tico.c `yy_hi_pre_last`
+25, `yy_tv_hold_f` 43, `yy_tvo_hold_f` 57, `yy_tvo_speed_l` 1, `yy_tvo_speed_h` 2, `yy_fn_path_from` 20 / 28 (attack13),
+`yy_fn_path_to` 36 / 44, `yy_fs_from` 6.4, `yy_fs_path_end` 25, `yy_fd_leap_far` 40, `yy_chain_kb` 0.6 (yuya.c's
+mirror); yuya.c `yy_chain_kb` 0.6, `yy_chain_buf` 10. `yy_rush_free()`: value 0 unchanged, its meaning (above).
+
+**Checks.**
+- `tools/yuya_msc_test.py Y T yuya.c tico.c --vl fighter_param_vl_yuya.bin --base (1df2fbe's build)`: 399 ok, 0
+  failed. New: U (G4, late heals), Q (G8), R (G6; G2 speeds and pose), V (G5, G3 side walk and down leap), X (the
+  Stand-off speeds), Z (the chain: 46, the steps, forward only, Stand Rush, Stand off, whiff, the latch, the six
+  buffer cases, VAR_20 / VAR_3 / VAR_26, the smash's hold). W (Stand on unchanged) leaves out the intended changes:
+  G8's groups (side scenarios), G2's flight motion (up special travel, travel hit), the chain's bookkeeping (VAR_20 -
+  23, VAR_3, REACTION_MUL resets, the hit query) in every scenario.
+- `tools/msc_stack_check.py`: 0 problems; globals yuya 107, tico 76 of 128.
+- `tools/yuya_chain_acmd.py`: run twice gives the same bytes (nothing new the second time); `acmd.py` load / save
+  round-trip of both game.bin files; Sm4shCommand (`NvTest`): every body (194) and tico (39) game script decompiles
+  and compiles back to the same bytes.
+- `tools/port_check.py` over the full install (phase 1 ... yuya_teams_drain, yuya_vl_params, this package): 0 errors,
+  61 warnings, 19 notes, the same list as without it. S7 (base-moves) now looks past a leading knockback-multiplier
+  test (the chain's prologue), so the four tilts / smashes that keep Rosalina's hitboxes are still listed.
+
+**Build.**
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o yuya.mscsb
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb
+    python3 tools/yuya_chain_acmd.py body/game.bin body_out.bin tico/game.bin tico_out.bin   (yuya_standoff_specials'
+        body, yuya_standoff_asbr's tico)
+    python3 tools/fighter_param_vl.py set fighter_param_vl_yuya.bin OUT "m18[0].35=1.5" "m18[0].37=3"
