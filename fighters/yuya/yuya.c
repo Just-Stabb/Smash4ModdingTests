@@ -37364,16 +37364,21 @@ void rolloff_hold_update()
 int yy_tog_t;               // > 0: frames into the toggle (GuardOff is its animation), 0: not toggling
 int yy_tog_air;             // 1: the toggle started in the air (out of the air dodge): Fall holds it, not GuardOff
 
+// The tunable values (fighters/yuya/README.md "Editing Yuya / Highway Star's params") are read from his
+// fighter_param_vl_yuya.bin, so Smash Forge edits them: his WorkModule categories 5 / 8 are his custom slot's entry of
+// vl groups 13 / 16 (Smash Forge: Group [13] / [16] > Entries [0]-[3], all four alike), fields no code of his or the
+// game reads otherwise (group 13 field 15, group 16 fields 5, 6, 8 - 17). Highway Star (weapons/tico.c) reads the same
+// categories (the game copies his owner's into his WorkModule) and his own block, group 17.
 // the toggle's placeholder lag (frames): the Stand switches on frame yy_toggle_startup() and Yuya can act after
 // yy_toggle_total(); later STY_S_IN / STY_S_OUT's lengths (ASBR)
 int yy_toggle_startup()
 {
-    return 6;
+    return WorkModule(0x6, 0x18000005);   // vl group 16 field 5 (6)
 }
 
 int yy_toggle_total()
 {
-    return 16;
+    return WorkModule(0x6, 0x1800000b);   // vl group 16 field 11 (16)
 }
 
 float yy_var(int k)
@@ -37882,7 +37887,7 @@ float yy_s_hold_f()
 
 int yy_s_charge_max()
 {
-    return 60;
+    return (int)WorkModuleF(0, 0x8000011);   // vl group 16 field 17 (60): every charging special's
 }
 
 // up special: Yuya's pose is held on this frame while charging (Highway Star's hit starts on 27)
@@ -37896,17 +37901,17 @@ float yy_hi_hold_f()
 // width (its collision's main floor, README)
 int yy_hi_charge_max()
 {
-    return 60;
+    return (int)WorkModuleF(0, 0x8000011);   // vl group 16 field 17 (60): every charging special's
 }
 
 float yy_hi_dist_min()
 {
-    return 33.0f;
+    return WorkModuleF(0, 0x8000006);   // vl group 16 field 6 (33); Highway Star reads it too (tico.c yy_tv_dmin)
 }
 
 float yy_hi_dist_max()
 {
-    return 139.297f;
+    return WorkModuleF(0, 0x8000008);   // vl group 16 field 8 (139.297); Highway Star too (yy_tv_dmax)
 }
 
 // up special: the slow fall (once per airtime): its gravity and fall speed (his own: 0.062 / 1.2)
@@ -38671,11 +38676,12 @@ float yy_fn_clip_hit(int m)
 
 int yy_fn_charge_max()
 {
-    return 60;
+    return (int)WorkModuleF(0, 0x8000011);   // vl group 16 field 17 (60): every charging special's
 }
 
 // neutral: how much farther the footprints kick at full charge (units x his size; a stand-in: ASBR's L / M / H,
-// 4fgm_skl_spa03_bullet_l / _m / _h, are three buttons, not a charge)
+// 4fgm_skl_spa03_bullet_l / _m / _h, are three buttons, not a charge). Not read here: Highway Star's is the one used
+// (tico.c yy_fn_dist, vl group 17 field 45); this one is the reference
 float yy_fn_dist()
 {
     return 40.0f;
@@ -38700,19 +38706,19 @@ float yy_fs_spawn_f()
 
 int yy_fs_charge_max()
 {
-    return 60;
+    return (int)WorkModuleF(0, 0x8000011);   // vl group 16 field 17 (60): every charging special's
 }
 
 // side: how far ahead the footprints appear (units): uncharged ASBR's L place (130 cm ahead), full charge half of
 // Smashville (its ledges at x -69.05 / 70.25: 69.6)
 float yy_fs_dmin()
 {
-    return 13.0f;
+    return WorkModuleF(0, 0x800000a);   // vl group 16 field 10 (13)
 }
 
 float yy_fs_dmax()
 {
-    return 69.6f;
+    return WorkModuleF(0, 0x800000c);   // vl group 16 field 12 (69.6)
 }
 
 // down: where the footprints start (units x his size ahead: ASBR SPA_01, 140 cm toward the enemy)
@@ -38728,12 +38734,12 @@ float yy_fl_spawn()
 // (2.4 % a second), dealt in ticks of yy_dr_every() frames (a Smash pace: one number on the counter): 0.8 % a tick
 float yy_dr_absorb()
 {
-    return 0.2f;            // AbsorbLifeDamage
+    return WorkModuleF(0, 0x800000d);   // AbsorbLifeDamage: vl group 16 field 13 (0.2)
 }
 
 float yy_dr_recover()
 {
-    return 0.2f;            // AbsorbLifeRecover
+    return WorkModuleF(0, 0x800000e);   // AbsorbLifeRecover: vl group 16 field 14 (0.2)
 }
 
 float yy_dr_k()
@@ -38743,7 +38749,7 @@ float yy_dr_k()
 
 int yy_dr_every()
 {
-    return 20;
+    return WorkModule(0x6, 0x1500000f);   // vl group 13 field 15 (20)
 }
 
 // the % one tick deals (heals: yy_dr_heal_tick)
@@ -38768,7 +38774,7 @@ float yy_dr_heal_tick()
 // 4fgm01_constParam AbsorbRecoverDelay 90 (ticks of 1/30 s, as 0cmn01's cureLifeDelayTime 90: x 2 Smash frames)
 int yy_gr_delay()
 {
-    return 180;
+    return (int)WorkModuleF(0, 0x8000010);   // vl group 16 field 16 (180)
 }
 
 // AbsorbRecoverRate 0.1 (patch 2.2.0: health a tick, ten times slower than everyone's white health). Patch 2.3.3:
@@ -38782,7 +38788,7 @@ float yy_gr_recover_220()
 
 float yy_gr_recover_cmn()
 {
-    return 1.0f;            // 0cmn01_constParam cureLifeRecoverValue (2.3.3 on: "common rules")
+    return WorkModuleF(0, 0x800000f);   // cureLifeRecoverValue: vl group 16 field 15 (1.0)
 }
 
 // % a frame: health a tick x 0.4 (yy_dr_k) / 2 frames a tick: 2.3.3's 1.0 -> 0.2 % a frame (2.2.0's 0.1: 0.02)
@@ -38832,7 +38838,7 @@ float yy_hio_hold_f()
 
 float yy_hio_dist_min()
 {
-    return 23.5f;
+    return WorkModuleF(0, 0x8000009);   // vl group 16 field 9 (23.5); Highway Star too (yy_tvo_speed_of)
 }
 
 // ---- shared

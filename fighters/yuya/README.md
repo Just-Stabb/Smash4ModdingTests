@@ -306,13 +306,94 @@ game.bin scripts per move, Yuya's body script flags, the MSC constants) and the 
 | Highway Star's HP (9999) and the knockback he takes | the vl file | group 17 (m18) fields 6, 8, 9 | none |
 | Highway Star's hurtbox, the Power Star (his Final Smash), his crawl speeds | `fighter_param_vl_rosetta.bin` (Rosalina's: the game reads hers for him, his copies do nothing) | groups 18, 23+, 16+ | none; changes Rosalina too |
 | Hitboxes: damage, angle, knockback, size, frames | `fighter/yuya/script/animcmd/body` and `weapon/tico` game.bin | Sm4shCommand (the spreadsheet lists Highway Star's script per move) | none |
-| Special timings, distances, charge, drain, Stand toggle and Stand Rush windows | MSC constants (`yy_*()` in `yuya.c` / `weapons/tico.c`) | the spreadsheet's "MSC constants" sheet | MSC recompile: send the values |
+| Highway Star's offsets from Yuya, travel speeds, up special flight and ledge box, smash shake; the Stand toggle; the specials' charge, travel and footprint values; the drain and gray health | the vl file | the table below (group 13 field 15, group 16 fields 5, 6, 8 - 17, group 17) | none |
+| The rest: special timings tied to their animations, Stand Rush windows, the open-decision switches | MSC constants (`yy_*()` in `yuya.c` / `weapons/tico.c`) | the spreadsheet's "MSC constants" sheet | MSC recompile: send the values |
 
-Values that do nothing now (status "Unused now"): groups 14 and 15 (Rosalina's side / up specials), group 13 fields 4
-and 15, group 16 fields 3 - 17, most of group 17 (Luma's own fields, read only by Luma's MSC, which Highway Star no longer
-runs), and groups 18 - 23 and the members after them (the game reads Rosalina's file for those). Group 12's stat-boost
-modifiers (Rosalina's) name group 13 fields 7 and 8 (now the Stand-on jump speed max and jump height) x 1.2: a "Special"
-stat boost (equipment / Smash Tour) may scale them (not checked in game).
+### The Stand / Highway Star values in the vl file
+
+The MSC reads these from `fighter_param_vl_yuya.bin` (they were constants in `yuya.c` / `weapons/tico.c`), so Smash
+Forge edits them: open the file, change the value, save, start a new match (the game copies them when the match starts).
+**Groups 13 and 16 have four entries (the custom slots 0 - 3): give all four the same value.** Group 17 has one entry.
+The shipped values are the old constants, so nothing plays differently until one is changed.
+
+How they are read: Yuya's WorkModule categories 5 / 8 are his custom slot's entry of groups 13 / 16 (`WorkModuleF(0,
+0x080000xx)` / `WorkModule(0x6, 0x1X0000xx)` in `yuya.c`); Highway Star's category 4 is group 17 entry 0 (his param
+getter `0x04C2C408` reads `[mgr+0x26D8]+0x158`, Yuya's file's m18 entry 0; tico native `0x031EC540` reads `0x04000008`
+from it), read through `yy_vl(field)` in `tico.c`; and his categories 2, 3, 5 - 8 are Yuya's (tico native `0x031E358C`,
+Luma class vtable `0x101833C4` +0x20, copies his owner's category pointers into his WorkModule; vanilla Luma's MSC reads
+Rosalina's `0x1500000F` / `0x16000002` that way), so the values both use (the up special's travel) live once, in
+group 16. All are static: the same every frame and in every rollback.
+
+Units: "units" are Smash units (x Yuya's size, fighter_param 44, where noted); "ASBR units" are ASBR's cm (x 0.1 =
+Smash units, x his size); ASBR speeds are cm per 1/30 s (Smash units a frame = speed / 20; a move's distance = speed x
+0.5 a frame over its window); ASBR health x 0.4 = Smash %. The spreadsheet / CSV and the Forge tooltips say the same.
+
+| Smash Forge | ID | Name (Forge label) | Default | Unit | Was |
+|---|---|---|---|---|---|
+| Group [13] > Entries [0]-[3] > 15 | `0x1500000F` (u32) | Stand off: drain tick interval | 20 | frames | `yuya.c yy_dr_every()` |
+| Group [16] > Entries [0]-[3] > 5 | `0x18000005` (u32) | Stand toggle: switch frame | 6 | frames | `yy_toggle_startup()` |
+| Group [16] > Entries [0]-[3] > 11 | `0x1800000B` (u32) | Stand toggle: total frames | 16 | frames | `yy_toggle_total()` |
+| Group [16] > Entries [0]-[3] > 6 | `0x08000006` | Up special: shortest travel (both Stands' flight speed is slowest here) | 33 | units x size | `yy_hi_dist_min()`, `tico.c yy_tv_dmin()` |
+| Group [16] > Entries [0]-[3] > 8 | `0x08000008` | Up special: longest travel (full charge, both Stands) | 139.297 | units x size | `yy_hi_dist_max()`, `tico.c yy_tv_dmax()` |
+| Group [16] > Entries [0]-[3] > 9 | `0x08000009` | Stand off: up special shortest travel | 23.5 | units x size | `yy_hio_dist_min()`, `tico.c yy_tvo_speed_of()` |
+| Group [16] > Entries [0]-[3] > 10 | `0x0800000A` | Stand off: side stomps, nearest (uncharged) | 13 | units x size ahead | `yy_fs_dmin()` |
+| Group [16] > Entries [0]-[3] > 12 | `0x0800000C` | Stand off: side stomps, farthest (full charge) | 69.6 | units x size ahead | `yy_fs_dmax()` |
+| Group [16] > Entries [0]-[3] > 13 | `0x0800000D` | Stand off: drain amount (AbsorbLifeDamage) | 0.2 | ASBR health a tick (x 0.4 / 2 = % a frame) | `yy_dr_absorb()` |
+| Group [16] > Entries [0]-[3] > 14 | `0x0800000E` | Stand off: drain heal (AbsorbLifeRecover, as gray health) | 0.2 | ASBR health a tick | `yy_dr_recover()` |
+| Group [16] > Entries [0]-[3] > 15 | `0x0800000F` | Stand off: gray health recovery (cureLifeRecoverValue) | 1 | ASBR health a tick | `yy_gr_recover_cmn()` |
+| Group [16] > Entries [0]-[3] > 16 | `0x08000010` | Stand off: gray health delay | 180 | frames (whole) | `yy_gr_delay()` |
+| Group [16] > Entries [0]-[3] > 17 | `0x08000011` | Specials: max charge frames (Stand-on side / up, Stand-off neutral / side) | 60 | frames (whole) | `yy_s_charge_max()`, `yy_hi_charge_max()`, `yy_fn_charge_max()`, `yy_fs_charge_max()` |
+| Group [17] > Entry [0] > 0 / 1 / 2 | `0x04000000` - `02` | HS: preset offset, forward / up / sideways (every move without its own) | 40 / 10 / 50 | ASBR units | `tico.c yy_live()` |
+| Group [17] > Entry [0] > 3 / 4 / 11 | `0x04000003`, `04`, `0B` | HS: dash attack offset, forward / up / sideways | 50 / -10 / 30 | ASBR units | `yy_live()` |
+| Group [17] > Entry [0] > 12 / 19 / 20 | `0x0400000C`, `13`, `14` | HS: down smash offset, forward / up / sideways | 80 / 10 / 50 | ASBR units | `yy_live()` |
+| Group [17] > Entry [0] > 21 / 26 / 27 | `0x04000015`, `1A`, `1B` | HS: forward air offset, forward / up / sideways | 50 / -40 / 50 | ASBR units | `yy_live()` |
+| Group [17] > Entry [0] > 30 / 36 | `0x0400001E`, `24` | HS: up special offset, forward / up (Stand on) | 50 / 20 | ASBR units | `yy_live()` |
+| Group [17] > Entry [0] > 47 | `0x1400002F` (u32) | HS: sideways offset counts as distance (1: in front = hypot(forward, sideways); 0: dropped) | 1 | switch | `yy_flatten_depth()` |
+| Group [17] > Entry [0] > 52 | `0x04000034` | HS: command grab reach (Stand-on neutral) | 90 | ASBR units | `yy_n_travel()` |
+| Group [17] > Entry [0] > 54 | `0x04000036` | HS: travel speed, forward tilt (Yuya's frames 3 - 9) | 30 | ASBR speed | `yy_trav_out()` |
+| Group [17] > Entry [0] > 13 | `0x0400000D` | HS: travel speed, forward smash (5.33 - 11.33) | 25 | ASBR speed | `yy_trav_out()` |
+| Group [17] > Entry [0] > 14 / 15 / 16 / 17 | `0x0400000E` - `11` | HS: travel speed, dash attack 1 - 4 (13.33 / 17.78 / 21.11 / 27.78 - 37.11) | 15 / 70 / 40 / 10 | ASBR speed | `yy_trav_out()` |
+| Group [17] > Entry [0] > 18 / 31 | `0x04000012`, `1F` | HS: travel speed, side special uncharged / added at full charge | 5 / 30 | ASBR speed | `yy_trav_out()` |
+| Group [17] > Entry [0] > 32 / 33 / 34 | `0x04000020` - `22` | HS: travel speed, down special 1 - 3 (5 / 10 / 12.5 - 24.5) | 5 / 10 / 12 | ASBR speed | `yy_trav_out()` |
+| Group [17] > Entry [0] > 35 / 37 | `0x04000023`, `25` | HS: up special flight speed, uncharged / full | 1 / 2 | units a frame x size | `yy_tv_speed_l()` / `_h()` |
+| Group [17] > Entry [0] > 41 / 42 / 43 | `0x04000029` - `2B` | HS: up special ledge box, front / back / top | 15 / 9 / 23 | units x size | `yy_tv_box_front()` / `_back()` / `_high()` |
+| Group [17] > Entry [0] > 44 | `0x0400002C` | HS: smash charge shake | 0.3 | units x size | `yy_shake_amp()` |
+| Group [17] > Entry [0] > 45 | `0x0400002D` | Stand off: neutral kick distance (charge x this) | 40 | units x size | `yy_fn_dist()` |
+| Group [17] > Entry [0] > 46 | `0x0400002E` | Stand off: down runner speed | 1.5 | units a frame x size | `yy_fd_speed()` |
+| Group [17] > Entry [0] > 48 | `0x04000030` | Stand off: down runner turn | 0.2 | speed change a frame x size | `yy_fd_turn()` |
+| Group [17] > Entry [0] > 49 / 50 | `0x04000031`, `32` | Stand off: down runner leap distance / leap speed | 15 / 1.25 | units x size / a frame | `yy_fd_leap_x()` / `_leap_speed()` |
+| Group [17] > Entry [0] > 39 | `0x14000027` (u32) | Stand off: down runner leap frames | 14 | frames | `yy_fd_leap_max()` |
+| Group [17] > Entry [0] > 53 | `0x04000035` | Stand off: down runner reach (sideways) | 5 | units x size | `yy_fd_reach()` |
+| Group [17] > Entry [0] > 38 | `0x14000026` (u32) | Stand off: down runner lifetime (0 = none) | 0 | frames | `yy_fd_life()` |
+| Group [17] > Entry [0] > 40 | `0x14000028` (u32) | Stand off: down runner print interval | 6 | frames | `yy_fd_trail()` |
+| Group [17] > Entry [0] > 51 | `0x14000033` (u32) | Stand off: down runner stopped by shield (0: unblockable) | 0 | switch | `yy_fd_guard()` |
+
+The fields were picked so that nothing else reads them for Yuya / Highway Star: group 13 field 15 was read only by
+Luma's (dead) MSC; group 16 fields 5, 6, 8 - 17 have no category-8 read in Rosalina's native code or in `yuya.c`
+(field 7 is left alone: another fighter's kinetic code reads `0x08000007`); group 17's fields have no read in the
+Luma / tico native code (0x031E0000 - 0x031F8000, constant and base-register scan) except fields 13 - 18, 31 - 35, 37,
+41 - 46, 48 - 50, 53, which only Luma's kinetic class reads (vtable `0x101838D8`, kinetic types 0x21 - 0x31 / 2 / 0x20:
+Highway Star is always kinetic 5), and Luma's MSC, which Highway Star no longer runs. Rosalina's guarded special code
+(group 13 field 4, groups 14, 15, group 16 fields 3 - 4) and group 17's fields with another native reader (5 - 10,
+22 - 25, 28, 29: e.g. 22, 23, 29 in the follow code at `0x031E4238`) were left alone. `tools/yuya_msc_test.py` (X) checks each value reads back as its old constant and that
+changing one in a copy of the file changes the move.
+
+Still MSC constants (no free field, or they belong with something else): the specials' hold frames and spawn frames
+(`yy_fn_hold_f`, `yy_fn_tap_f`, `yy_fs_hold_f`, `yy_fs_spawn_f`, `yy_s_hold_f`, `yy_hi_hold_f`, `yy_hio_hold_f`,
+`yy_fl_spawn`, the command grab's frames: tied to their animations), the offsets' and travels' frame windows (ASBR's
+anm frames through the baked rates), the side stomps' length `yy_fs_life` (tied to their game script's hits), the
+prints' tilt / aim `yy_fp_tilt` / `yy_fp_up_aim` (the effect scripts use the same angles: `tools/yuya_fx.py`), the up
+special's pull / hang / slow fall / grace / travel limits, its ledge box's bottom and probe step, the Stand-off up
+special's 0.5 / 1.5 speeds, the runner's spine / aim / fall / drop / gravity / lost / range stand-ins, the drain's
+0.4 health ratio and HUD length, the Stand Rush windows, the dash stop, the air toggle window and the open-decision
+switches (`yy_rush_free`, `yy_dr_heal`, `yy_fp_end_on_hit`, ...). Yuya can read only categories 4 - 8 (his category 4
+is one value Forge doesn't show), and the free fields of groups 13 / 16 are all used.
+
+Values that do nothing now (status "Unused now"): groups 14 and 15 (Rosalina's side / up specials), group 13 field 4,
+group 16 fields 3, 4 and 7, Luma's fields of group 17 that are not listed above, and groups 18 - 23 and the members after
+them (the game reads Rosalina's file for those). Group 12's stat-boost modifiers (Rosalina's) name group 13 fields 7 and
+8 (now the Stand-on jump speed max and jump height) x 1.2: a "Special" stat boost (equipment / Smash Tour) may scale
+them (not checked in game).
 
 ## Phase 2: models
 
@@ -953,8 +1034,9 @@ negative) means "the same as Stand off" (the executable then answers the fighter
 `python3 tools/yuya_stats.py set fighter_param_vl_yuya.bin out.bin run_speed_max=2.0 weight=-1`. A Sm4sh param editor
 shows the same values as group 13 (special_n) entries 0 - 3, fields 0 - 18 (field 4, `0x05000004`, and field 15, a
 u32, are not stats. Field 4 was the Stand-off neutral special's max charge while that was Rosalina's status; since the
-Stand-off specials pass it is `yy_fn_charge_max()` in `yuya.c` and field 4 is read only by Rosalina's own neutral
-special code, which his guards skip: "Editing Yuya / Highway Star's params" below).
+Stand-off specials pass it is `yy_fn_charge_max()` in `yuya.c` (group 16 field 17) and field 4 is read only by
+Rosalina's own neutral special code, which his guards skip; field 15 is the drain's tick interval, `yy_dr_every()`:
+"Editing Yuya / Highway Star's params" below).
 
 How it works: the fighters' WorkModule get_float head (0x02F1DBE4, on the chain `b 0x037EDC78`) is extended by the
 `yuya_stats` cave (0x04C34000 - 0x04C35000, no writable data): a fighter_param read (category 3) at one of the 17
@@ -1088,11 +1170,11 @@ grab.**
 | command grab in the air | no grab box | `yuya_specials_acmd.py` |
 | command grab grabs invincible fighters | no (CanGrabInvincible 0) | `yuya_specials_acmd.py` |
 | command grab's throw | ThrowF 0x78 (stand-in for spa_08_hit) | `yy_cmd_throw_pick` |
-| up special charge / distance | 60 frames; 33 - 139.297 | `yy_hi_charge_max`, `yy_hi_dist_min / _max` |
-| up special travel speed | 1.0 (33 away) - 2.0 (139.297 away) a frame x his size, ASBR's L / H (phase 4 fix; was 4); max 120 frames | tico `yy_tv_speed_l / _h`, `yy_tv_max` |
+| up special charge / distance | 60 frames; 33 - 139.297 | `yy_hi_charge_max`, `yy_hi_dist_min / _max` (vl group 16 fields 17, 6, 8) |
+| up special travel speed | 1.0 (33 away) - 2.0 (139.297 away) a frame x his size, ASBR's L / H (phase 4 fix; was 4); max 120 frames | tico `yy_tv_speed_l / _h` (vl group 17 fields 35 / 37), `yy_tv_max` |
 | up special neutral stick | up; straight down slides along his facing | `yy_hi_launch`, tico `yy_fly` |
 | ledge pull from a ground start | no | `yy_hi_ledge_ground()` |
-| ledge box (phase 4 fix; was a point and 25 over a wall) | 15 in front, 9 behind, 4 under to 23 over his feet, a probe every 2.5, x his size | tico `yy_tv_box_front / _back / _low / _high / _step` |
+| ledge box (phase 4 fix; was a point and 25 over a wall) | 15 in front, 9 behind, 4 under to 23 over his feet, a probe every 2.5, x his size | tico `yy_tv_box_front / _back / _low / _high / _step` (front / back / high: vl group 17 fields 41 / 42 / 43) |
 | ledge pull speed / hang place / grace | 6 a frame; 3 out, 12 under; 6 frames | `yy_hi_pull_speed`, `yy_hi_hang_x / _y`, `yy_hi_pull_grace` |
 | slow fall | gravity 0.015, fall 0.45, once an airtime | `yy_hi_slow_grav / _fall` |
 
@@ -1459,23 +1541,24 @@ comes back into his % 180 frames after the last tick unless he is hit: "Drain HU
 limit). A shield doesn't stop them (unblockable); intangible / invincible targets are passed through and miss a tick
 when clinging. Off the stage they stop at the edge and wait; fallen 80 under their start they are gone (mode 19). They
 have no lifetime or range: they end on the catch, Yuya hit (ASBR's OWNER_DAMAGED), his next Stand-off special, the
-Stand turned on, his KO; the drain also on his throw. Constants (`tico.c` / `yuya.c`):
+Stand turned on, his KO; the drain also on his throw. Constants (`tico.c` / `yuya.c`; "vl G.F" = read from
+`fighter_param_vl_yuya.bin` group G field F, the value shipped: "The Stand / Highway Star values in the vl file"):
 
 | Constant | Value | What |
 |---|---|---|
-| `yy_fd_speed()` | 1.5 | run speed (units a frame, x his size): spa01 Velocity 30 |
-| `yy_fd_turn()` | 0.2 | speed change a frame when turning toward the target (stand-in) |
-| `yy_fd_life()` / `yy_fd_range()` | 0 / 0 | none |
-| `yy_fd_leap_x()` | 15 | a target this far sideways: the leap (CLOSE_TO_TARGET_HORIZONAL 150) |
-| `yy_fd_leap_speed()` / `yy_fd_leap_max()` | 1.25 / 14 | leap speed, aimed once / its frames (Velocity 25, FRAME_ELAPSED 6) |
+| `yy_fd_speed()` (vl 17.46) | 1.5 | run speed (units a frame, x his size): spa01 Velocity 30 |
+| `yy_fd_turn()` (vl 17.48) | 0.2 | speed change a frame when turning toward the target (stand-in) |
+| `yy_fd_life()` (vl 17.38) / `yy_fd_range()` | 0 / 0 | none |
+| `yy_fd_leap_x()` (vl 17.49) | 15 | a target this far sideways: the leap (CLOSE_TO_TARGET_HORIZONAL 150) |
+| `yy_fd_leap_speed()` / `yy_fd_leap_max()` (vl 17.50 / 17.39) | 1.25 / 14 | leap speed, aimed once / its frames (Velocity 25, FRAME_ELAPSED 6) |
 | `yy_fd_spine()` / `yy_fd_aim_up()` | 8 / 2 | the leap's aim over the target's feet (spine stand-in; InductiveOffset_Z 20); the cling's height |
 | `yy_fd_drop()` / `yy_fd_grav()` / `yy_fd_fall()` | 0.75 / 0.05 / 2.5 | after the leap (Velocity 15, Gravity 2) / the fall cap (stand-in) |
-| `yy_fd_reach()` / `yy_fd_height()` | 5 / 16 | the catch: sideways reach, height from the feet (x size): hitRadius 20 + a stand-in body |
-| `yy_fd_guard()` | 0 | a shield doesn't end it (GuardImp) |
-| `yy_fd_trail()` | 6 | a sole print every 6 frames on the ground (stand-in) |
+| `yy_fd_reach()` (vl 17.53) / `yy_fd_height()` | 5 / 16 | the catch: sideways reach, height from the feet (x size): hitRadius 20 + a stand-in body |
+| `yy_fd_guard()` (vl 17.51) | 0 | a shield doesn't end it (GuardImp) |
+| `yy_fd_trail()` (vl 17.40) | 6 | a sole print every 6 frames on the ground (stand-in) |
 | `yy_fd_lost()` | 80 | fallen this far under its start: gone (stand-in) |
 | `yy_fl_spawn()` | 14 | where they start (x size ahead) |
-| `yy_dr_absorb()` / `yy_dr_recover()` / `yy_dr_k()` / `yy_dr_every()` | 0.2 / 0.2 / 0.4 / 20 | the drain: AbsorbLifeDamage / AbsorbLifeRecover a tick, x 0.4, ticks of 20 frames: 0.8% each |
+| `yy_dr_absorb()` / `yy_dr_recover()` / `yy_dr_k()` / `yy_dr_every()` (vl 16.13 / 16.14 / - / 13.15) | 0.2 / 0.2 / 0.4 / 20 | the drain: AbsorbLifeDamage / AbsorbLifeRecover a tick, x 0.4, ticks of 20 frames: 0.8% each |
 | `yy_dr_frames()` | 0 | no time limit |
 | `yy_dr_heal()` | 1 | Yuya heals what he drains, as gray health (never below 0%) |
 | `yy_fp_end_on_hit()` | 1 | a footprint move ends when Yuya is hit |
