@@ -1423,7 +1423,8 @@ the air (gravity 0.05), run along it at 1.5 a frame toward the nearest other fig
 speed (0.2 a frame), leave a sole print every 6 frames, and with a target within 15 sideways (on the ground or in the
 air) leap at him: aimed once at his middle + 2, 14 frames at 1.25 a frame, then on at 0.75 a frame falling (gravity
 0.05) back to the floor and the run. On contact they cling (mode 13, VAR_30 the victim's slot): Highway Star sits on the
-victim and Yuya drains (`yy_drain`: every 20 frames the victim takes 0.8% and Yuya heals 0.8%, never below 0%; no time
+victim and Yuya drains (`yy_drain`: every 20 frames the victim takes 0.8% and Yuya gains 0.8% of gray health, which
+comes back into his % 180 frames after the last tick unless he is hit: "Drain HUD and gray health" below; no time
 limit). A shield doesn't stop them (unblockable); intangible / invincible targets are passed through and miss a tick
 when clinging. Off the stage they stop at the edge and wait; fallen 80 under their start they are gone (mode 19). They
 have no lifetime or range: they end on the catch, Yuya hit (ASBR's OWNER_DAMAGED), his next Stand-off special, the
@@ -1445,7 +1446,7 @@ Stand turned on, his KO; the drain also on his throw. Constants (`tico.c` / `yuy
 | `yy_fl_spawn()` | 14 | where they start (x size ahead) |
 | `yy_dr_absorb()` / `yy_dr_recover()` / `yy_dr_k()` / `yy_dr_every()` | 0.2 / 0.2 / 0.4 / 20 | the drain: AbsorbLifeDamage / AbsorbLifeRecover a tick, x 0.4, ticks of 20 frames: 0.8% each |
 | `yy_dr_frames()` | 0 | no time limit |
-| `yy_dr_heal()` | 1 | Yuya heals what he drains (never below 0%) |
+| `yy_dr_heal()` | 1 | Yuya heals what he drains, as gray health (never below 0%) |
 | `yy_fp_end_on_hit()` | 1 | a footprint move ends when Yuya is hit |
 | `yy_dr_end_on_throw()` | 1 | the drain ends on his throw |
 
@@ -1492,10 +1493,10 @@ footmark at the victim's feet each tick, the runner a sole pair every `yy_fd_tra
   (InductiveNoUpdate). The spine (8 over the feet), the catch body (3 x 14 + hitRadius 2), the fall cap 2.5, the trail
   every 6 frames and "gone 80 under its start" are stand-ins. ASBR's other ends (touching projectiles / traps) aren't
   made.
-- Drain: Smash has no white health, so Yuya heals the AbsorbLifeRecover at once (ASBR: white health healed at
-  AbsorbRecoverRate 0.1 a tick after AbsorbRecoverDelay 90 ticks, lost if he is hit); AbsorbHHGDamage / HHGRecover
-  (the Heart Heat gauge) have no Smash meter; ticks every 20 frames (a Smash pace: the counter moves in steps of 0.8).
-  The drain amounts are patch 2.2.0's (jojowiki: 2.3.3 raised them).
+- Drain: AbsorbHHGDamage / HHGRecover (the Heart Heat gauge) have no Smash meter; ticks every 20 frames (a Smash
+  pace: the counter moves in steps of 0.8). The drain amounts are patch 2.2.0's: 2.3.3 raised them without a number
+  ("Drain HUD and gray health" below). The heal is ASBR's white health since the drain HUD build (it was healed at once
+  before).
 - Side: the OBBs are spheres / capsules (yuya_acmd's rule); hit 1's Place Middle (not blockable crouching) and "+8 on
   block" have no Smash counterpart.
 - Footprint size (`FOOT_SCALE` 0.15, about 1.5 x life size, for readability); the 25 degree tilt is the user's.
@@ -1567,3 +1568,110 @@ category-F table), so ship them together.
 **In game, to check:** a 2v2 (Team Attack off, then on): Yuya's down special with his teammate nearer than the
 enemies runs past the teammate to an enemy; while both enemies are KO'd (respawning) it runs on and catches no one,
 not his teammate; free-for-all as before (the nearest caught).
+
+## Drain HUD and gray health
+
+The user: "increase the drain to its later values and use the drain effect that's used on the super meter for the %",
+then "for gray health, add a much smaller +/- % hud indicator, color coded to match".
+
+**The later drain values: none found, so the drain is unchanged (2.2.0's).** Patch 2.3.3 (2024-02-09) raised it with
+no number anywhere we could read:
+- Bandai Namco, https://www.bandainamcoent.com/news/jojos-bizarre-adventure-all-star-battle-r-patch-v2-3-3, Yuya, "I
+  got you!": "Increased rate of Health drain from the activation of "Drain Nutrients" as a result of this skill
+  hitting." (the same line for "Attack by following their scent!").
+- jojowiki, https://jojowiki.com/ASBR/Yuya_Fungami (2.3.3): "Increased the effect of Drain Nutrience from this skill
+  when it hits, resulting in the amount of health and Heart Heat drained increasing."
+- The official Japanese notes, https://jojoasbr.bn-ent.net/products/ (Ver.2.3.3): 「喰い込んだぞッ！」
+  "ヒットさせた際に発動する能力「『養分』を吸う」による、相手から体力を奪い続ける速度を早めました。" (faster, no figure).
+- 2.2.0 (https://www.bandainamcoent.com/news/jojos-bizarre-adventure-all-star-battle-r-patch-v2-2-0) and 2.3.0
+  (https://www.bandainamcoent.com/news/update-patch-version-23-details) have no drain line; the 2026-11-11 update
+  (PC 2.3.4.0) is security only. jojowiki's Update_History (https://jojowiki.com/All-Star_Battle_R/Update_History)
+  links the same notes.
+The decrypted `4fgm01_constParam` is 2.2.0's (AbsorbLifeDamage / AbsorbLifeRecover 0.2 a tick); a 2.3.3 constParam
+would give the new numbers. `yuya.c` says so above `yy_gr_delay`.
+
+**Gray health** (`yuya.c` `yy_gray_frame`, ASBR's white health). What a tick heals (AbsorbLifeRecover 0.2 x 0.4 x 10 =
+0.8%) is first gray: his % does not drop yet (`yy_gr`, never more than his %: at 0% he gets none). `yy_gr_delay()`
+180 frames after the last tick (AbsorbRecoverDelay 90 ticks of 1/30 s, as 0cmn01's cureLifeDelayTime 90) it starts
+coming back into his % at `yy_gr_rate()` 0.2% a frame. A hit loses what is left: his % going up, or any hit status
+(`yy_hide_status`), and his KO. Units and patches: ASBR's skill tick is 1/30 s (2 Smash frames), health x 0.4 = Smash %.
+2.2.0's AbsorbRecoverRate 0.1 (health a tick: 0.02% a frame) was Yuya's own slow rate; 2.3.3 ("Health regeneration
+rate: Fixed White Damage regeneration rate being slower than other characters. (Applies common rules that other
+characters follow.)", the Bandai Namco page above; JP "他のキャラクターに比べて、「白ダメージ」の回復速度が遅くなっていた点を
+修正しました。") puts him on the common rule, 0cmn01_constParam cureLifeRecoverValue 1 (health a tick: 0.2% a frame).
+That reading (the rate an absolute amount a tick, the common value the 2.3.3 one) is an inference from the param names;
+the other common values (cureLifeRecoverRateVampire 0.3 etc.) are not used.
+
+**The HUD values** (`yy_hud_frame`, Yuya's own VAR_16 - VAR_19, 0x0F000310 - 313, written only when they change):
+VAR_16 the absorb effect's frame (0 none, 1 - 50: it starts on a tick, plays `yy_dh_len()` 50 frames, ASBR's 25 at
+30 fps, and again at once when more ticks landed meanwhile), VAR_17 the victim's slot + 1 (VAR_30's), VAR_18 the
+tick in tenths of a % while the effect plays (8), VAR_19 the gray in tenths (rounded up). VARs are cleared at his
+set-up (KO); the HUD reads only these.
+
+**The effect** (ASBR `data/ui/hud/btl_cmn_launch.xfbin`, `btl_absorption_hhg_01`: read only, with `tools/xfbin.py`).
+Three ribbon planes (a, b, c: one curved strip each, x -196 - 243 scaled 1.447, about 9 tall; a mirrored top to
+bottom, b 46 units above), texture `btl_spark00` (64 x 128 DXT5, a quarter flame), vertex colour (121, 111, 255)
+with alpha fading at both ends, NUD blend 1 / 2 (additive). Material curves: U scale 3.5 (mirrored repeat: streaks
+across the strip), V scale 2 and V offset -2 -> 1 eased over 20 frames (c from anm frame 0, b from 4, a from 5;
+clamped): one flame, half the ribbon long, runs from the v = 1 end (the drained gauge's side) to v = 0 (the
+absorber's). 25 anm frames (30 fps). `btl_absorption_life_01` is the same on the life gauges. It spans both gauges, so
+on Smash's panels its first half (the flame leaving) plays on the victim's %, its second half (arriving) on Yuya's,
+mirrored by which panel is left. `tools/yuya_drain_hud.py strip XFBIN OUT.png` renders the 25 frames.
+**Colours from ASBR's data:** the effect's own (texture x vertex colour, additive). The gray "-X.X%": the
+recoverable-health bar `btl_life_r` (material `life_recover`: `life_a` x `btl_life_bar` at its uv1 U 0.754 = the bar
+texture's column 48, rows V 0.008 - 0.698), a gradient (238, 238, 238) -> (136, 135, 136) -> (180, 182, 180) top to
+bottom. The victim's "+X.X%": the ribbon's brightest rendered colour (221, 168, 255) to its vertex colour (121, 111,
+255). The glyphs' font (Inter Black Italic, as Lucario's HUD) and their dark outline are ours.
+
+**The panel art** (`tools/yuya_drain_hud.py build SRC_DMG XFBIN OUT`): `yydh_mc` in every panel sprite (1 - 4), alpha
+0, at num_mc's origin: `yydhfx_mc` and `yydhfxm_mc` (mirrored: Flash skew, rot2 180) both the effect sprite (frame 1
+none, 1 + k the leaving half, 26 + k the arriving half, k = 1 - 25; blend 9, 300 x 87 panel units centred on the
+percent, the 3-digit percent being 222 wide), and `yydhnum_mc`: seven glyph clips `yydhg0_mc` - `yydhg6_mc` (frame 1
+none, 2 - 15 gray "0" - "9" . - + %, 16 - 29 the same purple), 30 units tall (the percent's digits about 70), right end
+at the two-digit percent's "%", bottom 2 above its cells. One new texture (slot len(texlist), BC3 512 x 512, id
+0x2800FE35): the 50 half-ribbon cells (128 x 32) and the 28 glyphs. It is additive over the installed dmg folder, so it
+must be built over the user's (the trait badge, Greninja's, Cementoss's, Mewtwo's and Lucario's HUDs in it); none is
+shipped (the package carries the builder).
+
+**Executable** (`tools/yuya_drain_hud_cave.py` / `.c`, `tools/exe_chain.py` step `yuya_drain_hud` after
+`team_vars`, region `yuya_drain_hud` 0x04C36000 - 0x04C37000): the damage panel's update chain mewtwo ->
+`yd_panel_hook` -> lucario -> cementoss -> greninja -> trait badge -> game. For every panel whose fighter is Yuya now
+(kind 0x4A) it reads VAR_16 - VAR_19 (WorkModule get_float, as the MSC does), finds the victim's panel (the fighter
+table [[0x1035184C]]'s entry VAR_17 - 1: its WorkModule matched to a panel's fighter entry's forms) and sets each
+panel's clips: the victim's the leaving half toward Yuya's panel and "+0.8%" (fading over the effect's last 10
+frames), Yuya's the arriving half from the victim's side and his "-X.X%" while he has gray; every other panel alpha
+0. Alpha follows the panel's fade. Its only writable data are the atoms and per-slot tables (.bss, inside the rollback
+snapshot's range); the HUD state is the MSC's. Words written: the region and Mewtwo's header word 0x04C10008 (the
+update he chains); the panel word stays Mewtwo's hook.
+
+**Previews** (`tools/yuya_drain_hud_preview.py`): each frame from the real MSC in `yuya_msc_test.py`'s interpreter,
+the real cave in unicorn on its values, and the panels drawn by `tools/flx_render.py` from a dmg built with
+`--preview` over the unmodified Smash 4 dmg (the real dmg.flx art; run-time textures, e.g. portraits, grey boxes).
+
+**Approximations / unverified in game.** The victim's panel is found through the fighter table entry the MSC uses
+(VAR_30) matched by WorkModule; the effect's direction assumes the panels are left to right in slot order; the
+effect is drawn per panel (ASBR's ribbon crosses the screen from gauge to gauge); the glyph sizes and place are ours;
+the gray rate's reading (above).
+
+**Checks.**
+- `tools/yuya_msc_test.py ... --base` (the merged cbae605 sources): 333 ok, 0 failed. New U checks: gray +0.8 a tick
+  with no heal, nothing back for 180 frames, then 0.2% a frame, all of it back, lost on a hit (% up), a hit status, his
+  KO, capped at his % (and at a low %), each tick restarting the delay; the HUD values on a tick (1, 3, 8, 8), the
+  effect's 50 frames and its replay, played out once when the drain ends, nothing written while there is nothing to
+  show. W (Stand on unchanged): the same.
+- `tools/msc_stack_check.py`: yuya.mscsb 0 of 2438 scripts, globals 107 of 128 (tico unchanged: yuya_teams').
+- `tools/yuya_drain_hud_cave_test.py OUT IN`: 32 ok, 0 failures (the chain, the header, a rebuild the same, nothing else
+  changed, no relocation; the panel: the victim's / Yuya's clips and frames both ways round, the glyphs, the fade,
+  stale victims cleared, not-live / out-of-range / own slot, other panels hidden, state 2 untouched).
+- `tools/exe_chain.py`: every step's hash as before (yuya_stats d376fd4c, team_vars e3b19926), yuya_drain_hud
+  129bf435 (Cemu RPXHash 26d8aa38). `tools/rollback/check_gameplay_sites.py`: 0 of 3597 sites differ;
+  `check_loaded_words.py`: 0 ERROR; `rpx_reloc_at.py` over every changed word and the panel word: exit 0 on the vanilla
+  v288, be400445 and the new executable.
+- `tools/port_check.py` over the full install (phase 1 ... yuya_teams, yuya_drain_hud): 0 errors (the same 61 warnings
+  as yuya_teams' install).
+
+**Build.**
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o yuya.mscsb
+    python3 tools/exe_chain.py c5f30431.rpx cross_f.rpx
+    python3 -I tools/yuya_drain_hud.py build <installed data/ui/info/dmg> <ASBR btl_cmn_launch.xfbin> dmg_out
