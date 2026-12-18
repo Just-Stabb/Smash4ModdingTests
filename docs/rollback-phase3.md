@@ -4228,3 +4228,21 @@ RTX 3080, 4K preset, Cemu's VSync "match emulated display", FIFO, 2 swapchain im
     battle was torn down between sessions; Sudden Death carries the same battle on. Fixed in 0230.
   - Session 2 (Sudden Death) had no rollbacks: the game-set byte was set at its frame 0 (in a bat run 0158's netplay session
     isn't made), so the probe ended its rollback session there.
+- **Run 3 again at 120 Hz** (the user set the display to 120 Hz; the same bat, `R229_RB_logs.zip` of 2026-12-18 evening): "The
+  visual stutters seemed far less bad. They were still present but almost not".
+  - **The emulated vsync is even**: 598 of 600 a window within 16.17 - 17.17 ms (160 Hz: 12.5 / 18.75 ms alternating); the
+    display's vblanks 8.33 ms.
+  - **Two phases, by window** (0063's late presents, 0229's step -> swap):
+
+    | Windows (of 13) | Step -> swap | Hand-over -> swap | Late presents (over 20 ms) a window |
+    |---|---|---|---|
+    | 2 - 3 (to frame 1800), 11 | 4.3 - 5.0 ms, 12.6 | 0.5 - 1.1 ms, 8.5 | 62 - 149, all within 2 presents of a restore |
+    | 4 - 5 | 12.3 - 15.3 ms | 8.1 - 10.9 ms | 19 - 44 |
+    | 6 - 10, 12 - 13 | 17.5 - 17.9 ms | 12.9 - 13.6 ms | 0 (4 in the last) |
+
+    When the present happens at the hand-over (no frame queued in the swapchain), a restore's 7 - 9 ms batch pushes the frame
+    past its display refresh: the stutter. When a frame is already queued (the hand-over waits about 13 ms for a free image,
+    the state runs 1 and 2 were in all match long), the batch is absorbed and no present is late, at the cost of the queued
+    frame. The phase drifts on its own (Cemu's "match emulated display", FIFO, 2 images, no queue limit).
+  - **Next**: an A/B of the present mode with rollbacks (`R230_present_ab.bat`: `CEMU_SMASH4_VSYNC=mailbox`, `fifo` with
+    Cemu's queue limit 1, and Cemu's own setting), to choose a present path that keeps the low delay without the stutter.
