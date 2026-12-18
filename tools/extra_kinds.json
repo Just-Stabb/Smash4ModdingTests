@@ -463,6 +463,17 @@
           {"anim": "FitRosettaTicoMainD02HsSpecialAirHi", "flags": "0x4"},
           {"anim": "FitRosettaTicoMainD03HsSpecialAirLw", "flags": "0x0"}
         ]
+      },
+      "_comment_motions_new2": "exe_chain.py step yuya_motions2 (tools/yuya_motion_cave.py --stage 2, after yuya_drain_hud): body 0x265 - 0x266 and tico 148 - 149 past stage 1's, the follow-ups ASBR plays on a grab / a hit (bug 1216 G1 / G7)",
+      "motions_new2": [
+        {"anim": "FitRosettaBodyMainD00StandOnSpecialNHit", "flags": "0x0"},
+        {"anim": "FitRosettaBodyMainC00StandOnAttackDashHit", "flags": "0x0"}
+      ],
+      "weapon_motions_new2": {
+        "0x1AB": [
+          {"anim": "FitRosettaTicoMainD00HsSpecialNHit", "flags": "0x0"},
+          {"anim": "FitRosettaTicoMainC00HsAttackDashHit", "flags": "0x0"}
+        ]
       }
     }
   ],

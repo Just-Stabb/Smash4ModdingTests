@@ -15,6 +15,10 @@ OUT            gets fighter/yuya/motion/{body,bodyentry,bodyresult,bodyroutemap,
                yuya_motions.txt (the same as a list), modanimnames.txt (the ModAnimNames section)
 --only REGEX   convert only the slot keys it matches (e.g. '^[ABC]': the basics and normals); the others keep
                Rosalina's motion (and Highway Star his idle)
+--follow-ups   (bug 1216 G1 / G7) convert only the follow-up motions ASBR plays after a Stand-on move connects
+               (FOLLOW_UPS: no Rosalina slot of their own, so not the Mapper's; exe step yuya_motions2's slots 0x265 /
+               0x266 and tico 148 / 149) and append them to --body-pac / --tico-pac (the shipped packs; default
+               BASE's): OUT gets the two packs and yuya_motions.json with only these records
 
 **Slots.** The Moveset Mapper's rules for Yuya (tools/MovesetMapper/rules/asbr_4fgm01.json) on Rosalina's slots, the
 "main" set (Stand off) and "stand_on" (Stand on), through moveset_automap.suggest with each clip's facts read from the
@@ -89,6 +93,18 @@ LOOP_CYCLES = {'A00Wait1': 3, 'A00FreeWait1': 3}
 # held on its first frame for the base's length (body and Highway Star's pair): Guard's frame is the stick's angle
 # (func_455: MotionModule 0x34, 0 - 360; Rosalina's and every vanilla Guard are 361 frames)
 HOLD_BASE = {'B00Guard'}
+
+# the follow-ups (bug 1216 G1 / G7, exe step yuya_motions2): ASBR plays them after a Stand-on move connects, so no
+# Rosalina slot holds them and the Mapper's plan never picks them. (body key, Yuya clip, PRM entry, Highway Star key,
+# his clip, the base motion whose ThrowN the body motion takes (where the caught fighter is held), Rosalina's slot it
+# follows (its README slot name)). Both stand still (motion-table flags 0: no loop, no base travel; ASBR moves Yuya in
+# spa_08_hit by ME_FWDVELOCITY_SET -30 x 3 anm frames, left out: the caught fighter hangs on his ThrowN)
+FOLLOW_UPS = (
+    ('D00StandOnSpecialNHit', '4fgm01_spa_08_hit', 'PL_ANM_SPA_S_14', 'D00HsSpecialNHit', '4hws01_spa_08_hit',
+     'E00CatchWait', 'D00SpecialN'),
+    ('C00StandOnAttackDashHit', '4fgm01_spa_09_hit', 'PL_ANM_SPA_S_16', 'C00HsAttackDashHit', '4hws01_spa_09_hit',
+     'C00AttackDash', 'C00AttackDash'),
+)
 
 # Luma's names no Stand-on slot pairs: the Highway Star clip nearest their meaning (first match), else his idle
 LUMA_FALLBACK = [
@@ -372,6 +388,8 @@ def run_job(job, rig, tgt, flags, base_omo, hrig=None, htgt=None, hs_cache=None,
     """convert one job; returns (omo bytes, info dict)"""
     pieces = _fill_last(job.pieces, rig)
     fl = flags.get(anim_hash(BODY_PREFIX + job.base_key) if job.kind == 'body' else job.name(), 0)
+    if getattr(job, 'fixed_flags', None) is not None:
+        fl = job.fixed_flags        # a follow-up (FOLLOW_UPS): its own table flags
     loop = bool(fl & 2)
     move = bool(fl & 4) and job.kind == 'body'
     cycles = LOOP_CYCLES.get(job.key, 1)
@@ -521,6 +539,58 @@ def build(a, log=print):
     return report
 
 
+def build_follow_ups(a, log=print):
+    """the FOLLOW_UPS motions (--follow-ups): converted as the Stand-on slots are, appended to the shipped packs"""
+    base = read_base(a.base)
+    yrig = C.SourceRig(a.src, YUYA)
+    hrig = C.SourceRig(a.src, HS)
+    btgt = C.Target.load(a.skeleton, yrig, C.STANDARD, None, a.vbn)
+    ttgt = C.Target.load(a.tico_skeleton, hrig, C.STANDARD_TICO, None, a.tico_vbn)
+    rosa = dict((base.get('body') or {}).get('main.pac', []))
+    base_vbn = a.base_vbn or os.path.join(a.base, 'model', 'body', 'c00', 'model.vbn')
+    base_bones = omo.vbn_read(base_vbn)
+    bpac = a.body_pac or os.path.join(a.base, 'motion', 'body', 'main.pac')
+    tpac = a.tico_pac or os.path.join(a.base, 'motion', 'tico', 'main.pac')
+    bents, tents = omo.pac_read(bpac), omo.pac_read(tpac)
+    report = {'body': [], 'tico': [], 'kept': [], 'notes': ['follow-ups only (--follow-ups): appended to %s / %s' % (
+        bpac, tpac)]}
+    hs_cache, bnew, tnew = {}, [], []
+    for key, yclip, entry, hkey, hclip, throw_key, slot in FOLLOW_UPS:
+        tj = Job(kind='tico', folder='tico', key=hkey, base_key=slot, pieces=[(hclip, 0, -1)], entry=entry,
+                 why='with Yuya\'s ' + BODY_PREFIX + key, level='follow-up', yuya=[BODY_PREFIX + key], fixed_flags=0)
+        data, info, clip = run_job(tj, hrig, ttgt, {}, None)
+        info.update(hash='0x%08X' % anim_hash(tj.name()), table_index='new', script=mm.script_name(hkey))
+        hs_cache[hkey] = clip
+        tnew.append((tj.name() + '.omo', data))
+        report['tico'].append(info)
+        bj = Job(kind='body', folder='body', key=key, base_key=throw_key, pieces=[(yclip, 0, -1)], entry=entry,
+                 why='follow-up of Stand on body/%s (%s)' % (slot, entry), level='follow-up',
+                 slots=['Stand on body/%s follow-up' % slot], new=True, fixed_flags=0)
+        bj.hs, bj.hs_key = ([(hclip, 0, -1)], entry), hkey
+        bo = rosa.get(BODY_PREFIX + throw_key + '.omo')
+        assert bo is not None, throw_key
+        data, info, _c = run_job(bj, yrig, btgt, {}, bo, hrig, ttgt, hs_cache, base_bones)
+        info.update(hash='0x%08X' % anim_hash(bj.name()), script=mm.script_name(key), throw_joint_from=throw_key)
+        bnew.append((bj.name() + '.omo', data))
+        report['body'].append(info)
+    have_b, have_t = {n for n, _d in bents}, {n for n, _d in tents}
+    root = os.path.join(a.out, 'fighter', 'yuya', 'motion')
+    for folder, ents, new, have in (('body', bents, bnew, have_b), ('tico', tents, tnew, have_t)):
+        d = os.path.join(root, folder)
+        os.makedirs(d, exist_ok=True)
+        out = [(n, dict(new).get(n, dd)) for n, dd in ents] + [(n, dd) for n, dd in new if n not in have]
+        omo.pac_write(os.path.join(d, 'main.pac'), out)
+        log('%s: %d motions (%d follow-ups, %d replaced)' % (folder, len(out), len(new),
+                                                             len([n for n, _d in new if n in have])))
+    report['skeleton'] = {'body': btgt.origin, 'tico': ttgt.origin}
+    report['motion_table_proposal'] = [{'anim': i['motion'], 'hash': i['hash'], 'flags': '0x0', 'script': i['script'],
+                                        'for': i['slots']} for i in report['body']]
+    report['tico_new'] = [{'anim': i['motion'], 'hash': i['hash'], 'loop': i['loop'], 'yuya': i['yuya']}
+                          for i in report['tico']]
+    write_report(a.out, report)
+    return report
+
+
 def hs_table_example():
     """a small example of the Highway Star table's shape (tests / docs)"""
     return [{'motion': TICO_PREFIX + 'C00Attack11', 'hash': '0x%08X' % anim_hash(TICO_PREFIX + 'C00Attack11'),
@@ -585,9 +655,15 @@ def main():
                     "(default: BASE/model/body/c00/model.vbn)")
     ap.add_argument('--rules', default=RULES)
     ap.add_argument('--only')
+    ap.add_argument('--follow-ups', action='store_true', help='only the FOLLOW_UPS motions, appended to the packs')
+    ap.add_argument('--body-pac', help='--follow-ups: the shipped motion/body/main.pac (default BASE\'s)')
+    ap.add_argument('--tico-pac', help='--follow-ups: the shipped motion/tico/main.pac (default BASE\'s)')
     ap.add_argument('--out', required=True)
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
+    if a.follow_ups:
+        build_follow_ups(a)
+        return
     build(a)
 
 

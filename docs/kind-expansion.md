@@ -179,7 +179,15 @@ yuya_drain_hud -> lucario -> ..., Mewtwo's header word 0x04C10008 the only word 
 layout the game shows, the panel's +0xA0 count and each slot's ordinal among the live slots, no ribbon in the special
 layouts: only the region's words changed) -> 43597cd2 (Cemu RPXHash cd9931eb; version 2 was 86e4a2a9, 0fb34c25), region
 `yuya_drain_hud`
-0x04C36000 - 0x04C37000, the text grown to it; the step list is
+0x04C36000 - 0x04C37000, the text grown to it; then `yuya_motions2` (`tools/yuya_motion_cave.py --stage 2`, bug 1216 G1 /
+G7: Yuya's two follow-up motions, StandOnSpecialNHit 0x265 (the command grab's throw, ASBR spa_08_hit) and
+StandOnAttackDashHit 0x266 (the dash attack's follow-up, spa_09_hit), and Highway Star's HsSpecialNHit 148 /
+HsAttackDashHit 149, from extra_kinds.json "motions_new2" / "weapon_motions_new2": stage 1's tables copied and grown,
+kind 0x4A 0x265 -> 0x267 and tico 148 -> 150, the same five words in kind_expand's / weapon_expand_append's copies
+(0x04BAC3A8 / AC / B0, 0x04C2C008 / 0C) pointed at the new tables; no relocation at any of them, its test
+`yuya_motion_test.py --stage 2`) -> d0e095e6 (Cemu RPXHash 35aea223), region `yuya_motions2` 0x04C37000 - 0x04C3D000, the
+text grown to it (the game builds the main table from vl group 1 at run time, which the package grows to 0x267); the step
+list is
 exe_chain.py's docstring), each
 in its own `tools/exe_layout.py` region (the series steps in the series cave 0x04B8B000 - 0x04B8C000), each run through `rpx_patch.py` and its test, so a later step (another
 fix) is stacked on the same base and the final executable rebuilt byte for byte.

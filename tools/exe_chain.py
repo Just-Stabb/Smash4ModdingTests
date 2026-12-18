@@ -56,6 +56,12 @@ The chain (docs/kind-expansion.md "The series symbol"):
   VAR_16 - VAR_19; the panel update chain under Mewtwo's hook (mewtwo -> yuya_drain_hud -> lucario -> ...); version 3:
   the layout the game shows (the panel's +0xA0) and each slot's panel by its ordinal; region yuya_drain_hud 0x04C36000 -
   0x04C37000, the text grown to it; test tools/yuya_drain_hud_cave_test.py OUT IN)
+- yuya_motions2: tools/yuya_motion_cave.py --stage 2 (bug 1216 G1 / G7: kind 0x4A's motion table 0x265 -> 0x267
+  (StandOnSpecialNHit, StandOnAttackDashHit: the command grab's and the dash attack's follow-ups) and tico 0x1AB's 148 ->
+  150 (HsSpecialNHit, HsAttackDashHit), from extra_kinds.json's yuya "motions_new2" / "weapon_motions_new2": stage 1's
+  tables copied with the new entries appended into region yuya_motions2 0x04C37000 - 0x04C3D000, the text grown to it,
+  the same 5 motion-info words rewritten (asserted: stage 1's values or its own); every earlier step's output unchanged;
+  test tools/yuya_motion_test.py OUT IN --stage 2)
 - (next steps go here, each in its own region: tools/exe_layout.py)
 """
 import argparse
@@ -84,6 +90,8 @@ STEPS = [
     ('yuya_stats', ['yuya_stats_cave.py', '--rpx', '{rpx}'], ['yuya_stats_test.py', '{out}', '{rpx}']),
     ('team_vars', ['team_vars_cave.py', '--rpx', '{rpx}'], ['team_vars_test.py', '{out}', '{rpx}']),
     ('yuya_drain_hud', ['yuya_drain_hud_cave.py', '--rpx', '{rpx}'], ['yuya_drain_hud_cave_test.py', '{out}', '{rpx}']),
+    ('yuya_motions2', ['yuya_motion_cave.py', '--rpx', '{rpx}', '--stage', '2'],
+     ['yuya_motion_test.py', '{out}', '{rpx}', '--stage', '2']),
 ]
 
 
