@@ -4204,4 +4204,27 @@ RTX 3080, 4K preset, Cemu's VSync "match emulated display", FIFO, 2 swapchain im
   `GX2RSetAttributeBuffer` burst.
 - **The A/B**: 0229 takes a match's step -> swap from about 49.0 ms to about 17.7 ms, **31 ms (about 1.9 frames) less**, with
   the same frame pacing. Keep 0229 on by default.
-- **Still to run**: run 3 (on, with sync rollbacks and the byte check), for restore times under 0229, which decide 0230.
+- **Run 3 (0229 on, sync rollbacks every 4 frames back 2, the byte check; `R229_RB_logs.zip`)**, the user: "Extremely snappy
+  like test 1. Some picture stuttering", and "Sudden death also stopped drawing effects".
+  - **Step -> shown swap** in the match: 4.1 - 4.5 ms avg (hand-over -> swap 0.5 ms), one window 12.9 ms. With rollbacks on, the
+    frame is presented at the hand-over (0040's one present per scene render), not at the swap thread's vsync, so this isn't the
+    same measurement as runs 1 / 2's 17.7 / 49.0 ms.
+  - **Restores**: 1.083 ms avg (2.34 max) over 1796 rollbacks re-running 3592 frames, re-runs 0.734 ms a frame; 0060's breakdown
+    has the GPU drained 0.000 ms and the render wait ended at the render's start event every time (0035). R228 (0229 off, back 3)
+    had 1.43 ms. **0230 as planned (abort a restore's abandoned GPU draws) isn't needed**: under 0229 a restore never waits on
+    the GPU. The number 0230 goes to the Sudden Death fix below.
+  - **The stutter**: about 100 of every 600 presents are late (over 20 ms after the one before), and 97 - 99 % of them are within
+    2 presents of a restore (0063). Batches are all under 8 ms (R228: up to 20 ms). Presents over 25 ms: 3 - 18 a window (R228:
+    27 - 61). So 0229 roughly halves the long ones, but a rollback still delays the frame after it. This is the stress test (a
+    rollback every 4th frame); real netplay rolls back only on a late, mispredicted input.
+  - **The display**: the host's vblanks are 6.23 ms apart (a 160 Hz monitor), and Cemu's "match emulated display" makes the
+    emulated 60 Hz vsync from them, 2 or 3 vblanks a frame (12.5 / 18.75 ms: 0186's emulated vsyncs, 12-14 x117 and 17.67-19
+    x231 at the session's end). 60 doesn't divide 160, so frames judder on that display however the game paces them; a restore's
+    extra milliseconds push a frame into the longer slot. A 120 Hz or 60 Hz refresh (or VRR) would take this part out.
+  - **Gameplay checksums**: 0 mismatches. The byte check differed in all 1796 rollbacks, as in R228 (the known re-run noise).
+  - **Sudden Death lost its effects** (session 2 there, and in R228's run too): at the new session's start 0182's net took 9
+    instances of vtable 0x1020b100 out of NU's scenes, put in during the timed match and never taken out. Its type info
+    (0x1020b0b0) names the class **NU::CustomDraw**: the battle's custom draws, how the effects are drawn. The net assumes the
+    battle was torn down between sessions; Sudden Death carries the same battle on. Fixed in 0230.
+  - Session 2 (Sudden Death) had no rollbacks: the game-set byte was set at its frame 0 (in a bat run 0158's netplay session
+    isn't made), so the probe ended its rollback session there.
