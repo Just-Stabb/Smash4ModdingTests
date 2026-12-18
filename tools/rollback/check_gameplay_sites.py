@@ -3952,6 +3952,44 @@ DATA_SITES += [
     (0x1000742C, 0x0203F824, "0227: CharacterSelectFriendScene's vtable +0xDC: its per-frame (D1)"),
 ]
 
+# 0228 (more of a re-run pass's draw side skipped; Cemu-Poyo's resim skips): the draw side's start (the call clearing the scene manager's
+# flags, HOOK, displaced as a bl) and the skipped functions' first words (HOOKS, displaced), with the scene's draw's calls of the four
+# default ones (0x02A68694); the test tier's three (CEMU_SMASH4_RB_SKIP_RENDER=all) too
+SITES += [
+    (0x033FA790, "bl 0x3302738", "0228: bl 0x3302738: the draw side begins (HOOK, the window's start)"),
+    (0x02919E48, "mflr r0", "0228: mflr r0: the 2D layers' draws (HOOK, skipped)"),
+    (0x03023DC8, "mflr r0", "0228: mflr r0: a full-screen overlay (HOOK, skipped)"),
+    (0x0287E96C, "stwu r1, -0x80(r1)", "0228: stwu r1, -0x80(r1): an overlay (HOOK, skipped)"),
+    (0x0309BF60, "mflr r0", "0228: mflr r0: the UI's second pass (HOOK, skipped)"),
+    (0x02A686D8, "bl 0x2919e48", "0228: bl 0x2919e48: the scene's draw: layer 0"),
+    (0x02A68704, "bl 0x2919e48", "0228: bl 0x2919e48: layer 1"),
+    (0x02A68710, "bl 0x3023dc8", "0228: bl 0x3023dc8: the full-screen overlay"),
+    (0x02A68738, "bl 0x2919e48", "0228: bl 0x2919e48: layer 2"),
+    (0x02A68740, "bl 0x309bf60", "0228: bl 0x309bf60: the UI's second pass"),
+    (0x02A6874C, "bl 0x287e96c", "0228: bl 0x287e96c: the overlay"),
+    (0x02FBD46C, "mflr r0", "0228: mflr r0: BattleApp::preRenderUi (HOOK with =all)"),
+    (0x02FCA150, "stwu r1, -0x30(r1)", "0228: stwu r1, -0x30(r1): BattleApp::updateVisualList (HOOK with =all)"),
+    (0x033FBE6C, "mflr r0", "0228: mflr r0: BattleApp::runRenderCallbacks (HOOK with =all)"),
+]
+
+# 0229 (the loop-top order; Cemu-Poyo's): the main loop's kick (HOOK, its bl displaced), the render's wait and end and the hand-over (HOOKS
+# on their first words; the cave calls them, the next pass's top skips them), the loop's own calls of both, the scene manager's getter (the
+# cave calls it), BattleUiManager::update (its slot wrapped: the gate)
+SITES += [
+    (0x033FA75C, "bl 0x33026e0", "0229: bl 0x33026e0: the loop's wait for the render (skipped after the cave's)"),
+    (0x033FA76C, "bl 0x3302840", "0229: bl 0x3302840: the loop's hand-over (skipped after the cave's)"),
+    (0x033FA7BC, "bl 0x3302e88", "0229: bl 0x3302e88: the main loop's kick (HOOK: the cave in a match)"),
+    (0x033026E0, "mflr r0", "0229: mflr r0: the render's wait and end (HOOK)"),
+    (0x033026E4, "stw r0, 4(r1)", "0229: stw r0, 4(r1)"),
+    (0x03302840, "lis r3, 0x1042", "0229: lis r3, 0x1042: the hand-over (HOOK)"),
+    (0x03302844, "lwz r3, 0x3dcc(r3)", "0229: lwz r3, 0x3dcc(r3)"),
+    (0x03302104, "mflr r0", "0229: mflr r0: the scene manager's getter (the cave calls it)"),
+    (0x028FA184, "mr r11, r1", "0229: mr r11, r1: BattleUiManager::update (its first word)"),
+]
+DATA_SITES += [
+    (0x100B1D74, 0x028FA184, "0229: BattleUiManager's vtable slot: its update (wrapped: a live match's passes)"),
+]
+
 # 0188: be400445's biome cave (biome_select_cave.py; the hook H8 at 0x04B7F144): checked only where 0x02D1FDD8 branches to it
 # (the vanilla exe has no cave: "absent", not a difference)
 CAVE_SITE = 0x02D1FDD8

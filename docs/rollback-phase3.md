@@ -4003,6 +4003,63 @@ desync followed it.
 
 Built: 0183 in Actions run 48952392471 (Cemu.exe sha1 b1d17f4a...), kit `cemu-smash4-0183-friend-kit-F6.zip` sent (run 128); 0184 - 0187 in Actions run 48965391535 (Cemu.exe sha1 c38bff63...; 0186's first build failed on MSVC, fixed in d89357f), kit `cemu-smash4-0187-friend-kit-F6.zip` sent. 0188 - 0189 in Actions run 48973344270 (Cemu.exe sha1 e556aeeb...), kit `cemu-smash4-0189-friend-kit-F6.zip` sent. 0190 - 0191 in Actions run 48999973643 (Cemu.exe sha1 df8829cc...), kit `cemu-smash4-0191-friend-kit-F6.zip` sent. 0192 - 0193 in Actions run 49011863983 (Cemu.exe sha1 7aafcd0f...), kit `cemu-smash4-0193-friend-kit-F6.zip` sent. 0194 - 0196 in Actions run 49050992807 (Cemu.exe sha1 3dfb0ab2...), kit `cemu-smash4-0196-friend-kit-F6.zip` sent. 0197 in Actions run 49071122529 (Cemu.exe sha1 62e8cda2...), kit `cemu-smash4-0197-friend-kit-F6.zip` sent. 0198 in Actions run 49077051281 (Cemu.exe sha1 ef86b529...), kit `cemu-smash4-0198-friend-kit-F6.zip` sent; 0199 in Actions run 49085424598 (Cemu.exe sha1 5c09c99d...), kit `cemu-smash4-0199-friend-kit-F6.zip` sent; 0200 in Actions run 49137909588 (Cemu.exe sha1 1df27884...), kit `cemu-smash4-0200-friend-kit-F6.zip` sent. 0201 in Actions run 49149035021 (Cemu.exe sha1 b4a0ff53...), kit `cemu-smash4-0201-friend-kit-F6.zip` sent. 0202 - 0203 in Actions run 49161670816 (Cemu.exe sha1 306f2ec3...), kit `cemu-smash4-0203-friend-kit-F6.zip` sent. 0204 in Actions run 49170679953 (Cemu.exe sha1 75d38dcb...), kit `cemu-smash4-0204-friend-kit-F6.zip` sent. 0205 in Actions run 49179420369 (Cemu.exe sha1 09d25860...), kit `cemu-smash4-0205-friend-kit-F6.zip` sent. 0206 in Actions run 49192007101 (Cemu.exe sha1 38706dbc...), kit `cemu-smash4-0206-friend-kit-F6.zip` sent. 0207 in Actions run 49202087661 (Cemu.exe sha1 497854dc...), kit `cemu-smash4-0207-friend-kit-F6.zip` sent. 0208 - 0209 in Actions run 49218480878 (Cemu.exe sha1 7d54559c...), kit `cemu-smash4-0209-friend-kit-F6.zip` sent. 0211 - 0213 in Actions run 49243248496 (Cemu.exe sha1 e1784ceb...), kit `cemu-smash4-0213-friend-kit-F6.zip` sent. 0214 - 0216 in Actions run 49260569756 (Cemu.exe sha1 ffb5cb29...), kit `cemu-smash4-0216-friend-kit-F6.zip` sent with `add_friend_button.zip`. 0220 - 0221 in Actions run 49276587513 (Cemu.exe sha1 aa0e6eda...), kit `cemu-smash4-0221-friend-kit-F6.zip` sent. 0222 - 0223 in Actions run 49370926170 (Cemu.exe sha1 c9dda4da...), kit `cemu-smash4-0223-friend-kit-F6.zip` sent. 0224 - 0227 in Actions run 49398213354 (Cemu.exe sha1 77db9482...), kit `cemu-smash4-0227-friend-kit-F6.zip` sent.
 
+## Cemu-Poyo's optimizations: 0228 - 0229 (2026-12-18)
+
+The user asked for Cemu-Poyo's optimizations (`AlephZeroChill/Cemu-Poyo`, MPL 2.0 like Cemu; its author invited rollback projects to
+take them). They are ported as two patches after 0227. Each is credited in `cemu/THIRD_PARTY_NOTICES.txt` and its README table row.
+Only the needed code was taken, rewritten as probe hooks. Poyo gates on the v304 RPX's hash, which our modded exe doesn't match, so
+both patches gate on the words they hook instead, checked in the vanilla exe, the user's modded exe and be400445. Details:
+`cemu/README.md`, "0228" and "0229".
+
+- **0228: more of a re-run pass's draw side skipped** (Poyo's "Level 1" resim skips, a subset).
+  - **What it does**: a re-run pass that isn't its batch's last also skips four draw-only calls: the 2D layers' draws, two overlays
+    and the UI's second pass. It does so only on the logic thread inside the main loop's draw side (0x033FA790 to 0030's kick).
+  - **What's kept**: the batch's last re-run pass builds the shown frame's lists (0133 / 0134) and is never touched. Everything phase 2
+    found a re-run draw side computes for the next step is still run (the collision, the joint matrices, the camera, the command
+    buffer halves, the effect rings, the palettes, the arenas), and so is the modded exe's drain-HUD path (BattleUiManager::update).
+    Every exclusion and its reason is listed in the README.
+  - **Settings**: `CEMU_SMASH4_RB_SKIP_RENDER` (0023's switch, widened): on (the default), `scene`, `all`, `0`.
+  - **The check**: `CEMU_SMASH4_RB_SKIP_CHECK=1` (a test, with the sync byte check) makes the batches take turns: no skip, every skip,
+    each function alone. It counts the differing batches by turn. Run it with `cemu/phase3/R228_skip_check.bat`.
+  - **Logged**: `[rb] ... 0228:` every 600 frames: calls skipped / made in a re-run pass / made in a live pass / outside a draw side,
+    per function, plus the check's counts.
+- **0229: the main loop's loop-top order** (Poyo's loop-top pacing and early swap).
+  - **What it does**: in a match's passes the main loop kicks the render, waits for it, ends it, hands it to NU's command manager,
+    then waits for the vsync itself and steps. Before, the wait and the hand-over came at the next pass's top, and the command manager
+    waited for its own vsync. The swap thread's vsync wait is skipped once per frame the main loop paced, and the swap is flushed at
+    once.
+  - **Expected gain**: about two frames less from a pad read to its picture, with no input buffered or delayed.
+  - **Its state is the host's**, not in any snapshot region: a restore must not rewind where the main loop is in real time. Saves and
+    restores at the step's return always find the flag set and the render already handed over.
+  - **Adapted to our rollback**:
+    - re-run passes reorder too (0123 / 0124's halves keep their parity) but skip the vsync wait and the token;
+    - 0133's last render is off with it (run 72's draw path, already the host / join default);
+    - 0028's batch-end wait is dropped (the next live pass's vsync paces);
+    - 0032 / 0035's restore waits find the render done;
+    - 0065 gains a `loop-top vsync` mark.
+  - **Settings**: `CEMU_SMASH4_LOOPTOP=1` (the default), `0` (the game's order, still timed).
+  - **Logged**: an `[lt] 0229:` line when it is applied, off or refused (with the word that differs). An `[lt]` line every 600 live
+    passes gives the step -> shown swap time by order. 0139's `[pu]` and 0143's `[display]` lines end with the order and that path.
+  - **The hello**: `looptop=on` when applied (a mix refused).
+  - **Test**: `cemu/phase3/R229_looptop_ab.bat`: 1 on, 2 off (the A/B for read -> swap), 3 on with sync rollbacks and the byte check.
+- **Verified here**:
+  - the chain 0101 - 0229 applies (125 patches);
+  - every changed file compiles (`-fsyntax-only`);
+  - the store test's TestRerunSkip0228 (24 checks) and TestLoopTop0229 (27) pass, and the whole store test passes;
+  - `check_gameplay_sites.py` shows 0 of 3621 sites differing in the three exes;
+  - no import relocation at a hooked word.
+- **Not verified (nothing could be run here)**:
+  - whether the four skips change state (R228 decides);
+  - the read -> swap gain and the frame rate with the render serialized before the step;
+  - the swap thread being the main core's;
+  - the drain rule on a slow PC;
+  - the sync default's `CM_KEEP` path under the reorder (R229's run 3);
+  - the loop's tail call 0x033FA828 now running after the hand-over;
+  - catch-up passes (a step count above 1).
+- **0230** (abort a restore's abandoned GPU draws instead of waiting) isn't made. Under 0229 a restore meets the live render already
+  done, so 0032 / 0035's waits should mostly return at once. Measure R229's restore times before deciding.
+- **Not done, as the user asked**: running core 0 and core 1 in parallel (deferred, `docs/rollback-netplay.md`).
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
@@ -4065,6 +4122,8 @@ off in a session.
 
 - Cemu is MPL-2.0; our patches are under it.
 - GekkoNet is BSD-2-Clause, asio BSL-1.0, zpp_bits MIT: all compatible with MPL-2.0 and with GPL; their notices go into the artifact.
+- 0228 / 0229 port code from Cemu-Poyo (MPL-2.0, as Cemu): credited in THIRD_PARTY_NOTICES.txt and the patch table, the ported parts
+  marked in the source.
 - 0162's iroh library (tools/iroh_spike, MIT OR Apache-2.0) and the Rust crates in it (MIT, Apache-2.0, ISC, BSD and similar
   permissive licences): their notices go into the artifact as `THIRD_PARTY_NOTICES_IROH.txt`, written at each build.
 - Brawlback (GPL-2.0-or-later) is a reference, not a source, in stages 1 - 3: we write our own pacing and desync handling on
