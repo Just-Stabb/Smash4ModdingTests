@@ -3972,6 +3972,24 @@ SITES += [
     (0x033FBE6C, "mflr r0", "0228: mflr r0: BattleApp::runRenderCallbacks (HOOK with =all)"),
 ]
 
+# 0229 (the loop-top order; Cemu-Poyo's): the main loop's kick (HOOK, its bl displaced), the render's wait and end and the hand-over (HOOKS
+# on their first words; the cave calls them, the next pass's top skips them), the loop's own calls of both, the scene manager's getter (the
+# cave calls it), BattleUiManager::update (its slot wrapped: the gate)
+SITES += [
+    (0x033FA75C, "bl 0x33026e0", "0229: bl 0x33026e0: the loop's wait for the render (skipped after the cave's)"),
+    (0x033FA76C, "bl 0x3302840", "0229: bl 0x3302840: the loop's hand-over (skipped after the cave's)"),
+    (0x033FA7BC, "bl 0x3302e88", "0229: bl 0x3302e88: the main loop's kick (HOOK: the cave in a match)"),
+    (0x033026E0, "mflr r0", "0229: mflr r0: the render's wait and end (HOOK)"),
+    (0x033026E4, "stw r0, 4(r1)", "0229: stw r0, 4(r1)"),
+    (0x03302840, "lis r3, 0x1042", "0229: lis r3, 0x1042: the hand-over (HOOK)"),
+    (0x03302844, "lwz r3, 0x3dcc(r3)", "0229: lwz r3, 0x3dcc(r3)"),
+    (0x03302104, "mflr r0", "0229: mflr r0: the scene manager's getter (the cave calls it)"),
+    (0x028FA184, "mr r11, r1", "0229: mr r11, r1: BattleUiManager::update (its first word)"),
+]
+DATA_SITES += [
+    (0x100B1D74, 0x028FA184, "0229: BattleUiManager's vtable slot: its update (wrapped: a live match's passes)"),
+]
+
 # 0188: be400445's biome cave (biome_select_cave.py; the hook H8 at 0x04B7F144): checked only where 0x02D1FDD8 branches to it
 # (the vanilla exe has no cave: "absent", not a difference)
 CAVE_SITE = 0x02D1FDD8

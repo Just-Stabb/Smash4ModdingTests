@@ -1,0 +1,605 @@
+diff --git a/src/Cafe/OS/libs/gx2/GX2.cpp b/src/Cafe/OS/libs/gx2/GX2.cpp
+index 1036c4f..918c034 100644
+--- a/src/Cafe/OS/libs/gx2/GX2.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2.cpp
+@@ -95,6 +95,11 @@ void gx2Export_GX2SwapScanBuffers(PPCInterpreter_t* hCPU)
+ 		GX2::GX2WaitForFlip();
+ 	}
+ 
++	// patch 0229 (Cemu-Poyo's loop-top pacing): the main loop paced this frame itself (the swap thread's vsync wait was skipped): the swap
++	// goes to the GPU now
++	if (GX2::sGX2MainCoreIndex == coreIndex && GX2::GX2LoopTopOnSwap())
++		GX2::GX2Command_Flush(0x100, false);
++
+ 	osLib_returnFromFunction(hCPU, 0);
+ }
+ 
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Event.cpp b/src/Cafe/OS/libs/gx2/GX2_Event.cpp
+index 85cfca6..b830205 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Event.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_Event.cpp
+@@ -201,15 +201,87 @@ namespace GX2
+ 		osLib_returnFromFunction(hCPU, 0);
+ 	}
+ 
+-	void GX2WaitForVsync()
++	// patch 0229: the loop-top order (Smash4Probe's LpInstall; Cemu-Poyo's loop-top pacing, MPL 2.0): the game's main loop waits for the
++	// vsync itself, right before its step, and bumps the token for each frame it hands over so; the swap thread (the one that calls
++	// GX2SwapScanBuffers on the main core: NU's command manager) skips its own vsync wait before that frame's swap, once per token, and the
++	// swap is flushed to the GPU at once. The host's state (not the guest's): a rollback's restore leaves it as it is
++	static std::atomic<bool> s_ltOn{ false };
++	static std::atomic<uint32> s_ltToken{ 0 }, s_ltConsumed{ 0 }, s_ltSwapThread{ 0 };
++	static std::atomic<bool> s_ltSwapPending{ false };
++	static std::atomic<uint64> s_ltSkipped{ 0 }, s_ltFlushed{ 0 }, s_ltDrains{ 0 };
++
++	static void GX2VsyncQueueWait()
+ 	{
+-		if (Smash4Probe::SkipPresent(1)) // patch 0018: a rollback's re-run pass doesn't wait for the display
+-			return;
+ 		__OSLockScheduler();
+ 		g_vsyncThreadQueue.GetPtr()->queueAndWait(coreinit::OSGetCurrentThread());
+ 		__OSUnlockScheduler();
+ 	}
+ 
++	void GX2WaitForVsync()
++	{
++		if (s_ltOn.load(std::memory_order_relaxed))
++		{
++			// patch 0229: the swap thread's wait for a frame the main loop paces itself
++			const uint32 cur = memory_getVirtualOffsetFromPointer(coreinit::OSGetCurrentThread());
++			const uint32 tok = s_ltToken.load();
++			if (cur && cur == s_ltSwapThread.load() && tok != s_ltConsumed.load())
++			{
++				s_ltConsumed.store(tok);
++				s_ltSwapPending.store(true);
++				s_ltSkipped++;
++				return;
++			}
++		}
++		if (Smash4Probe::SkipPresent(1)) // patch 0018: a rollback's re-run pass doesn't wait for the display
++			return;
++		GX2VsyncQueueWait();
++	}
++
++	void GX2LoopTopEnable(bool on)
++	{
++		s_ltSwapThread = 0;
++		s_ltSwapPending = false;
++		s_ltConsumed = s_ltToken.load();
++		s_ltOn = on;
++	}
++
++	void GX2LoopTopRequestSwap()
++	{
++		if (s_ltOn.load(std::memory_order_relaxed))
++			s_ltToken++;
++	}
++
++	bool GX2LoopTopOnSwap()
++	{
++		if (!s_ltOn.load(std::memory_order_relaxed))
++			return false;
++		s_ltSwapThread = memory_getVirtualOffsetFromPointer(coreinit::OSGetCurrentThread());
++		if (!s_ltSwapPending.exchange(false))
++			return false;
++		s_ltFlushed++;
++		return true;
++	}
++
++	void GX2LoopTopMainWait()
++	{
++		GX2VsyncQueueWait();
++		// the swap thread hasn't even taken the frame handed over before this wait: it is a frame behind (a finished frame queued behind
++		// a pending one). One more vsync drains it instead of carrying the frame of lag on
++		const uint32 cur = memory_getVirtualOffsetFromPointer(coreinit::OSGetCurrentThread()), st = s_ltSwapThread.load();
++		if (s_ltOn.load(std::memory_order_relaxed) && st && st != cur && s_ltToken.load() != s_ltConsumed.load())
++		{
++			s_ltDrains++;
++			GX2VsyncQueueWait();
++		}
++	}
++
++	void GX2LoopTopTakeStats(GX2LoopTopStats& out)
++	{
++		out.swapWaitsSkipped = s_ltSkipped.exchange(0);
++		out.swapsFlushed = s_ltFlushed.exchange(0);
++		out.drains = s_ltDrains.exchange(0);
++	}
++
+ 	// patch 0026: a rollback's start releases the threads already waiting for a vsync or a flip (a live pass's, entered before the
+ 	// re-run passes began skipping those waits), so the re-run passes don't wait for the display
+ 	// patch 0028: true when a thread was waiting (the probe then makes up for the display wait at the batch's end)
+@@ -302,6 +374,9 @@ namespace GX2
+     void GX2EventResetToDefaultState()
+     {
+         s_callbackThreadLaunched = false;
++        s_ltSwapThread = 0;                 // patch 0229 (the probe's install turns it on or off for the title)
++        s_ltSwapPending = false;
++        s_ltConsumed = s_ltToken.load();
+         for(auto& it : s_eventCallback)
+         {
+             it.callbackFuncPtr = nullptr;
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Event.h b/src/Cafe/OS/libs/gx2/GX2_Event.h
+index 94a5954..36e1b77 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Event.h
++++ b/src/Cafe/OS/libs/gx2/GX2_Event.h
+@@ -12,6 +12,13 @@ namespace GX2
+ 	bool GX2RollbackWakeDisplayWaiters(); // patch 0026 (0028: true when a thread was waiting)
+ 	uint64 GX2RollbackVsyncCount();       // patch 0028
+ 	void GX2RollbackDisplayQueues(uint32& vsyncQueue, uint32& flipQueue); // patch 0035: the vsync / flip wait queues (guest addresses)
++	// patch 0229: the loop-top order's swap side (Cemu-Poyo's loop-top pacing, MPL 2.0)
++	struct GX2LoopTopStats { uint64 swapWaitsSkipped = 0, swapsFlushed = 0, drains = 0; };
++	void GX2LoopTopEnable(bool on);
++	void GX2LoopTopRequestSwap();          // the main loop hands over a frame it paces itself: the swap thread's next vsync wait is skipped
++	bool GX2LoopTopOnSwap();               // GX2SwapScanBuffers on the main core: the swap thread noted; true: its vsync wait was skipped (flush)
++	void GX2LoopTopMainWait();             // the main loop's own vsync wait (one more if the swap thread hasn't taken the last frame)
++	void GX2LoopTopTakeStats(GX2LoopTopStats& out);
+ 
+ 	enum class GX2CallbackEventType
+ 	{
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 13e6a8a..0cb5ea2 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -3183,7 +3183,8 @@ namespace Smash4Net
+ 			std::vector<std::string> skip = { "role", "pad", "padtype", "~delay", "~sim", "~pace", "~local", "late", "countdown",   // 0145: countdown
+ 				"pads", "standin",                     // 0147: the recording's controller mapping (the replay plays its ports on its own pads)
+ 				"slot", "players", "mesh",                     // 0220: a recording of 3 - 4 players (its host's slot and count; the ports come from it)
+-				"~rerunskip" };                                // 0228: the re-run passes' skips (each PC's own)
++				"~rerunskip",                                  // 0228: the re-run passes' skips (each PC's own)
++				"looptop" };                                   // 0229: the loop-top order (the replay's checksums still checked)
+ 			const std::string bd = Compare(OnlyKeys(cfg.hello, ReplayBuildKeys()), OnlyKeys(m_hello[0], ReplayBuildKeys()));
+ 			const std::string hd = Compare(cfg.hello, m_hello[0], skip);
+ 			skip.insert(skip.end(), ReplayBuildKeys().begin(), ReplayBuildKeys().end());
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 49d9b71..826facc 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -6282,7 +6282,7 @@ namespace Smash4Probe
+ 	static void NcSave(sint64 ns, bool live);         // 0186: a save's wall time
+ 	static void NcStep(bool start);                   // 0186: the logic step's start (the scene step) / end (the catch-up test)
+ 	static void NcLog(const char* when);              // 0186: the 600-frame line
+-	enum { RBPS_RESTORED, RBPS_SAVED, RBPS_DWCALL, RBPS_DWRET, RBPS_KICK, RBPS_STEP, RBPS_STEPRET, RBPS_LATE, RBPS_N };   // 0143: RBPS_LATE
++	enum { RBPS_RESTORED, RBPS_SAVED, RBPS_DWCALL, RBPS_DWRET, RBPS_KICK, RBPS_STEP, RBPS_STEPRET, RBPS_LATE, RBPS_VSYNC, RBPS_N };   // 0143: RBPS_LATE; 0229: RBPS_VSYNC
+ 	static void RbPsMark(int point);                  // 0065
+ 	static void RbPsLog(const char* when);            // 0065
+ 	static void RbFwWatchInst(uint32 inst, bool deferred); // 0062
+@@ -8749,11 +8749,18 @@ namespace Smash4Probe
+ 	static uint64 s_rbPaceVsync = 0;
+ 	static uint64 s_rbFpsFrames = 0, s_rbFpsPresents = 0;
+ 	static sint64 s_rbFpsT0 = 0;
++	static bool LpPaces();                            // 0229 (below)
++	static void LpPaceDropped();
+ 	static void RbPaceAtBatchEnd()
+ 	{
+ 		if (!s_rbPaceOwed)
+ 			return;
+ 		s_rbPaceOwed = false;
++		if (LpPaces())
++		{
++			LpPaceDropped();                          // 0229: the next live pass's own vsync wait paces (a wait here would cost a frame)
++			return;
++		}
+ 		const sint64 t0 = NowNs();
+ 		while (GX2::GX2RollbackVsyncCount() <= s_rbPaceVsync && NowNs() - t0 < 50'000'000)
+ 			std::this_thread::sleep_for(std::chrono::microseconds(200));
+@@ -11371,6 +11378,316 @@ namespace Smash4Probe
+ 			"alone, the byte check's differences counted by turn)" : "");
+ 	}
+ 
++	// ---- 0229: the main loop's loop-top order in a match (ported from Cemu-Poyo's ApplySmash4LoopTopPatch, MPL 2.0) ----
++	// The game's main loop (0x033FA75C - 0x033FA80C) runs: wait for the render the last pass kicked and end it (0x033026E0: the render's done
++	// event, endRender 0x0333100C), hand it to NU's command manager (0x03302840), the frame pacer (0x033F3868), the draw side (0x033FA790 -
++	// 0x033FA7B8), kick the render (0x033FA7BC: bl 0x03302E88), step (the pad read and the simulation). So a step's result is drawn by the
++	// next pass's draw side, its render handed over the pass after that, and NU's command manager waits for a vsync before its swap: about
++	// two frames from a step to its picture. Cemu-Poyo's loop-top order (src/Cafe/Rollback/RollbackGameOpt.cpp, its GX2_Event.cpp; MPL 2.0,
++	// like Cemu) moves the wait, the end and the hand-over to right after the kick, then waits for the vsync on the main loop itself, right
++	// before the step: each state is drawn, rendered and swapped right after it is simulated, and the pad is read just after the vsync.
++	// Ported as hooks: the kick's call (0x033FA7BC) goes to a cave (Cemu's code cave area, outside the snapshot) that kicks, waits for the
++	// render (0x033026E0, the real one), hands it over (0x03302840) and waits for the vsync (HLE lpVsync); the next pass's own wait and
++	// hand-over (the words at 0x033026E0 / 0x03302840, hooked) see the flag and return at once (the hand-over clears it). Only in a match:
++	// BattleUiManager::update (its vtable slot 0x100B1D74 -> 0x028FA184, wrapped) runs only in a live match's passes, so a pass reorders when it
++	// ran since the last kick (Poyo's gate); any other pass runs the game's order. The swap side (GX2_Event.cpp): each hand-over the main loop
++	// paces itself bumps a token, and the swap thread's (NU's command manager's) next vsync wait is skipped once for it (it would hold the
++	// swap a frame); the swap then goes to the GPU at once; the main loop's wait waits one vsync more when the swap thread hasn't taken the
++	// last frame yet (a frame behind: drained, not kept).
++	// The state (the flag, the gate, the token) is the host's, not the guest's: it says where the main loop is in real time, which a restore
++	// doesn't rewind. Saves and restores are made at the step's return, where the flag is always set in a reordered match (the cave set it
++	// before the step) and the pass's render has already been waited for and handed over; a guest word restored from a save point made
++	// before the reorder began (the match's first frames) would make the next pass wait for a done event already taken (a hang).
++	// With rollback: a re-run pass reorders as a live one (the same hand-overs per pass, so 0123 / 0124's halves keep their parity), but its
++	// vsync wait is skipped (as SkipPresent(1) skips the game's own) and bumps no token. 0133's last render is off (the batch's frames
++	// are not shown; the next live pass shows the corrected frame, run 72's draw path, the host / join default); 0028's wait at a batch's
++	// end is dropped (the next live pass's own vsync wait paces; counted); a restore finds the live render done (0032 / 0035 return at once:
++	// the render thread waits at its start event). CEMU_SMASH4_LOOPTOP: 1 / on (the default), 0 / off (the game's order; the hooks still
++	// time the path). The hello says looptop=on when it is applied (a mix refused: the render no longer overlaps the step on one side only)
++	constexpr uint32 LP_KICK_SITE = 0x033FA7BC, LP_KICK_WORD = 0x4BF086CD;                 // bl 0x03302E88
++	constexpr uint32 LP_KICK_FN = 0x03302E88, LP_SCENE_FN = 0x03302104;
++	constexpr uint32 LP_WAIT_FN = 0x033026E0, LP_WAIT_WORD = 0x7C0802A6, LP_WAIT_WORD2 = 0x90010004;   // mflr r0; stw r0, 4(r1)
++	constexpr uint32 LP_SUBMIT_FN = 0x03302840, LP_SUBMIT_WORD = 0x3C601042, LP_SUBMIT_WORD2 = 0x80633DCC; // lis r3, 0x1042; lwz r3, 0x3dcc(r3)
++	constexpr uint32 LP_SLOT = 0x100B1D74, LP_UI_UPDATE = 0x028FA184;                       // BattleUiManager's slot -> its update
++	constexpr uint32 LP_UI_UPDATE_WORD = 0x7C2B0B78;                                         // mr r11, r1 (its first word, not hooked)
++	constexpr uint32 LP_CAVE_WORDS = 31, LP_CAVE_VSYNC = 25, LP_CAVE_MELEE = 30;
++	static bool s_lpWanted = true, s_lpApplied = false, s_lpHooked = false;
++	static uint32 s_lpCave = 0;
++	static std::atomic<bool> s_lpMelee{ false };      // BattleUiManager::update ran since the last kick
++	static bool s_lpDone = false;                     // the main loop has waited for its render, ended and handed it over (the next top skips both)
++	static bool s_lpInCave = false;                   // the cave runs (the kick to the vsync)
++	static bool s_lpPassReordered = false;            // the latest pass (live or re-run) reordered
++	static uint32 s_lpMainThread = 0;                 // the thread that runs the main loop (the kick's)
++	static uint64 s_lpLivePasses = 0;                 // the live passes since the install (the [lt] line every 600)
++	static std::string s_lpWhy;                       // why it isn't applied
++	struct LpStats
++	{
++		uint64 passes = 0, reordered = 0, notMatch = 0, rerunReordered = 0, waitsSkipped = 0, submitsSkipped = 0, vsyncWaits = 0, vsyncNs = 0,
++			vsyncMaxNs = 0, vsyncSkipped = 0, paceDropped = 0;
++	};
++	static LpStats s_lpSt;
++	// the path (live passes): a step's start (the pad read is in it) -> the hand-over of the render that draws its result -> the next shown swap
++	static sint64 s_lpStepNs = 0, s_lpDrawnStepNs = 0;
++	static bool s_lpDrawnReordered = false;
++	static std::atomic<sint64> s_lpHandNs{ 0 }, s_lpHandStepNs{ 0 };
++	static std::atomic<bool> s_lpHandReordered{ false };
++	struct LpPath { std::atomic<uint64> n{ 0 }, stepNs{ 0 }, handNs{ 0 }, maxNs{ 0 }; };
++	static LpPath s_lpPath[2], s_lpPathAll[2];        // [0] the game's order, [1] loop-top
++
++	static bool LpVsyncSkipped()                      // this pass's vsync wait is skipped (a re-run pass, as SkipPresent(1))
++	{
++		return s_rbSkipPresentOn && s_rbRerun && RbActive();
++	}
++	static bool LpPaces()                             // 0028: the main loop paces itself (its last pass reordered)
++	{
++		return s_lpApplied && s_lpPassReordered;
++	}
++	static void LpPaceDropped()
++	{
++		s_lpSt.paceDropped++;
++	}
++	static void LpPathAdd(LpPath& p, sint64 stepToSwap, sint64 handToSwap)
++	{
++		p.n.fetch_add(1, std::memory_order_relaxed);
++		p.stepNs.fetch_add((uint64)stepToSwap, std::memory_order_relaxed);
++		p.handNs.fetch_add((uint64)handToSwap, std::memory_order_relaxed);
++		uint64 m = p.maxNs.load(std::memory_order_relaxed);
++		while ((uint64)stepToSwap > m && !p.maxNs.compare_exchange_weak(m, (uint64)stepToSwap, std::memory_order_relaxed))
++			;
++	}
++	// a shown guest swap (OnPresentShown, the swap thread): the first after a live hand-over shows that hand-over's frame
++	static void LpSwapShown()
++	{
++		const sint64 h = s_lpHandNs.exchange(0, std::memory_order_acq_rel);
++		if (!h)
++			return;
++		const sint64 now = NowNs(), st = s_lpHandStepNs.load(std::memory_order_relaxed);
++		if (!st || st > h || now < h)
++			return;
++		const int k = s_lpHandReordered.load(std::memory_order_relaxed) ? 1 : 0;
++		LpPathAdd(s_lpPath[k], now - st, now - h);
++		LpPathAdd(s_lpPathAll[k], now - st, now - h);
++	}
++	static std::string LpPathText(const LpPath (&p)[2])
++	{
++		std::string out;
++		for (int k = 1; k >= 0; k--)
++		{
++			const uint64 n = p[k].n.load(std::memory_order_relaxed);
++			out += fmt::format("{}{}: {}", out.empty() ? "" : "; ", k ? "loop-top" : "the game's order", !n ? std::string("none") :
++				fmt::format("{:.2f} ms avg ({:.2f} max; the hand-over -> the swap {:.2f}), {} frames", p[k].stepNs.load() / 1e6 / n,
++				p[k].maxNs.load() / 1e6, p[k].handNs.load() / 1e6 / n, n));
++		}
++		return out;
++	}
++	// for the 0139 / 0143 lines: the order and the path since the install (a step's start -> its frame's swap)
++	static std::string LpLineText()
++	{
++		return fmt::format("0229: the main loop's order {}; a live step's start (its pad read) -> its frame's shown swap since the install: {}",
++			s_lpApplied ? "loop-top (CEMU_SMASH4_LOOPTOP=1)" : !s_lpWanted ? "the game's (CEMU_SMASH4_LOOPTOP=0)" : "the game's (loop-top not applied)",
++			s_lpHooked ? LpPathText(s_lpPathAll) : std::string("not timed (not hooked)"));
++	}
++	static void LpLog(const char* when)
++	{
++		LpStats& t = s_lpSt;
++		Log("[lt] {} frame {}: 0229: main-loop passes {}: loop-top {} (re-run passes {}), the game's order {} (not in a match {}); at the next "
++			"pass's top the render's wait / hand-over skipped {} / {}; the main loop's vsync waits {} ({:.3f} ms avg, {:.3f} max), skipped in "
++			"re-run passes {}; {}; 0028's batch-end waits dropped {}; a live step's start -> its frame's shown swap: {}", when, s_frame,
++			t.passes, t.reordered, t.rerunReordered, t.passes - t.reordered, t.notMatch, t.waitsSkipped, t.submitsSkipped, t.vsyncWaits,
++			t.vsyncWaits ? t.vsyncNs / 1e6 / t.vsyncWaits : 0.0, t.vsyncMaxNs / 1e6, t.vsyncSkipped, [] {
++				GX2::GX2LoopTopStats g{};
++				GX2::GX2LoopTopTakeStats(g);
++				return fmt::format("the swap thread's vsync waits skipped {}, swaps flushed at once {}, drains (one vsync more: the swap thread a "
++					"frame behind) {}", g.swapWaitsSkipped, g.swapsFlushed, g.drains);
++			}(), t.paceDropped, LpPathText(s_lpPath));
++		t = LpStats{};
++		for (auto& p : s_lpPath)
++			p.n = p.stepNs = p.handNs = p.maxNs = 0;
++	}
++	// 0x033FA7BC: the main loop's kick of the render (the draw side's end)
++	static void HLE_LpKick(PPCInterpreter_t* h)
++	{
++		const bool rerun = s_rbRerun && RbActive();
++		const bool melee = s_lpMelee.exchange(false);
++		s_lpMainThread = CurThreadDet();
++		s_lpSt.passes++;
++		if (!rerun)
++		{
++			s_lpDrawnStepNs = s_lpStepNs;             // this render draws the latest step's result
++			if (++s_lpLivePasses % 600 == 0)
++				LpLog("every 600 live passes:");
++		}
++		h->spr.LR = LP_KICK_SITE + 4;
++		if (s_lpApplied && melee)
++		{
++			s_lpSt.reordered++;
++			if (rerun)
++				s_lpSt.rerunReordered++;
++			s_lpPassReordered = true;
++			s_lpDrawnReordered = true;
++			s_lpInCave = true;
++			h->instructionPointer = s_lpCave;
++			return;
++		}
++		if (s_lpApplied)
++			s_lpSt.notMatch++;
++		s_lpPassReordered = false;
++		s_lpDrawnReordered = false;
++		if (!rerun)
++			s_lpStepNs = NowNs();                     // the game's order: the step follows the kick
++		h->instructionPointer = LP_KICK_FN;
++	}
++	// 0x033026E0 (the render's wait and end): skipped when the main loop already made them for the render it kicked
++	static void HLE_LpWait(PPCInterpreter_t* h)
++	{
++		if (s_lpDone)
++		{
++			s_lpSt.waitsSkipped++;
++			h->instructionPointer = h->spr.LR;
++			return;
++		}
++		RunDisplaced(h, LP_WAIT_FN, LP_WAIT_WORD);    // mflr r0
++	}
++	// 0x03302840 (the hand-over to NU's command manager): skipped (the flag cleared) after the main loop's own
++	static void HLE_LpSubmit(PPCInterpreter_t* h)
++	{
++		if (s_lpDone)
++		{
++			s_lpDone = false;
++			s_lpSt.submitsSkipped++;
++			h->instructionPointer = h->spr.LR;
++			return;
++		}
++		const bool live = !(s_rbRerun && RbActive());
++		if (s_lpInCave && !LpVsyncSkipped())
++			GX2::GX2LoopTopRequestSwap();             // before the hand-over: the swap thread's wait for this frame is skipped
++		if (live && s_lpHooked && CurThreadDet() == s_lpMainThread && s_lpDrawnStepNs)
++		{
++			s_lpHandStepNs.store(s_lpDrawnStepNs, std::memory_order_relaxed);
++			s_lpHandReordered.store(s_lpDrawnReordered, std::memory_order_relaxed);
++			s_lpHandNs.store(NowNs(), std::memory_order_release);
++		}
++		RunDisplaced(h, LP_SUBMIT_FN, LP_SUBMIT_WORD); // lis r3, 0x1042
++	}
++	// the cave's last call: the render handed over; the main loop's vsync wait (a live pass), right before its step
++	static void HLE_LpVsync(PPCInterpreter_t* h)
++	{
++		s_lpDone = true;
++		s_lpInCave = false;
++		if (LpVsyncSkipped())
++			s_lpSt.vsyncSkipped++;
++		else
++		{
++			const sint64 t0 = NowNs();
++			GX2::GX2LoopTopMainWait();
++			const sint64 t1 = NowNs();
++			const uint64 d = (uint64)(t1 - t0);
++			s_lpSt.vsyncWaits++;
++			s_lpSt.vsyncNs += d;
++			s_lpSt.vsyncMaxNs = (std::max)(s_lpSt.vsyncMaxNs, d);
++			s_lpStepNs = t1;                          // the step follows
++		}
++		RbPsMark(RBPS_VSYNC);                         // 0065
++		h->instructionPointer = s_lpCave + LP_CAVE_VSYNC * 4 + 4;
++	}
++	// BattleUiManager's slot: a live match's pass (Poyo's gate)
++	static void HLE_LpMelee(PPCInterpreter_t* h)
++	{
++		s_lpMelee.store(true, std::memory_order_relaxed);
++		h->instructionPointer = LP_UI_UPDATE;
++	}
++	static void LpInstall()
++	{
++		s_lpApplied = s_lpHooked = s_lpDone = s_lpInCave = s_lpPassReordered = s_lpDrawnReordered = false;
++		s_lpMelee = false;
++		s_lpSt = LpStats{};
++		s_lpStepNs = s_lpDrawnStepNs = 0;
++		s_lpLivePasses = 0;
++		s_lpHandNs = s_lpHandStepNs = 0;
++		for (auto* pp : { &s_lpPath, &s_lpPathAll })
++			for (auto& p : *pp)
++				p.n = p.stepNs = p.handNs = p.maxNs = 0;
++		GX2::GX2LoopTopEnable(false);
++		s_lpWanted = !Setting("CEMU_SMASH4_LOOPTOP") || SettingOn("CEMU_SMASH4_LOOPTOP");
++		struct W { uint32 a, w; const char* what; };
++		const W words[] = {
++			{ LP_KICK_SITE, LP_KICK_WORD, "the main loop's kick (bl 0x03302E88)" },
++			{ LP_WAIT_FN, LP_WAIT_WORD, "the render's wait and end (mflr r0)" },
++			{ LP_WAIT_FN + 4, LP_WAIT_WORD2, "the render's wait and end (stw r0, 4(r1))" },
++			{ LP_SUBMIT_FN, LP_SUBMIT_WORD, "the hand-over (lis r3, 0x1042)" },
++			{ LP_SUBMIT_FN + 4, LP_SUBMIT_WORD2, "the hand-over (lwz r3, 0x3dcc(r3))" },
++			{ LP_SCENE_FN, 0x7C0802A6, "the scene manager's getter (mflr r0)" },
++			{ LP_SLOT, LP_UI_UPDATE, "BattleUiManager's vtable slot (-> 0x028FA184)" },
++			{ LP_UI_UPDATE, LP_UI_UPDATE_WORD, "BattleUiManager::update (mr r11, r1)" },
++		};
++		s_lpWhy.clear();
++		for (const W& w : words)
++			if (memory_readU32(w.a) != w.w)
++			{
++				s_lpWhy = fmt::format("0x{:08x} is 0x{:08x}, expected 0x{:08x}: {}", w.a, memory_readU32(w.a), w.w, w.what);
++				break;
++			}
++		if (s_lpWhy.empty())
++		{
++			s_lpCave = RPLLoader_AllocateCodeCaveMem(256, LP_CAVE_WORDS * 4).GetMPTR();
++			if (!s_lpCave)
++				s_lpWhy = "no room in Cemu's code cave area";
++		}
++		if (!s_lpWhy.empty())
++		{
++			Log("[lt] 0229: the loop-top order NOT applied (a signature differs: {}): the main loop runs the game's order", s_lpWhy);
++			return;
++		}
++		uint32 pc = s_lpCave;
++		auto emit = [&pc](uint32 w) { memory_writeU32(pc, w); pc += 4; };
++		auto call = [&](uint32 target) {
++			emit(0x3D800000u | (target >> 16));      // lis r12, target@h
++			emit(0x618C0000u | (target & 0xFFFF));   // ori r12, r12, target@l
++			emit(0x7D8903A6u);                       // mtctr r12
++			emit(0x4E800421u);                       // bctrl
++		};
++		emit(0x7C0802A6u);                           // 0: mflr r0
++		emit(0x90010004u);                           // 1: stw r0, 4(r1)
++		emit(0x9421FFF0u);                           // 2: stwu r1, -16(r1)
++		call(LP_KICK_FN);                            // 3: the kick (r3: the scene manager, as at the site; 0030's hook at its entry)
++		call(LP_SCENE_FN);                           // 7: r3 = the scene manager
++		call(LP_WAIT_FN);                            // 11: the render's wait and end (the flag clear: the real one)
++		call(LP_SCENE_FN);                           // 15
++		emit(0x38800000u);                           // 19: li r4, 0
++		emit(0x7C852378u);                           // 20: mr r5, r4 (as the loop's own call)
++		call(LP_SUBMIT_FN);                          // 21: the hand-over (the flag clear: the real one)
++		emit((1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "lpVsync")); // 25: the flag set, the vsync wait
++		emit(0x80010014u);                           // 26: lwz r0, 20(r1)
++		emit(0x7C0803A6u);                           // 27: mtlr r0
++		emit(0x38210010u);                           // 28: addi r1, r1, 16
++		emit(0x4E800020u);                           // 29: blr
++		emit((1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "lpMelee")); // 30: BattleUiManager's slot
++		s_lpHooked = HookExact(LP_KICK_SITE, LP_KICK_WORD, "lpKick", "0229: the main loop's kick") &&
++			HookExact(LP_WAIT_FN, LP_WAIT_WORD, "lpWait", "0229: the render's wait and end") &&
++			HookExact(LP_SUBMIT_FN, LP_SUBMIT_WORD, "lpSubmit", "0229: the hand-over");
++		if (!s_lpHooked)
++		{
++			Log("[lt] 0229: the loop-top order NOT applied (a hook couldn't be placed): the main loop runs the game's order");
++			return;
++		}
++		if (!s_lpWanted)
++		{
++			Log("[lt] 0229: the loop-top order off (CEMU_SMASH4_LOOPTOP=0): the main loop runs the game's order (its kick, wait and hand-over "
++				"timed: a live step's start -> its frame's shown swap, in the 600-pass [lt] line and 0139 / 0143's)");
++			return;
++		}
++		memory_writeU32(LP_SLOT, s_lpCave + LP_CAVE_MELEE * 4);
++		s_lpApplied = true;
++		GX2::GX2LoopTopEnable(true);
++		const bool lastWas = s_rbLastRenderOn;
++		s_rbLastRenderOn = false;                     // 0133: no last render (the batch's frames aren't shown; the next live pass is)
++		Log("[lt] 0229: the loop-top order applied (CEMU_SMASH4_LOOPTOP=1; Cemu-Poyo's, MPL 2.0): in a match's passes (BattleUiManager::update "
++			"ran: its slot 0x{:08x} wrapped) the main loop kicks the render, waits for it, ends it, hands it over, then waits for the vsync and "
++			"steps (the cave 0x{:08x}; the next pass's top skips its wait and hand-over); the swap thread's own vsync wait skipped once per frame "
++			"handed over; re-run passes don't wait for the vsync; {}", LP_SLOT, s_lpCave, lastWas ? "0133's last render off with it (the next live "
++			"pass shows the corrected frame)" : "0133's last render was off");
++	}
++
+ 	static RbWorkThreadInfo& RbWorkInfo(uint32 thread)
+ 	{
+ 		auto it = s_rbWorkThread.find(thread);
+@@ -12332,6 +12649,7 @@ namespace Smash4Probe
+ 	void OnPresentShown()
+ 	{
+ 		DpGuestSwap();                                // 0143: the guest's present, for Latte's HLE swap of it
++		LpSwapShown();                                // 0229: the path from a step to its frame's swap
+ 		if (!s_rbSession)
+ 			return;
+ 		std::unique_lock _l(s_dvMutex);
+@@ -12902,7 +13220,7 @@ namespace Smash4Probe
+ 	// 0065: where a pass's time goes, live and in re-runs: the logic thread's time between consecutive marks (the restore's end, the
+ 	// step return's work done, the draw side's wait for the render called / returned, the render kick, the scene step's start, the step's
+ 	// return), summed by (from, to) and by live / re-run pass, logged every 600 frames. Timestamps only: nothing in the game changes
+-	static const char* const RBPS_NAMES[RBPS_N] = { "restored", "saved", "draw wait", "its return", "kick", "step", "step return", "late catch" };
++	static const char* const RBPS_NAMES[RBPS_N] = { "restored", "saved", "draw wait", "its return", "kick", "step", "step return", "late catch", "loop-top vsync" };
+ 	static uint64 s_psNs[2][RBPS_N][RBPS_N] = {}, s_psN[2][RBPS_N][RBPS_N] = {}, s_psMaxNs[2][RBPS_N][RBPS_N] = {};
+ 	static sint64 s_psLastT = 0;
+ 	static int s_psLast = -1, s_psLastKind = 0;
+@@ -13686,13 +14004,14 @@ namespace Smash4Probe
+ 		const std::string g2l = s_dpGuestToLatte.Take(), l2s = s_dpLatteToSwap.Take(), sw = s_dpSwap.Take();
+ 		const std::string acq = s_dpAcquire.Take(), cmd = s_dpCmdWait.Take(), pw = s_dpPresentWait.Take(), qp = s_dpQueuePresent.Take();
+ 		Log("[display] {} frame {}: 0143: the host's display path ({}): the guest's GX2SwapScanBuffers {} ({} past the queue), Latte's HLE swaps {} ({} "
+-			"with no guest swap queued); guest swap -> Latte's HLE swap {}; -> {} {}; {} {}{}; presents {}: {}", when, s_frame, gl ? "OpenGL" : "Vulkan",
++			"with no guest swap queued); guest swap -> Latte's HLE swap {}; -> {} {}; {} {}{}; presents {}: {}; {}", when, s_frame, gl ? "OpenGL" : "Vulkan",
+ 			s_dpGuestSwaps.exchange(0), s_dpRingLost.exchange(0), s_dpLatteSwaps.exchange(0), s_dpUnmatched.exchange(0), g2l, gl ? "the canvas's swap" :
+ 			"VulkanRenderer::SwapBuffer", l2s, gl ? "GLCanvas_SwapBuffers" : "SwapBuffer", sw, gl ? std::string() : fmt::format(" (the image's acquire "
+ 			"{}; the previous frame's command buffer {}; the present wait (the queue depth) {}; vkQueuePresentKHR {})", acq, cmd, pw, qp),
+ 			s_dpPresents.exchange(0), gl ? std::string("when a frame is shown isn't measurable here with OpenGL (no present id)") :
+ 			s_dpShownMeasured.load() ? fmt::format("shown within 1 present {}, within 2 {}, 3 or more {}, not seen shown {} (vkWaitForPresentKHR(id, 0) "
+-			"at each present, on the presenting thread)", s1, s2, s3, nv) : std::string("when a frame is shown isn't measured (no present wait)"));
++			"at each present, on the presenting thread)", s1, s2, s3, nv) : std::string("when a frame is shown isn't measured (no present wait)"),
++			LpLineText());                            // 0229
+ 	}
+ 
+ 	void OnGpuSwap()
+@@ -20935,6 +21254,9 @@ namespace Smash4Probe
+ 	                                                     // (each PC's own: no state changes; "~rerunskip" for
+ 	                                                     // information, a 0227 PC plays with a 0228 one):
+ 	                                                     // still 0101-0206
++	                                                     // 0229: the loop-top order ("looptop=on" when applied,
++	                                                     // a mix refused by the key as 0145's countdown; off,
++	                                                     // a 0228 PC plays with a 0229 one): still 0101-0206
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -21790,6 +22112,7 @@ namespace Smash4Probe
+ 			(Smash4Net::IsPeer(s_netCfg.kind) && !s_netTagFrame ? fmt::format("late={}\n", Smash4Net::LateName(s_netCfg.late)) : std::string()) + // 0143: a mix refused
+ 			(s_cdOn ? fmt::format("countdown=free:{}\n", s_cdControlAt) : std::string()) +  // 0145: a mix refused (a replay skips it)
+ 			fmt::format("~rerunskip={}\n", RbXsModeName()) +   // 0228: each PC's own (information: a re-run pass's skips change no state)
++			(s_lpApplied ? "looptop=on\n" : "") +    // 0229: a mix refused (a replay skips it)
+ 			(s_netRemap ? fmt::format("pads=remap\nstandin={}\n~standintype={},{}\n", s_netStandin.Name(), s_netStandinDev, s_netStandinFmt) :
+ 			std::string());                       // 0147: each side's own controller on its own port (a mix refused)
+ 	}
+@@ -23176,10 +23499,11 @@ namespace Smash4Probe
+ 			"counted, not timed: the game's counters are the buttons'); press-to-use (the frames from the read to the step that took it) {:.2f} avg ({} - {}; 0 / 1 / "
+ 			"2 / 3 / 4 / 5 / 6 / 7+: {}), the game's own {:.2f} avg, input delay {}{}; the path to the screen (live frames, {}): this side's read -> its "
+ 			"step's return {:.2f} ms avg, -> the draw side's kick {:.2f} ms, kick -> the render side's next GX2SwapScanBuffers {:.2f} ms, read -> swap "
+-			"{:.2f} ms avg ({:.2f} max; Cemu's own presenter after it)", when, s_frame, t.presses, t.matched, t.tapeMatched, t.unmatched, t.gameOnly,
++			"{:.2f} ms avg ({:.2f} max; Cemu's own presenter after it); {}", when, s_frame, t.presses, t.matched, t.tapeMatched, t.unmatched, t.gameOnly,
+ 			t.stickMoves, t.matched ? (double)t.sumGP / t.matched : 0.0, t.matched ? t.minGP : 0, t.maxGP, hist, t.matched ? (double)t.sumGT / t.matched : 0.0,
+ 			s_netCfg.delay, t.noStruct ? fmt::format(" (no fighter struct at {} boundaries)", t.noStruct) : std::string(), pn, ms(s_puStepRetSum.load(), rn),
+-			ms(s_puReadToKickNs.load(), pn), ms(s_puKickToSwapNs.load(), pn), ms(s_puReadToSwapNs.load(), pn), s_puReadToSwapMaxNs.load() / 1e6);
++			ms(s_puReadToKickNs.load(), pn), ms(s_puKickToSwapNs.load(), pn), ms(s_puReadToSwapNs.load(), pn), s_puReadToSwapMaxNs.load() / 1e6,
++			LpLineText());                            // 0229
+ 	}
+ 
+ 	// 0136 (CEMU_SMASH4_NET_TAG=input): a frame's game-set byte noted at its close instead of ending the match (the frame may have run on
+@@ -39348,6 +39672,11 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "rbDrawWaitRet", HLE_RbDrawWaitRet); // 0039
+ 		osLib_addFunction("smash4probe", "rbRenderKick", HLE_RbRenderKick);   // 0030
+ 		osLib_addFunction("smash4probe", "rbXsOpen", HLE_RbXsOpen);           // 0228
++		osLib_addFunction("smash4probe", "lpKick", HLE_LpKick);               // 0229
++		osLib_addFunction("smash4probe", "lpWait", HLE_LpWait);
++		osLib_addFunction("smash4probe", "lpSubmit", HLE_LpSubmit);
++		osLib_addFunction("smash4probe", "lpVsync", HLE_LpVsync);
++		osLib_addFunction("smash4probe", "lpMelee", HLE_LpMelee);
+ 		RbXsRegister(std::make_index_sequence<RB_XS_N>{});                   // 0228
+ 		osLib_addFunction("smash4probe", RB_CG_SITES[0].hle, HLE_RbCmGuard<0>); // 0131
+ 		osLib_addFunction("smash4probe", RB_CG_SITES[1].hle, HLE_RbCmGuard<1>);
+@@ -39751,6 +40080,8 @@ namespace Smash4Probe
+ 	{
+ 		s_titleGone = false;                          // 0200: a title runs again
+ 		s_active = false;
++		s_lpApplied = false;                          // 0229: the loop-top order only where its install applies it
++		GX2::GX2LoopTopEnable(false);
+ 		if (!Matches(SEED_SITE, SEED_WORDS) || !Matches(CLOCKSEED_SITE, CLOCKSEED_WORDS))
+ 			return;
+ 		s_p2 = false;
+@@ -39815,6 +40146,7 @@ namespace Smash4Probe
+ 				s_haveClockOverride ? fmt::format(", clock seed forced 0x{:08x}", s_clockOverride) : "");
+ 			Mem2Read();                               // 0151
+ 			InstallDeterminism();
++			LpInstall();                              // 0229: the loop-top order (after 0133's settings)
+ 			RbPnInstall();                            // 0184
+ 			RbKbInstall();                            // 0193
+ 			PiInstall();                              // 0196: the profile picture (after 0184's: its position 8)
+@@ -39830,6 +40162,7 @@ namespace Smash4Probe
+ 		DpLogSwapchain();
+ 		InstallProbe2();
+ 		InstallDeterminism();
++		LpInstall();                                  // 0229: the loop-top order (after 0133's settings)
+ 		RbPnInstall();                                // 0184: the Profile screen's name editor (after the probe's settings: its name override)
+ 		RbKbInstall();                                // 0193: the keyboard's word filter that can't check keeps the text
+ 		PiInstall();                              // 0196: the profile picture (after 0184's: its position 8)

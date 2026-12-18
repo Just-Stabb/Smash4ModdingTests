@@ -4,10 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0228 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0229 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
-  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143, and run 86's crash family's fix (run 72's draw path by default for host / join, NU's command manager's update nodes retired once, the faces' measurement at the DMA'd block), 0144, and run 88's countdown without lockstep (the start held until a stable round trip and agreed, the auto delay decided there), 0145, and run 89's N13C crash fix (the effect manager's end marker kept off the pending display lists, the GPU's indirect buffers checked, the GPU waits bounded), 0146, and the friend kit for run 91 (two PCs over a VPN: each side's own controller, the results screen confirming only the local player, the hello's exe and mod files check, run 90's bad GPU call cut at its list's end), 0147; 0148 - 0227 each in its own section below; and an optimization ported from Cemu-Poyo (`AlephZeroChill/Cemu-Poyo`, MPL 2.0, credited in `THIRD_PARTY_NOTICES.txt`): more of a re-run pass's draw side skipped, 0228).
+  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143, and run 86's crash family's fix (run 72's draw path by default for host / join, NU's command manager's update nodes retired once, the faces' measurement at the DMA'd block), 0144, and run 88's countdown without lockstep (the start held until a stable round trip and agreed, the auto delay decided there), 0145, and run 89's N13C crash fix (the effect manager's end marker kept off the pending display lists, the GPU's indirect buffers checked, the GPU waits bounded), 0146, and the friend kit for run 91 (two PCs over a VPN: each side's own controller, the results screen confirming only the local player, the hello's exe and mod files check, run 90's bad GPU call cut at its list's end), 0147; 0148 - 0227 each in its own section below; and two optimizations ported from Cemu-Poyo (`AlephZeroChill/Cemu-Poyo`, MPL 2.0, credited in `THIRD_PARTY_NOTICES.txt`): more of a re-run pass's draw side skipped, 0228, and the main loop's loop-top order, 0229).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -50,6 +50,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0146-smash4-eft-marker-gpu-guard.patch` | Run 89's N13C guest (delay 2, ~200 ms) froze at frame 1685 and Cemu died on the GPU thread: an indirect buffer calling the effect library's shader display list 0x48768500 with the size word 0xCAFEBEEF (Latte's "Size 0x747180bc" is the end it computed), then reads past guest memory and a 13 GB dump. The effect manager writes 16 words of 0xCAFEBEEF at its arena's pointer after each frame's effect lists (0x032EFE00); in a re-run pass 0055 redirects, the pointer runs short and the marker lands inside a pending display list, which the GPU reads when it's called late or through 0057's copy at the next restore (run 89: a render running late and two batches back to back). The marker written by the probe and not over a pending list in a re-run pass (`CEMU_SMASH4_RB_MARKER`); Latte's indirect buffers checked against the display lists begun, GX2's pool and the probe's buffers, a bad one not run (`CEMU_SMASH4_GPU_IB_GUARD`), a command buffer error skipping the rest of its buffer with a bounded dump; TCL's waits for the GPU in a session bounded: a GPU finishing nothing for `CEMU_SMASH4_RB_GPU_STALL_MS` (10 s) ends the session with "the GPU stopped" (run 89's freeze). Run 90's bats N14A / N14B (why: "0146" below) |
 | `patches/0147-smash4-friend-kit.patch` | The friend kit (F1, run 91): two PCs over Radmin VPN, each player on their own controller. `CEMU_SMASH4_NET_PADS=remap`: each side's Controller 1 plays its own port, a stand-in pad (`CEMU_SMASH4_NET_OTHER_PAD`, auto: the next controller Cemu has) the other side's; the hellos compare the stand-in's controller type with the other side's own. `CEMU_SMASH4_NET_PEER=any` (the host): the socket on every interface, the peer learned from the first hello. The results screen (`CEMU_SMASH4_NET_RESULTS`, auto): the other side's slot's "confirms here" bit (PLAYERINFO 0x10472888 + slot x 0x3A0 + 0x54, bit 31) cleared at the builder's read (0x0218117C), so only the local player confirms; the fallback reads the other side's pad as unplugged. The hello's hashes: the RPX Cemu loaded (run 90 hashed /vol/code, which Cemu doesn't mount) and the update's patch folder, with plain refusals naming the folders that differ. Run 90's N14AJ command buffer error: a GPU call into a pending display list cut at that list's end (0146's guard kept behind it). Bats `cemu/phase3/F1_host.bat` / `F1_join.bat`, guide `docs/friend-beta-guide.md` (why: "0147" below) |
 | `patches/0228-smash4-rerun-skip-draws.patch` | Ported from Cemu-Poyo's "Level 1" resim skips (MPL 2.0, commit d60bd20; credited in `THIRD_PARTY_NOTICES.txt`). A re-run pass that isn't its batch's last also skips four draw-only sub-calls of the scene's draw (the 2D layers' draws 0x02919E48, two overlays 0x03023DC8 / 0x0287E96C, the UI's second pass 0x0309BF60), on the logic thread inside the main loop's draw side (0x033FA790 to the render's kick) only. `CEMU_SMASH4_RB_SKIP_RENDER`: on (the default), `scene` (0023's alone), `all` (with a test tier of three more), `0` / `off` (nothing skipped, 0023 included); `CEMU_SMASH4_RB_SKIP_CHECK=1` (a test: the batches take turns and the byte check counts differences by turn; `phase3/R228_skip_check.bat`). An `[rb] ... 0228:` line every 600 frames; the hello's information key `~rerunskip` |
+| `patches/0229-smash4-loop-top.patch` | Ported from Cemu-Poyo's loop-top pacing and early swap (MPL 2.0, commit b5db241; credited in `THIRD_PARTY_NOTICES.txt`). In a match's passes the main loop kicks the render, waits for it, ends it, hands it to NU's command manager, then waits for the vsync itself and steps (a cave on the kick's call 0x033FA7BC; the next pass's top skips its wait 0x033026E0 and hand-over 0x03302840); the swap thread's own vsync wait is skipped once per frame handed over and the swap flushed at once (GX2). About two frames less from a pad read to its picture (to be measured). Re-run passes reorder too but don't wait for the vsync; 0133's last render off and 0028's batch-end wait dropped with it. `CEMU_SMASH4_LOOPTOP`: 1 (the default), 0 (the game's order). `[lt] 0229:` lines (applied / off / NOT applied with the word that differs; every 600 live passes), the path in 0139 / 0143's lines; the hello's `looptop=on` (a mix refused); `phase3/R229_looptop_ab.bat` |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -186,6 +187,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0134-smash4-last-pass-lists-in
 git apply path\to\Smash4ModdingTests\cemu\patches\0135-smash4-redirect-every-depth.patch
 rem 0136 - 0227: each cemu\patches\0*.patch after 0135 the same way, in file-name order, then:
 git apply path\to\Smash4ModdingTests\cemu\patches\0228-smash4-rerun-skip-draws.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0229-smash4-loop-top.patch
 git clone https://github.com/HeatXD/GekkoNet dependencies\GekkoNet
 git -C dependencies\GekkoNet checkout 5d7b05cd8cc067e890b34d3c7757c707145fd408
 ```
@@ -3828,6 +3830,7 @@ simulation frame) are agreed at the barrier. A desync writes both checksums, the
 | `CEMU_SMASH4_LOBBY_DELAY_BOX` | `x0,y0,x1,y1` (0 - 1 of the game's picture), default `0.0867,0.0417,0.2336,0.0972` | 0227: the box's rectangle (x 111 - 299, y 30 - 70 at 1280 x 720: between the back arrow and the rules bar) |
 | `CEMU_SMASH4_RB_SKIP_RENDER` | on (the default; also `1`), `scene`, `all`, `0` / `off` | 0023's switch, widened by 0228: what a re-run pass's draw side skips. on: 0023's scene render and 0228's four draw-only calls, in every re-run pass but the batch's last; `scene`: 0023's alone (as before 0228); `all`: also the test tier (BattleApp::preRenderUi, updateVisualList, runRenderCallbacks; for `CEMU_SMASH4_RB_SKIP_CHECK` only); `0` / `off`: nothing skipped, 0023's scene render drawn too (as before) |
 | `CEMU_SMASH4_RB_SKIP_CHECK` | off (the default), `1` | 0228 (a test): the batches take turns with no skip, every skip and each function alone; with `CEMU_SMASH4_RB_CHECK=1` in a sync session the byte check's differing batches and bytes are counted by turn in the 600-frame `0228:` line. Never for play |
+| `CEMU_SMASH4_LOOPTOP` | `1` / on (the default), `0` / off | 0229: the main loop's loop-top order in a match (the render waited for and handed over right after its kick, then the vsync, then the step; the swap thread's vsync wait skipped for those frames). `0`: the game's order (the hooks still time the path for the A/B). Refused with a line when a signature word differs |
 | `CEMU_SMASH4_NET_ROLLBACK_MARGIN` | 0 - 6 frames (a decimal), default 2.4 (0145; Orca's 1.75 before) | 0139: the frames of the one-way trip `auto` leaves to rollbacks; 0: the delay covers the whole trip, run 82's rule; anything else: a line, 2.4. 0145's 2.4 keeps the average rollback depth at about 3 frames or less on runs 87 / 88's measurements (2 up to a round trip of 146.7 ms, 3 to 180, 4 to 213.3, 5 to 246.7) |
 | `CEMU_SMASH4_NET_COUNTDOWN` | `free` (the default for host / join), `lockstep` / `0` / `off` | 0145: `free`: every pad record before the control frame is the filler on both sides (every port reads at rest), the window open there (nothing is ever corrected), lockstep from the control frame to `RB_FROM`; GekkoNet's start held and agreed (`CEMU_SMASH4_NET_HOLD_MS`). `lockstep`: 0144's start (the window 0 before `RB_FROM`, no hold). Both sides must agree (the hello's `countdown=free:C`; a mix refused). A replay plays its recording's. Other values: a line, the default |
 | `CEMU_SMASH4_NET_CONTROL_AT` | 3 - 100000, default 221 | 0145: the battle frame the players get control in (FighterManager::start_battle sets FighterManager +0xA7 there; the fighters read their pads only with it set): the first frame whose pad records are real with the free countdown. The 600-frame `0145:` line gives the frame +0xA7 was first seen set in (a WARNING if before this one). Out of range: a line, 221 |
@@ -11817,9 +11820,128 @@ Checked here (0228):
   - the kick closing the window;
   - the check mode's turns and counts, and the 600-frame line.
 - `check_gameplay_sites.py`: the open site, the 7 entries and the 6 call sites in 0x02A68694 are the same in the vanilla exe, the
-  user's modded exe and be400445 (0 of 3611 sites differ in total).
+  user's modded exe and be400445 (0 of 3621 sites differ in total with 0229's).
 - Needs the game: R228's counts (the differing batches by turn: any non-zero turn but "no skip" means that function comes out), and
   the saving per re-run pass in 0065's lines.
+
+### 0229: the main loop's loop-top order (ported from Cemu-Poyo's loop-top pacing and early swap)
+
+Cemu-Poyo's commit b5db241 ("Add Smash 4 early swap and loop-top low-latency pacing with rollback support": `ApplySmash4LoopTopPatch`
+in `RollbackGameOpt.cpp`, the swap token in `GX2.cpp` / `GX2_Event.cpp`; MPL 2.0) reorders the game's main loop so that each frame
+is drawn and swapped right after it is simulated. 0229 ports it as probe hooks, adapted to our rollback. The credit is in
+`THIRD_PARTY_NOTICES.txt`.
+
+- **The game's order** (the main loop 0x033FA75C - 0x033FA80C):
+  1. wait for the render the last pass kicked and end it (0x033026E0: the render's done event, endRender 0x0333100C);
+  2. hand it to NU's command manager (0x03302840);
+  3. the frame pacer (0x033F3868);
+  4. the draw side (0x033FA790 - 0x033FA7B8);
+  5. kick the render (0x033FA7BC `bl 0x03302E88`);
+  6. step (the pad read, then the simulation).
+
+  So a step's result is drawn by the next pass's draw side and its render is handed over the pass after that. NU's command manager
+  then waits for a vsync before its swap. That is about two frames from a pad read to its picture, on top of Cemu's presenter.
+- **The loop-top order (in a match)**: the kick's call goes to a cave (31 words in Cemu's code cave area, outside every snapshot
+  region). The cave:
+  1. kicks (0x03302E88, where 0030's hook still fires and still closes 0228's window);
+  2. waits for the render and ends it (0x033026E0, the real one);
+  3. hands it over (0x03302840, `r4 = r5 = 0` as the loop's own call);
+  4. waits for the vsync on the main loop itself (HLE `lpVsync`);
+  5. returns to the step.
+
+  The next pass's top calls 0x033026E0 and 0x03302840 again. Both are hooked, see that the cave did the work for this render, and
+  return at once (the hand-over clears the flag). Each state is drawn, rendered and swapped right after it is simulated, and the pad is
+  read just after the vsync. Expected: about two frames less from read to screen. To be measured; the line below gives it.
+- **The swap side (GX2)**: each frame the main loop paces itself bumps a token (before its hand-over). The swap thread is the one that
+  calls `GX2SwapScanBuffers` on the main core: NU's command manager. Its next `GX2WaitForVsync` is skipped once per token, because it
+  would hold the swap a frame. `GX2SwapScanBuffers` then flushes the swap to the GPU at once. If the swap thread hasn't taken the last
+  frame's token by the end of the main loop's vsync wait (it is a frame behind), the main loop waits one vsync more. That drains the
+  frame instead of carrying a frame of lag on, and is counted as "drains".
+- **Only in a match**: BattleUiManager::update's vtable slot (0x100B1D74 -> 0x028FA184, the same in both exes, the only data
+  reference) is wrapped. A pass reorders only when that update ran since the last kick: Poyo's gate, which is true only in a live
+  match's passes. Every other pass (menus, the results, loading) runs the game's order. Entering a match: the first reordering pass's
+  top still waits normally. Leaving: the pass after the last reordered one skips its top once (the flag), then the game's order goes on.
+- **Its state, and why it isn't in the snapshot**: the flag ("this pass's render is already waited for and handed over"), the gate
+  and the token are host-side (`s_lpDone`, `s_lpMelee`, GX2's atomics), not guest memory. They say where the main loop is in real
+  time, which a restore doesn't rewind.
+  - Saves and restores are made at the step's return. In a reordered match the flag is always set there (the cave set it before the
+    step), and the pass's render has already been waited for and handed over. So the pass after a restore skips its top correctly.
+  - A guest word restored from a save point made before the reorder began would make the next pass wait for a done event already
+    taken, which is a hang. That is why the flag isn't a guest word.
+- **Adapted to our rollback**:
+  - **Re-run passes** reorder too. That gives the same hand-overs per pass, so 0123 / 0124's command-buffer halves keep their parity:
+    they record actual halves at the save and the restore, not the loop's order. But re-run passes skip the vsync wait (as
+    `SkipPresent(1)` skips the game's own, 0018) and bump no token.
+  - **0133's last render is off** with it: the batch's frames are not shown, and the next live pass shows the corrected frame. This is
+    run 72's draw path, already the host / join default (`CEMU_SMASH4_RB_CM_KEEP=0`, `_LAST_RENDER=0`). 0134's last re-run pass still
+    builds its lists in place. Its render is now kicked, waited for and handed over inside that same pass.
+  - **0028's wait at a batch's end** (for the next vsync after a restore woke display waiters) is dropped. The next live pass's own
+    vsync wait paces, and a wait at the batch's end would cost a frame. It is counted.
+  - **0032 / 0035 (a restore waits for the render)**: under the reorder the render a restore meets is already done, because the main
+    loop waited for it before the step. The render thread waits at its start event, so they return at once.
+  - **0065's marks**: a new mark, `loop-top vsync`, between the hand-over and the step.
+  - **Parking (RbPark)** is unchanged: the render threads are idle at the step's return.
+- **Netplay pacing**: GekkoNet's frames-ahead pacing works on the step as before. The game's frame pacer runs where it did:
+  0x033F3868 at 0x033FA788 sets the step count that 0x033FA7C0 reads, and 0x033F3AA8 is at 0x033FA82C. The vsync the main loop waits for is the same emulated vsync the command
+  manager waited for. No input is buffered or delayed: the pad is read in the step, right after the vsync, as before but a frame or
+  two closer to its picture.
+- **Settings**: `CEMU_SMASH4_LOOPTOP`: `1` / on (the default), `0` / off (the game's order). With `0` the hooks are still placed, as
+  pass-throughs that time the path, for the A/B.
+- **The hello**: `looptop=on` when it is applied. A mix is refused: a key on one side only is refused, as 0145's countdown. With it
+  off, a 0228 PC plays with a 0229 one. Replays skip the key; their checksums are still checked. The patch list stays `0101-0206`.
+- **Logged**:
+  - `[lt] 0229: the loop-top order applied (CEMU_SMASH4_LOOPTOP=1; Cemu-Poyo's, MPL 2.0): ...`, or `... off (CEMU_SMASH4_LOOPTOP=0)
+    ...`, or `... NOT applied (a signature differs: 0x... is 0x..., expected 0x...: <what>): the main loop runs the game's order`.
+    Eight words are checked: the kick, the wait's two, the hand-over's two, the scene getter, the slot and the update's first word.
+  - Every 600 live passes: `[lt] every 600 live passes: frame F: 0229: main-loop passes N: loop-top R (re-run passes r), the game's
+    order G (not in a match m); at the next pass's top the render's wait / hand-over skipped a / b; the main loop's vsync waits v (x ms
+    avg, y max), skipped in re-run passes s; the swap thread's vsync waits skipped ..., swaps flushed at once ..., drains ...; 0028's
+    batch-end waits dropped d; a live step's start -> its frame's shown swap: loop-top: X ms avg (...), n frames; the game's order:
+    ...`.
+  - 0139's press-to-use line (`[pu]`) and 0143's display-path line (`[display]`) end with `0229: the main loop's order ...; a live
+    step's start (its pad read) -> its frame's shown swap since the install: ...`. A run shows read -> swap with it on and off.
+- **How to test**: `phase3/R229_looptop_ab.bat`.
+  - Run 1 (on) against run 2 (off): the `[lt]` path line and `[pu]` read -> swap. Expect about 16 - 33 ms less on.
+  - Run 3: on with sync rollbacks (depth 2, every 4) and the byte check. Expect no differences, no hang and 60 fps.
+  - Then a two-PC match with both PCs on 0229.
+
+Not verified (reasoned only; nothing could be run here):
+- The frame rate with the render serialized before the step. The render (core 0, ~0.28 ms of host CPU) and the step (core 1,
+  1.4 - 1.9 ms) no longer overlap within a pass. In Cemu's single-core mode they took turns anyway.
+- The swap thread's identity. If the command manager's swap isn't on the main core, the swap side doesn't engage, and the main loop
+  still paces.
+- The drain rule's effect on a slow PC.
+- The sync test's default draw path (`CEMU_SMASH4_RB_CM_KEEP` on in sync sessions) under the reorder. Run 3 of the bat tests it.
+- The loop's tail call at 0x033FA828 (`bl 0x033026CC` -> 0x03330F3C -> 0x03360E10, a state machine on the NU renderer's +0x390,
+  made when the loop's +0x150 / +0x15C bytes are 0) now runs after the hand-over instead of before it. Poyo's order does the same.
+  It wasn't traced further here.
+- The pacer's step count (0x033F3BAC) above 1 (a catch-up pass) under the reorder.
+- That Poyo's gate (BattleUiManager::update) runs in every match's passes on the modded exe, including Smash Run and the stages with
+  their own scenes.
+
+Checked here (0229):
+- The chain 0101 - 0229 applies at `29f2f1f` in `LC_ALL=C` order (125 patches), giving the same tree the patches were made from.
+- `Smash4Probe.cpp`, `Smash4Net.cpp`, `GX2.cpp` and `GX2_Event.cpp` compile (as above; no `-Wall -Wextra` warning in 0228 / 0229's
+  lines).
+- `rollback_store_test` (TestLoopTop0229), 27 checks:
+  - refused on a differing word (nothing written); off (pass-through hooks, the slot as it was); on (the cave's words, the slot
+    wrapped, the swap side on, 0133's last render off);
+  - a pass out of a match in the game's order; a match's pass through the cave (the real wait, the hand-over with the token, the vsync
+    wait); the next top's skips;
+  - a re-run pass without the vsync wait or the token; 0028's wait dropped;
+  - the path's swap, the hello's `looptop=on`, the `[lt]` line.
+
+  The whole store test on the fresh tree: all passed. A first run had one failure in 0139's auto-delay test (a guest delay decided at
+  frame 28, a timing case); the next run passed.
+- `check_gameplay_sites.py`: 0229's 10 code sites and the data slot are the same in the vanilla exe, the user's modded exe and
+  be400445 (0 of 3621 differ).
+- `rpx_reloc_at.py`: no import relocation at the hooked words. 0x03302840 (ADDR16_HA) and the slot (ADDR32) carry the exe's own
+  relocations, applied before the hooks check the words.
+- The GX2 swap side is stubbed in the store test. Its token rules are reasoned, not run.
+
+0230 (aborting a restore's abandoned GPU draws instead of waiting, Poyo's "abort abandoned GPU draws on restore") isn't made yet.
+Under 0229 a restore meets the live render already done (above), so 0032 / 0035's waits mostly return at once. Its value is to be
+judged from R229's restore timings first.
 
 ## Updating the base
 

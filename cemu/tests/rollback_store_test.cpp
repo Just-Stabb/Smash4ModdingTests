@@ -187,7 +187,9 @@
 // either side with 2 - 4 players, this PC's and the other PC's names and Miis, a third PC's left the game's, the settings, a changed word).
 // 0228: more of a re-run pass's draw side skipped (TestRerunSkip0228: Cemu-Poyo's resim skips; the install by the setting, the skip only
 // inside the draw side of a re-run pass that isn't the batch's last, the check mode's turns and counts, the 600-frame line).
-// Build and run against a Cemu tree with patches 0101-0228 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0229: the loop-top order (TestLoopTop0229: Cemu-Poyo's; refused / off / on, the cave's words, a match's pass through the cave, the next
+// top's skips, a re-run pass without the vsync wait or the token, 0028's wait dropped, the path, the hello's looptop=on, the [lt] line).
+// Build and run against a Cemu tree with patches 0101-0229 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -374,6 +376,22 @@ namespace GX2 { GX2PerCoreCBState s_perCoreCBState[Espresso::CORE_COUNT]; } // 0
 static std::vector<void*> g_woken;                       // 0019: the thread queues woken
 static int g_displayWoken = 0;                           // 0026
 static uint64 g_vsyncs = 0;                              // 0028
+static int g_lpRequests = 0, g_lpMainWaits = 0, g_lpEnabled = -1;   // 0229: the loop-top order's swap side
+static uint32 g_lpCaveNext = 0x0FF00000;                 // 0229: Cemu's code cave area (here: the top of the tests' Cemu area)
+MEMPTR<void> RPLLoader_AllocateCodeCaveMem(uint32, uint32 size)
+{
+	const uint32 r = g_lpCaveNext;
+	g_lpCaveNext += (size + 0xFF) & ~0xFFu;
+	return MEMPTR<void>{ r };
+}
+namespace GX2
+{
+	void GX2LoopTopEnable(bool on) { g_lpEnabled = on ? 1 : 0; }
+	void GX2LoopTopRequestSwap() { g_lpRequests++; }
+	bool GX2LoopTopOnSwap() { return false; }
+	void GX2LoopTopMainWait() { g_lpMainWaits++; }
+	void GX2LoopTopTakeStats(GX2LoopTopStats& o) { o = GX2LoopTopStats{}; }
+}
 namespace GX2
 {
 	bool GX2RollbackWakeDisplayWaiters() { g_displayWoken++; return true; }
@@ -35003,6 +35021,145 @@ static void TestRerunSkip0228()
 		"counts by turn; the 600-frame line\n");
 }
 
+// 0229: the loop-top order (Cemu-Poyo's): refused when a signature differs (nothing written); off (CEMU_SMASH4_LOOPTOP=0): the hooks pass
+// through, the slot as it was; on: the cave (its words), the slot wrapped, the swap side on, 0133's last render off; a pass out of a match
+// runs the game's order; in a match the cave's kick, wait (the real one), hand-over (the token bumped, the path noted), vsync wait; the
+// next pass's top skips the wait and the hand-over (the flag cleared); a re-run pass reorders without the vsync wait or the token; 0028's
+// batch-end wait dropped; the path's swap; the hello's looptop=on; the [lt] line
+static void TestLoopTop0229()
+{
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0229_looptop.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto has = [&](const std::string& what) {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()).find(what) != std::string::npos;
+	};
+	const uint32 mode0 = s_rbMode, lt0 = s_logicThread;
+	const bool sess0 = s_rbSession, stop0 = s_rbStopped, rerun0 = s_rbRerun, last0 = s_rbLastRenderOn, skipP0 = s_rbSkipPresentOn;
+	const auto settings0 = s_settings;
+	s_settings.erase("CEMU_SMASH4_LOOPTOP");
+	unsetenv("CEMU_SMASH4_LOOPTOP");
+	auto words = [] {
+		memory_writeU32(LP_KICK_SITE, LP_KICK_WORD);
+		memory_writeU32(LP_WAIT_FN, LP_WAIT_WORD);
+		memory_writeU32(LP_WAIT_FN + 4, LP_WAIT_WORD2);
+		memory_writeU32(LP_SUBMIT_FN, LP_SUBMIT_WORD);
+		memory_writeU32(LP_SUBMIT_FN + 4, LP_SUBMIT_WORD2);
+		memory_writeU32(LP_SCENE_FN, 0x7C0802A6);
+		memory_writeU32(LP_SLOT, LP_UI_UPDATE);
+		memory_writeU32(LP_UI_UPDATE, LP_UI_UPDATE_WORD);
+	};
+	// 1. a word not as read: refused, nothing written
+	words();
+	memory_writeU32(LP_SLOT, 0x028FA190);
+	LpInstall();
+	CHECK(!s_lpApplied && !s_lpHooked && memory_readU32(LP_KICK_SITE) == LP_KICK_WORD && g_lpEnabled == 0);
+	CHECK(has("[lt] 0229: the loop-top order NOT applied (a signature differs: 0x100b1d74 is 0x028fa190, expected 0x028fa184: BattleUiManager's "
+		"vtable slot (-> 0x028FA184)): the main loop runs the game's order"));
+	// 2. off: the hooks pass through, the slot as it was
+	words();
+	setenv("CEMU_SMASH4_LOOPTOP", "0", 1);
+	LpInstall();
+	unsetenv("CEMU_SMASH4_LOOPTOP");
+	CHECK(!s_lpApplied && s_lpHooked && memory_readU32(LP_SLOT) == LP_UI_UPDATE && memory_readU32(LP_KICK_SITE) != LP_KICK_WORD && g_lpEnabled == 0);
+	CHECK(has("[lt] 0229: the loop-top order off (CEMU_SMASH4_LOOPTOP=0)"));
+	PPCInterpreter_t h{};
+	s_lpMelee = true;
+	HLE_LpKick(&h);
+	CHECK(h.instructionPointer == LP_KICK_FN && h.spr.LR == LP_KICK_SITE + 4 && !s_lpPassReordered);
+	// 3. on: the cave, the slot wrapped, the swap side on, 0133's last render off
+	words();
+	s_rbLastRenderOn = true;
+	LpInstall();
+	CHECK(s_lpApplied && s_lpHooked && g_lpEnabled == 1 && !s_rbLastRenderOn);
+	CHECK(s_lpCave && memory_readU32(LP_SLOT) == s_lpCave + LP_CAVE_MELEE * 4);
+	CHECK(memory_readU32(s_lpCave) == 0x7C0802A6 && memory_readU32(s_lpCave + 12) == 0x3D800330 && memory_readU32(s_lpCave + 16) == 0x618C2E88 &&
+		memory_readU32(s_lpCave + 24) == 0x4E800421 && memory_readU32(s_lpCave + 44) == 0x3D800330 && memory_readU32(s_lpCave + 48) == 0x618C26E0 &&
+		memory_readU32(s_lpCave + 84) == 0x3D800330 && memory_readU32(s_lpCave + 88) == 0x618C2840 && memory_readU32(s_lpCave + 100) == (1u << 26) &&
+		memory_readU32(s_lpCave + 116) == 0x4E800020 && memory_readU32(s_lpCave + 120) == (1u << 26));
+	CHECK(has("[lt] 0229: the loop-top order applied (CEMU_SMASH4_LOOPTOP=1; Cemu-Poyo's, MPL 2.0)") && has("0133's last render off with it"));
+	s_rbMode = RB_SYNC;
+	s_rbSession = true;
+	s_rbStopped = false;
+	s_rbRerun = false;
+	s_rbSkipPresentOn = true;
+	s_logicThread = 0;
+	// a pass out of a match: the game's order
+	s_lpMelee = false;
+	HLE_LpKick(&h);
+	CHECK(h.instructionPointer == LP_KICK_FN && !s_lpInCave && s_lpSt.notMatch == 1);
+	// a match's pass: the cave
+	HLE_LpMelee(&h);
+	CHECK(h.instructionPointer == LP_UI_UPDATE && s_lpMelee);
+	HLE_LpKick(&h);
+	CHECK(h.instructionPointer == s_lpCave && h.spr.LR == LP_KICK_SITE + 4 && s_lpInCave && s_lpPassReordered && !s_lpMelee);
+	h.spr.LR = s_lpCave + 60;
+	HLE_LpWait(&h);                                      // the cave's own call: the real wait
+	CHECK(h.instructionPointer == LP_WAIT_FN + 4 && h.gpr[0] == s_lpCave + 60);
+	const int req0 = g_lpRequests, waits0 = g_lpMainWaits;
+	h.spr.LR = s_lpCave + 100;
+	HLE_LpSubmit(&h);
+	CHECK(h.instructionPointer == LP_SUBMIT_FN + 4 && h.gpr[3] == 0x10420000 && g_lpRequests == req0 + 1 && s_lpHandNs.load() != 0);
+	HLE_LpVsync(&h);
+	CHECK(s_lpDone && !s_lpInCave && g_lpMainWaits == waits0 + 1 && h.instructionPointer == s_lpCave + 104 && s_lpSt.vsyncWaits == 1);
+	LpSwapShown();
+	CHECK(s_lpPath[1].n == 1 && s_lpPath[0].n == 0 && s_lpHandNs.load() == 0);
+	// the next pass's top: the wait and the hand-over skipped, the flag cleared
+	h.spr.LR = 0x033FA760;
+	HLE_LpWait(&h);
+	CHECK(h.instructionPointer == 0x033FA760 && s_lpDone && s_lpSt.waitsSkipped == 1);
+	h.spr.LR = 0x033FA770;
+	HLE_LpSubmit(&h);
+	CHECK(h.instructionPointer == 0x033FA770 && !s_lpDone && s_lpSt.submitsSkipped == 1);
+	// a re-run pass: reordered, no token, no vsync wait
+	s_rbRerun = true;
+	HLE_LpMelee(&h);
+	HLE_LpKick(&h);
+	CHECK(h.instructionPointer == s_lpCave && s_lpSt.rerunReordered == 1);
+	HLE_LpWait(&h);
+	HLE_LpSubmit(&h);
+	HLE_LpVsync(&h);
+	CHECK(g_lpRequests == req0 + 1 && g_lpMainWaits == waits0 + 1 && s_lpSt.vsyncSkipped == 1 && s_lpDone);
+	// 0028: the batch's end owes no wait (the next live pass waits for its vsync)
+	CHECK(LpPaces());
+	s_rbPaceOwed = true;
+	const uint64 pw0 = s_rbSt.paceWaits;
+	RbPaceAtBatchEnd();
+	CHECK(!s_rbPaceOwed && s_rbSt.paceWaits == pw0 && s_lpSt.paceDropped == 1);
+	s_rbRerun = false;
+	h.spr.LR = 0x033FA760;
+	HLE_LpWait(&h);
+	HLE_LpSubmit(&h);
+	CHECK(!s_lpDone);
+	// the hello, the line
+	CHECK(RbNetHello().find("\nlooptop=on\n") != std::string::npos && RbNetHello().find("\n~rerunskip=") != std::string::npos);
+	LpLog("every 600 live passes:");
+	CHECK(has("[lt] every 600 live passes: frame ") && has("0229: main-loop passes 3: loop-top 2 (re-run passes 1), the game's order 1 (not "
+		"in a match 1); at the next pass's top the render's wait / hand-over skipped 2 / 2; the main loop's vsync waits 1"));
+	CHECK(has("0028's batch-end waits dropped 1; a live step's start -> its frame's shown swap: loop-top:"));
+	CHECK(LpLineText().find("0229: the main loop's order loop-top (CEMU_SMASH4_LOOPTOP=1)") != std::string::npos);
+
+	// leave it off for the tests after this one
+	words();
+	s_lpApplied = s_lpHooked = s_lpDone = s_lpInCave = s_lpPassReordered = false;
+	s_rbMode = mode0;
+	s_rbSession = sess0;
+	s_rbStopped = stop0;
+	s_rbRerun = rerun0;
+	s_rbLastRenderOn = last0;
+	s_rbSkipPresentOn = skipP0;
+	s_logicThread = lt0;
+	s_settings = settings0;
+	s_log.close();
+	printf("0229: the loop-top order (Cemu-Poyo's): refused when a signature differs (nothing written), off with CEMU_SMASH4_LOOPTOP=0 (the "
+		"hooks pass through), on: the cave's words, the slot wrapped, the swap side on, 0133's last render off; out of a match the game's "
+		"order; a match's pass kicks, waits, hands over (the token) and waits for the vsync in the cave, the next top skips both; a re-run "
+		"pass without the vsync wait or the token; 0028's wait dropped; the path to the swap; the hello's looptop=on; the [lt] line\n");
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -35626,6 +35783,7 @@ int main()
 	TestOverlayQuiet0226();                              // 0226
 	TestDelaySetting0227();                              // 0227
 	TestRerunSkip0228();                                 // 0228
+	TestLoopTop0229();                                   // 0229
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }
