@@ -4269,3 +4269,23 @@ The user ran `R229_looptop_ab.bat`'s run 3 (0229 on, sync rollbacks every 4 fram
   number.
 - **To run**: a timed match to a tie with rollbacks (R229's run 3 again): Sudden Death's effects drawn, the `[rb] 0230:` line at its
   start and no 0182 take-outs there, then the results' net after it.
+
+### The stutter at a match's start and end (0231)
+
+The user, after R229 at 120 Hz: "Can you fix the long stutter at the start and end of each match?". From R228's and R229's logs:
+- **The end with rollbacks, 1.6 - 1.9 s** (R228 1599 ms, R229 run 3 1880, at 120 Hz 1890), at the results' load: 0142's eviction past
+  its 16 MiB cap scanned the whole held map for the oldest block once per block freed early (O(n^2), R228: 8638 blocks in one save,
+  1593 ms). **0231**: one sort a save, the same blocks in the same order (`CEMU_SMASH4_RB_QUARANTINE_EVICT=sort`, `scan` is 0142's).
+- **The rollback set-up at frame 1, 137 - 192 ms** (the mirror's 778 MiB made and filled 71 - 123 ms, the region set's OS-object scan
+  the rest). **0231**: the scan's search and the fill on the set-up's threads (`CEMU_SMASH4_RB_SETUP_THREADS`), the mirror kept across
+  sessions (`CEMU_SMASH4_RB_MIRROR_KEEP`) and made during the battle's load (`CEMU_SMASH4_RB_MIRROR_EARLY`); the set-up's parts logged.
+- **A netplay match's end**: Session::End's 300 ms linger blocked the logic thread. **0231**: the linger on the main loop's passes,
+  one GekkoNet poll a pass, at least 19 (`CEMU_SMASH4_NET_LINGER=frames`, `block` is 0127's).
+- **Not ours**: the battle's own start (~170 ms with or without rollbacks) and the results' load without rollbacks (204 / 253 ms);
+  **ours, kept**: the attribution at frames 119 - 122 (28 - 77 ms, it adds the snapshot's exclusions). The new diagnostic logs every
+  main-loop pass of 25 ms or more in normal play (`[slow] 0231:`: the guest threads' times, idle, the swap and presents, the probe's
+  work, file commands, Cemu's shader and pipeline compiles; `CEMU_SMASH4_SLOW_PASS_MS`, `CEMU_SMASH4_SLOW_PASS_MAX`), so the next run
+  names them.
+- Game state, the snapshot, the wire and the hello unchanged. Details: `cemu/README.md`, "0231".
+- **To run**: `R231_hitch_check.bat` (1: a normal match, 2: the same with R229 run 3's rollback test), at 120 Hz as before: the
+  stutter at the start and the end as felt, and the `[slow] 0231:` / `[rb] 0231:` lines.

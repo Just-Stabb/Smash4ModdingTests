@@ -38,6 +38,9 @@
 // lost vsyncs, GekkoNet's window and advantage, rollback batches at logs0209's costs): the PC at 60 never slowed whichever loses frames,
 // the other catching up, 0186's even pacing slowing it, a PC that can't keep 60 (the window's waits spread by the stretch); two real
 // sessions paced own and off
+// 0231 (TestLingerOnFrames0231): the match's end lingering on the caller's passes (Config::lingerOnFrames, Session::Tick): End at once,
+// the linger's 300 ms and 19 polls, the same match and recording as End's own linger; a Start, CutLinger, FinishLinger and the destructor
+// during a linger
 // Build and run: cemu/tests/run_net_mapping_test.sh CEMU_TREE GEKKONET_DIR (RB_TEST_ASAN=1: AddressSanitizer and UBSan)
 #include "Cafe/Smash4/Smash4Net.h"
 #include "gekkonet.h"
@@ -49,6 +52,8 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <fstream>
+#include <memory>
 #include <map>
 #include <set>
 #include <mutex>
@@ -603,6 +608,10 @@ struct PeerGame : Game
 	// windowZeroUntil, 6 after; the stalls by zone (free, lockstep, after); the hold's delay rule and result; the first frame's time
 	int realFrom = 0, lockFrom = -1;
 	uint64_t restBad = 0, zoneFrames[3] = {}, zoneStalls[3] = {}, zoneStallMs[3] = {};
+	// 0231: the match's end: End's own time; with cfg.lingerOnFrames the linger ticked every tickMs (the main loop's passes) until it ended
+	int tickMs = 16;
+	double endMs = 0, lingerMs = 0;
+	int lingerTicks = 0;
 	bool holdAuto = false, held = false;
 	HoldInfo hold;
 	float aheadMax = 0;
@@ -795,7 +804,19 @@ struct PeerGame : Game
 				std::this_thread::sleep_for(std::chrono::milliseconds(msPerFrame));
 		}
 		if (s->Active())
+		{
+			const auto e0 = std::chrono::steady_clock::now();
 			s->End("the test's match end", 300);
+			const auto e1 = std::chrono::steady_clock::now();
+			endMs = std::chrono::duration<double, std::milli>(e1 - e0).count();
+			while (s->Lingering())                   // 0231: the probe's passes
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(tickMs));
+				s->Tick();
+				lingerTicks++;
+			}
+			lingerMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - e0).count();
+		}
 		return k + 1;
 	}
 };
@@ -1541,6 +1562,144 @@ static void TestPartsAll0225()
 }
 
 // a side whose checksum parts at frame 60: GekkoNet's desync check finds it on both sides, both sessions end
+// 0231: the match's end lingers on the caller's passes (cfg.lingerOnFrames, the probe's CEMU_SMASH4_NET_LINGER=frames): End returns at once,
+// Tick polls once a pass and ends it once 300 ms went by and 19 polls were made (a pass every 16 ms; every 60 ms: 19 passes); the same
+// match on both sides as with End's own linger (block): every frame's real inputs run, the recording written, the end's log line. A Start
+// during a linger finishes it first; CutLinger ends it at the next Tick; FinishLinger(false) (a session destroyed while lingering) at once
+static int PlayByHand(PeerGame& g, Session& s, int n)
+{
+	g.SaveNow(-1);
+	int k = -1;
+	for (; k < n - 1; k++)
+	{
+		const std::vector<uint8_t> in = RecordOf(g.port, k + 1 + (int)g.delay);
+		g.haveLive = false;
+		if (s.AtBoundary(k, in.data()) != Session::Result::Live || !g.haveLive)
+			break;
+		g.Ran(g.live);
+		g.SaveNow(k + 1);
+		std::this_thread::sleep_for(std::chrono::milliseconds(2));
+	}
+	return k + 1;
+}
+
+static void TestLingerOnFrames0231()
+{
+	const std::string desc = "g=00112233\nf0=aa\n";
+	SimLink sim;
+	sim.latencyMs = 20;
+	sim.jitterMs = 4;
+	for (int mode = 0; mode < 3; mode++)            // 0: block (0127's), 1: frames, a pass every 16 ms, 2: frames, a pass every 60 ms
+	{
+		PeerRun r;
+		const std::string rec0 = "net_test_linger_host.rec", rec1 = "net_test_linger_join.rec";
+		std::remove(rec0.c_str());
+		std::remove(rec1.c_str());
+		Config c0 = PeerConfig(Kind::Host, Hello("host", "vpad0"), desc, sim, rec0), c1 = PeerConfig(Kind::Join, Hello("join", "kpad0"), desc, sim, rec1);
+		c0.lingerOnFrames = c1.lingerOnFrames = mode != 0;
+		for (int p = 0; p < 2; p++)
+			r.g[p].tickMs = mode == 2 ? 60 : 16;
+		RunPeers(r, 300, c0, c1, 300);
+		for (int p = 0; p < 2; p++)
+		{
+			PeerGame& g = r.g[p];
+			CHECK(r.started[p] && r.ran[p] == 300 && !r.s[p].Active() && !r.s[p].Lingering());
+			CHECK(g.Final(290));
+			CHECK(g.inputsBad == 0 && g.tokensBad == 0 && g.desyncFrame == -99);
+			CHECK(r.s[p].EndReason() == "the test's match end");
+			CHECK(r.s[p].RecordingPath() == (p ? rec1 : rec0));
+			std::ifstream f(p ? rec1 : rec0, std::ios::binary | std::ios::ate);
+			CHECK(f.is_open() && f.tellg() > 0);
+			CHECK(g.Logged("[net] the GekkoNet session ends: the test's match end"));
+			if (mode == 0)
+				CHECK(g.endMs >= 295 && g.lingerTicks == 0);
+			else
+				CHECK(g.endMs < 50 && g.lingerMs >= 295 && g.lingerTicks >= 18);
+			if (mode == 2)
+				CHECK(g.lingerMs >= 18 * 60);
+		}
+		printf("0231: the match's end, %s: End %.1f / %.1f ms, the linger %.0f / %.0f ms in %d / %d ticks\n", mode == 0 ? "block" : mode == 1 ?
+			"frames (a pass every 16 ms)" : "frames (a pass every 60 ms)", r.g[0].endMs, r.g[1].endMs, r.g[0].lingerMs, r.g[1].lingerMs,
+			r.g[0].lingerTicks, r.g[1].lingerTicks);
+	}
+	// a Start while lingering (the next match's session), CutLinger, FinishLinger(false): the host played by hand, its linger not ticked
+	for (int mode = 0; mode < 3; mode++)
+	{
+		PeerRun r;
+		const std::string rec0 = "net_test_linger2_host.rec";
+		std::remove(rec0.c_str());
+		Config c0 = PeerConfig(Kind::Host, Hello("host", "vpad0"), desc, sim, rec0), c1 = PeerConfig(Kind::Join, Hello("join", "kpad0"), desc, sim, "");
+		c0.lingerOnFrames = c1.lingerOnFrames = true;
+		for (int p = 0; p < 2; p++)
+		{
+			r.g[p].s = &r.s[p];
+			r.g[p].port = p;
+		}
+		std::thread guest([&] { r.started[1] = r.s[1].Start(c1, &r.g[1]); if (r.started[1]) r.ran[1] = r.g[1].Run(120); });
+		r.started[0] = r.s[0].Start(c0, &r.g[0]);
+		CHECK(r.started[0]);
+		if (r.started[0])
+		{
+			r.ran[0] = PlayByHand(r.g[0], r.s[0], 120);
+			CHECK(r.ran[0] == 120);
+			r.s[0].End("the test's match end", 300);
+			CHECK(!r.s[0].Active() && r.s[0].Lingering() && r.s[0].RecordingPath() == rec0);
+			if (mode == 0)
+			{
+				// the next session's Start: the linger finished first (the rest of it polled out, as End would have)
+				Config c2 = c0;
+				c2.recordPath.clear();
+				c2.barrierTimeoutMs = 200;
+				const auto t0 = std::chrono::steady_clock::now();
+				r.s[0].Start(c2, &r.g[0]);
+				CHECK(!r.s[0].Lingering() && std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(250));
+				r.s[0].End("the second session's end");
+			}
+			else if (mode == 1)
+			{
+				r.s[0].CutLinger();                  // (the title's shutdown)
+				CHECK(r.s[0].Tick() && !r.s[0].Lingering());
+			}
+			else
+			{
+				r.s[0].FinishLinger(false);          // (a lingering session destroyed, the next title's install)
+				CHECK(!r.s[0].Lingering());
+			}
+			std::ifstream f(rec0, std::ios::binary | std::ios::ate);
+			CHECK(f.is_open() && f.tellg() > 0);
+			CHECK(r.g[0].Logged("[net] the GekkoNet session ends: the test's match end"));
+		}
+		guest.join();
+		s_portBase += 2;
+	}
+	{
+		// the destructor of a lingering session: its recording written
+		const std::string rec0 = "net_test_linger3_host.rec";
+		std::remove(rec0.c_str());
+		PeerRun r;
+		Config c0 = PeerConfig(Kind::Host, Hello("host", "vpad0"), desc, sim, rec0), c1 = PeerConfig(Kind::Join, Hello("join", "kpad0"), desc, sim, "");
+		c0.lingerOnFrames = c1.lingerOnFrames = true;
+		auto s0 = std::make_unique<Session>();
+		r.g[0].s = s0.get();
+		r.g[1].s = &r.s[1];
+		r.g[1].port = 1;
+		std::thread guest([&] { r.started[1] = r.s[1].Start(c1, &r.g[1]); if (r.started[1]) r.ran[1] = r.g[1].Run(60); });
+		r.started[0] = s0->Start(c0, &r.g[0]);
+		CHECK(r.started[0]);
+		if (r.started[0])
+		{
+			CHECK(PlayByHand(r.g[0], *s0, 60) == 60);
+			s0->End("the test's match end", 300);
+			CHECK(s0->Lingering());
+			s0.reset();
+			std::ifstream f(rec0, std::ios::binary | std::ios::ate);
+			CHECK(f.is_open() && f.tellg() > 0);
+		}
+		guest.join();
+		s_portBase += 2;
+	}
+}
+
 static void TestPeerDesync()
 {
 	PeerRun r;
@@ -3671,6 +3830,7 @@ int main()
 	TestAdvantage0220();                             // 0220
 	TestRulesTake0177();                             // 0177
 	TestPartsAll0225();                              // 0225
+	TestLingerOnFrames0231();                        // 0231
 	printf(s_fail ? "%d FAILED\n" : "net mapping test: all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

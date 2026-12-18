@@ -192,7 +192,10 @@
 // 0230: Sudden Death keeps NU's scenes (TestSuddenDeathNet0230: a tie's re-seed from the battle sequence's state 2 enter, or 0158's Sudden
 // Death session, skips 0182's net at the session's start and carries its records; the results' net after it takes out only the left-overs;
 // without the fix the battle's custom draw is gone for Sudden Death; a new battle's start nets as before; the install's words, the setting).
-// Build and run against a Cemu tree with patches 0101-0230 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0231: the match's edges (TestEdgeHitches0231: 0142's eviction by a sort, the same blocks in the same order as its scan; the OS-object
+// scan and the mirror's fill on the set-up's threads, the same exclusions and bytes; the mirror made before the battle, kept, taken; the
+// slow-pass diagnostic's lines, its re-run folding, its cap and its summary).
+// Build and run against a Cemu tree with patches 0101-0231 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -35428,6 +35431,318 @@ static void TestSuddenDeathNet0230()
 		"start nets as before; the mark cleared by a new seed and the results, a re-run's seed ignored; the install's words and the setting\n");
 }
 
+// 0231: the match's edges. 0142's eviction past the cap by one sort a save: the same blocks freed in the same order as 0142's scan for the
+// oldest (CEMU_SMASH4_RB_QUARANTINE_EVICT=scan), the same left held, the same counts, and faster. The set-up's threads: the OS-object scan
+// split over 4 threads finds the same objects (their exclusions in the same order, at the pieces' edges too) as one thread; the mirror's
+// fill on 4 threads is RbCopyAll's bytes. The mirror's memory: made before the battle by its thread (the last session's size), taken by the
+// set-up; kept for the next session (not made again, grown within its room without moving); a kept one too small made again; nothing made
+// with CEMU_SMASH4_RB_MIRROR_EARLY off or in a session. RbRfPoke leaves a kept mirror alone outside a session. The slow-pass diagnostic:
+// a pass of 25 ms or more logged with its threads' times, the probe's work, the files and Cemu's compiles; a quick pass not; a re-run
+// pass folded in; the cap (and the 100 ms passes past it); the span's summary
+static std::vector<uint32> s_qz231Freed;
+static bool Qz231Call(uint32, uint32, uint32 p)
+{
+	s_qz231Freed.push_back(p);
+	return true;
+}
+static void TestEdgeHitches0231()
+{
+	const std::string logPath = ActiveSettings::GetUserDataPath("rbtest_0231.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(logPath, std::ios::out | std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(logPath);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	const int mode0 = s_rbMode;
+	const bool sess0 = s_rbSession, stopped0 = s_rbStopped, hooked0 = s_rbQzHooked, session0 = s_session, rerun0 = s_rbRerun;
+	const uint32 depth0 = s_rbDepth, delay0 = s_rbDelay, qzMode0 = s_rbQzMode, threads0 = s_rbSetupThreads, idx0 = s_sessionIndex;
+	const uint64 cap0 = s_rbQzCapBytes, frame0 = s_frame;
+	// ---- 0142's eviction ----
+	s_rbMode = RB_SYNC;
+	s_rbSession = true;
+	s_rbStopped = false;
+	s_rbDepth = 2;
+	s_rbDelay = 4;
+	s_rbQzMode = RB_QZ_ON;
+	s_rbQzHooked = true;
+	auto qzCall0 = s_rbQzCall;
+	s_rbQzCall = Qz231Call;
+	constexpr uint32 N = 12000, QZ_AT = 0x52000000;
+	auto fill = [&] {
+		s_rbQz.clear();
+		s_rbQzBytes = 0;
+		for (uint32 i = 0; i < N; i++)
+		{
+			RbQzEnt e;
+			e.ptr = QZ_AT + i * 0x40;
+			e.size = 0x40 + (i % 3) * 0x20;
+			e.seq = (uint64)((i * 7919u) % N) + 1;    // a permutation: the age isn't the address's order
+			e.tag = i % 10 == 0 ? 10 : 999;           // a tenth out of reach (released first), of them some exposed (given back)
+			e.exposed = i % 370 == 0;
+			e.frame = e.tag - 1;
+			s_rbQzBytes += e.size;
+			s_rbQz[e.ptr] = std::move(e);
+		}
+		s_rbQzCapBytes = (uint64)N / 3 * 0x40;
+		s_qz231Freed.clear();
+		s_rbQzEvictLogged = 0;
+	};
+	std::vector<uint32> freed[2], left[2];
+	uint64 evicted[2], bytes[2], given[2];
+	double ms[2];
+	for (int scan = 1; scan >= 0; scan--)
+	{
+		fill();
+		s_rbQzEvictScan = scan;
+		const uint64 ev0 = s_rbQzEvicted, gb0 = s_rbQzGivenBack;
+		const auto t0 = std::chrono::steady_clock::now();
+		RbQzAtSave(1000, true);
+		ms[scan] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		freed[scan] = s_qz231Freed;
+		for (auto& [p, e] : s_rbQz)
+			left[scan].push_back(p);
+		evicted[scan] = s_rbQzEvicted - ev0;
+		bytes[scan] = s_rbQzBytes;
+		given[scan] = s_rbQzGivenBack - gb0;
+	}
+	CHECK(freed[0] == freed[1] && left[0] == left[1] && evicted[0] == evicted[1] && bytes[0] == bytes[1] && given[0] == given[1]);
+	CHECK(evicted[0] > N / 2 && bytes[0] <= s_rbQzCapBytes && given[0] > 0 && s_rbQzN.load() == left[0].size());
+	{
+		// the order: the out-of-reach ones by address, then the oldest first
+		bool aged = true;
+		const size_t reached = freed[0].size() - evicted[0];
+		for (size_t i = reached + 1; i < freed[0].size(); i++)
+			aged = aged && ((freed[0][i - 1] - QZ_AT) / 0x40 * 7919u) % N < ((freed[0][i] - QZ_AT) / 0x40 * 7919u) % N;
+		CHECK(aged);
+	}
+	CHECK(ms[0] < ms[1]);
+	printf("0231: 0142's eviction of %llu blocks (of %u held) at one save: %.1f ms by the sort, %.1f ms by 0142's scan; the same blocks in the same "
+		"order\n", (unsigned long long)evicted[0], N, ms[0], ms[1]);
+	s_rbQz.clear();
+	s_rbQzBytes = 0;
+	s_rbQzN.store(0);
+	s_rbQzEvictScan = false;
+	s_rbQzCall = qzCall0;
+	s_rbQzHooked = hooked0;
+	s_rbQzMode = qzMode0;
+	s_rbQzCapBytes = cap0;
+	// ---- the OS-object scan on the set-up's threads ----
+	constexpr uint32 OS_AT = 0x53000000, OS_LEN = 40u << 20;
+	memset(memory_base + OS_AT, 0, OS_LEN);
+	const uint32 per = OS_LEN / 4 / 4;              // 4 threads' pieces, in words
+	std::vector<uint32> at;
+	for (uint32 i = 1; i < 4; i++)
+		for (sint32 d : { -8, -4, 0, 4 })
+			at.push_back(OS_AT + i * per * 4 + d);
+	at.push_back(OS_AT);
+	at.push_back(OS_AT + OS_LEN - 4);
+	for (uint32 i = 0; i < 40; i++)
+		at.push_back(OS_AT + 0x1000 + i * 0x7FF0C);
+	std::sort(at.begin(), at.end());
+	uint32 tagN = 0;
+	for (size_t i = 0; i < at.size(); i++)
+	{
+		const RbTag& t = RB_TAGS[i % std::size(RB_TAGS)];
+		if (i % 2)
+			memory_writeU32(at[i], t.tag);             // big-endian, as the game stores it
+		else
+			*(uint32*)(memory_base + at[i]) = t.tag;   // a host-order word
+		if (t.queue && i % 5 == 0 && at[i] + 0x14 <= OS_AT + OS_LEN && (at[i] + 0xC < at[(i + 1) % at.size()] || i + 1 == at.size()))
+			memory_writeU32(at[i] + 0xC, 0x5);         // not a plausible pointer: not an object
+		tagN++;
+	}
+	std::vector<RbEx> ex[2];
+	uint64 objs[2];
+	for (int par = 0; par < 2; par++)
+	{
+		s_rbEx.clear();
+		s_rbExSeen.clear();
+		const uint64 o0 = s_rbOsObjects;
+		s_rbSetupThreads = par ? 4 : 1;
+		RbScanOsObjects(OS_AT, OS_AT + OS_LEN, true);
+		ex[par] = s_rbEx;
+		objs[par] = s_rbOsObjects - o0;
+		CHECK(s_rbOsScanThreads == (par ? 4u : 1u) || !par);
+	}
+	bool same = ex[0].size() == ex[1].size();
+	for (size_t i = 0; same && i < ex[0].size(); i++)
+		same = ex[0][i].start == ex[1][i].start && ex[0][i].end == ex[1][i].end && ex[0][i].kind == ex[1][i].kind;
+	CHECK(same && objs[0] == objs[1] && objs[0] > tagN / 2 && objs[0] <= tagN);
+	{
+		bool edges = true;                         // the objects at the pieces' edges found
+		for (uint32 i = 1; i < 4; i++)
+			edges = edges && std::any_of(ex[1].begin(), ex[1].end(), [&](const RbEx& e) { return e.start == OS_AT + i * per * 4 - 4 || e.start == OS_AT + i * per * 4; });
+		CHECK(edges);
+	}
+	{
+		// a page (a save's scan): one thread, the same
+		s_rbEx.clear();
+		s_rbExSeen.clear();
+		s_rbOsScanThreads = 7;
+		RbScanOsObjects(OS_AT, OS_AT + 2 * RB_PAGE, true);
+		const size_t inPage = std::count_if(ex[0].begin(), ex[0].end(), [&](const RbEx& e) { return e.start >= OS_AT && e.start < OS_AT + 2 * RB_PAGE; });
+		CHECK(s_rbOsScanThreads == 7 && inPage > 0 && s_rbEx.size() == inPage);
+	}
+	printf("0231: the OS-object scan of 40 MiB: %llu objects, the same %zu exclusions on 1 and 4 threads\n", (unsigned long long)objs[0], ex[0].size());
+	memset(memory_base + OS_AT, 0, OS_LEN);
+	s_rbEx.clear();
+	s_rbExSeen.clear();
+	s_rbExDirty = true;
+	// ---- the mirror's fill on the set-up's threads ----
+	const auto regions0 = s_rbRegions;
+	const uint32 pages0 = s_rbPages;
+	s_rbRegions.clear();
+	auto region = [&](const char* name, uint32 a, uint32 n) {
+		RbRegion r;
+		r.name = name;
+		r.start = r.pstart = a;
+		r.end = r.pend = a + n;
+		r.firstPage = s_rbPages;
+		s_rbPages += n / RB_PAGE;
+		s_rbRegions.push_back(r);
+	};
+	s_rbPages = 0;
+	region("a", 0x54000000, 40u << 20);
+	region("b", 0x57000000, (3u << 20) + RB_PAGE);
+	region("c", 0x58000000, RB_PAGE);
+	uint32 x = 0x1234567;
+	for (auto& r : s_rbRegions)
+		for (uint32 a = r.pstart; a < r.pend; a += 4)
+		{
+			x = x * 1664525u + 1013904223u;
+			*(uint32*)(memory_base + a) = x;
+		}
+	std::vector<uint8> m1((size_t)s_rbPages * RB_PAGE, 0), m4((size_t)s_rbPages * RB_PAGE, 0xCC), m0((size_t)s_rbPages * RB_PAGE, 0x33);
+	RbCopyAll(m1.data());
+	CHECK(RbCopyAllPar(m4.data(), 4) == 4 && RbCopyAllPar(m0.data(), 1) == 1);
+	CHECK(m1 == m4 && m1 == m0);
+	// ---- the mirror's memory: made before the battle, taken, kept ----
+	std::vector<uint8> mirror0;
+	mirror0.swap(s_rbMirror);
+	const uint64 last0 = s_rbMirrorLastBytes;
+	const bool early0 = s_rbMirrorEarlyOn;
+	const size_t bytes8 = 8u << 20;
+	s_rbMirrorLastBytes = bytes8;
+	s_rbMirrorEarlyOn = true;
+	s_rbSession = false;
+	s_rbMode = RB_NET;
+	std::vector<uint8>().swap(s_rbMirrorNext);
+	const uint32 made0 = s_rbMirrorEarlyMade;
+	RbMirrorEarly();
+	CHECK(s_rbMirrorEarlyMade == made0 + 1);
+	double waitMs = 0;
+	std::string how = RbMirrorTake(bytes8, waitMs);
+	CHECK(how.rfind("made before the battle", 0) == 0 && s_rbMirror.size() == bytes8 && s_rbMirror.capacity() >= bytes8 + (256u << 20) &&
+		s_rbMirrorNext.empty());
+	const uint8* data = s_rbMirror.data();
+	RbMirrorEarly();                                 // kept: big enough, nothing made
+	CHECK(s_rbMirrorEarlyMade == made0 + 1);
+	how = RbMirrorTake(16u << 20, waitMs);           // a bigger session within its room: the same memory
+	CHECK(how.rfind("kept from the last session", 0) == 0 && s_rbMirror.size() == (16u << 20) && s_rbMirror.data() == data);
+	s_rbMirror.assign(1u << 20, 7);                  // a kept one too small
+	s_rbMirror.shrink_to_fit();
+	s_rbMirrorLastBytes = 0;
+	how = RbMirrorTake(2u << 20, waitMs);
+	CHECK(how == "made now" && s_rbMirror.size() == (2u << 20));
+	std::vector<uint8>().swap(s_rbMirror);
+	s_rbMirrorLastBytes = bytes8;
+	s_rbMirrorEarlyOn = false;
+	RbMirrorEarly();                                 // off
+	s_rbMirrorEarlyOn = true;
+	s_rbSession = true;
+	RbMirrorEarly();                                 // in a session
+	s_rbMode = RB_OFF;
+	s_rbSession = false;
+	RbMirrorEarly();                                 // no rollback
+	CHECK(s_rbMirrorEarlyMade == made0 + 1 && s_rbMirrorNext.empty());
+	// RbRfPoke: a kept mirror outside a session isn't the store's
+	s_rbMirror = m1;
+	RbRfPoke(0x54000010, 0xAB);
+	CHECK(memory_base[0x54000010] == 0xAB && s_rbMirror[0x10] == m1[0x10]);
+	s_rbSession = true;
+	RbRfPoke(0x54000011, 0xCD);
+	CHECK(memory_base[0x54000011] == 0xCD && s_rbMirror[0x11] == 0xCD);
+	s_rbSession = false;
+	s_rbMirror.swap(mirror0);
+	s_rbMirrorLastBytes = last0;
+	s_rbMirrorEarlyOn = early0;
+	for (auto& r : s_rbRegions)
+		memset(memory_base + r.pstart, 0, r.pend - r.pstart);
+	s_rbRegions = regions0;
+	s_rbPages = pages0;
+	s_rbSetupThreads = threads0;
+	// ---- the slow-pass diagnostic ----
+	unsetenv("CEMU_SMASH4_SLOW_PASS_MS");
+	unsetenv("CEMU_SMASH4_SLOW_PASS_MAX");
+	SpReadSettings();
+	CHECK(s_spOn && s_spMs == 25 && s_spMax == 200 && has("[slow] 0231: main-loop passes of 25 ms or more logged"));
+	s_session = true;
+	s_sessionIndex = 3;
+	s_frame = 77;
+	s_rbRerun = false;
+	s_rbSession = true;
+	SpOnPass();                                      // the first: opens pass 1
+	SpThreadLoad(0x1234);
+	std::this_thread::sleep_for(std::chrono::milliseconds(30));
+	{
+		SpScope sp(SPW_SAVE);
+		std::this_thread::sleep_for(std::chrono::milliseconds(2));
+	}
+	SpThreadStore(0x1234);
+	OnHostCompile(2, true, 5000000);
+	OnHostCompile(0, false, 1500000);
+	OnFsReadBytes(1u << 20);
+	SpOnFs(1, 0);
+	SpOnFs(0, 0);
+	SpOnSwap();
+	Log("a line in the pass");
+	SpOnPass();                                      // closes pass 1 (slow)
+	std::string t = logText();
+	CHECK(has("[slow] 0231: pass 1 (session 3 frame 77, rollback), 3") && has("'(gone)' 3") && has("; probe: saves 2.") &&
+		has("log ") && has("1 pipelines made 5.0 ms (on the GPU thread 5.0)") && has("1 shaders compiled 1.5 ms (on the GPU thread 0.0)") &&
+		has("files: 1 opens, 1 reads (1.0 MiB), 0 writes") && has("the game's swap at +"));
+	SpOnPass();                                      // pass 2, quick: not logged
+	s_rbRerun = true;
+	SpOnPass();                                      // a re-run pass: folded into pass 3
+	s_rbRerun = false;
+	std::this_thread::sleep_for(std::chrono::milliseconds(30));
+	SpOnPass();
+	CHECK(!has("[slow] 0231: pass 2 ") && has("[slow] 0231: pass 3 (session 3 frame 77, rollback), ") && has("ms with 1 re-run pass: threads"));
+	s_spMax = 2;                                     // the cap reached: a 30 ms pass not logged, a 100 ms one is
+	std::this_thread::sleep_for(std::chrono::milliseconds(30));
+	SpOnPass();
+	std::this_thread::sleep_for(std::chrono::milliseconds(105));
+	SpOnPass();
+	CHECK(!has("[slow] 0231: pass 4 ") && has("[slow] 0231: pass 5 "));
+	s_session = false;                               // the session's end: its summary at the next pass
+	SpOnPass();
+	SpOnPass();
+	CHECK(has("[slow] 0231: session 3 (passes ") && has(" of 25 ms or more (") && has("3 logged, 1 past the cap), the longest 10") && has(", frame 77)"));
+	s_spOn = false;
+	std::this_thread::sleep_for(std::chrono::milliseconds(30));
+	SpOnPass();                                      // off: nothing
+	CHECK(!has("[slow] 0231: pass 7 ") && !has("[slow] 0231: pass 8 "));
+	SpThreadLoad(0x99);
+	CHECK(t_spThread != 0x99);
+	s_session = session0;
+	s_sessionIndex = idx0;
+	s_frame = frame0;
+	s_rbRerun = rerun0;
+	s_rbMode = mode0;
+	s_rbSession = sess0;
+	s_rbStopped = stopped0;
+	s_rbDepth = depth0;
+	s_rbDelay = delay0;
+	s_spPassT0 = 0;
+	s_spSpan = -1;
+	s_log.close();
+	printf("0231: the slow-pass diagnostic's lines\n");
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -36053,6 +36368,7 @@ int main()
 	TestRerunSkip0228();                                 // 0228
 	TestLoopTop0229();                                   // 0229
 	TestSuddenDeathNet0230();                            // 0230
+	TestEdgeHitches0231();                               // 0231
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

@@ -1,0 +1,1258 @@
+diff --git a/src/Cafe/CMakeLists.txt b/src/Cafe/CMakeLists.txt
+index 1a363b2d..da02bfa4 100644
+--- a/src/Cafe/CMakeLists.txt
++++ b/src/Cafe/CMakeLists.txt
+@@ -34,6 +34,7 @@ add_library(CemuCafe
+   Smash4/Smash4AddFriendAuto.inl
+   Smash4/Smash4AddFriendData.h
+   Smash4/Smash4FriendRooms.inl
++  Smash4/Smash4SlowPass.inl
+   Smash4/Smash4Net.cpp
+   Smash4/Smash4Net.h
+   Smash4/Smash4NetName.cpp
+diff --git a/src/Cafe/HW/Latte/Renderer/Vulkan/RendererShaderVk.cpp b/src/Cafe/HW/Latte/Renderer/Vulkan/RendererShaderVk.cpp
+index 15fd66e0..78ff65ad 100644
+--- a/src/Cafe/HW/Latte/Renderer/Vulkan/RendererShaderVk.cpp
++++ b/src/Cafe/HW/Latte/Renderer/Vulkan/RendererShaderVk.cpp
+@@ -9,6 +9,7 @@
+ #include <glslang/Public/ShaderLang.h>
+ #include <glslang/SPIRV/GlslangToSpv.h>
+ #include "util/helpers/helpers.h"
++#include "Cafe/Smash4/Smash4Probe.h" // patch 0231: the slow-pass diagnostic's compile counts
+ 
+ bool s_isLoadingShadersVk{ false };
+ class FileCache* s_spirvCache{nullptr};
+@@ -266,6 +267,7 @@ void RendererShaderVk::FinishCompilation()
+ 
+ void RendererShaderVk::CompileInternal(bool isRenderThread)
+ {
++	const auto s4t0 = std::chrono::steady_clock::now(); // patch 0231
+ 	const bool compileWithDebugInfo = ((VulkanRenderer*)g_renderer.get())->IsTracingToolEnabled();
+ 
+ 	// try to retrieve SPIR-V module from cache
+@@ -389,12 +391,14 @@ void RendererShaderVk::CompileInternal(bool isRenderThread)
+ 		if( m_isGameShader )
+ 			++g_compiled_shaders_total;
+ 	}
++	Smash4Probe::OnHostCompile(0, isRenderThread, (uint64)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - s4t0).count()); // patch 0231
+ 
+ 	FinishCompilation();
+ }
+ 
+ void RendererShaderVk::PreponeCompilation(bool isRenderThread)
+ {
++	const auto s4t0 = std::chrono::steady_clock::now(); // patch 0231: a wait for a shader's compile
+ 	ShaderVkThreadPool.s_compilationQueueMutex.lock();
+ 	bool isStillQueued = m_compilationState.hasState(COMPILATION_STATE::QUEUED);
+ 	if (isStillQueued)
+@@ -408,6 +412,7 @@ void RendererShaderVk::PreponeCompilation(bool isRenderThread)
+ 	{
+ 		m_compilationState.waitUntilValue(COMPILATION_STATE::DONE);
+ 		--g_compiled_shaders_async; // compilation caused a stall so we don't consider this one async
++		Smash4Probe::OnHostCompile(1, isRenderThread, (uint64)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - s4t0).count()); // patch 0231
+ 		return;
+ 	}
+ 	else
+@@ -415,6 +420,7 @@ void RendererShaderVk::PreponeCompilation(bool isRenderThread)
+ 		// compile synchronously
+ 		CompileInternal(isRenderThread);
+ 		m_compilationState.setValue(COMPILATION_STATE::DONE);
++		Smash4Probe::OnHostCompile(1, isRenderThread, (uint64)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - s4t0).count()); // patch 0231
+ 	}
+ }
+ 
+diff --git a/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanPipelineCompiler.cpp b/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanPipelineCompiler.cpp
+index e99a9a69..d4cde373 100644
+--- a/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanPipelineCompiler.cpp
++++ b/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanPipelineCompiler.cpp
+@@ -994,6 +994,7 @@ bool PipelineCompiler::Compile(bool forceCompile, bool isRenderThread, bool show
+ 	VkPipeline pipeline = VK_NULL_HANDLE;
+ 	VkResult result;
+ 	uint8 retryCount = 0;
++	const auto s4t0 = std::chrono::steady_clock::now(); // patch 0231: the slow-pass diagnostic's pipeline count
+ 	while (retryCount < 3)
+ 	{
+ 		std::shared_lock lock(vkRenderer->m_pipeline_cache_save_mutex);
+@@ -1003,6 +1004,8 @@ bool PipelineCompiler::Compile(bool forceCompile, bool isRenderThread, bool show
+ 			break;
+ 		retryCount++;
+ 	}
++	if (result == VK_SUCCESS)
++		Smash4Probe::OnHostCompile(2, isRenderThread, (uint64)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - s4t0).count()); // patch 0231
+ 
+ 	if (result == VK_ERROR_PIPELINE_COMPILE_REQUIRED_EXT)
+ 	{
+diff --git a/src/Cafe/OS/libs/coreinit/coreinit_FS.cpp b/src/Cafe/OS/libs/coreinit/coreinit_FS.cpp
+index 1626368d..e4f21338 100644
+--- a/src/Cafe/OS/libs/coreinit/coreinit_FS.cpp
++++ b/src/Cafe/OS/libs/coreinit/coreinit_FS.cpp
+@@ -1065,6 +1065,7 @@ namespace coreinit
+ 	{
+ 		_FSCmdIntro();
+ 		Smash4Probe::OnFsCommand(1, memory_getVirtualOffsetFromPointer(fsClient), memory_getVirtualOffsetFromPointer(fsCmdBlock), fsAsyncParams ? fsAsyncParams->ioMsgQueue.GetMPTR() : 0); // 0033, 0054
++		Smash4Probe::OnFsReadBytes((uint64)size * count); // patch 0231
+ 		if (size == 0 || count == 0 || dest == NULL)
+ 			dest = _tempFSSpace.GetPtr();
+ 		sint64 transferSizeS64 = (sint64)size * (sint64)count;
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 0cb5ea29..72afd160 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -3062,6 +3062,7 @@ namespace Smash4Net
+ 
+ 	bool Session::Start(const Config& cfg, Game* game, std::unique_ptr<Source> source)
+ 	{
++		FinishLinger(true);                             // 0231: an earlier session's linger first (as its End would have)
+ 		m_cfg = cfg;
+ 		if (!IsPeer(cfg.kind))
+ 			m_cfg.late = Late::Off;                 // 0143: the late input is a game session's (a replay or a stress session: 0142's)
+@@ -4835,6 +4836,20 @@ namespace Smash4Net
+ 		m_active = false;
+ 		m_agreeing = false;
+ 		m_endWhy = why;
++		if (m_src && IsPeer(m_cfg.kind) && m_started && lingerMs && m_cfg.lingerOnFrames)
++		{
++			// 0231: lingers on the caller's passes (Tick); what the boundary would answer is gone now (as after a blocking linger)
++			m_pending.clear();
++			m_lingering = true;
++			m_lingerCut = false;
++			const auto now = std::chrono::steady_clock::now();
++			m_lingerEnd = now + std::chrono::milliseconds(lingerMs);
++			m_lingerZ = now;
++			m_lingerPolls = 0;
++			m_lingerPollsMin = (lingerMs + 15) / 16;
++			LingerPoll();
++			return;
++		}
+ 		if (m_src && IsPeer(m_cfg.kind) && m_started && lingerMs)
+ 		{
+ 			// the other side may still need this side's last inputs (resent until acknowledged)
+@@ -4851,11 +4866,65 @@ namespace Smash4Net
+ 				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+ 			}
+ 		}
++		EndNow();
++	}
++
++	// 0231: a linger's poll: GekkoNet's (the other side's last inputs resent until acknowledged), the 'Z' every 20 ms
++	void Session::LingerPoll()
++	{
++		if (!m_src)
++			return;
++		m_src->Poll();
++		m_lingerPolls++;
++		const auto now = std::chrono::steady_clock::now();
++		if (!m_endNotice.empty() && now - m_lingerZ >= std::chrono::milliseconds(20))
++		{
++			m_lingerZ = now;
++			ForLinks([&](Link& l) { l.SendEnd(m_endNotice); });
++		}
++	}
++
++	bool Session::Tick()
++	{
++		if (!m_lingering)
++			return false;
++		if (m_lingerCut.load())
++		{
++			FinishLinger(false);
++			return true;
++		}
++		LingerPoll();
++		if (std::chrono::steady_clock::now() < m_lingerEnd || m_lingerPolls < m_lingerPollsMin)
++			return false;
++		FinishLinger(false);
++		return true;
++	}
++
++	void Session::FinishLinger(bool wait)
++	{
++		if (!m_lingering)
++			return;
++		while (wait && !m_lingerCut.load() && (std::chrono::steady_clock::now() < m_lingerEnd || m_lingerPolls < m_lingerPollsMin))
++		{
++			std::this_thread::sleep_for(std::chrono::milliseconds(1));
++			LingerPoll();
++		}
++		m_lingering = false;
++		EndNow();
++	}
++
++	Session::~Session()
++	{
++		FinishLinger(false);
++	}
++
++	void Session::EndNow()
++	{
+ 		SaveRecording();
+ 		if (m_src)
+ 			m_src->Leave();
+ 		if (m_game)
+-			m_game->Log("[net] the GekkoNet session ends: " + why + "; " + StatsText());
++			m_game->Log("[net] the GekkoNet session ends: " + m_endWhy + "; " + StatsText());
+ 		if (m_game && m_link && !m_link->TransportText().empty())
+ 			m_game->Log("[net] 0162: the link at the session's end: " + m_link->TransportText());
+ 		for (size_t i = 0; m_game && i < m_links.size(); i++)
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index b611af59..0d86e6e3 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -306,6 +306,11 @@ namespace Smash4Net
+ 		// refuses it (the default)
+ 		bool replayAnyBuild = false;
+ 		uint32_t lingerMs = 300;        // End(.., linger): GekkoNet polled that long before leaving (the other side's last inputs)
++		// 0231: the linger on the caller's passes (Session::Tick, one poll each) instead of End waiting it out (a 300 ms block of the
++		// game's logic thread at every match's end): it ends once lingerMs went by and at least one poll per 16 ms of it was made
++		// (the polls a blocking linger's frames would have had; a long pass doesn't shorten it), then the recording, the leave and
++		// the end's log lines. Nothing sent or checked changes. false: End waits it out (0127's)
++		bool lingerOnFrames = false;
+ 		// 0143: the late input (Host / Join only; delay stays the press-to-use, GekkoNet gets GekkoDelay(delay, late))
+ 		Late late = Late::Off;
+ 		int sideCorruptFrom = -1;       // tests only: the side channel's records of frames from here sent with a byte flipped (a lie)
+@@ -1232,9 +1237,18 @@ namespace Smash4Net
+ 		const LateStats& GetLateStats() const { return m_lst; }
+ 		const LinkStats* GetLinkStats() const { const Link* l = FirstLink(); return l ? &l->Stats() : nullptr; }
+ 		uint32_t GekkoLocalDelay() const { return GekkoDelay(m_cfg.delay, m_cfg.late); }
+-		// lingerMs: GekkoNet polled that long first (the other side's last inputs; the match's end)
++		// lingerMs: GekkoNet polled that long first (the other side's last inputs; the match's end); 0231: with cfg.lingerOnFrames the
++		// session is no longer Active at once and lingers on through Tick
+ 		void End(const std::string& why, uint32_t lingerMs = 0);
+ 		bool Active() const { return m_active; }
++		// 0231: a linger on the caller's passes: one poll (the 'Z' resent every 20 ms); the end made when it's over (true: just ended).
++		// Lingering: one is under way. FinishLinger: made now (wait: polled out to its end first, as End would have; else at once).
++		// CutLinger (any thread): the next Tick ends it at once (the title's shutdown)
++		bool Tick();
++		bool Lingering() const { return m_lingering; }
++		void FinishLinger(bool wait);
++		void CutLinger() { m_lingerCut = true; }
++		~Session();
+ 		bool Started() const { return m_started; }      // GekkoSessionStarted (stage 2; a stress session: at once)
+ 		// 0190: asked from another thread (the room link's: the other PC left the room mid-match): the session ends at its next boundary,
+ 		// or at once in a stall, the agreement or the hold, instead of after their timeouts (GekkoNet's 5 s); thread-safe, once per Start
+@@ -1243,7 +1257,8 @@ namespace Smash4Net
+ 		void ForgetAbort();                          // 0200: an earlier session's Abort forgotten (Start; the tests)
+ 		const std::string& Port1Hello() const { return m_hello[0]; }
+ 		const std::string& Port2Hello() const { return m_hello[1]; }
+-		std::string RecordingPath() const { return m_recorded; }  // the recording written at the end (empty: none)
++		// the recording written at the end (empty: none); 0231: while lingering the one that will be
++		std::string RecordingPath() const { return m_lingering && m_src && IsPeer(m_cfg.kind) ? m_cfg.recordPath : m_recorded; }
+ 		Link* GetLink() { return FirstLink(); }
+ 		// 0173: 3 - 4 players: the link to the player in `slot` (nullptr: this side's own, or none), the players, this side's slot, every hello,
+ 		// the slots that left mid-match
+@@ -1344,6 +1359,13 @@ namespace Smash4Net
+ 		AdvantageMeter m_adv;
+ 		std::vector<uint32_t> m_peerDelay;              // each slot's press-to-use (0: not known yet)
+ 		std::string m_endNotice;                        // this PC's 'Z' (resent while it lingers)
++		// 0231: the linger on Tick
++		bool m_lingering = false;
++		std::atomic<bool> m_lingerCut{ false };
++		std::chrono::steady_clock::time_point m_lingerEnd{}, m_lingerZ{};
++		uint32_t m_lingerPolls = 0, m_lingerPollsMin = 0;
++		void LingerPoll();
++		void EndNow();                                  // the end after the linger: the recording, the leave, the log lines, the resets
+ 		std::string m_endedBy;                          // the 'Z' that ended this PC's match
+ 		void MeshAdvantage(int frame);                  // the 'A' stamps sent, the meter updated (each live frame)
+ 		std::chrono::steady_clock::time_point m_zSeen{};   // when another PC's 'Z' came (its grace)
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 068b73d2..a325af3d 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -183,6 +183,29 @@ namespace Smash4Probe
+ 	static bool RbCalRead(uint64& out);                                             // 0161
+ 	static void RbRresBattleStart();                                                // 0147
+ 
++	// 0231: the slow-pass diagnostic's counters every part of the probe adds to (Smash4SlowPass.inl): Log()'s time and lines, the
++	// probe's own work by kind (SpScope), the guest threads' switches
++	static bool s_spOn = false;
++	static std::atomic<uint64> s_spLogNs{ 0 }, s_spLogLines{ 0 };
++	enum : uint32 { SPW_SETUP, SPW_SAVE, SPW_QZ, SPW_RESTORE, SPW_NET, SPW_CHECK, SPW_ATTRIB, SPW_END, SPW_N };
++	static std::atomic<uint64> s_spWork[SPW_N];
++	struct SpScope
++	{
++		uint32 k;
++		sint64 t0;
++		explicit SpScope(uint32 kind) : k(kind), t0(s_spOn ? NowNs() : 0) {}
++		~SpScope() { if (t0) s_spWork[k].fetch_add((uint64)(NowNs() - t0), std::memory_order_relaxed); }
++		SpScope(const SpScope&) = delete;
++		SpScope& operator=(const SpScope&) = delete;
++	};
++	static void SpThreadLoad(uint32 thread);
++	static void SpThreadStore(uint32 thread);
++	static void SpOnSwap();
++	static void SpOnPresent(sint64 totalNs);
++	static void SpOnFs(uint32 kind, uint32 thread);
++	static void SpOnPass();
++	static void SpReadSettings();
++
+ 	// one lock for every Log (0011: 0009's was a static inside the template, so one per argument list, not one in all)
+ 	static std::recursive_mutex& LogMutex()
+ 	{
+@@ -193,11 +216,17 @@ namespace Smash4Probe
+ 	template<typename... T>
+ 	static void Log(fmt::format_string<T...> f, T&&... args)
+ 	{
++		const sint64 spT0 = s_spOn ? NowNs() : 0;     // 0231: the slow-pass diagnostic's log time
+ 		std::unique_lock _l(LogMutex());               // patch 0009: the watchdog logs from its own host thread
+ 		if (s_log.is_open())
+ 		{
+ 			s_log << fmt::format(f, std::forward<T>(args)...) << '\n';
+ 			s_log.flush();
++			if (spT0)
++			{
++				s_spLogLines.fetch_add(1, std::memory_order_relaxed);
++				s_spLogNs.fetch_add((uint64)(NowNs() - spT0), std::memory_order_relaxed);
++			}
+ 		}
+ 	}
+ 
+@@ -593,6 +622,7 @@ namespace Smash4Probe
+ 	static void RbKtStore(uint32 thread);
+ 	void OnThreadLoad(uint32 thread)
+ 	{
++		SpThreadLoad(thread);                       // 0231
+ 		RbKtLoad(thread);
+ 		RbWorkLoad(thread);
+ 		Rb_AttribLoad(thread);                      // 0007: written since the last switch: between guest threads (host); 0033: deferred
+@@ -606,6 +636,7 @@ namespace Smash4Probe
+ 
+ 	void OnThreadStore(uint32 thread)
+ 	{
++		SpThreadStore(thread);                      // 0231
+ 		RbKtStore(thread);
+ 		if (thread)
+ 			Rb_AttribSwitch(thread);                // 0007: written during this thread's slice
+@@ -899,6 +930,7 @@ namespace Smash4Probe
+ 	static void RbOnSwapAny();                        // 0035
+ 	void OnSwap()
+ 	{
++		SpOnSwap();                                   // 0231
+ 		RbOnSwapAny();
+ 		if (!s_p2)
+ 			return;
+@@ -3144,6 +3176,7 @@ namespace Smash4Probe
+ 	}
+ 
+ #include "Cafe/Smash4/Smash4Logs.inl"              // patch 0213: the probe log and the checksums capped (rolled at a battle's start)
++#include "Cafe/Smash4/Smash4SlowPass.inl"          // patch 0231: the main-loop passes of 25 ms or more, where their time went
+ 
+ 	static void CsSessionStart()
+ 	{
+@@ -3605,6 +3638,7 @@ namespace Smash4Probe
+ 	// the state after frame s_frame (called before the next scene step)
+ 	static void CsFrame()
+ 	{
++		SpScope _sp(SPW_CHECK);                       // 0231
+ 		if (!s_csEvery || s_frame % s_csEvery != 0 || !s_csLog.is_open())
+ 			return;
+ 		const sint64 t0 = NowNs();
+@@ -4668,6 +4702,7 @@ namespace Smash4Probe
+ 	static RbStats s_rbSt, s_rbStAll;
+ 
+ 	static bool RbActive() { return s_rbMode != RB_OFF && s_rbSession && !s_rbStopped; }
++	static bool SpRbSessionNow() { return s_rbSession; }   // 0231
+ 
+ 	// ---- the region set ----
+ 	static sint32 RbPageIndex(uint32 a)
+@@ -4887,7 +4922,41 @@ namespace Smash4Probe
+ 		return v == 0 || ((v & 3) == 0 && v >= 0x0E000000 && v < Mem2End());   // 0151: MEM2's mapped end (0x50000000 before)
+ 	}
+ 
+-	static void RbScanOsObjects(uint32 start, uint32 end, bool log)
++	// ---- 0231: the set-up's own threads (the OS-object scan's search, the mirror's first fill) ----
++	// CEMU_SMASH4_RB_SETUP_THREADS (by default half the host's threads, 4 at most; 1: the logic thread alone, as before): host threads
++	// that only read guest memory (the search) or write the probe's own (the fill) while the logic thread waits in the set-up; what
++	// they find is handled on the logic thread in address order, so the regions, the exclusions and the mirror are the same bytes
++	static uint32 s_rbSetupThreads = 1;
++	static uint32 RbSetupThreadsAuto()
++	{
++		const uint32 hw = std::thread::hardware_concurrency();
++		return hw >= 4 ? (std::min)(hw / 2, 4u) : 1;
++	}
++	// f(i) for i in 0 .. n - 1, i 0 on this thread; a thread that can't be made runs its part here (the threads used)
++	template<typename F>
++	static uint32 RbSetupParallel(uint32 n, F&& f)
++	{
++		std::vector<std::thread> th;
++		std::vector<uint32> here;
++		for (uint32 i = 1; i < n; i++)
++		{
++			try
++			{
++				th.emplace_back([&f, i] { f(i); });
++			}
++			catch (const std::system_error&)
++			{
++				here.push_back(i);
++			}
++		}
++		f(0);
++		for (uint32 i : here)
++			f(i);
++		for (auto& t : th)
++			t.join();
++		return 1 + (uint32)th.size();
++	}
++	static void RbOsTagsInit()
+ 	{
+ 		static bool init = false;
+ 		if (!init)
+@@ -4899,8 +4968,10 @@ namespace Smash4Probe
+ 				s_rbTagFirst[t.tag & 0xFF] = true;           // stored as a host (little-endian) word
+ 			}
+ 		}
+-		start = (start + 3) & ~3u;
+-		uint32 found = 0;
++	}
++	// 0231: the words in [start, end) (4-aligned) that hold one of RB_TAGS (either byte order), in address order: reads only
++	static void RbOsCandidates(uint32 start, uint32 end, std::vector<uint32>& out)
++	{
+ 		for (uint32 a = start; a + 4 <= end; a += 4)
+ 		{
+ 			const uint8* p = memory_base + a;
+@@ -4908,6 +4979,44 @@ namespace Smash4Probe
+ 				continue;
+ 			const uint32 be = ((uint32)p[0] << 24) | ((uint32)p[1] << 16) | ((uint32)p[2] << 8) | p[3];
+ 			const uint32 le = ((uint32)p[3] << 24) | ((uint32)p[2] << 16) | ((uint32)p[1] << 8) | p[0];
++			for (auto& t : RB_TAGS)
++				if (be == t.tag || le == t.tag)
++				{
++					out.push_back(a);
++					break;
++				}
++		}
++	}
++	static uint64 s_rbOsScanNs = 0;                    // 0231: the set-up's scan (logged with its line)
++	static uint32 s_rbOsScanThreads = 1;
++	static void RbScanOsObjects(uint32 start, uint32 end, bool log)
++	{
++		RbOsTagsInit();
++		start = (start + 3) & ~3u;
++		uint32 found = 0;
++		// 0231: the search split over the set-up's threads for a big range (a region at the set-up); a page (a save's) on this thread
++		static std::vector<uint32> cand;              // (the logic thread's; kept, a save's page scans allocate nothing)
++		cand.clear();
++		const uint32 nt = end > start && end - start >= (16u << 20) ? s_rbSetupThreads : 1;
++		if (nt > 1)
++		{
++			const uint32 words = (end - start) / 4, per = (words + nt - 1) / nt;
++			std::vector<std::vector<uint32>> part(nt);
++			s_rbOsScanThreads = RbSetupParallel(nt, [&](uint32 i) {
++				const uint64 a0 = (uint64)start + (uint64)i * per * 4, a1 = (std::min)((uint64)end, a0 + (uint64)per * 4 + 3);
++				if (a0 < a1)
++					RbOsCandidates((uint32)a0, (uint32)a1, part[i]);
++			});
++			for (auto& v : part)
++				cand.insert(cand.end(), v.begin(), v.end());
++		}
++		else
++			RbOsCandidates(start, end, cand);
++		for (const uint32 a : cand)
++		{
++			const uint8* p = memory_base + a;
++			const uint32 be = ((uint32)p[0] << 24) | ((uint32)p[1] << 16) | ((uint32)p[2] << 8) | p[3];
++			const uint32 le = ((uint32)p[3] << 24) | ((uint32)p[2] << 16) | ((uint32)p[1] << 8) | p[0];
+ 			for (auto& t : RB_TAGS)
+ 			{
+ 				if (be != t.tag && le != t.tag)
+@@ -5562,8 +5671,11 @@ namespace Smash4Probe
+ 		}
+ 		RbThreadsRefresh();
+ 		RbTakeGpuCmd(true);                           // 0008: GX2's command pool and the display lists seen so far
++		const sint64 tScan = NowNs();                 // 0231: the scan's time (logged with the session's set-up)
++		s_rbOsScanThreads = 1;
+ 		for (auto& r : s_rbRegions)
+ 			RbScanOsObjects(r.start, r.end, true);
++		s_rbOsScanNs = (uint64)(NowNs() - tScan);
+ 		RbExMerge();
+ 	}
+ 
+@@ -6198,6 +6310,140 @@ namespace Smash4Probe
+ 			memcpy(dst + (size_t)r.firstPage * RB_PAGE, memory_base + r.pstart, r.pend - r.pstart);
+ 	}
+ 
++	// ---- 0231: the mirror's first fill on the set-up's threads; its memory kept across sessions and made before the battle ----
++	// The same bytes as RbCopyAll, in 16 MiB pieces taken in turn by the set-up's threads (the threads used)
++	static uint32 RbCopyAllPar(uint8* dst, uint32 threads)
++	{
++		struct Piece { size_t off; uint32 src, len; };
++		std::vector<Piece> pieces;
++		for (auto& r : s_rbRegions)
++			for (uint32 a = r.pstart; a < r.pend; a += (std::min)(r.pend - a, 16u << 20))
++				pieces.push_back({ (size_t)r.firstPage * RB_PAGE + (a - r.pstart), a, (std::min)(r.pend - a, 16u << 20) });
++		if (threads <= 1 || pieces.size() < 2)
++		{
++			for (auto& p : pieces)
++				memcpy(dst + p.off, memory_base + p.src, p.len);
++			return 1;
++		}
++		std::atomic<size_t> next{ 0 };
++		return RbSetupParallel((std::min)(threads, (uint32)pieces.size()), [&](uint32) {
++			for (size_t i; (i = next.fetch_add(1)) < pieces.size();)
++				memcpy(dst + pieces[i].off, memory_base + pieces[i].src, pieces[i].len);
++		});
++	}
++	// CEMU_SMASH4_RB_MIRROR_KEEP (on by default; off: 0151's, given back at the session's end): the mirror's host memory is kept past
++	// a session's end, so the next session's set-up only fills it (Sudden Death's too). CEMU_SMASH4_RB_MIRROR_EARLY (on by default):
++	// when a battle is armed and no kept mirror is big enough, a host thread makes one (its pages touched) during the battle's load:
++	// the last session's size, else what the regions' heaps hold now, with 256 MiB more room (not touched) for a heap made after the
++	// seed. The set-up waits for that thread, takes the memory when it is big enough (else makes it as before) and fills it
++	static bool s_rbMirrorKeep = true, s_rbMirrorEarlyOn = true;
++	struct RbJoinThread
++	{
++		std::thread t;
++		void Join() { if (t.joinable()) t.join(); }
++		~RbJoinThread() { Join(); }
++	};
++	static RbJoinThread s_rbMirrorThread;
++	static std::vector<uint8> s_rbMirrorNext;         // the thread's (taken by the set-up after the join)
++	static uint64 s_rbMirrorLastBytes = 0;            // the last session's mirror
++	static double s_rbMirrorNextMs = 0;               // the thread's time
++	static uint64 s_rbMirrorEarlyBytes = 0;
++	static uint32 s_rbMirrorEarlyMade = 0, s_rbMirrorEarlyUsed = 0, s_rbMirrorKeptUsed = 0;
++	static uint64 RbMirrorEstimate()
++	{
++		if (s_rbMirrorLastBytes)
++			return s_rbMirrorLastBytes;
++		auto pages = [](uint32 a, uint32 b) -> uint64 { return b > a ? (uint64)(((b + RB_PAGE - 1) & ~(RB_PAGE - 1)) - (a & ~(RB_PAGE - 1))) : 0; };
++		uint64 n = pages(RB_DATA_START, RB_DATA_END);
++		const RbHeap* root = nullptr;
++		for (auto& h : s_heapsAll)
++			if (h.caller == RB_ROOT_HEAP_CALLER)
++				root = &h;
++		if (root)
++			n += pages(root->start, root->start + root->size);
++		const uint32 fm = memory_readU32(RB_FIGHTER_MGR);
++		if (const RbHeap* fmh = fm ? RbHeapOf(fm) : nullptr)
++		{
++			n += pages(fmh->start, fmh->start + fmh->size);
++			for (auto& h : s_heapsAll)
++				if (h.start == fmh->start + fmh->size && h.caller == fmh->caller)
++				{
++					n += pages(h.start, h.start + h.size);
++					break;
++				}
++		}
++		if (RPLModule* m = RPLLoader_FindModuleByCodeAddr(STEP_SITE))
++			n += pages(RB_CAVE_START, m->regionMappingBase_text.GetMPTR() + m->regionSize_text);
++		uint32 es = 0, ee = 0;
++		if (RbEftRange(memory_readU32(RB_FX_MGR), es, ee))
++			n += pages(es, ee);
++		if (s_rbAnimOn && RbAnimRange(es, ee))
++			n += pages(es, ee);
++		return n;
++	}
++	// at a battle's arming (Det_OnBattleSeed): the thread started when the set-up would make the mirror
++	static void RbMirrorEarly()
++	{
++		if (!s_rbMirrorEarlyOn || s_rbMode == RB_OFF || s_rbSession)
++			return;
++		s_rbMirrorThread.Join();
++		const uint64 want = RbMirrorEstimate();
++		if (!want || s_rbMirror.capacity() >= want || s_rbMirrorNext.capacity() >= want)
++			return;
++		std::vector<uint8>().swap(s_rbMirrorNext);
++		s_rbMirrorEarlyBytes = want;
++		try
++		{
++			s_rbMirrorThread.t = std::thread([want] {
++				const sint64 t0 = NowNs();
++				try
++				{
++					std::vector<uint8> v;
++					v.reserve((size_t)want + (256u << 20));
++					v.resize((size_t)want);           // its pages touched now, not in the set-up
++					s_rbMirrorNext.swap(v);
++				}
++				catch (const std::bad_alloc&)
++				{
++				}
++				s_rbMirrorNextMs = (NowNs() - t0) / 1e6;
++			});
++			s_rbMirrorEarlyMade++;
++		}
++		catch (const std::system_error&)
++		{
++		}
++	}
++	// the set-up: the mirror's memory for `bytes` (the thread's or the kept one when big enough; else made); how it came, for the log
++	static std::string RbMirrorTake(size_t bytes, double& waitMs)
++	{
++		const sint64 t0 = NowNs();
++		s_rbMirrorThread.Join();
++		waitMs = (NowNs() - t0) / 1e6;
++		std::string how;
++		if (s_rbMirror.capacity() >= bytes && !s_rbMirror.empty())
++		{
++			how = fmt::format("kept from the last session ({} MiB)", s_rbMirror.size() >> 20);
++			s_rbMirrorKeptUsed++;
++		}
++		else if (s_rbMirrorNext.capacity() >= bytes)
++		{
++			s_rbMirror.swap(s_rbMirrorNext);
++			how = fmt::format("made before the battle ({} MiB touched in {:.0f} ms on its thread{})", s_rbMirror.size() >> 20, s_rbMirrorNextMs,
++				waitMs >= 0.5 ? fmt::format(", {:.0f} ms waited for", waitMs) : std::string());
++			s_rbMirrorEarlyUsed++;
++		}
++		else
++		{
++			how = s_rbMirrorNext.empty() ? std::string("made now") : fmt::format("made now (the one made before the battle, {} MiB, too small)",
++				s_rbMirrorNext.size() >> 20);
++			std::vector<uint8>().swap(s_rbMirror);   // a kept one too small: not copied into the new one
++		}
++		std::vector<uint8>().swap(s_rbMirrorNext);
++		s_rbMirror.resize(bytes);                     // within its room: no new allocation (the pages past the touched ones zeroed)
++		return how;
++	}
++
+ 	// 0060: where a rollback's time goes. Run 54's P132 (sync, depth 4, byte check on) ran at 54 - 59 fps with its batches 0.3 ms
+ 	// longer than P128's (10.95 against 10.66 ms avg); the restore phase (2.4 ms) was one number. Now each part of a restore, the
+ 	// heap checks (0023) wherever they run, the batch's end and the saves' own work and page copies are timed and logged every 600
+@@ -6474,6 +6720,7 @@ namespace Smash4Probe
+ 
+ 	static void RbSave(uint64 k, bool live)
+ 	{
++		SpScope _sp(SPW_SAVE);                        // 0231
+ 		RbStageSet(RBS_SAVE);                         // 0037
+ 		const sint64 t0 = NowNs();
+ 		if (live)
+@@ -6618,6 +6865,7 @@ namespace Smash4Probe
+ 
+ 	static bool RbRestore(uint64 f, uint64 F, uint64& pagesOut)
+ 	{
++		SpScope _sp(SPW_RESTORE);                     // 0231
+ 		RbStageSet(RBS_RESTORE);                      // 0037
+ 		RbExMerge();
+ 		pagesOut = 0;
+@@ -11869,9 +12117,27 @@ namespace Smash4Probe
+ 	// 0033: coreinit's FS was given a command (kind 0 an open, 1 a read, 2 a write) on the current guest thread
+ 	// 0054: with the FS client, command block and the result's message queue (0 for none), left out of the snapshot when the sound
+ 	// stream's thread uses them
++	// 0231: the slow-pass diagnostic's counts from Cemu's FS and renderer (any host thread)
++	void OnFsReadBytes(uint64 bytes)
++	{
++		if (s_spOn)
++			s_spFsBytes.fetch_add(bytes, std::memory_order_relaxed);
++	}
++	void OnHostCompile(uint32 kind, bool renderThread, uint64 ns)
++	{
++		if (!s_spOn || kind > 2)
++			return;
++		s_spCompN[kind].fetch_add(1, std::memory_order_relaxed);
++		s_spCompNs[kind].fetch_add(ns, std::memory_order_relaxed);
++		if (renderThread)
++			s_spCompRtNs[kind].fetch_add(ns, std::memory_order_relaxed);
++	}
++
+ 	void OnFsCommand(uint32 kind, uint32 client, uint32 block, uint32 queue)
+ 	{
+ 		(void)kind;
++		if (s_spOn)
++			SpOnFs(kind, PPCInterpreter_getCurrentInstance() ? CurThread() : 0);   // 0231
+ 		if (!s_rbSession || s_rbMode == RB_OFF)
+ 			return;
+ 		PPCInterpreter_t* hCPU = PPCInterpreter_getCurrentInstance();
+@@ -13669,6 +13935,8 @@ namespace Smash4Probe
+ 	static void NcTick(sint64 now);                   // 0212 (below)
+ 	void OnEmuVsync()
+ 	{
++		if (s_spOn)
++			s_spVsyncs.fetch_add(1, std::memory_order_relaxed);   // 0231
+ 		const sint64 now = NowNs();
+ 		NcTick(now);                                  // 0212: a regular vsync counted (the catch-up's extra ones aside)
+ 		std::unique_lock _l(s_ncMu);
+@@ -14106,6 +14374,7 @@ namespace Smash4Probe
+ 	}
+ 	void OnHostPresent(const HostPresent& p)
+ 	{
++		SpOnPresent(p.totalNs);                       // 0231
+ 		if (!s_dpOn.load(std::memory_order_relaxed))
+ 			return;
+ 		s_dpOpenGl.store(p.opengl, std::memory_order_relaxed);
+@@ -17052,6 +17321,7 @@ namespace Smash4Probe
+ 	enum : uint32 { RB_QZ_OFF = 0, RB_QZ_KEEP = 1, RB_QZ_ON = 2 };
+ 	static uint32 s_rbQzMode = RB_QZ_ON;
+ 	static uint64 s_rbQzCapBytes = 16ull << 20;
++	static bool s_rbQzEvictScan = false;               // 0231: CEMU_SMASH4_RB_QUARANTINE_EVICT=scan (the old O(n^2) pick of the oldest)
+ 	static bool s_rbQzHooked = false, s_rbQzAllocHooked = false;
+ 	struct RbQzEnt
+ 	{
+@@ -17335,6 +17605,7 @@ namespace Smash4Probe
+ 	{
+ 		if (!live || !RbQzOn())
+ 			return;
++		SpScope _sp(SPW_QZ);                          // 0231
+ 		s_rbQzLiveK = k;
+ 		std::vector<RbQzEnt> run;
+ 		{
+@@ -17362,12 +17633,26 @@ namespace Smash4Probe
+ 				else
+ 					++it;
+ 			}
++			// 0231: the oldest first, by one sort of the held blocks per save (the same blocks in the same order as the scan for the
++			// oldest per eviction, CEMU_SMASH4_RB_QUARANTINE_EVICT=scan, which was O(n^2): 1.6 s at the results' load, R228)
++			std::vector<std::map<uint32, RbQzEnt>::iterator> byAge;
++			size_t ageAt = 0;
++			if (s_rbQzBytes > s_rbQzCapBytes && !s_rbQz.empty() && !s_rbQzEvictScan)
++			{
++				byAge.reserve(s_rbQz.size());
++				for (auto it = s_rbQz.begin(); it != s_rbQz.end(); ++it)
++					byAge.push_back(it);
++				std::sort(byAge.begin(), byAge.end(), [](const auto& a, const auto& b) { return a->second.seq < b->second.seq; });
++			}
+ 			while (s_rbQzBytes > s_rbQzCapBytes && !s_rbQz.empty())
+ 			{
+ 				auto old = s_rbQz.begin();
+-				for (auto it = s_rbQz.begin(); it != s_rbQz.end(); ++it)
+-					if (it->second.seq < old->second.seq)
+-						old = it;
++				if (!s_rbQzEvictScan)
++					old = byAge[ageAt++];
++				else
++					for (auto it = s_rbQz.begin(); it != s_rbQz.end(); ++it)
++						if (it->second.seq < old->second.seq)
++							old = it;
+ 				s_rbQzEvicted++;
+ 				if (s_rbQzEvictLogged < 4)
+ 				{
+@@ -22598,7 +22883,7 @@ namespace Smash4Probe
+ 	static void RbRfPoke(uint32 a, uint8 v)
+ 	{
+ 		memory_base[a] = v;
+-		if (!s_rbMirror.empty())
++		if (s_rbSession && !s_rbMirror.empty())       // 0231: a mirror kept past its session isn't the store's
+ 			for (auto& r : s_rbRegions)
+ 				if (a >= r.pstart && a < r.pend)
+ 				{
+@@ -28628,6 +28913,7 @@ namespace Smash4Probe
+ 
+ 	static void RbNetEnd(const std::string& why)
+ 	{
++		SpScope _sp(SPW_NET);                         // 0231
+ 		if (!RbNetOn() || !s_net.Active())
+ 			return;
+ 		if (RbNetGameKind())
+@@ -28723,6 +29009,7 @@ namespace Smash4Probe
+ 
+ 	static void RbNetBoundary(uint64 K)
+ 	{
++		SpScope _sp(SPW_NET);                         // 0231
+ 		if (!RbNetOn())
+ 			return;
+ 		const bool game = RbNetGameKind();
+@@ -29178,6 +29465,9 @@ namespace Smash4Probe
+ 			s_ncCatchSetting = -1;                    // 0212: CEMU_SMASH4_NET_CATCHUP read again
+ 			if (ParseEnv("CEMU_SMASH4_NET_WAIT", v) && v)
+ 				s_netCfg.barrierTimeoutMs = std::min<uint32>(v, 3600) * 1000;
++			// 0231: CEMU_SMASH4_NET_LINGER=frames (the default: the match's end lingers on the main loop's passes, one poll each),
++			// block (0127's: the logic thread waits it out, 300 ms at every match's end)
++			s_netCfg.lingerOnFrames = !(Setting("CEMU_SMASH4_NET_LINGER") && IEq(Setting("CEMU_SMASH4_NET_LINGER"), "block"));
+ 			s_netLocalAuto = true;
+ 			s_netLocal = Smash4Net::PadId();
+ 			if (const char* lp = Setting("CEMU_SMASH4_NET_LOCAL_PAD"); lp && *lp && !IEq(lp, "auto"))
+@@ -29787,6 +30077,7 @@ namespace Smash4Probe
+ 	{
+ 		if (!s_rbAttrib)
+ 			return;
++		SpScope _sp(SPW_ATTRIB);                      // 0231
+ 		s_rbAttribSwitches++;
+ 		if (!s_rbAttribDefer || RbAttribClass(owner) == 0)
+ 		{
+@@ -29805,6 +30096,7 @@ namespace Smash4Probe
+ 	{
+ 		if (!s_rbAttrib)
+ 			return;
++		SpScope _sp(SPW_ATTRIB);                      // 0231
+ 		if (!s_rbAttribDefer)
+ 		{
+ 			s_rbAttribSwitches++;
+@@ -29826,6 +30118,7 @@ namespace Smash4Probe
+ 
+ 	static void RbAttribStart(uint64 F)
+ 	{
++		SpScope _sp(SPW_ATTRIB);                      // 0231
+ 		RbStageSet(RBS_ATTRIB);                       // 0037
+ 		if (!s_rbWatch)
+ 			return;
+@@ -29893,6 +30186,7 @@ namespace Smash4Probe
+ 	// a range's bits: 1 the logic thread in the step, 4 the logic thread outside it (the draw side, the loop), 2 another thread
+ 	static void RbAttribFinish()
+ 	{
++		SpScope _sp(SPW_ATTRIB);                      // 0231
+ 		RbStageSet(RBS_ATTRIB);                       // 0037
+ 		s_rbAttrib = false;
+ 		s_rbGNames.clear();
+@@ -30322,8 +30616,9 @@ namespace Smash4Probe
+ 		s_rbAttrib = false;
+ 		s_rbRerun = s_rbInStepNow = s_rbSkipClose = false;
+ 		s_rbWin = false;
+-		// give the memory back for the menus
+-		std::vector<uint8>().swap(s_rbMirror);
++		// give the memory back for the menus (0231: the mirror's kept for the next session, CEMU_SMASH4_RB_MIRROR_KEEP)
++		if (!s_rbMirrorKeep)
++			std::vector<uint8>().swap(s_rbMirror);
+ 		std::vector<uint32>().swap(s_rbStamp);
+ 		std::vector<RbFrame>().swap(s_rbRingBuf);
+ 		std::vector<uint8>().swap(s_rbChkData);
+@@ -30332,6 +30627,7 @@ namespace Smash4Probe
+ 
+ 	static bool Rb_SessionInit(uint64 F)
+ 	{
++		SpScope _sp(SPW_SETUP);                       // 0231
+ 		s_rbSt = RbStats();
+ 		s_rbStAll = RbStats();
+ 		s_rbStopped = false;
+@@ -30466,6 +30762,7 @@ namespace Smash4Probe
+ 		}
+ 		const sint64 t0 = NowNs();
+ 		RbBuildRegions();
++		const double regionsMs = (NowNs() - t0) / 1e6; // 0231: the set-up's parts, logged with its line
+ 		RbStreamSessionReset();                       // 0178: right after the regions (s_rbEx built again)
+ 		s_rbRingSize = s_rbMode == RB_NET ? (uint32)s_netReach + 3                    // 0120: every frame GekkoNet may load, and the batch's end
+ 			: std::max<uint32>(s_rbMode == RB_MISPREDICT ? s_rbDelay : s_rbDepth, 1) + 3;
+@@ -30490,16 +30787,25 @@ namespace Smash4Probe
+ 			}
+ 		}
+ 		const sint64 tMirror = NowNs();
++		std::string mirrorHow;
++		double mirrorWaitMs = 0, mirrorMemMs = 0, mirrorFillMs = 0;
++		uint32 fillThreads = 1;
+ 		try
+ 		{
+-			s_rbMirror.resize((size_t)s_rbPages * RB_PAGE);
+-			RbCopyAll(s_rbMirror.data());
++			// 0231: the memory kept or made before the battle when there is one (else made here, 0151's), filled on the set-up's threads
++			mirrorHow = RbMirrorTake((size_t)s_rbPages * RB_PAGE, mirrorWaitMs);
++			const sint64 tFill = NowNs();
++			mirrorMemMs = (tFill - tMirror) / 1e6;
++			fillThreads = RbCopyAllPar(s_rbMirror.data(), s_rbSetupThreads);
++			mirrorFillMs = (NowNs() - tFill) / 1e6;
+ 		}
+ 		catch (const std::bad_alloc&)
+ 		{
++			std::vector<uint8>().swap(s_rbMirror);
+ 			Log("[rb] rollback OFF for this session: no memory for the mirror ({} MiB)", (uint64)s_rbPages * RB_PAGE >> 20);
+ 			return false;
+ 		}
++		s_rbMirrorLastBytes = (uint64)s_rbPages * RB_PAGE;
+ 		s_rbMirrorMs = (NowNs() - tMirror) / 1e6;     // 0151: the mirror's cost, logged with the region set
+ 		if (s_rbWatch)
+ 			RbWwResetRegions();
+@@ -30518,6 +30824,11 @@ namespace Smash4Probe
+ 		Log("[rb] 0151: the snapshot's mirror: {} MiB of host RAM ({} pages, one copy of every region), allocated and filled (the first save) in "
+ 			"{:.0f} ms; MEM2 {}{}", ((uint64)s_rbPages * RB_PAGE) >> 20, s_rbPages, s_rbMirrorMs, Mem2Text(), Mem2Extended() ? " (extended: the "
+ 			"bigger heaps make the mirror bigger; the per-frame deltas are the pages a frame writes, as without the pack)" : "");
++		Log("[rb] 0231: the set-up's parts: the regions {:.1f} ms (the OS-object scan {:.1f} ms on {} thread{}), the mirror's memory {:.1f} ms ({}), "
++			"its fill {:.1f} ms on {} thread{}, the rest {:.1f} ms (CEMU_SMASH4_RB_SETUP_THREADS {}, CEMU_SMASH4_RB_MIRROR_KEEP {}, "
++			"CEMU_SMASH4_RB_MIRROR_EARLY {})", regionsMs, s_rbOsScanNs / 1e6, s_rbOsScanThreads, s_rbOsScanThreads == 1 ? "" : "s", mirrorMemMs,
++			mirrorHow, mirrorFillMs, fillThreads, fillThreads == 1 ? "" : "s", (NowNs() - t0) / 1e6 - regionsMs - s_rbMirrorMs, s_rbSetupThreads,
++			s_rbMirrorKeep ? "on" : "off", s_rbMirrorEarlyOn ? "on" : "off");
+ 		Log("[rb] session {} at frame {}: mode {} ({}), store {} ({} frames kept), dirty pages from {}{}; set up in {:.0f} ms", s_sessionIndex, F, RB_MODE_NAMES[s_rbMode],
+ 			s_rbMode == RB_SYNC ? fmt::format("every {} frames back {} frames, from frame {}, whole passes re-run{}", s_rbEvery, s_rbDepth, s_rbFrom,
+ 				s_rbCheck ? ", byte check on" : "")
+@@ -30939,6 +31250,15 @@ namespace Smash4Probe
+ 		s_rbQzCapBytes = 16ull << 20;
+ 		if (ParseEnv("CEMU_SMASH4_RB_QUARANTINE_MB", v))
+ 			s_rbQzCapBytes = (uint64)std::clamp<uint32>(v, 1, 256) << 20;
++		s_rbQzEvictScan = Setting("CEMU_SMASH4_RB_QUARANTINE_EVICT") && IEq(Setting("CEMU_SMASH4_RB_QUARANTINE_EVICT"), "scan"); // 0231
++		// 0231: the set-up's threads, the mirror kept / made before the battle
++		s_rbSetupThreads = RbSetupThreadsAuto();
++		if (ParseEnv("CEMU_SMASH4_RB_SETUP_THREADS", v) && v)
++			s_rbSetupThreads = (std::min)(v, 16u);
++		s_rbMirrorKeep = !(Setting("CEMU_SMASH4_RB_MIRROR_KEEP") && (!strcmp(Setting("CEMU_SMASH4_RB_MIRROR_KEEP"), "0") ||
++			IEq(Setting("CEMU_SMASH4_RB_MIRROR_KEEP"), "off")));
++		s_rbMirrorEarlyOn = !(Setting("CEMU_SMASH4_RB_MIRROR_EARLY") && (!strcmp(Setting("CEMU_SMASH4_RB_MIRROR_EARLY"), "0") ||
++			IEq(Setting("CEMU_SMASH4_RB_MIRROR_EARLY"), "off")));
+ 		s_rbFgOn = !(Setting("CEMU_SMASH4_RB_FACE_GPU") && (!strcmp(Setting("CEMU_SMASH4_RB_FACE_GPU"), "0") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_FACE_GPU"), "off")));      // 0142
+ 		s_rbFaceWaitUs = 1000;
+@@ -37394,6 +37714,7 @@ namespace Smash4Probe
+ 
+ 	static void Det_EndSession(const char* why)
+ 	{
++		SpScope _sp(SPW_END);                         // 0231
+ 		if (!s_session)
+ 			return;
+ 		Det_LogStats("end of");
+@@ -37497,6 +37818,7 @@ namespace Smash4Probe
+ 		RbMsOnBattleSeed();                           // 0188: this netplay match's shared seeds (s_battleSeed, the clock seed next)
+ 		RnPreReset();                                 // 0161: the load's draws from here
+ 		Log("[det] armed: battle seed 0x{:08x}; the session starts at the next battle logic step", s_battleSeed);
++		RbMirrorEarly();                              // 0231: the rollback mirror's memory made during the battle's load
+ 	}
+ 
+ 	static void Det_OnLogicStep(PPCInterpreter_t* hCPU)
+@@ -37842,6 +38164,12 @@ namespace Smash4Probe
+ 	// ---- the HLE handlers ----
+ 	static void HLE_DetSceneStep(PPCInterpreter_t* hCPU)
+ 	{
++		SpOnPass();                                   // 0231: the slow-pass diagnostic
++		if (s_net.Lingering())                        // (the main loop's thread: the one that ended the session)
++		{
++			SpScope _sp(SPW_NET);
++			s_net.Tick();                             // 0231: a netplay match's end lingers one poll a pass (CEMU_SMASH4_NET_LINGER)
++		}
+ 		MtSceneStep(hCPU);                            // 0064
+ 		Det_OnSceneStep(hCPU, false);
+ 		RunDisplacedDet(hCPU, DET_SCENE_STEP_SITE, DET_SCENE_STEP_WORD);
+@@ -40205,6 +40533,8 @@ namespace Smash4Probe
+ 		const bool net = s_net.Active();
+ 		if (net)
+ 			s_net.Abort("Cemu is stopping the game (0200)");
++		s_net.CutLinger();                            // 0231: a linger under way ends at the logic thread's next pass
++		s_rbMirrorThread.Join();                      // 0231: the mirror's thread (host memory only) done
+ 		Log("[rm] 0200: the title is shutting down: the probe's threads stopped touching the game's memory{}", net ?
+ 			"; the netplay session asked to end" : "");
+ 	}
+@@ -40212,6 +40542,9 @@ namespace Smash4Probe
+ 	void Install()
+ 	{
+ 		s_titleGone = false;                          // 0200: a title runs again
++		s_spOn = false;                               // 0231: until the settings are read
++		s_net.FinishLinger(false);                    // 0231: an earlier title's linger ended (its recording written)
++		s_rbMirrorThread.Join();
+ 		s_active = false;
+ 		s_lpApplied = false;                          // 0229: the loop-top order only where its install applies it
+ 		GX2::GX2LoopTopEnable(false);
+@@ -40252,6 +40585,7 @@ namespace Smash4Probe
+ 			Log("0226: the on-screen debug text: {} ({}); a player's messages are always drawn, every line logged as before", osd ? "drawn" :
+ 				"not drawn, logged as [osd] lines", s_overlayWhy.empty() ? std::string("forced") : s_overlayWhy);
+ 		}
++		SpReadSettings();                             // 0231: the slow-pass diagnostic
+ 		{
+ 			std::string startFile;                        // 0207: the file as Cemu started (what was read before this install)
+ 			size_t startCount = 0;
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 34ca3d2a..04b92fb5 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -240,6 +240,11 @@ namespace Smash4Probe
+ 	// patch 0033: coreinit's FS was given a command on the current guest thread (kind 0 an open, 1 a read, 2 a write); patch 0054:
+ 	// with the FS client, the command block and the async result's message queue (0: none)
+ 	void OnFsCommand(uint32 kind, uint32 client, uint32 block, uint32 queue);
++	// patch 0231 (the slow-pass diagnostic): the bytes a read asked for (__FSReadFileAsyncEx); Cemu's own compiles, any host thread: kind 0
++	// a shader compiled (GLSL to SPIR-V, its module), 1 a thread waited for a shader's compile (PreponeCompilation), 2 a pipeline made
++	// (vkCreateGraphicsPipelines, its time); renderThread: Cemu's GPU thread's; ns: the host time it took. Counters only (atomics)
++	void OnFsReadBytes(uint64 bytes);
++	void OnHostCompile(uint32 kind, bool renderThread, uint64 ns);
+ 	// patch 0035: AX voices. OnAxVoiceStart: a voice starts (AXSetVoiceState(1)) with these samples; true when it repeats, after a
+ 	// rollback's restore, a voice started before it (it then plays on but isn't mixed). OnAxVoiceStop: it stopped or was freed /
+ 	// acquired. AxVoiceMuted: whether the mixer leaves the voice out (any thread)
+diff --git a/src/Cafe/Smash4/Smash4SlowPass.inl b/src/Cafe/Smash4/Smash4SlowPass.inl
+new file mode 100644
+index 00000000..ab131de8
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4SlowPass.inl
+@@ -0,0 +1,312 @@
++// patch 0231: the slow-pass diagnostic (included by Smash4Probe.cpp, inside namespace Smash4Probe, after Smash4Logs.inl)
++//
++// Every live main-loop pass (from one live scene step of the main loop to the next: a rollback's re-run passes are folded into the
++// live pass they run in) that took CEMU_SMASH4_SLOW_PASS_MS (25 ms by default; 0: off) or more is logged as a "[slow] 0231:" line,
++// in and outside rollback sessions (menus, load screens, a battle's first and last frames, the results): where it was (the session and
++// its frame, or the menus), its total and where the time went:
++//   - the guest threads' host time in it (OnThreadLoad / OnThreadStore: the probe's hooks in the scheduler), the main loop's thread
++//     first, then the others by time, and "idle" (no guest thread ran: Cemu waited, for the GPU, a vsync, a timer, a file);
++//   - when in it the game swapped (GX2SwapScanBuffers), Cemu's presents (how many, the longest), the emulated vsyncs;
++//   - the probe's own work (inside the threads' time): the rollback set-up, saves (of them 0142's quarantine), restores, netplay,
++//     checksums, the attribution, the session's end, log lines (their count and time);
++//   - the file commands the game gave coreinit's FS (opens, reads and their bytes, writes; how many on the main loop's thread);
++//   - Cemu's own compiles (any host thread): shaders compiled, waits for a shader's compile (on the GPU thread: a stall), pipelines made.
++// Capped: the first CEMU_SMASH4_SLOW_PASS_MAX (200) of a span (a session, or the menus between two), then only those of 100 ms or
++// more (100 more); each span ends with a summary line. Costs: two clock reads a guest thread switch, a few atomics a pass.
++
++// the probe's own work, by kind (SpScope: the time in a scope added to its kind while the diagnostic is on)
++static const char* const SPW_NAMES[SPW_N] = { "rb set-up", "saves", "of them 0142's quarantine", "restores", "netplay", "checksums",
++	"the attribution", "the session's end" };
++static uint32 s_spMs = 25, s_spMax = 200;
++static constexpr uint32 SP_BIG_MS = 100, SP_BIG_MAX = 100;
++// the guest threads' host time this pass, by thread (slots taken on a thread's first run, kept; only their times are taken each pass)
++struct SpThr
++{
++	std::atomic<uint32> t{ 0 };
++	std::atomic<uint64> ns{ 0 };
++};
++static constexpr uint32 SP_THR = 64;
++static SpThr s_spThr[SP_THR];
++static std::atomic<uint64> s_spThrMore{ 0 };     // threads past the table
++thread_local uint32 t_spThread = 0;
++thread_local sint64 t_spLoadNs = 0;
++// a pass's marks and counts (any thread)
++static std::atomic<sint64> s_spSwapNs{ 0 };      // the pass's first GX2SwapScanBuffers
++static std::atomic<uint32> s_spPresents{ 0 }, s_spVsyncs{ 0 };
++static std::atomic<sint64> s_spPresentLastNs{ 0 };
++static std::atomic<uint64> s_spPresentMaxNs{ 0 };
++static std::atomic<uint32> s_spFs[3], s_spFsMain{ 0 };
++static std::atomic<uint64> s_spFsBytes{ 0 };
++static std::atomic<uint32> s_spCompN[3];
++static std::atomic<uint64> s_spCompNs[3], s_spCompRtNs[3];
++// the main loop's passes
++static uint32 s_spThread = 0;                    // the main loop's thread (the first to step a scene)
++static sint64 s_spPassT0 = 0;
++static uint64 s_spPass = 0;
++static uint32 s_spRerun = 0;                     // re-run passes folded into this one
++static uint64 s_spLog0 = 0, s_spLines0 = 0;      // Log()'s totals at the pass's start
++// the span (a session, or the menus after one): its counts
++static sint64 s_spSpan = -1;
++static uint64 s_spSpanPasses = 0, s_spSpanSlow = 0, s_spSpanLogged = 0, s_spSpanBig = 0, s_spSpanFrom = 0;
++static double s_spSpanLongest = 0, s_spSpanSlowMs = 0;
++static uint64 s_spSpanLongestPass = 0, s_spSpanLongestFrame = 0;
++static bool s_spSpanLongestInSession = false;
++
++static bool SpRbSessionNow();                    // (with 0007's session flags)
++
++static void SpReadSettings()
++{
++	uint32 v;
++	s_spMs = 25;
++	if (ParseEnv("CEMU_SMASH4_SLOW_PASS_MS", v))
++		s_spMs = (std::min)(v, 60000u);
++	s_spMax = 200;
++	if (ParseEnv("CEMU_SMASH4_SLOW_PASS_MAX", v))
++		s_spMax = (std::min)(v, 100000u);
++	s_spOn = s_spMs != 0;
++	s_spPassT0 = 0;
++	s_spSpan = -1;
++	s_spThread = 0;
++	if (s_spOn)
++		Log("[slow] 0231: main-loop passes of {} ms or more logged (CEMU_SMASH4_SLOW_PASS_MS; the first {} of a session or of the menus between two, "
++			"CEMU_SMASH4_SLOW_PASS_MAX, then those of {} ms or more, {} more): where the time went", s_spMs, s_spMax, SP_BIG_MS, SP_BIG_MAX);
++	else
++		Log("[slow] 0231: the slow-pass diagnostic is off (CEMU_SMASH4_SLOW_PASS_MS=0)");
++}
++
++static void SpAddThread(uint32 t, uint64 ns)
++{
++	const uint32 h = (t >> 6) % SP_THR;
++	for (uint32 i = 0; i < SP_THR; i++)
++	{
++		SpThr& s = s_spThr[(h + i) % SP_THR];
++		uint32 cur = s.t.load(std::memory_order_relaxed);
++		if (cur == 0 && (s.t.compare_exchange_strong(cur, t) || cur == t))
++			cur = t;
++		if (cur == t)
++		{
++			s.ns.fetch_add(ns, std::memory_order_relaxed);
++			return;
++		}
++	}
++	s_spThrMore.fetch_add(ns, std::memory_order_relaxed);
++}
++static void SpThreadLoad(uint32 thread)
++{
++	if (!s_spOn)
++		return;
++	t_spThread = thread;
++	t_spLoadNs = NowNs();
++}
++static void SpThreadStore(uint32 thread)
++{
++	if (!s_spOn || !thread || thread != t_spThread)
++	{
++		t_spThread = 0;
++		return;
++	}
++	SpAddThread(thread, (uint64)(NowNs() - t_spLoadNs));
++	t_spThread = 0;
++}
++static void SpOnSwap()
++{
++	if (!s_spOn)
++		return;
++	sint64 z = 0;
++	s_spSwapNs.compare_exchange_strong(z, NowNs());
++}
++static void SpOnPresent(sint64 totalNs)
++{
++	if (!s_spOn)
++		return;
++	s_spPresents.fetch_add(1, std::memory_order_relaxed);
++	s_spPresentLastNs.store(NowNs(), std::memory_order_relaxed);
++	uint64 m = s_spPresentMaxNs.load(std::memory_order_relaxed);
++	while ((uint64)(std::max)(totalNs, (sint64)0) > m && !s_spPresentMaxNs.compare_exchange_weak(m, (uint64)totalNs))
++	{
++	}
++}
++static void SpOnFs(uint32 kind, uint32 thread)
++{
++	if (!s_spOn || kind > 2)
++		return;
++	s_spFs[kind].fetch_add(1, std::memory_order_relaxed);
++	if (thread && thread == s_spThread)
++		s_spFsMain.fetch_add(1, std::memory_order_relaxed);
++}
++
++static std::string SpMs(double ms) { return fmt::format("{:.1f}", ms); }
++
++static void SpSpanSummary()
++{
++	if (s_spSpan < 0 || !s_spSpanPasses)
++		return;
++	const std::string what = s_spSpan & 1 ? fmt::format("session {}", s_spSpan >> 1) : s_spSpan >> 1 ? fmt::format("the menus after session {}",
++		s_spSpan >> 1) : std::string("the menus before the first session");
++	Log("[slow] 0231: {} (passes {} - {}): {} passes, {} of {} ms or more ({} ms in all; {} logged{}), the longest {} ms (pass {}{})", what,
++		s_spSpanFrom, s_spSpanFrom + s_spSpanPasses - 1, s_spSpanPasses, s_spSpanSlow, s_spMs, SpMs(s_spSpanSlowMs), s_spSpanLogged,
++		s_spSpanSlow > s_spSpanLogged ? fmt::format(", {} past the cap", s_spSpanSlow - s_spSpanLogged) : std::string(),
++		SpMs(s_spSpanLongest), s_spSpanLongestPass, s_spSpanLongestInSession ? fmt::format(", frame {}", s_spSpanLongestFrame) : std::string());
++}
++
++// the pass that ends now: taken, logged when slow
++static void SpClosePass(sint64 now)
++{
++	const double ms = (now - s_spPassT0) / 1e6;
++	// what happened in it (taken every pass: the next starts from zero)
++	struct T { uint32 t; uint64 ns; };
++	std::vector<T> thr;
++	uint64 thrSum = 0;
++	for (auto& s : s_spThr)
++	{
++		const uint32 t = s.t.load(std::memory_order_relaxed);
++		if (!t)
++			continue;
++		const uint64 ns = s.ns.exchange(0, std::memory_order_relaxed);
++		if (ns)
++		{
++			thr.push_back({ t, ns });
++			thrSum += ns;
++		}
++	}
++	const uint64 thrMore = s_spThrMore.exchange(0);
++	thrSum += thrMore;
++	uint64 work[SPW_N];
++	for (uint32 i = 0; i < SPW_N; i++)
++		work[i] = s_spWork[i].exchange(0, std::memory_order_relaxed);
++	const sint64 swap = s_spSwapNs.exchange(0);
++	const uint32 presents = s_spPresents.exchange(0), vsyncs = s_spVsyncs.exchange(0);
++	const sint64 presentLast = s_spPresentLastNs.exchange(0);
++	const uint64 presentMax = s_spPresentMaxNs.exchange(0);
++	uint32 fs[3];
++	for (uint32 i = 0; i < 3; i++)
++		fs[i] = s_spFs[i].exchange(0);
++	const uint32 fsMain = s_spFsMain.exchange(0);
++	const uint64 fsBytes = s_spFsBytes.exchange(0);
++	uint32 compN[3];
++	uint64 compNs[3], compRt[3];
++	for (uint32 i = 0; i < 3; i++)
++	{
++		compN[i] = s_spCompN[i].exchange(0);
++		compNs[i] = s_spCompNs[i].exchange(0);
++		compRt[i] = s_spCompRtNs[i].exchange(0);
++	}
++	const uint64 logNs = s_spLogNs.load() - s_spLog0, lines = s_spLogLines.load() - s_spLines0;
++	const uint32 rerun = s_spRerun;
++	s_spSpanPasses++;
++	if (ms < s_spMs)
++		return;
++	s_spSpanSlow++;
++	s_spSpanSlowMs += ms;
++	if (ms > s_spSpanLongest)
++	{
++		s_spSpanLongest = ms;
++		s_spSpanLongestPass = s_spPass;
++		s_spSpanLongestFrame = s_frame;
++		s_spSpanLongestInSession = s_session;
++	}
++	const bool big = ms >= SP_BIG_MS;
++	if (s_spSpanLogged >= s_spMax && (!big || s_spSpanBig >= SP_BIG_MAX))
++		return;
++	if (s_spSpanLogged >= s_spMax)
++		s_spSpanBig++;
++	s_spSpanLogged++;
++	// the line
++	std::sort(thr.begin(), thr.end(), [](const T& a, const T& b) { return a.ns > b.ns; });
++	const auto names = ActiveThreadNames();
++	auto name = [&](uint32 t) { auto it = names.find(t); return fmt::format("'{}'", it == names.end() ? "(gone)" : it->second); };
++	std::string th;
++	for (auto& e : thr)
++		if (e.t == s_spThread)
++			th = fmt::format("{} {} (the main loop)", name(e.t), SpMs(e.ns / 1e6));
++	if (th.empty())
++		th = "the main loop's thread 0.0";
++	uint32 shown = 0;
++	uint64 restNs = thrMore;
++	uint32 rest = thrMore ? 1 : 0;
++	for (auto& e : thr)
++	{
++		if (e.t == s_spThread)
++			continue;
++		if (shown < 4 && e.ns >= 500000)
++		{
++			th += fmt::format(", {} {}", name(e.t), SpMs(e.ns / 1e6));
++			shown++;
++		}
++		else
++		{
++			restNs += e.ns;
++			rest++;
++		}
++	}
++	if (rest)
++		th += fmt::format(", {} more {}", rest, SpMs(restNs / 1e6));
++	const double idle = (std::max)(0.0, ms - thrSum / 1e6);
++	std::string marks;
++	if (swap)
++		marks += fmt::format("the game's swap at +{}", SpMs((swap - s_spPassT0) / 1e6));
++	if (presents)
++		marks += fmt::format("{}{} present{} (the last at +{}, the longest {} ms)", marks.empty() ? "" : ", ", presents, presents == 1 ? "" : "s",
++			SpMs((presentLast - s_spPassT0) / 1e6), SpMs(presentMax / 1e6));
++	marks += fmt::format("{}{} vsync{}", marks.empty() ? "" : ", ", vsyncs, vsyncs == 1 ? "" : "s");
++	std::string probe;
++	for (uint32 i = 0; i < SPW_N; i++)
++		if (work[i] >= 100000)
++			probe += fmt::format("{}{} {}", probe.empty() ? "" : ", ", SPW_NAMES[i], SpMs(work[i] / 1e6));
++	if (lines)
++		probe += fmt::format("{}log {} ({} lines)", probe.empty() ? "" : ", ", SpMs(logNs / 1e6), lines);
++	std::string files;
++	if (fs[0] || fs[1] || fs[2])
++		files = fmt::format("; files: {} opens, {} reads ({:.1f} MiB), {} writes ({} on the main loop's thread)", fs[0], fs[1], fsBytes / 1048576.0,
++			fs[2], fsMain);
++	std::string cemu;
++	static const char* const COMP[3] = { "shaders compiled", "waits for a shader's compile", "pipelines made" };
++	for (uint32 i = 0; i < 3; i++)
++		if (compN[i])
++			cemu += fmt::format("{}{} {} {} ms (on the GPU thread {})", cemu.empty() ? "; Cemu: " : ", ", compN[i], COMP[i], SpMs(compNs[i] / 1e6),
++				SpMs(compRt[i] / 1e6));
++	const std::string where = s_session ? fmt::format("session {} frame {}{}", s_sessionIndex, s_frame, SpRbSessionNow() ? ", rollback" : "")
++		: s_sessionIndex ? fmt::format("the menus after session {}", s_sessionIndex) : std::string("the menus");
++	Log("[slow] 0231: pass {} ({}), {} ms{}: threads {}; idle {}; {}{}{}{}", s_spPass, where, SpMs(ms),
++		rerun ? fmt::format(" with {} re-run pass{}", rerun, rerun == 1 ? "" : "es") : std::string(), th, SpMs(idle), marks,
++		probe.empty() ? std::string() : "; probe: " + probe, files, cemu);
++}
++
++// the main loop's scene step (HLE_DetSceneStep, before the probe's own): a live one closes the pass before it
++static void SpOnPass()
++{
++	if (!s_spOn)
++		return;
++	const uint32 t = CurThread();
++	if (!s_spThread)
++		s_spThread = t;
++	if (t != s_spThread)
++		return;
++	if (Rb_InRerun())
++	{
++		s_spRerun++;
++		return;
++	}
++	const sint64 now = NowNs();
++	if (t_spThread == t)                          // the main loop's slice so far: this pass's
++	{
++		SpAddThread(t, (uint64)(now - t_spLoadNs));
++		t_spLoadNs = now;
++	}
++	const sint64 span = s_session ? (sint64)s_sessionIndex * 2 + 1 : (sint64)s_sessionIndex * 2;
++	if (s_spPassT0)
++		SpClosePass(now);
++	if (span != s_spSpan)
++	{
++		SpSpanSummary();
++		s_spSpan = span;
++		s_spSpanPasses = s_spSpanSlow = s_spSpanLogged = s_spSpanBig = 0;
++		s_spSpanLongest = s_spSpanSlowMs = 0;
++		s_spSpanFrom = s_spPass + 1;
++	}
++	s_spPass++;
++	s_spPassT0 = NowNs();                         // (the line's own time is the next pass's)
++	s_spRerun = 0;
++	s_spLog0 = s_spLogNs.load();
++	s_spLines0 = s_spLogLines.load();
++}
