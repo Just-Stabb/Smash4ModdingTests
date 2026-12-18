@@ -336,6 +336,8 @@ class Luma(Base):
         self.motion, self.ended, self.slots, self.pre = None, False, {}, None
         self.mframe, self.rate, self.sets = 0.0, None, []
         self.fx, self.fx_next, self.fx_last = {}, 1, 0     # live effects {handle: id}, the last request's handle
+        self.fxpos = {}                 # a world request's place {handle: (x, y, z)}, moved by op 0x17
+        self.fxborn, self.t = {}, 0     # a request's frame (self.t: frames run): the prints end with their animation
         self.scale = 1.0
         self.teams = {}                 # slot -> its team (TEAM_OF); unset: the slot number (free-for-all: all differ)
 
@@ -364,9 +366,19 @@ class Luma(Base):
             if op in (0x3, 0x2710, 0x2711, 0x2712, 0x2717, 0x272C, 0x2730):   # a request: a new record, its handle
                 self.fx_last, self.fx_next = self.fx_next, self.fx_next + 1
                 self.fx[self.fx_last] = a[1]
+                self.fxborn[self.fx_last] = self.t
+                if op == 0x3:                                 # a world request: its place; returns the handle
+                    self.fxpos[self.fx_last] = tuple(i2f(w) for w in a[2:5])
+                    return self.fx_last
+            elif op == 0x17:                                  # (handle, x, y, z): a world place (vt +0x11C)
+                if a[1] in self.fx:
+                    self.fxpos[a[1]] = tuple(i2f(w) for w in a[2:5])
             elif op == 0x30:                                  # the last request's handle (vt +0x2FC: +0x14)
                 return self.fx_last
             elif op == 0x1A:                                  # is_exist(handle) (0x0334C78C)
+                life = FOOT_LIFE.get(self.fx.get(a[1]))       # a print: gone when its model's animation ends
+                if life is not None and self.t - self.fxborn.get(a[1], 0) >= life:
+                    self.fx.pop(a[1], None)
                 return int(a[1] in self.fx)
             elif op in (0x6, 0x8):                            # kill by handle
                 self.fx.pop(a[1], None)
@@ -421,6 +433,7 @@ class Luma(Base):
 
     def frame(self):
         """func_13's per-frame call of global14"""
+        self.t += 1
         self.calls = []
         self.vm.steps = 0
         tgt = self.vm.at.get(self.G('global14'))
@@ -623,8 +636,9 @@ def vl_checks(ypath, yc, tpath, tc, src, base=None):
     vl_variant(src, [('h', 4, 45, 80.0)])
     c1 = carrier()
     load_vl(src)
-    check('X a copy with the neutral\'s charge distance (group 17 field 45) 40 -> 80: half a charge puts its kick 20 -> '
-          '40 ahead (on its last hit)', c0 == 20.0 and c1 == 40.0, str((c0, c1)))
+    check('X a copy with the neutral\'s charge distance (group 17 field 45) 40 -> 80: half a charge puts its kick %g + 20 '
+          '-> %g + 40 ahead (on its last hit; report 2026-12-18: %g uncharged)' % (FN_LEN, FN_LEN, FN_LEN),
+          c0 == FN_LEN + 20.0 and c1 == FN_LEN + 40.0, str((c0, c1)))
 
 
 def status_names():
@@ -1993,7 +2007,10 @@ FD_DROP, FD_GRAV = 0.75, 0.05                      # action 2 Velocity 15, Gravi
 FD_SPINE, FD_AIM_UP = 8.0, 2.0                     # the aim: spine stand-in + InductiveOffset_Z 20 cm
 FP_TILT, FP_UP_AIM = 25.0, 46.0                    # tico.c yy_fp_tilt / yy_fp_up_aim (yuya_fx.py FOOT_TILT)
 FS_LIFE = 30.0                                     # tico.c yy_fs_life: spa02's 5 + 5 x 2 ticks
-FS_FROM, FS_PATH_END = 6.4, 25.0                   # tico.c yy_fs_from / yy_fs_path_end (bug 1216 G3: the side's walk)
+FS_WALK, FS_PATH_FROM, FS_PATH_END = 16.0, 9.0, 25.0   # tico.c yy_fs_walk / _path_from / _path_end (report 2026-12-18:
+                          # the side's stomps walk on from their place, first to last stomp)
+FN_LEN = 12.0                                      # tico.c yy_fn_len: the neutral's travel uncharged (report 2026-12-18)
+FOOT_LIFE = {0x34A002E: 30, 0x34A002F: 40}         # yuya_fx.py FOOTMARK_LIFE / FOOTSOLE_LIFE (one-shot model effects)
 FN_PATH = {0x215: (20.0, 36.0), 0x21D: (28.0, 44.0), 0x225: (20.0, 36.0)}   # tico.c yy_fn_path_from / _to (G5)
 SLOTIN = 0x0F000100                                # slot input / state vars: + 0x20 (slot + 3) + quantity
 
@@ -2297,6 +2314,21 @@ def standoff_checks(path, cpath):
               ('air' if air else 'ground', m, FL_SPAWN), y.motion == m and int(y.var(7)) == 12 and
               abs(y.var(4) - (10.0 + lr * FL_SPAWN * 1.15)) < 1e-4 and y.var(6) == 5.0 and y.count(0x20, (0x2710,)) == 0,
               str((hex(y.motion), y.var(4), y.var(6), y.var(7))))
+    # report 2026-12-18: only the side special's place depends on the charge; the down special's start never does
+    starts = []
+    for held in (0, 30, 90):
+        y = spec_yuya(path, cpath, on=0.0)
+        y.lr, y.px, y.py = 1.0, 10.0, 5.0
+        y.floats[VAR + 5] = 1.15
+        y.held = {1}
+        y.run('func_2298')
+        for _ in range(held):
+            y.run('yy_fl_loop')
+        y.held = set()
+        y.run('yy_fl_loop')
+        starts.append((round(y.var(4), 4), y.var(6)))
+    check('U down: no charge: special held 0 / 30 / 90 frames sends the runner from the same start (%g x his size ahead)'
+          % FL_SPAWN, len(set(starts)) == 1 and abs(starts[0][0] - (10.0 + FL_SPAWN * 1.15)) < 1e-4, str(starts))
     # U the drain
     def drain(frames, own=10.0, inv=False, ko_at=None, heal_have=True):
         y = spec_yuya(path, cpath, on=0.0)
@@ -2478,13 +2510,14 @@ def standoff_hs_checks(path, cpath):
             L = hs(10.0, 20.0, m, 21.0, lr=lr, scale=1.15)
             L.floats[SHARED + 8 + 3] = m + q
             L.frame()
-            d = q * FN_DIST * 1.15 * min(max((21.0 - FN_PATH[m][0]) / (FN_PATH[m][1] - FN_PATH[m][0]), 0.0), 1.0)
+            d = (FN_LEN + q * FN_DIST) * 1.15 * min(max((21.0 - FN_PATH[m][0]) / (FN_PATH[m][1] - FN_PATH[m][0]), 0.0),
+                                                     1.0)
             want = (10.0 + lr * ux * d, 20.0 + uy * d, 0.0)
             got.append((hex(m), q, near(L.pos, want), L.vis, L.motion == hm, L.mframe, L.rate,
                         L.count(0x2E, (0x2719,)), L.hurt))
-    check('V neutral: hidden, attack12 / 13 / 100 (motions 9 / 10 / 11) on Yuya\'s frame at rate 1, at Yuya + the '
-          'charge x %g x his size along the aim (up (0.695, 0.719), forward, low) x its way so far (bug 1216 G5), '
-          'facing his way, hits live, no hurtbox' % FN_DIST, all(g[2] and g[3] == 0 and g[4] and g[5] == 21.0 and g[6] == 1.0 and g[7] == 0 and g[8] == 3
+    check('V neutral: hidden, attack12 / 13 / 100 (motions 9 / 10 / 11) on Yuya\'s frame at rate 1, at Yuya + (%g + '
+          'the charge x %g) x his size along the aim (up (0.695, 0.719), forward, low) x its way so far (bug 1216 G5, '
+          'report 2026-12-18), facing his way, hits live, no hurtbox' % (FN_LEN, FN_DIST), all(g[2] and g[3] == 0 and g[4] and g[5] == 21.0 and g[6] == 1.0 and g[7] == 0 and g[8] == 3
                          for g in got), str(got))
     # bug 1216 G5: a charged release starts where an uncharged one does; the charge's distance is covered from the
     # first hit to the last (attack12 / 100: 20 - 36, attack13: 28 - 44), farther and faster with more charge
@@ -2501,12 +2534,55 @@ def standoff_hs_checks(path, cpath):
                 L.frame()
                 xs.append(round(math.hypot(L.pos[0] - 10.0, L.pos[1] - 20.0), 3))
             row.append(xs)
-            d = q * FN_DIST
+            d = FN_LEN + q * FN_DIST
             ok = ok and xs == [0.0, 0.0, round(d / 2.0, 3), round(d, 3), round(d, 3)]
         got.append((hex(m), row))
-    check('V neutral (bug 1216 G5): uncharged / half / full charge all start at Yuya\'s place (frame 0 and the first '
-          'hit), half the charge\'s distance at the middle hit, all of it (0 / 20 / 30) on the last hit and after: the '
-          'kicks go farther in the same frames (faster)', ok, str(got))
+    check('V neutral (bug 1216 G5, report 2026-12-18): uncharged / half / full charge all start at Yuya\'s place (frame '
+          '0 and the first hit), half the way at the middle hit, all of it (%g / %g / %g) on the last hit and after: '
+          'uncharged it travels too, the charge makes it go farther in the same frames (faster)' % (
+              FN_LEN, FN_LEN + 0.5 * FN_DIST, FN_LEN + 0.75 * FN_DIST), ok, str(got))
+    # report 2026-12-18: the neutral's prints move with him (op 3 on the first hit, op 0x17 every frame after)
+    pts = {0x215: [(4.0, 13.5), (11.0, 20.5), (18.0, 28.0)], 0x21D: [(7.83, 12.0), (24.17, 12.0)],
+           0x225: [(7.83, 6.0), (24.17, 6.0)]}
+    got, ok = [], True
+    for m, (ux, uy) in ((0x215, (0.695, 0.719)), (0x21D, (1.0, 0.0)), (0x225, (1.0, 0.0))):
+        f0, f1 = FN_PATH[m]
+        for q, lr in ((0.0, 1.0), (1.0 - 1e-3, 1.0), (0.5, -1.0)):
+            L = hs(10.0, 20.0, m, 0.0, lr=lr, scale=1.15)
+            L.floats[SHARED + 8 + 3] = m + q
+            made, moves, track = [], 0, []
+            for f in range(int(f0) - 3, int(f1) + 4):
+                L.floats[SHARED + 8 + 4] = float(f)
+                L.frame()
+                made += [(f, c[1]) for c in L.calls if c[0] == 0x1C and c[1][:2] == (0x3, 0x34A002E)]
+                moves += L.count(0x1C, (0x17,))
+                hs_ = sorted(h for h, i in L.fx.items() if i == 0x34A002E)
+                track.append([L.fxpos.get(h) for h in hs_])
+            first = [i2f(w) for w in made[0][1][2:4]] if made else None     # (VAR_27 holds m + q as a float:
+            # q to about 3e-5, so the full charge's end within 5e-3)
+            want0 = (10.0 + lr * pts[m][0][0] * 1.15, 20.0 + pts[m][0][1] * 1.15)
+            far = track[-1][0]
+            d = (FN_LEN + q * FN_DIST) * 1.15
+            want1 = (want0[0] + lr * ux * d, want0[1] + uy * d)
+            steps = [round(math.hypot(track[i][0][0] - track[i - 1][0][0], track[i][0][1] - track[i - 1][0][1]), 3)
+                     for i in range(4, len(track))]
+            r = (hex(m), q, lr, len(made), made[0][0] if made else None, first and tuple(round(v, 2) for v in first),
+                 tuple(round(v, 2) for v in far), moves, steps[:3])
+            got.append(r)
+            ok = ok and (len(made) == len(pts[m]) and made[0][0] == f0 and near(first, want0) and
+                         all(mf == f0 for mf, _c in made) and near(far[:2], want1, 5e-3) and
+                         moves == len(pts[m]) * (int(f1) + 4 - int(f0) - 1) and
+                         abs(steps[0] - d / (f1 - f0)) < 2e-3)
+    check('V neutral (report 2026-12-18): its footmarks (2 / 3 on the kicks\' line: the boxes) made once, on the first hit '
+          '(frame %g / %g), at the same place whatever the charge, then moved with him every frame (op 0x17): %g + '
+          'the charge x %g (x his size 1.15) by the last hit, faster with more charge, both facings' % (
+              FN_PATH[0x215][0], FN_PATH[0x21D][0], FN_LEN, FN_DIST), ok, str(got))
+    by = {}
+    for g in got:
+        by.setdefault(g[0], {})[g[1]] = g[8][0]
+    check('V neutral (report 2026-12-18): a frame\'s travel uncharged %.3f, full %.3f (x his size 1.15): the charge '
+          'raises the speed at every angle' % (FN_LEN / 16 * 1.15, (FN_LEN + FN_DIST) / 16 * 1.15),
+          all(v[1.0 - 1e-3] > v[0.0] * 3.0 for v in by.values()), str(by))
     got = []
     for lr in (1.0, -1.0):
         L = hs(10.0, 20.0, 0x21D, 21.0, lr=lr)
@@ -2560,8 +2636,8 @@ def standoff_hs_checks(path, cpath):
     L.floats[SHARED + 8 + 4], L.floats[SHARED + 8 + 6] = 30.0, 20.0
     L.frame()
     p0 = L.pos
-    check('V side (mode 11, bug 1216 G3): starts %g ahead of Yuya (Highway Star\'s place in front of him) on the ground, '
-          'attackairb (motion 16) from 0, hidden, hits live, no hurtbox' % FS_FROM, near(p0, (FS_FROM, 0.0, 0.0)) and
+    check('V side (mode 11, report 2026-12-18): appears at its place (Yuya\'s charged distance: (30, 20) -> on the '
+          'ground (30, 0)), attackairb (motion 16) from 0, hidden, hits live, no hurtbox', near(p0, (30.0, 0.0, 0.0)) and
           L.motion == 0x10 and L.mframe == 0.0 and L.vis == 0 and L.count(0x2E, (0x2719,)) == 0 and L.hurt == 3,
           str((p0, hex(L.motion), L.mframe)))
     walk = []
@@ -2571,11 +2647,11 @@ def standoff_hs_checks(path, cpath):
         L.mframe = f
         L.frame()
         walk.append((f, round(L.pos[0], 3), round(L.pos[1], 3), L.mframe))
-    want = [(f, round(FS_FROM + (30.0 - FS_FROM) * min(f / FS_PATH_END, 1.0), 3), 0.0, f)
-            for f in (5.0, 9.0, 13.0, 17.0, 21.0, FS_PATH_END, 28.0)]
-    check('V side (bug 1216 G3): it walks along the ground to its place ((30, 20) -> on the ground (30, 0)) by the last '
-          'stomp (frame %g), a stomp on each step (9 / 13 / 17 / 21 / 25), then stays; Yuya gone elsewhere changes '
-          'nothing, its motion not restarted' % FS_PATH_END, walk == want, str(walk))
+    want = [(f, round(30.0 + FS_WALK * min(max((f - FS_PATH_FROM) / (FS_PATH_END - FS_PATH_FROM), 0.0), 1.0), 3), 0.0,
+             f) for f in (5.0, 9.0, 13.0, 17.0, 21.0, FS_PATH_END, 28.0)]
+    check('V side (report 2026-12-18): it walks on from its place along the ground, %g ahead (1 a frame) from the first '
+          'stomp (frame %g) to the last (%g), then stays; Yuya gone elsewhere changes nothing, its motion not restarted'
+          % (FS_WALK, FS_PATH_FROM, FS_PATH_END), walk == want, str(walk))
     p0 = L.pos
     L.mframe = FS_LIFE - 1.0
     L.frame()
@@ -2590,14 +2666,47 @@ def standoff_hs_checks(path, cpath):
     L.floats[SHARED + 8 + 4], L.floats[SHARED + 8 + 6] = 100.0, 20.0
     L.frame()
     wp = []
-    for f in (5.0, 12.5, FS_PATH_END):
+    for f in (5.0, 17.0, FS_PATH_END):
         L.mframe = f
         L.frame()
         wp.append(tuple(round(v, 3) for v in L.pos[:2]))
-    q1, mid = FS_FROM + (100.0 - FS_FROM) * 0.2, FS_FROM + (100.0 - FS_FROM) * 0.5
-    check('V side sent off the stage, in the air (100, 20): on the floor while it is in reach under its way (x %.2f), '
-          'else on the line toward its place (half way: (%.2f, 10)), there by the last stomp' % (q1, mid),
-          wp == [(round(q1, 3), 0.0), (round(mid, 3), 10.0), (100.0, 20.0)], str(wp))
+    check('V side sent off the stage, in the air (100, 20): it walks on along the line, %g ahead by the last stomp'
+          % FS_WALK, wp == [(100.0, 20.0), (100.0 + FS_WALK / 2.0, 20.0), (100.0 + FS_WALK, 20.0)], str(wp))
+    L = hs(0.0, 0.0, 0x231, 30.0, mode=11.0)
+    L.floats[SHARED + 8 + 4], L.floats[SHARED + 8 + 6] = 60.0, 0.0
+    L.frame()
+    ed = []
+    for f in range(1, 30):
+        L.mframe = float(f)
+        L.frame()
+        ed.append(round(L.pos[0], 3))
+    check('V side near the floor\'s end (60, its edge 70): it walks on to the edge and is held there (on the floor)',
+          max(ed) <= 70.0 and ed[-1] >= 69.0 and L.pos[1] == 0.0, str(ed))
+    # report 2026-12-18: the side's prints: a sole pair left on the ground on each stomp (the steps, farther each time),
+    # the footmark at the stomps' top made on the first stomp and moved with them every frame
+    got = []
+    for lr in (1.0, -1.0):
+        L = hs(0.0, 0.0, 0x231, 30.0, mode=11.0, lr=lr, scale=1.15)
+        L.floats[SHARED + 8 + 4], L.floats[SHARED + 8 + 6] = 30.0 * lr, 0.0
+        soles, marks, mv, top = [], [], 0, []
+        for f in range(0, 31):
+            if f:
+                L.mframe = float(f)
+            L.frame()
+            soles += [(f, round(i2f(c[1][2]), 2)) for c in L.calls if c[0] == 0x1C and c[1][:2] == (0x3, 0x34A002F)]
+            marks += [f for c in L.calls if c[0] == 0x1C and c[1][:2] == (0x3, 0x34A002E)]
+            mv += L.count(0x1C, (0x17,))
+            h = [k for k, i in L.fx.items() if i == 0x34A002E]
+            top.append(round(L.fxpos[h[0]][0], 2) if h else None)
+        sx = [x for _f, x in soles]
+        got.append((lr, [f for f, _x in soles], sx, marks, mv, top[9], top[25], top[30]))
+    exp_top = lambda lr, w: round(lr * (30.0 + w * 1.15) - lr * 5.76 * 1.15, 2)
+    check('V side (report 2026-12-18): a sole pair on each stomp (frames 9 / 13 / 17 / 21 / 25), each farther along the '
+          'walk (the steps); the footmark made on the first stomp and moved every frame (op 0x17) to the end of the '
+          'walk (%g x his size 1.15), then left; both facings' % FS_WALK,
+          all(g[1] == [9, 13, 17, 21, 25] and all(g[0] * (b - a) > 3.0 for a, b in zip(g[2], g[2][1:])) and
+              g[3] == [9] and g[4] >= 25 - 9 and g[6] == exp_top(g[0], FS_WALK) and g[7] == g[6] for g in got),
+          str(got))
     # V down: the runner
     def runner(tx, ty, frames, x0=0.0, y0=0.0, status=0, sit=0, inv=0.0, tlr=1.0):
         L = hs(-60.0, 0.0, 0x249, 2.0, mode=12.0)
@@ -2635,6 +2744,25 @@ def standoff_hs_checks(path, cpath):
     check('V down: along the floor at %g a frame (spa01 action 0 Velocity 30 cm a tick) toward its target, a sole print '
           'every %d frames, hidden, no hits' % (FD_SPEED, FD_TRAIL), xs[:3] == [1.5, 3.0, 4.5] and fx >= 2 and
           L.vis == 0, str((xs[:4], fx)))
+    # report 2026-12-18: the runner's newest sole pair runs with it (op 0x17 every frame), a new one every 6 frames
+    # (from its first step) leaving the one before where it was: the trail
+    L = hs(-60.0, 0.0, 0x249, 2.0, mode=12.0)
+    L.floats[SHARED + 8 + 4], L.floats[SHARED + 8 + 6] = 0.0, 0.0
+    L.floats[POS + 8], L.floats[POS + 9], L.floats[POS + 11] = 60.0, 0.0, 1.0
+    L.floats[KIND + 8 * 5 + 5] = 3.0
+    made, head, lag = [], [], []
+    for f in range(1, 25):
+        L.frame()
+        made += [f for c in L.calls if c[0] == 0x1C and c[1][:2] == (0x3, 0x34A002F)]
+        newest = max(h for h, i in L.fx.items() if i == 0x34A002F)
+        head.append(round(L.fxpos[newest][0], 3))
+        lag.append(round(L.fxpos[newest][0] - L.pos[0], 3))
+    olds = sorted(round(L.fxpos[h][0], 3) for h, i in L.fx.items() if i == 0x34A002F)
+    check('V down (report 2026-12-18): its newest print made on its first step and every %d frames, moved with it every '
+          'frame (on it each frame: %s), the ones before left where it was the frame before the next (a trail every %g)' % (
+              FD_TRAIL, sorted(set(lag)), FD_TRAIL * FD_SPEED),
+          made == [1, 7, 13, 19] and set(lag) == {0.0} and head[:3] == [1.5, 3.0, 4.5] and
+          olds[:3] == [FD_TRAIL * FD_SPEED, 2 * FD_TRAIL * FD_SPEED, 3 * FD_TRAIL * FD_SPEED], str((made, head[:8], olds)))
     got = []
     for tx in (60.0, -60.0):
         pr = runner_fx(tx, 40)                  # the last print: going the target's way (behind: turned round)
@@ -2720,7 +2848,7 @@ def standoff_hs_checks(path, cpath):
         for _ in range(20):
             L.slot(1, x=-60.0, y=0.0, on=1.0, claim=2.0, motion=0x0, frame=0.0, scale=1.0, mode=0.0)
             L.frame()
-            later += (L.count(0x1C, (0x2723,)) + L.count(0x1C, (0x3, 0x34A002F)) +
+            later += (L.count(0x1C, (0x2723,)) + L.count(0x1C, (0x3, 0x34A002F)) + L.count(0x1C, (0x17,)) +
                       (L.motion in (0x9, 0xA, 0xB, 0x10)) + (L.vis != 1))
         return first, later
     got = []
@@ -2745,7 +2873,7 @@ def standoff_hs_checks(path, cpath):
     got.append(('neutral', 0.0) + on_after(L, 0.0))
     check('V the Stand turned on (Yuya\'s mode still on, or already 0): stomps, runner, leap, cling, the neutral\'s '
           'carrier: hits cleared, his footmark / sole prints killed, shown on his Stand-on self that frame; no print, '
-          'carrier motion or clean-up after', all(g[-2] == (True, 1, 1, 1, True) and g[-1] == 0 for g in got) and
+          'print moved (op 0x17), carrier motion or clean-up after', all(g[-2] == (True, 1, 1, 1, True) and g[-1] == 0 for g in got) and
           got[2][2], str(got))
     # V teams (TEAM_OF): the runner never targets, catches or drains a fighter on Yuya's team (slot 1)
     def team_run(fighters, teams, frames=120):
