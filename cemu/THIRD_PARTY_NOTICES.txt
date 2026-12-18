@@ -12,6 +12,12 @@ Patch 0162 links the iroh connection (CEMU_SMASH4_NET_TRANSPORT=iroh): tools/iro
 with cargo from the crate's Cargo.lock. The Rust crates in it, each one's licence and the licence and notice files from its
 source are in THIRD_PARTY_NOTICES_IROH.txt next to this file (written by tools/iroh_spike/third_party_notices.py at each build).
 
+Patch 0228 ports code from Cemu-Poyo (https://github.com/AlephZeroChill/Cemu-Poyo), a Cemu fork by AlephZeroChill under the
+Mozilla Public License 2.0, like Cemu: the re-run passes' render-function skips (its "Level 1" resim skips,
+src/Cafe/Rollback/RollbackGameOpt.cpp, commit d60bd20). The ported code is in Cemu's own src/Cafe/Smash4/Smash4Probe.cpp, marked
+as Cemu-Poyo's, and stays under the MPL 2.0 (https://mozilla.org/MPL/2.0/), as the rest of Cemu and these patches. Its source: the
+patches in cemu/patches/ of the Smash4ModdingTests repository.
+
 
 ==== GekkoNet: BSD 2-Clause License ====
 

@@ -185,7 +185,9 @@
 // 0225: the With Friends list's pictures and the waiting stage's plates (TestFriendRowPictures0225: a friend's picture from the friends
 // service on its row's res_pid_ and its Players slots, the placeholder without one; the waiting stage's name plates: no friend heart from
 // either side with 2 - 4 players, this PC's and the other PC's names and Miis, a third PC's left the game's, the settings, a changed word).
-// Build and run against a Cemu tree with patches 0101-0227 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0228: more of a re-run pass's draw side skipped (TestRerunSkip0228: Cemu-Poyo's resim skips; the install by the setting, the skip only
+// inside the draw side of a re-run pass that isn't the batch's last, the check mode's turns and counts, the 600-frame line).
+// Build and run against a Cemu tree with patches 0101-0228 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -34862,6 +34864,145 @@ static void TestDelaySetting0227()
 		"rectangle clear of the arrow and the rules bar at 720p / 1080p / 4K\n");
 }
 
+// 0228: more of a re-run pass's draw side skipped (Cemu-Poyo's resim skips): the install (a word not as read: nothing hooked; on: the
+// four; all: the test tier too; scene / 0: none), the skip only inside the draw side (0x033FA790 to the kick), on a re-run pass that
+// isn't the batch's last, for the batch's mask; live passes, the last pass and calls outside the draw side made (the displaced word run);
+// the check mode's turns (none, every skip, each alone) and its counts by turn; the 600-frame line
+static void TestRerunSkip0228()
+{
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0228_skip.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto has = [&](const std::string& what) {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()).find(what) != std::string::npos;
+	};
+	const uint32 mode0 = s_rbMode, lt0 = s_logicThread;
+	const bool sess0 = s_rbSession, stop0 = s_rbStopped, rerun0 = s_rbRerun, check0 = s_rbCheck;
+	const uint64 frame0 = s_frame, to0 = s_rbToFrame;
+	auto words = [] {
+		memory_writeU32(RB_XS_OPEN_SITE, RB_XS_OPEN_WORD);
+		for (const RbXsFn& f : RB_XS_FNS)
+			memory_writeU32(f.fn, f.word);
+	};
+	CHECK(RB_XS_N == 7);
+	// 1. the install: a word not as read: nothing hooked; on: the four (not the test tier); all: seven; scene / 0: none
+	words();
+	memory_writeU32(0x03023DC8, 0x9421FFF0);
+	s_rbXsMode = RB_XS_ON;
+	s_rbXsCheck = false;
+	RbXsInstall();
+	CHECK(s_rbXsActive == 0 && !s_rbXsOpenHooked && memory_readU32(RB_XS_OPEN_SITE) == RB_XS_OPEN_WORD);
+	CHECK(has("[rb] 0228: the re-run passes' draw side (CEMU_SMASH4_RB_SKIP_RENDER=on; Cemu-Poyo's resim skips, MPL 2.0): NOT hooked"));
+	words();
+	s_rbXsMode = RB_XS_SCENE;
+	RbXsInstall();
+	CHECK(s_rbXsActive == 0 && has("[rb] 0228: the re-run passes' draw side: only 0023's scene render skipped (CEMU_SMASH4_RB_SKIP_RENDER=scene)"));
+	s_rbXsMode = RB_XS_OFF;
+	RbXsInstall();
+	CHECK(s_rbXsActive == 0 && has("nothing skipped (0023's scene render drawn too) (CEMU_SMASH4_RB_SKIP_RENDER=0)"));
+	s_rbXsMode = RB_XS_ALL;
+	RbXsInstall();
+	CHECK(s_rbXsActive == 0x7F && s_rbXsOpenHooked);
+	words();
+	s_rbXsMode = RB_XS_ON;
+	RbXsInstall();
+	CHECK(s_rbXsActive == 0x0F && s_rbXsOpenHooked && !s_rbXsHooked[4] && memory_readU32(0x02FBD46C) == 0x7C0802A6);
+	CHECK(has("the 2D layers' draws (0x02919e48), a full-screen overlay (0x03023dc8), an overlay (0x0287e96c), the UI's second pass (0x0309bf60) "
+		"skipped in a batch's re-run passes but its last") || has("the 2D layers' draws (0x02919E48), a full-screen overlay (0x03023DC8), an overlay "
+		"(0x0287E96C), the UI's second pass (0x0309BF60) skipped in a batch's re-run passes but its last"));
+
+	// 2. the skip: a re-run pass's draw side (not the last) skips, for the batch's mask
+	s_rbMode = RB_SYNC;
+	s_rbSession = true;
+	s_rbStopped = false;
+	s_logicThread = 0;                                   // the tests' thread
+	s_rbRerun = true;
+	s_rbToFrame = 13;
+	s_frame = 10;
+	RbXsAtBatchStart();
+	CHECK(s_rbXsMask == 0x0F && s_rbXsTurn == -1 && !s_rbXsWindow);
+	PPCInterpreter_t h{};
+	h.spr.LR = 0x02A686DC;
+	HLE_RbXsFn<0>(&h);                                   // outside the draw side: made (mflr r0 run)
+	CHECK(h.instructionPointer == 0x02919E4C && h.gpr[0] == 0x02A686DC && s_rbXsOutside[0] == 1);
+	h.spr.LR = 0;
+	HLE_RbXsOpen(&h);
+	CHECK(s_rbXsWindow && h.instructionPointer == 0x03302738 && h.spr.LR == 0x033FA794);
+	h.spr.LR = 0x02A686DC;
+	HLE_RbXsFn<0>(&h);
+	CHECK(h.instructionPointer == 0x02A686DC && s_rbXsSkipped[0] == 1);
+	h.gpr[1] = 0x20400100;
+	h.spr.LR = 0x02A68750;
+	HLE_RbXsFn<2>(&h);                                   // stwu r1, -0x80(r1)'s function skipped: r1 untouched
+	CHECK(h.instructionPointer == 0x02A68750 && h.gpr[1] == 0x20400100 && s_rbXsSkipped[2] == 1);
+	s_frame = 12;                                        // the batch's last pass (it steps 13): made
+	HLE_RbXsFn<2>(&h);
+	CHECK(h.instructionPointer == 0x0287E970 && h.gpr[1] == 0x20400080 && memory_readU32(0x20400080) == 0x20400100 && s_rbXsRerunMade[2] == 1);
+	s_frame = 10;
+	s_rbRerun = false;                                   // a live pass: made
+	h.spr.LR = 0x02A68744;
+	HLE_RbXsFn<3>(&h);
+	CHECK(h.instructionPointer == 0x0309BF64 && s_rbXsLive[3] == 1);
+	s_rbRerun = true;
+	s_rbXsWindow = false;                                // the kick (0030) ends the draw side
+	HLE_RbXsFn<1>(&h);
+	CHECK(h.instructionPointer == 0x03023DCC && s_rbXsOutside[1] == 1);
+	{
+		PPCInterpreter_t k{};
+		k.gpr[3] = 0x20500000;
+		HLE_RbXsOpen(&k);
+		HLE_RbRenderKick(&k);
+		CHECK(!s_rbXsWindow && k.instructionPointer == 0x03302E8C);
+		s_rbKickRerun = false;
+		s_rbKickLast = false;
+	}
+
+	// 3. the check mode: the batches take turns (none, every skip, each alone), the byte check's differences counted by turn
+	s_rbXsCheck = true;
+	s_rbXsBatchSeq = 0;
+	CHECK(RbXsTurns() == 6);
+	const uint32 want[] = { 0, 0x0F, 1, 2, 4, 8, 0, 0x0F };
+	bool turnsOk = true;
+	for (uint32 w : want)
+	{
+		RbXsAtBatchStart();
+		turnsOk = turnsOk && s_rbXsMask == w;
+		RbXsAtBatchEnd(true, w == 4 ? 12 : 0);
+	}
+	CHECK(turnsOk);
+	CHECK(s_rbXsChkBatches[0] == 2 && s_rbXsChkBatches[1] == 2 && s_rbXsChkBatches[2 + 2] == 1 && s_rbXsChkDiffer[2 + 2] == 1 &&
+		s_rbXsChkBytes[2 + 2] == 12 && s_rbXsChkDiffer[0] == 0);
+	RbXsAtBatchStart();
+	RbXsAtBatchEnd(false, 5);                            // not checked (a correction, or the byte check off): not counted
+	CHECK(s_rbXsChkBatches[2] == 1);
+	s_rbCheck = true;
+	RbXsLog("every 600 frames:");
+	CHECK(has("0228: the re-run passes' draw-side skips (CEMU_SMASH4_RB_SKIP_RENDER=on): calls skipped / made in a re-run pass (a batch's last, "
+		"or not this batch's) / made in a live pass / outside a draw side: the 2D layers' draws (0x02919E48) 1 / 0 / 0 / 1"));
+	CHECK(has("an overlay (0x0287E96C) 1 / 1 / 0 / 0") && has("the check (CEMU_SMASH4_RB_SKIP_CHECK=1, the byte check on): no skip: 2 batches, 0 "
+		"differing") && has("an overlay (0x0287E96C): 1 batches, 1 differing (12 bytes"));
+	CHECK(s_rbXsSkipped[0] == 0 && s_rbXsChkBatches[0] == 0);   // taken by the line
+
+	s_rbXsCheck = false;
+	s_rbXsWindow = false;
+	s_rbMode = mode0;
+	s_rbSession = sess0;
+	s_rbStopped = stop0;
+	s_rbRerun = rerun0;
+	s_rbCheck = check0;
+	s_frame = frame0;
+	s_rbToFrame = to0;
+	s_logicThread = lt0;
+	s_log.close();
+	printf("0228: the re-run passes' draw-side skips (Cemu-Poyo's): installed by CEMU_SMASH4_RB_SKIP_RENDER (on: the four, all: seven, scene / "
+		"0: none; a word that differs: none), a call skipped only inside the draw side of a re-run pass that isn't its batch's last (r1 "
+		"untouched), made outside it, in a live pass and in the last; the check mode's turns (none, every skip, each alone) and its byte-check "
+		"counts by turn; the 600-frame line\n");
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -35484,6 +35625,7 @@ int main()
 	TestFriendRowPictures0225();                         // 0225
 	TestOverlayQuiet0226();                              // 0226
 	TestDelaySetting0227();                              // 0227
+	TestRerunSkip0228();                                 // 0228
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

@@ -1,0 +1,358 @@
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 3b18e57..13e6a8a 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -3182,7 +3182,8 @@ namespace Smash4Net
+ 			// everything else still has to agree
+ 			std::vector<std::string> skip = { "role", "pad", "padtype", "~delay", "~sim", "~pace", "~local", "late", "countdown",   // 0145: countdown
+ 				"pads", "standin",                     // 0147: the recording's controller mapping (the replay plays its ports on its own pads)
+-				"slot", "players", "mesh" };                   // 0220: a recording of 3 - 4 players (its host's slot and count; the ports come from it)
++				"slot", "players", "mesh",                     // 0220: a recording of 3 - 4 players (its host's slot and count; the ports come from it)
++				"~rerunskip" };                                // 0228: the re-run passes' skips (each PC's own)
+ 			const std::string bd = Compare(OnlyKeys(cfg.hello, ReplayBuildKeys()), OnlyKeys(m_hello[0], ReplayBuildKeys()));
+ 			const std::string hd = Compare(cfg.hello, m_hello[0], skip);
+ 			skip.insert(skip.end(), ReplayBuildKeys().begin(), ReplayBuildKeys().end());
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 7c116f2..49d9b71 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -8767,6 +8767,7 @@ namespace Smash4Probe
+ 	// draw and present by the current "re-running" state. Now the kick notes whether the pass that made it is a re-run, and the
+ 	// render thread's draw skip, and any present or vsync / flip wait off the logic thread, follow that.
+ 	static bool s_rbKickRerun = false;
++	static bool s_rbXsWindow = false;                // 0228: the logic thread is in a main-loop pass's draw side (0x033FA790 to the kick)
+ 	static std::atomic<uint64> s_rbRenderBegun{ 0 }, s_rbRenderSwaps{ 0 }, s_rbSwapsAtBegin{ 0 }; // 0035 (below, at the render wait)
+ 	static uint64 s_rbKickBegun = 0;
+ 	static uint32 s_rbRenderObj = 0, s_rbRenderThread = 0;   // 0032: the render loop's object and thread
+@@ -8814,6 +8815,8 @@ namespace Smash4Probe
+ 			RbPresentOwedGive();                      // 0133: this live pass's hand-over holds the batch's last render
+ 		if (!rerun && s_rbSession && CurThreadDet() == s_logicThread)
+ 			RbPuKick(s_frame);                        // 0139: the frame's path to the screen
++		if (CurThreadDet() == s_logicThread)
++			s_rbXsWindow = false;                     // 0228: the draw side ends at the kick
+ 		RbPsMark(RBPS_KICK);                          // 0065 (0109: 0066's kick image and 0067's kick clock removed)
+ 		s_rbRenderObjKick = h->gpr[3];                // 0032: the render loop's object (its start event at + 0x263C)
+ 		s_rbKickBegun = s_rbRenderBegun.load();       // 0035: the render loop's iterations begun so far
+@@ -11139,6 +11142,235 @@ namespace Smash4Probe
+ 		h->instructionPointer = RB_RENDER_FN;
+ 	}
+ 
++	// ---- 0228: more of a re-run pass's draw side skipped (ported from Cemu-Poyo's resim skip hooks, MPL 2.0) ----
++	// Cemu-Poyo (a Cemu fork with rollback netplay, MPL 2.0 like Cemu; its src/Cafe/Rollback/RollbackGameOpt.cpp) returns at once from a
++	// list of the game's render functions while it re-simulates frames ("Level 1": 0-byte pixel-exact pure-render skips, its 1,200-frame
++	// check). Our re-run passes already skip the scene render (0023) and present nothing (0018 / 0040); the rest of the logic thread's
++	// draw side (0.63 - 0.73 ms of a re-run pass's 1.9) still runs, because phase 2 found that a re-run draw side computes things the next
++	// step and our restore / keep logic read (the collision, the joint matrices, the camera; NU's command buffer halves flip per pass,
++	// 0123 / 0124; the effect library's rings advance on its draw calls; 0141's palettes; the arenas 0055 / 0057 / 0134 track). So only the
++	// part of Poyo's list that reaches none of that is taken: the four draw-side sub-calls of the scene's draw (0x02A68694, the scene's half
++	// of 0x023A8150) whose code (both exes, the user's modded one too: no patched word, no branch into the mod's code caves, none of the
++	// probe's or the gameplay checks' sites, no effect manager, no camera, no fighter or object update) only draws: the 2D / flx layers'
++	// three draws (0x02919E48, r4 = layer 0 / 1 / 2), a full-screen overlay (0x03023DC8), another overlay (0x0287E96C) and the UI's second
++	// pass (0x0309BF60, 3 functions). Their return values aren't read (the next instructions load r3 again). Left out of Poyo's list:
++	// core0_scene_render (0023 has it), renderMainCore1, prepareRender1 / 2, endRenderWait_gx2Flush, NU::CommandDrawModel / CustomDraw,
++	// drawSubmitA / B (the render threads' and the command manager's: the half handling and 0131 / 0133's walk checks; prepareRender1
++	// reaches the mod's cave at 0x03433544), MeleeScene::preUpdate1 (the managers' draws: the camera, every manager), uiA (the effect
++	// manager's per-frame and end marker, 0146; the mod's cave), EffectPreRenderPass1 (the effects' per-frame update and the 3-way frame
++	// index), BattleObjectManager::updateVisuals (the joint matrices), BattleUiManager::update (the HUD: the modded exe's drain-HUD cave
++	// writes .bss inside the snapshot) and Poyo's "Level 2" BattleApp::updateGraphicsAndEffects (the effects and updateVisuals). Three more
++	// of Poyo's whose reach is clean but whose pass isn't known for sure (BattleApp::preRenderUi 0x02FBD46C through two vtables,
++	// updateVisualList 0x02FCA150, runRenderCallbacks 0x033FBE6C) are a test tier only (=all), for the check below.
++	// A skip is taken only on the logic thread, inside a main-loop pass's draw side (from 0x033FA790, the call that clears the scene
++	// manager's flags, to the render's kick, 0030), in a re-run pass that isn't the batch's last: the last re-run pass builds the shown
++	// frame's lists (0133 / 0134) and is never touched. Live passes, the render threads and any call outside the draw side run as always.
++	// CEMU_SMASH4_RB_SKIP_RENDER: on / 1 (the default: 0023's scene render and these four), scene (0023's alone, as before 0228), all (with
++	// the test tier), 0 / off (nothing skipped, 0023 included, as before). CEMU_SMASH4_RB_SKIP_CHECK=1 (a test, off by default; the
++	// byte check CEMU_SMASH4_RB_CHECK=1 of a sync session decides): the batches take turns with no skip, every skip, and each function
++	// alone, and the byte check's differences (the re-run state against the first run's, which ran with none) are counted by turn
++	enum { RB_XS_OFF = 0, RB_XS_SCENE = 1, RB_XS_ON = 2, RB_XS_ALL = 3 };
++	static int s_rbXsMode = RB_XS_ON;
++	struct RbXsFn { uint32 fn, word; const char* hle; const char* name; bool test; };
++	constexpr RbXsFn RB_XS_FNS[] = {
++		{ 0x02919E48, 0x7C0802A6, "rbXsSkip0", "the 2D layers' draws (0x02919E48)", false },
++		{ 0x03023DC8, 0x7C0802A6, "rbXsSkip1", "a full-screen overlay (0x03023DC8)", false },
++		{ 0x0287E96C, 0x9421FF80, "rbXsSkip2", "an overlay (0x0287E96C)", false },
++		{ 0x0309BF60, 0x7C0802A6, "rbXsSkip3", "the UI's second pass (0x0309BF60)", false },
++		{ 0x02FBD46C, 0x7C0802A6, "rbXsSkip4", "BattleApp::preRenderUi (0x02FBD46C, test tier)", true },
++		{ 0x02FCA150, 0x9421FFD0, "rbXsSkip5", "BattleApp::updateVisualList (0x02FCA150, test tier)", true },
++		{ 0x033FBE6C, 0x7C0802A6, "rbXsSkip6", "BattleApp::runRenderCallbacks (0x033FBE6C, test tier)", true },
++	};
++	constexpr size_t RB_XS_N = std::size(RB_XS_FNS);
++	constexpr uint32 RB_XS_OPEN_SITE = 0x033FA790, RB_XS_OPEN_WORD = 0x4BF07FA9, RB_XS_OPEN_FN = 0x03302738;   // bl 0x03302738
++	static bool s_rbXsHooked[RB_XS_N] = {};
++	static bool s_rbXsOpenHooked = false;
++	static uint32 s_rbXsActive = 0;                   // the functions the setting skips (hooked)
++	static uint32 s_rbXsMask = 0;                     // the ones this batch skips (the check mode's turn)
++	static int s_rbXsTurn = -1;                       // this batch's turn in the check mode (-1: not checking)
++	static bool s_rbXsCheck = false;                  // CEMU_SMASH4_RB_SKIP_CHECK
++	static uint64 s_rbXsBatchSeq = 0;
++	// per function: skipped; made in a re-run pass (the batch's last, or not this batch's turn); made in a live pass; called outside a
++	// draw side or off the logic thread (always made)
++	static std::atomic<uint64> s_rbXsSkipped[RB_XS_N] = {}, s_rbXsRerunMade[RB_XS_N] = {}, s_rbXsLive[RB_XS_N] = {}, s_rbXsOutside[RB_XS_N] = {};
++	static uint64 s_rbXsSkippedAll[RB_XS_N] = {};
++	constexpr int RB_XS_TURNS = 2 + (int)RB_XS_N;     // none, all, each one alone
++	static uint64 s_rbXsChkBatches[RB_XS_TURNS] = {}, s_rbXsChkDiffer[RB_XS_TURNS] = {}, s_rbXsChkBytes[RB_XS_TURNS] = {};
++	static uint64 s_rbXsChkBatchesAll[RB_XS_TURNS] = {}, s_rbXsChkDifferAll[RB_XS_TURNS] = {};
++
++	static bool RbXsSkipNow(size_t i)
++	{
++		return s_rbXsWindow && s_rbRerun && RbActive() && s_frame + 1 < s_rbToFrame && (s_rbXsMask & (1u << i)) != 0;
++	}
++	template <size_t I>
++	static void HLE_RbXsFn(PPCInterpreter_t* h)
++	{
++		const RbXsFn& f = RB_XS_FNS[I];
++		if (CurThreadDet() != s_logicThread || !s_rbXsWindow)
++			s_rbXsOutside[I].fetch_add(1, std::memory_order_relaxed);
++		else if (!s_rbRerun || !RbActive())
++			s_rbXsLive[I].fetch_add(1, std::memory_order_relaxed);
++		else if (RbXsSkipNow(I))
++		{
++			s_rbXsSkipped[I].fetch_add(1, std::memory_order_relaxed);
++			h->instructionPointer = h->spr.LR;        // returns at once (nothing it would have written is written)
++			return;
++		}
++		else
++			s_rbXsRerunMade[I].fetch_add(1, std::memory_order_relaxed);
++		RunDisplaced(h, f.fn, f.word);
++	}
++	template <size_t... I>
++	static void RbXsRegister(std::index_sequence<I...>)
++	{
++		(osLib_addFunction("smash4probe", RB_XS_FNS[I].hle, HLE_RbXsFn<I>), ...);
++	}
++	// 0x033FA790: the draw side begins (the logic thread's main-loop pass); the render's kick (0030) or the step ends it
++	static void HLE_RbXsOpen(PPCInterpreter_t* h)
++	{
++		if (CurThreadDet() == s_logicThread)
++			s_rbXsWindow = true;
++		h->spr.LR = RB_XS_OPEN_SITE + 4;
++		h->instructionPointer = RB_XS_OPEN_FN;
++	}
++	static int RbXsTurns()
++	{
++		int n = 2;
++		for (size_t i = 0; i < RB_XS_N; i++)
++			n += (s_rbXsActive >> i) & 1;
++		return n;
++	}
++	// the turn's mask: 0 none, 1 every active function, 2 + n the n-th active one alone
++	static uint32 RbXsTurnMask(int turn, int* fnIndex = nullptr)
++	{
++		if (fnIndex)
++			*fnIndex = -1;
++		if (turn <= 0)
++			return 0;
++		if (turn == 1)
++			return s_rbXsActive;
++		int n = turn - 2;
++		for (size_t i = 0; i < RB_XS_N; i++)
++			if ((s_rbXsActive >> i) & 1)
++			{
++				if (n-- == 0)
++				{
++					if (fnIndex)
++						*fnIndex = (int)i;
++					return 1u << i;
++				}
++			}
++		return 0;
++	}
++	// a batch's restore (s_rbRerun set): what its re-run passes skip
++	static void RbXsAtBatchStart()
++	{
++		s_rbXsWindow = false;
++		s_rbXsTurn = -1;
++		s_rbXsMask = s_rbXsActive;
++		if (s_rbXsCheck && s_rbXsActive)
++		{
++			s_rbXsTurn = (int)(s_rbXsBatchSeq % (uint64)RbXsTurns());
++			s_rbXsMask = RbXsTurnMask(s_rbXsTurn);
++		}
++		s_rbXsBatchSeq++;
++	}
++	// the batch's end: the byte check's result (checked: the byte check compared it) counted by the check mode's turn
++	static void RbXsAtBatchEnd(bool checked, uint64 diffBytes)
++	{
++		s_rbXsWindow = false;
++		if (s_rbXsTurn < 0 || !checked)
++			return;
++		int fi = -1;
++		RbXsTurnMask(s_rbXsTurn, &fi);
++		const int slot = s_rbXsTurn <= 1 ? s_rbXsTurn : 2 + fi;
++		if (slot < 0 || slot >= RB_XS_TURNS)
++			return;
++		s_rbXsChkBatches[slot]++;
++		if (diffBytes)
++		{
++			s_rbXsChkDiffer[slot]++;
++			s_rbXsChkBytes[slot] += diffBytes;
++		}
++	}
++	static const char* RbXsModeName()
++	{
++		return s_rbXsMode == RB_XS_OFF ? "0" : s_rbXsMode == RB_XS_SCENE ? "scene" : s_rbXsMode == RB_XS_ALL ? "all" : "on";
++	}
++	static void RbXsLog(const char* when)
++	{
++		if (s_rbXsMode < RB_XS_ON && !s_rbXsOpenHooked)
++			return;
++		std::string fns;
++		for (size_t i = 0; i < RB_XS_N; i++)
++		{
++			if (!s_rbXsHooked[i])
++				continue;
++			const uint64 sk = s_rbXsSkipped[i].exchange(0);
++			s_rbXsSkippedAll[i] += sk;
++			fns += fmt::format("{}{} {} / {} / {} / {}", fns.empty() ? "" : "; ", RB_XS_FNS[i].name, sk, s_rbXsRerunMade[i].exchange(0),
++				s_rbXsLive[i].exchange(0), s_rbXsOutside[i].exchange(0));
++		}
++		std::string chk;
++		if (s_rbXsCheck)
++		{
++			for (int t = 0; t < RB_XS_TURNS; t++)
++			{
++				if (t >= 2 && !s_rbXsHooked[t - 2])
++					continue;
++				s_rbXsChkBatchesAll[t] += s_rbXsChkBatches[t];
++				s_rbXsChkDifferAll[t] += s_rbXsChkDiffer[t];
++				chk += fmt::format("{}{}: {} batches, {} differing ({} bytes; the session {} / {})", chk.empty() ? "" : "; ", t == 0 ? "no skip" : t == 1 ?
++					"every skip" : RB_XS_FNS[t - 2].name, s_rbXsChkBatches[t], s_rbXsChkDiffer[t], s_rbXsChkBytes[t], s_rbXsChkBatchesAll[t],
++					s_rbXsChkDifferAll[t]);
++				s_rbXsChkBatches[t] = s_rbXsChkDiffer[t] = s_rbXsChkBytes[t] = 0;
++			}
++		}
++		Log("[rb] {} session {} frame {}: 0228: the re-run passes' draw-side skips (CEMU_SMASH4_RB_SKIP_RENDER={}{}): calls skipped / made in a re-run "
++			"pass (a batch's last, or not this batch's) / made in a live pass / outside a draw side: {}{}", when, s_sessionIndex, s_frame, RbXsModeName(),
++			s_rbXsOpenHooked ? "" : ", the draw side's start NOT hooked: none skipped", fns.empty() ? std::string("none hooked") : fns,
++			!s_rbXsCheck ? std::string() : fmt::format("; the check (CEMU_SMASH4_RB_SKIP_CHECK=1, the byte check {}): {}", s_rbCheck ?
++			"on" : "OFF: nothing compared (CEMU_SMASH4_RB_CHECK=1, a sync session)", chk));
++	}
++	static void RbXsInstall()
++	{
++		s_rbXsActive = 0;
++		s_rbXsOpenHooked = false;
++		for (size_t i = 0; i < RB_XS_N; i++)
++			s_rbXsHooked[i] = false;
++		if (s_rbXsMode < RB_XS_ON)
++		{
++			Log("[rb] 0228: the re-run passes' draw side: {} (CEMU_SMASH4_RB_SKIP_RENDER={})", s_rbXsMode == RB_XS_SCENE ? "only 0023's scene "
++				"render skipped" : "nothing skipped (0023's scene render drawn too)", RbXsModeName());
++			return;
++		}
++		bool all = memory_readU32(RB_XS_OPEN_SITE) == RB_XS_OPEN_WORD;
++		for (size_t i = 0; i < RB_XS_N; i++)
++			if ((s_rbXsMode == RB_XS_ALL || !RB_XS_FNS[i].test) && memory_readU32(RB_XS_FNS[i].fn) != RB_XS_FNS[i].word)
++				all = false;
++		std::string names;
++		if (all)
++		{
++			s_rbXsOpenHooked = HookExact(RB_XS_OPEN_SITE, RB_XS_OPEN_WORD, "rbXsOpen", "rollback: the main loop's draw side begins (0228)");
++			for (size_t i = 0; i < RB_XS_N && s_rbXsOpenHooked; i++)
++			{
++				if (s_rbXsMode != RB_XS_ALL && RB_XS_FNS[i].test)
++					continue;
++				s_rbXsHooked[i] = HookExact(RB_XS_FNS[i].fn, RB_XS_FNS[i].word, RB_XS_FNS[i].hle, RB_XS_FNS[i].name);
++				if (s_rbXsHooked[i])
++				{
++					s_rbXsActive |= 1u << i;
++					names += fmt::format("{}{}", names.empty() ? "" : ", ", RB_XS_FNS[i].name);
++				}
++			}
++		}
++		Log("[rb] 0228: the re-run passes' draw side (CEMU_SMASH4_RB_SKIP_RENDER={}; Cemu-Poyo's resim skips, MPL 2.0): {}{}", RbXsModeName(),
++			!all || !s_rbXsOpenHooked ? std::string("NOT hooked (the code isn't the expected code): only 0023's scene render skipped") :
++			fmt::format("{} skipped in a batch's re-run passes but its last, on the logic thread inside the draw side (0x{:08x} to the kick)", names,
++			RB_XS_OPEN_SITE), s_rbXsCheck ? "; the check mode on (CEMU_SMASH4_RB_SKIP_CHECK=1: the batches take turns, no skip / every skip / each "
++			"alone, the byte check's differences counted by turn)" : "");
++	}
++
+ 	static RbWorkThreadInfo& RbWorkInfo(uint32 thread)
+ 	{
+ 		auto it = s_rbWorkThread.find(thread);
+@@ -20189,6 +20421,7 @@ namespace Smash4Probe
+ 		s_rbRerun = true;
+ 		s_rbFromFrame = p0;
+ 		s_rbToFrame = K;
++		RbXsAtBatchStart();                           // 0228: what the batch's re-run passes skip
+ 		RbPsMark(RBPS_RESTORED);                      // 0065
+ 		{
+ 			// 0063: the earliest frame a later rollback can go back to. Sync: the next one starts at the next multiple of
+@@ -20241,6 +20474,7 @@ namespace Smash4Probe
+ 		pm(RBP_FINISH);
+ 		const sint64 t4 = NowNs();
+ 		const uint64 diff = s_rbCorrecting ? 0 : RbCheckCompare(p0, K + 1);
++		RbXsAtBatchEnd(!s_rbCorrecting && s_rbCheck, diff); // 0228: the check mode's turn
+ 		const sint64 t5 = NowNs();
+ 		s_rbChkData.clear();
+ 		const uint64 n = K + 1 - p0;
+@@ -20697,6 +20931,10 @@ namespace Smash4Probe
+ 	                                                     // 0209: a netplay battle's music picked from the mod
+ 	                                                     // files' rates (nothing sent; a 0208 PC still picks
+ 	                                                     // by its save: see README 0209): still 0101-0206
++	                                                     // 0228: more of the re-run passes' draw side skipped
++	                                                     // (each PC's own: no state changes; "~rerunskip" for
++	                                                     // information, a 0227 PC plays with a 0228 one):
++	                                                     // still 0101-0206
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -21551,6 +21789,7 @@ namespace Smash4Probe
+ 			(s_netTagFrame ? "" : "tag=input\n") +   // 0136: the records untagged (CEMU_SMASH4_NET_TAG=frame: no line, as 0125 - 0135)
+ 			(Smash4Net::IsPeer(s_netCfg.kind) && !s_netTagFrame ? fmt::format("late={}\n", Smash4Net::LateName(s_netCfg.late)) : std::string()) + // 0143: a mix refused
+ 			(s_cdOn ? fmt::format("countdown=free:{}\n", s_cdControlAt) : std::string()) +  // 0145: a mix refused (a replay skips it)
++			fmt::format("~rerunskip={}\n", RbXsModeName()) +   // 0228: each PC's own (information: a re-run pass's skips change no state)
+ 			(s_netRemap ? fmt::format("pads=remap\nstandin={}\n~standintype={},{}\n", s_netStandin.Name(), s_netStandinDev, s_netStandinFmt) :
+ 			std::string());                       // 0147: each side's own controller on its own port (a mix refused)
+ 	}
+@@ -29580,6 +29819,7 @@ namespace Smash4Probe
+ 		RbCensusLog("end of");                        // 0036
+ 		RbGpuWriteLog("end of");                      // 0039
+ 		RbDrawWaitLog("end of");
++		RbXsLog("end of");                            // 0228
+ 		RbPresentLog("end of");                       // 0040
+ 		RbFxBindLog("end of");
+ 		RbSoLog("end of");                            // 0041
+@@ -29885,6 +30125,7 @@ namespace Smash4Probe
+ 		}
+ 		s_rbStepT0 = NowNs();
+ 		RbPsMark(RBPS_STEP);                          // 0065
++		s_rbXsWindow = false;                         // 0228: the draw side is over (no kick hooked, or a pass without one)
+ 		if (s_rbRerun)
+ 		{
+ 			RbWatchNote(fmt::format("d{}", F));      // 0011: after the re-run pass's draw side
+@@ -29909,6 +30150,7 @@ namespace Smash4Probe
+ 			RbCensusLog("every 600 frames:");        // 0036
+ 			RbGpuWriteLog("every 600 frames:");      // 0039
+ 			RbDrawWaitLog("every 600 frames:");
++			RbXsLog("every 600 frames:");            // 0228
+ 			RbPresentLog("every 600 frames:");       // 0040
+ 			RbFxBindLog("every 600 frames:");
+ 			RbSoLog("every 600 frames:");            // 0041
+@@ -30135,6 +30377,10 @@ namespace Smash4Probe
+ 		if (ParseEnv("CEMU_SMASH4_RB_RD_DEFER", v))
+ 			s_rbRdDeferFrames = std::min<uint32>(v, 60);
+ 		s_rbSkipRenderOn = !Setting("CEMU_SMASH4_RB_SKIP_RENDER") || SettingOn("CEMU_SMASH4_RB_SKIP_RENDER");
++		// 0228: on / 1 (the default) 0023's scene render and 0228's draw-side calls; scene: 0023's alone; all: with 0228's test tier; 0: none
++		s_rbXsMode = !s_rbSkipRenderOn ? RB_XS_OFF : !Setting("CEMU_SMASH4_RB_SKIP_RENDER") ? RB_XS_ON :
++			IEq(Setting("CEMU_SMASH4_RB_SKIP_RENDER"), "scene") ? RB_XS_SCENE : IEq(Setting("CEMU_SMASH4_RB_SKIP_RENDER"), "all") ? RB_XS_ALL : RB_XS_ON;
++		s_rbXsCheck = SettingOn("CEMU_SMASH4_RB_SKIP_CHECK");   // 0228: a test, off by default
+ 		s_rbDrawWaitOn = SettingOn("CEMU_SMASH4_RB_SKIP_DRAW_WAIT"); // 0025: off by default
+ 		s_rbExBlockOn = !Setting("CEMU_SMASH4_RB_EX_BLOCKS") || SettingOn("CEMU_SMASH4_RB_EX_BLOCKS");
+ 		s_rbDlSkipBadOn = !Setting("CEMU_SMASH4_RB_DL_SKIP_BAD") || SettingOn("CEMU_SMASH4_RB_DL_SKIP_BAD"); // 0026
+@@ -36091,6 +36337,7 @@ namespace Smash4Probe
+ 		// 0023: the scene render thread's draw, skipped in re-run passes
+ 		s_rbSkipRenderHooked = s_rbSkipRenderOn && HookExact(RB_RENDER_CALL_SITE, RB_RENDER_CALL_WORD, "rbSceneRender", "rollback: the scene render thread's draw");
+ 		const bool kickHooked = HookExact(RB_KICK_SITE, RB_KICK_WORD, "rbRenderKick", "rollback: the main loop kicks the scene render"); // 0030
++		RbXsInstall();                                // 0228: more of the re-run passes' draw side skipped
+ 		RbCgInstall();                                // 0131: the command manager's nodes checked before it runs them
+ 		RbMkInstall();                                // 0146: the effect manager's end marker
+ 		RbRtInstall();                                // 0144: the update nodes' retires counted
+@@ -39100,6 +39347,8 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "rbDrawWait", HLE_RbDrawWait);       // 0024
+ 		osLib_addFunction("smash4probe", "rbDrawWaitRet", HLE_RbDrawWaitRet); // 0039
+ 		osLib_addFunction("smash4probe", "rbRenderKick", HLE_RbRenderKick);   // 0030
++		osLib_addFunction("smash4probe", "rbXsOpen", HLE_RbXsOpen);           // 0228
++		RbXsRegister(std::make_index_sequence<RB_XS_N>{});                   // 0228
+ 		osLib_addFunction("smash4probe", RB_CG_SITES[0].hle, HLE_RbCmGuard<0>); // 0131
+ 		osLib_addFunction("smash4probe", RB_CG_SITES[1].hle, HLE_RbCmGuard<1>);
+ 		osLib_addFunction("smash4probe", RB_CG_SITES[2].hle, HLE_RbCmGuard<2>);
