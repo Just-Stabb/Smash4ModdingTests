@@ -299,24 +299,39 @@ def feet_pure():
     game = [C('FRAME', 10.0), sphere, caps, C('FRAME', 12.0), C('Remove_All_Hitboxes'), C('FRAME', 14.0), sphere, caps,
             C('FRAME', 16.0), C('Remove_All_Hitboxes'), C('FRAME', 20.0), sphere, C('FRAME', 22.0),
             C('Remove_All_Hitboxes')]
-    fx = FX.foot_effects(game, FX.FOOT_UP)
-    up = (90.0, hex(FX.FOOT_VAR_RY), hex(FX.FOOT_VAR_RZ_UP))
     no = (0.0, '0x0', '0x0')
-    got = [(f, hex(c.params[0]), c.params[3], c.params[4], turn_of(c)) for f, c in fx]
-    want = [(10.0, '0x34a002e', 4.0, 10.0, up), (10.0, '0x34a002e', 4.0, 12.0, up),
-            (10.0, '0x34a002e', 4.0, 20.0, up), (10.0, '0x100008f', 4.0, 20.0, no),
-            (14.0, '0x100008f', 4.0, 20.0, no),
-            (20.0, '0x34a002e', 4.0, 10.0, up), (20.0, '0x100008f', 4.0, 10.0, no)]
-    check('footprints: a print at each hit centre (a capsule\'s two ends) when it comes on, not again within 8 frames, '
-          'flat and turned by his VAR_0 / VAR_2 (the up kicks); the impact at the farthest of the strongest; no '
-          'AttackLine', got == want, str(got))
-    flat = (90.0, hex(FX.FOOT_VAR_RY), hex(FX.FOOT_VAR_RZ))
-    st = FX.foot_effects([C('FRAME', 7.0), caps, C('FRAME', 9.0), C('Remove_All_Hitboxes')], 'stomp')
-    got = [(hex(c.params[0]), c.params[3], c.params[4], turn_of(c)) for _f, c in st]
-    check('footprints: a side special hit: the sole print flat on the ground under its foot, the footmark flat at its '
-          'top (the prints come down from there), the impact at the hit; turned by VAR_0 / VAR_1',
-          got == [('0x34a002f', FX.SOLE_Y, 12.0, flat), ('0x34a002e', 4.0, 20.0, flat), ('0x100008f', 4.0, 20.0, no)],
-          str(got))
+    got = []
+    for aim in (FX.FOOT_UP, 0.0, 'stomp'):
+        fx = FX.foot_effects(game, aim)
+        got.append([(f, hex(c.params[0]), c.params[3], c.params[4], turn_of(c)) for f, c in fx])
+    want = [(10.0, '0x100008f', 4.0, 20.0, no), (14.0, '0x100008f', 4.0, 20.0, no), (20.0, '0x100008f', 4.0, 10.0, no)]
+    check('footprints (report 2026-12-18): a carrier\'s script only the impact on each hit window (the farthest end of '
+          'the strongest), every aim; no print (tico.c draws and moves them), no AttackLine',
+          all(g == want for g in got), str(got))
+    mark = ge2(FX.ID_FOOTMARK)
+    sole = ge2(FX.ID_FOOTSOLE)
+    imp = ge2(FX.IMPACT)
+
+    class Eff:
+        pass
+    e = Eff()
+    e.scripts = {acmd.crc(n): [C('FRAME', 9.0), mark, sole, imp, C('FRAME', 13.0), mark, imp,
+                               C('Script_End')] for n in FX.FOOT_AIM}
+    e.scripts[acmd.crc('wait1')] = [C('FRAME', 2.0), imp, C('Script_End')]
+    done = FX.strip_feet(e, log=lambda *_: None)
+    out = {n: [(c.name, c.params[0] if c.params else None) for c in e.scripts[acmd.crc(n)]] for n in FX.FOOT_AIM}
+    check('footprints: msc-feet drops the carriers\' prints (3 each), keeps their impacts on their frames, leaves the '
+          'other scripts', set(done.values()) == {3} and
+          all(o == [('FRAME', 9.0), ('Graphic_Effect2', FX.IMPACT), ('FRAME', 13.0), ('Graphic_Effect2', FX.IMPACT),
+                    ('Script_End', None)] for o in out.values()) and len(e.scripts[acmd.crc('wait1')]) == 3,
+          str((done, out)))
+    e.scripts[acmd.crc('wait1')] = [mark, C('Script_End')]
+    try:
+        FX.strip_feet(e, log=lambda *_: None)
+        bad = False
+    except SystemExit:
+        bad = True
+    check('footprints: msc-feet refuses a print outside the carriers', bad)
     check('footprints: the stomps are told from Luma\'s back air (every hit on bone 0, a kick)',
           FX.is_footprints([sphere]) and not FX.is_footprints([C('Special_Hitbox', *([0, 0, 5] + list(sphere.params[3:])))]))
 
@@ -535,9 +550,9 @@ def scripts(d):
     if not FX.is_footprints(game.scripts.get(acmd.crc('attackairb'), [])):
         check('scripts: no footprints anywhere (not built)', not tico_ids & {FX.ID_FOOTMARK, FX.ID_FOOTSOLE})
         return
-    stray = [hex(h) for h, sc in eff.scripts.items() if h not in carriers and
+    stray = [hex(h) for h, sc in eff.scripts.items() if
              any(FX.is_effect(c) and c.params[0] in (FX.ID_FOOTMARK, FX.ID_FOOTSOLE) for c in sc)]
-    check('scripts: the footprints only in the carriers (attack12 / attack13 / attack100 / attackairb)', not stray,
+    check('scripts: no footprint print in any script (report 2026-12-18: tico.c draws them, yy_pm_*)', not stray,
           str(stray))
     for n, aim in FX.FOOT_AIM.items():
         tl = FX.timeline(eff.scripts[acmd.crc(n)])
@@ -545,15 +560,9 @@ def scripts(d):
         imp = sorted({f for f, c in tl if c.params[0] == FX.IMPACT})
         ids = {c.params[0] for _f, c in tl}
         prints = sorted({f for f, c in tl if c.params[0] in (FX.ID_FOOTMARK, FX.ID_FOOTSOLE)})
-        ok = imp == win and FX.LINE not in ids and prints and set(prints) <= set(win)
-        want = (90.0, hex(FX.FOOT_VAR_RY), hex(FX.FOOT_VAR_RZ_UP if aim == FX.FOOT_UP else FX.FOOT_VAR_RZ))
-        ok = ok and all(turn_of(c) == want for _f, c in tl if c.params[0] in (FX.ID_FOOTMARK, FX.ID_FOOTSOLE))
-        if aim == 'stomp':
-            ok = ok and sorted({f for f, c in tl if c.params[0] == FX.ID_FOOTSOLE}) == win and len(win) == 5
-        check('scripts: %s: an impact each hit window (%s), its prints on them%s, flat (XRot 90, YRot / ZRot his '
-              'VAR_0 / VAR_%d), no AttackLine' % (n, ' '.join('%g' % w for w in win), ' (a sole print each hit)' if
-                                                 aim == 'stomp' else '', 2 if aim == FX.FOOT_UP else 1), ok,
-              str((imp, prints)))
+        ok = imp == win and FX.LINE not in ids and not prints and (len(win) == 5 or aim != 'stomp')
+        check('scripts: %s: an impact each hit window (%s), no print (report 2026-12-18: tico.c draws and moves them), '
+              'no AttackLine' % (n, ' '.join('%g' % w for w in win)), ok, str((imp, prints)))
 
 
 def msc(path):
