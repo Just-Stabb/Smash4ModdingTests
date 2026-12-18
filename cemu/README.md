@@ -11943,6 +11943,23 @@ Checked here (0229):
 Under 0229 a restore meets the live render already done (above), so 0032 / 0035's waits mostly return at once. Its value is to be
 judged from R229's restore timings first.
 
+### Build record: 0228 - 0229 (re-run draw skips; the loop-top order; both ported from Cemu-Poyo)
+
+- 0228: four draw-only calls skipped in a re-run pass that isn't the batch's last (`CEMU_SMASH4_RB_SKIP_RENDER`, widened;
+  `CEMU_SMASH4_RB_SKIP_CHECK=1` the per-function state check). 0229: the main loop's loop-top order (a guest cave at the
+  kick 0x033FA7BC, the swap side's early flush, the gate on BattleUiManager::update's slot 0x100B1D74; `CEMU_SMASH4_LOOPTOP`,
+  on by default; `looptop=on` in the hello).
+- Agent commits 939b526 / 23a88b2, merged 9e3fa00. Agent's checks: 125 patches applied on a fresh 29f2f1f tree with GekkoNet,
+  syntax-only compiles clean, the store test all passed on both trees. Mine: check_gameplay_sites 0 of 3621 differ on
+  vanilla v288, be400445 and Yuya's d0e095e6; rpx_reloc_at exit 0 on the hooked words (0x100B1D74's relocation is an
+  internal ADDR32 to .text, not an import); 307 bats 0 ERROR.
+- Actions run 50361398788 (9e3fa00): success. Main artifact 17258657279 (sha256 1d57b1ee...), kit artifact 17259022511
+  (sha256 96f47a4e...). Cemu.exe sha1 9cc1a2d1... in both; built-from-commit 9e3fa00; patches-applied ends with 0229 (125
+  patches). The kit has no R bats (its F set as before); the main artifact's 307 bats match the repo, R228 / R229 among them.
+  Sent as `cemu-smash4-0228-0229.zip` (the main artifact).
+- Not yet run in the game: 0228's state check (R228), 0229's step -> swap time on / off and with rollbacks (R229), frame
+  rate on a slower PC with 0229 on. 0230 (aborting abandoned GPU draws) waits for R229's restore times.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,

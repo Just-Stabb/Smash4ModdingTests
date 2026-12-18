@@ -2220,3 +2220,278 @@ read in its code (the user's clips show the GOBACK as the move plays through, e.
         --cur (the install's data folder) --out OUT --table TABLE.txt
     python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o yuya.mscsb
     python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb
+
+## Effects from ASBR's data (hit effects, shake, smears, onomatopoeia, distortion, Highway Star's move effects)
+
+The user asked for:
+- "Hit effects and shake";
+- "please fix our current effects";
+- "add Highway Star's foot flames and move aura, as well as make them move";
+- the Stand Rush as clip d2 shows it, and the side special's fist after-images ("likely just models");
+- "Make sure stand on/off has its distortion effect and moves draw their ontomotpeia";
+- "add the line smears drawn on many attacks".
+
+The package goes on after g1g7 (it needs that build's executable and scripts). It changes no hitbox, damage, knockback,
+hitlag or hitstun: game.bin is untouched (body 409ee19b, tico 186e29b2, as g1g7's). It holds:
+- the bank (ptcl, efc, the new effect models, `trail/`);
+- body/effect.bin and weapon/tico/effect.bin;
+- tico.mscsb.
+
+No executable change. Sources:
+- ASBR's `launch_eff/ecmn.xfbin` (the common effects);
+- patch 2.2.0's `4fgm01eff1.xfbin` (Highway Star's own effects) and `4hws01col0.xfbin` (his body texture);
+- `4fgm01mot1` / `4hws01mot1.xfbin` (nuccChunkTrail) and `4fgm01prm` / `4hws01prm` (ME_GION_BEGIN, the damage blocks);
+- `data/ui/duel/gion/gion.xfbin`;
+- for the refraction shader, Bayonetta's vanilla bank;
+- the user's clips d2 (Stand Rush) and e3 (hits of each strength).
+
+### The bank (`tools/yuya_fx.py bank ... --body-xfbin --bayonetta --gion`): 48 sets, 62 entries, 103 shaders
+
+| Id | Entry | What |
+|---|---|---|
+| `0x34A002A` / `2B` | PtcYuyaStandOn / Off | As in "Visual fixes" plus a 10th emitter, `distortion`. |
+| `0x34A002C` | PtcYuyaStandRush | The shock, wave and ring now scroll on their UV tracks, as ASBR's do. The first build drew them still. This is the white arc sweeping out in clip d2. |
+| `0x34A0030` - `33` | PtcYuyaHitL / M / H / Rush | ASBR's `ecmn_common_hit00` - `03`: glow, spike star, spark streaks and spikes, the hit star's 4 cells; ring and line fan on H. |
+| `0x34A0034` - `36` | PtcYuyaInkL / M / H | The same records' black ink / splash flipbooks and grey shock. An eft set holds at most 16 emitters, so each strength is two sets. |
+| `0x34A0037` / `38` | EffYuyaArmL / R (model, one-shot) | `4hws01_eff_l_arm01` / `r_arm01`, his body texture. They are placed on LHandN / RHandN by a rigid fit to his forearm (ICP, about 1 cm). Each lives 6 frames and fades out after 2. |
+| `0x34A0039` | EffYuyaFootFlame (model, one-shot, 29 frames) | `4hws01_eff_aura02`, moved by `4hws01_eff_spa_bullet00_lp`: one 28-frame loop. |
+| `0x34A003A` | EffYuyaMoveAura (model, 0x200, 401 frames) | `4hws01_eff_aura01`: the aura shells at 0.25 in his blue texture, scrolled as the Stand aura. |
+| `0x34A003B` - `3D` | EffYuyaGionSwing02 / Attack01 / StandOn (model, one-shot, 30 frames) | The onomatopoeia `gion_cmn_swing02`, `gion_cmn_attack01`, `gion_stand_on01`. |
+| `trail/eff_enem_MI_porky_zanzo01` - `03.nut` | The smears' textures (Sword_Glow ids 53 - 55) | `ecmn_trail00`, `ecmn_trail02`, `ecmn_sword_trail00`. |
+
+**The distortion.** ASBR bends the picture behind the on / off flashes with `ecmn_hitsimble07`:
+- an annulus whose vertex colour is the mask;
+- `ecmn_normal01` mapped on it;
+- life 10, scale 2 -> 2.2 -> 2.4 x 0.8, alpha .734 -> .6 -> 0 x 205/255.
+
+Rosalina's bank has no shader that draws into Smash's distortion pass (its `ring1_riflaction1` is a colour draw). The emitter is therefore Bayonetta's vanilla `PtcBayonettaEntry` / `ciecle1_rif`, a mode-5 camera-facing mesh with life 10, imported with its shader by `ptcl.import_emitter` (102 -> 103 shaders; the build asserts exactly one added).
+
+Its pixel program (shader 34, disassembled) is:
+
+    offset = (clamp(vc.rgb x (c1 + (c0 - c1) t0.rgb)) - 0.5) x clamp(c0.a x vc.a x t0.a) x CB4[0].x / (960, 540)
+
+So the emitter is set to:
+- c0 white and c1 black (the offset is the normal map's rgb - 0.5);
+- vertex rgb 1, with the mask in the vertex alpha;
+- ASBR's mesh and UVs as its primitive;
+- `ecmn_normal01` as DXT1;
+- ASBR's scale and alpha keys.
+
+Shulk's `rifraction2` (shader 45) is the other mode-5 template, not used.
+
+**The hit sets.** Each value is the record's:
+- life x 2 (30 -> 60 fps);
+- scale, colour and alpha keys (the colour times the texture's own alpha-weighted colour, because the template draws a BC4 shape);
+- flipbooks drawn as slices, one emitter a cell.
+
+The spike star (`ptcl_hitsimble12`) and the line fan (`ptcl_line01`) are model pieces in ASBR. They are baked to front-view textures here. The call's size, `HIT_SIZE` 0.5, is fitted to clip e3 because ASBR's call scale is not in the data.
+
+**The onomatopoeia.** The glyph meshes are pixels, y down, z 0, coloured by UV into `gion_cmn` (64 x 64, #D1D2D1 / black, alpha 205).
+- Placed at 0.058 units a pixel: Yuya is about 322 px tall in ASBR's 1280-wide frame and 18.6 units in Smash.
+- Animated over 15 ASBR frames (30 game frames): scale 0 -> 1 -> 1.2 and a drift up, hidden at frame 15.
+- Each mesh is drawn twice: the front, and a mirrored copy wound the other way, with back faces culled (nud cull 1029). The letters read correctly from either side without a facing branch.
+
+Yuya's own glyphs (`4FGM_*`: spa_dokyuuuun, spa_gaon, hha_dohhyaa ...) are only in patch 2.2.0's `gion_4fgm01.xfbin`, which is encrypted (no NUCC header), so they can't be ported. The commands that name the common glyphs are ported.
+
+**The smear textures.** Smash's Sword_Glow draws a texture named by id from the executable's table. A new name would need an executable change, so I used ids 53 - 55. They name `eff_enem_MI_porky_zanzo01` - `03` (checked in g1g7's executable), textures that no vanilla folder ships and no mod here uses. A fighter's `effect/<bank>/trail/*.nut` is looked up by name across the loaded fighters (docs/acmd-params/effects.md).
+
+The textures are ASBR's, transposed and white:
+- ASBR runs V along the trail (V 0 the newest); Smash runs U along it (the blade at U 1), so the picture is transposed;
+- trail shader 1 has no colour;
+- NTP3 DXT5, 128 x 128.
+
+### The scripts (`tools/yuya_fx.py hitfx`, over g1g7's installed scripts)
+
+**Hit effects and shake by strength.**
+- **Strength:** each hit window takes its strongest box's ASBR strength, carried in the SFX level field (params[19]: 0 / 1 / 2 = light / medium / heavy, as `yuya_acmd.convert` writes ASBR's level).
+- **Rush:** a box with set knockback (FKB > 0, ASBR's rush hits) is RUSH.
+- **Sets:**
+  - L: 0x34A0034 then 0x34A0030;
+  - M: 0x35 then 0x31;
+  - H: 0x36 then 0x32, plus `QUAKE(3)`;
+  - Rush: 0x33 alone.
+
+  The ink is made first so the flash draws over it, as in clip e3 where the hit's middle is bright on the first frames. This assumes eft draws in creation order, which is not checked in game.
+- **Shake:** clip e3 shakes the camera on its heavy hits only, so QUAKE is on H only.
+- **When the effect plays:** ACMD doesn't run during hitlag, so the effect plays on the frame after the hit, when the victim's hitlag ends.
+  - From the window's first frame + 1 to its end + 1 (at most 24 frames), every frame runs `Float_Var_Compare(VAR_13, ==, 0) True{ Hit_Check(0, 0, 2) True{ the effects, QUAKE, VAR_13 = 1 } }`.
+  - VAR_13 is set to 0 at the window's start.
+  - The effect is placed where the strongest box is that frame, by forward kinematics of the slot's own animation.
+  - VAR_13 (0x0F00030D) and VAR_14 (0x0F00030E) are free in both objects' scripts and MSC: body uses VAR_16 - 31, Highway Star VAR_0 - 3.
+- **Body 0x266** (StandOnAttackDashHit; its hits come from MSC on frames 16 - 30): heavy polls on frames 17 - 32, placed at the victim (`Position_Offset_Get(2, 0, 1, VAR_14)` as the forward offset, Y 9.5).
+- **Results:**
+  - AttackImpact is gone from both files.
+  - Body: 283 polls (L 22, M 68, H 97, rush 96) in 47 scripts.
+  - Highway Star: 347 polls (L 18, M 35, H 210, rush 84) in 33 scripts.
+  - The Extra_Special_Hitbox / Extra_Extended_Special_Hitbox windows are read too (their SFX level is at the same index), for the Stand-off up special's rework.
+- **Deterministic:** no RNG, and the knockback, damage, hitlag and hitstun are untouched.
+
+**Smears (Sword_Glow).** ASBR's nuccChunkTrail windows (two bones, the texture, the sample count, the on / off frames, from the motion files) become:
+- `Sword_Glow` between the two bones, each as a joint plus an offset by forward kinematics at the window's middle;
+- `Terminate_Sword_Glow(2)` at the off frame.
+
+ASBR's animated dummies (`ecmn_dmy001` ...) have no Smash bone. For those, the strongest box of the window spans the smear, from its joint (offset x 0.25) to its centre.
+
+The AttackLine is dropped in the scripts that draw a smear. It stays (body 26 commands, Highway Star 24) in the moves whose ASBR animation has no trail, e.g. body AttackAirN, AttackHi3, AttackLw3; Highway Star Attack11, AttackDash, AttackHi4, AttackLw4, SpecialS.
+
+Smears now drawn (Sword_Glow commands):
+- body, 5 scripts: Attack11 / Attack12 (5M), AttackLw4 (2H), AttackAirF (8H), JumpAerialF (the air recovery's feet);
+- Highway Star, 16 commands in 11 scripts: AttackLw3 (2M), AttackS4S (5H), AttackAirF (8M), HsOffSpecialHi / AirHi (spa_04), HsSpecialAirHi and SpecialHi (spa_06), SpecialLw (two scripts) and HsSpecialAirLw (spa_07), HsSpecialNHit (spa_08_hit).
+
+**Onomatopoeia.** ASBR's ME_GION_BEGIN with a common glyph (`GIONS`: Yuya's 2H, his neutral special's four clips, Highway Star's 5H). Each is a `Graphic_Effect2` at the bone's place on its frame, plus its screen offset (forward, up) at 0.058 a pixel, scale as ASBR's, turned Y 90 to the camera. The Stand-on letters come from tico.c (below).
+
+**Fist after-images.** Highway Star's side special (`4hws01_spa_05`, his SpecialS / HsSpecialAirS): one copy of each arm on his LHandN / RHandN (0x7DC / 0x7DE) every 2 frames, 16 - 38 (24 commands). They are model-only entries, as the user guessed ASBR's are.
+
+**Stand Rush (clip d2).**
+- The flash is moved to his spine1 (forward kinematics that frame), where ASBR spawns `ecmn_stand_rush00`.
+- His body is greyed: `Color_Overlay(160, 160, 170, 200)`, then `Change_Overlay(36, 160, 160, 170, 0)` fades it back over 36 frames (clip d2: 0.5 - 0.8 s).
+- `Terminate_Overlays` runs at the script's end.
+- This is in the four Stand-on specials' rush blocks.
+
+**See-through is not possible from ACMD.** No command sets a fighter's model alpha, so the grey overlay alone stands for it.
+
+Scripts with loops, CALL / JUMP, or timing inside a block (67 body, 6 Highway Star, none holding an AttackImpact) are left as they are. Their game scripts hold no hitbox of their own, apart from the JUMPs to reworked scripts and Luma's leftover 0x5C.
+
+### tico.c (Highway Star's MSC): the exact changes, for the merge
+
+All the changes are in `yy_fx_flash`, new functions after it, and `yy_vis`. No carrier, yy_pin or yy_trav code is touched.
+
+1. `yy_fx_flash`: the height is `12.76f * yy_scale()` (spine1: his bind 12.76 units over TransN), was 10.25.
+2. New globals `yy_ff_t`, `yy_ma_t`, `yy_ma_h` (93 of 128).
+3. New functions:
+   - **`yy_fx_gion_on()`**: `EffectModule(0x3, 0x34a003d, x + 5.8 x facing x yy_scale(), y + 12.76 x yy_scale(), z, 0, 0, 0, 1.6 x yy_scale(), 0, -1)`. This is STY_S_IN's ME_GION_BEGIN STAND_ON: offset (100, 0) px, scale 1.6, world-placed.
+   - **`yy_fx_moves_off()`**: kills the flames (and gives back the effect sync, `EffectModule(0x26, 1)`) and the move aura if they are up.
+   - **`yy_fx_moves(on)`**:
+     - With `yy_slot` outside 0 - 7, it only calls `yy_fx_moves_off()`.
+     - **Foot flames** are wanted when he is shown in HsAttackDashHit (`MotionModule(7)` 0x95), or when he is hidden and Yuya is in the Stand-off side / down special's runner (Yuya's mode `yy_shared(slot, 7)` 12 with the Stand off).
+     - While wanted, every 28 frames the model is killed and remade: `EffectModule(0x26, 0)`, `EffectModule(0x1C, 1)` (the hidden article's effects shown, docs/native-notes.md), then `EffectModule(0x2712, 0x34a0039, 0x7D0 TransN, size yy_scale())`.
+     - When no longer wanted, the flames are killed and sync is restored.
+     - **Move aura** is wanted when he is shown in HsSpecialNHit (0x94) or Yuya is in his forward throw (Yuya's motion 0x78).
+     - While wanted it is made with `0x2717` on LLegJ 0x7D3 (its handle kept) and on RLegJ 0x7D5. It is renewed at 400 frames or when `EffectModule(0x1A, handle)` says it is gone, and killed when no longer wanted.
+4. `yy_vis`:
+   - hidden -> shown: `yy_fx_moves_off()` before the on flash, `yy_fx_gion_on()` after it;
+   - `yy_fx_moves(1)` before the shown branch's return;
+   - shown -> hidden: `yy_fx_moves_off()` before the off flash;
+   - `yy_fx_moves(0)` at the end.
+
+So both effects die at once on Stand on, Stand off and any hit that hides him. A one-shot flame model also ends on its own within a loop when the calls stop.
+
+Highway Star's motion is read a frame late: yy_vis runs before the frame's motion change. The effects therefore start and stop one frame after the motion does.
+
+Everything is plain globals and effect state, with no RNG: deterministic.
+
+### What changed against the earlier approximations ("Effects (first build)", "Visual fixes")
+
+- The flashes are now at spine1's height (12.76 x scale), and the rush flash is on spine1 by forward kinematics.
+- The distortion is added, through the imported refraction shader.
+- The rush flash's shock / wave / ring scroll as ASBR's, and its ring base is 10 (ASBR's 1 m quad), was 11.
+- AttackImpact is replaced by ASBR's hit sets. AttackLine is replaced by ASBR's smears where ASBR has one.
+- Unchanged and still approximated:
+  - the billboard size reading (field 50 as half size);
+  - the colour keys' middle time;
+  - the three-step scroll;
+  - the black lines (count, speed);
+  - the aura's falloff05 layer and its mask scroll (one texture, the mask in the vertex alpha).
+
+### Still approximated
+
+- **Hit effects:**
+  - `HIT_SIZE` 0.5 is fitted to clip e3.
+  - `Hit_Check(0, 0, 2)` counts hits since the move started. In a multi-window move, a later window's effect can play on its first polled frame once an earlier window has hit, even if this window misses.
+  - The ink-then-flash draw order rests on eft drawing in creation order.
+  - QUAKE(3) (Smash's M) on heavy hits only: clip e3 shows no shake on light / medium hits.
+- **Onomatopoeia:**
+  - `GION_UNIT` 0.058 comes from Yuya's height in the frame.
+  - Only the common glyphs are drawn (the 4FGM ones are encrypted). The walk / run / crouch / down steps are left out.
+  - The letters are not strength-driven (ASBR plays them per move, clip e3).
+- **Smears:**
+  - Smash draws one Sword_Glow at a time, so overlapping windows keep the first (logged).
+  - The dummy-bone fallback spans the strongest box.
+  - Left out:
+    - `atk_4nage_hit` / `6nage_hit` (the throws' leg model, not in his Smash rig);
+    - `4hws01_spa_06` in the two SpecialHi scripts with no hit window (dummy bones; drawn in HsSpecialAirHi / SpecialHi, which have one);
+    - the tech rolls' `bas_recovery` (Passive, PassiveStandF / B) and Highway Star's HsJumpAerialF: their slots have no effect script in the file, and hitfx only reworks existing ones.
+  - Ids 53 - 55 are untested in game.
+- **The 0x266 polls:** Y is fixed at 9.5, and the forward offset is the victim's.
+- **The distortion:** its strength is Bayonetta's shader constant (CB4[0].x, not known), and `ecmn_normal01`'s mean is not exactly 128 (a slight constant shift).
+- **Foot flames:**
+  - Their small turns about X are left out.
+  - Their glare is a colour gain (1.5).
+  - The model restarts every 28 frames, so a renewal shows no seam (frame 28 = frame 0).
+- **The fist after-images:** life 6 and hold 2 are read from the record (2 ASBR frames) and the clip (three copies behind the arm).
+- **Stand Rush:** grey only, not see-through.
+
+### Checks
+
+- **`tools/yuya_fx_test.py --bank BANK --hitfx SCRIPTS --msc tico.mscsb`: 125 ok, 0 failed.** New checks:
+  - the strength -> set / shake map;
+  - the poll blocks' offsets and port_check S41;
+  - the Extra_ hitbox windows;
+  - the trail texture transpose and ids;
+  - the full bank: hit sets, the models' flags and files, the flames' 29 frames, the gion meshes' front / back / cull / texture, the trail .nut files, the distortion emitters on the one new shader;
+  - over the scripts: no AttackImpact, every poll's structure, QUAKE only with the heavy set, Sword_Glow ended, 0x266's polls, the rush overlay, the letters, the arms;
+  - in the MSC interpreter: the STAND ON letters; the flames made, renewed at 28 and killed (HsAttackDashHit, the runner, Stand on); the move aura on both legs, held, remade after the clear-all, killed on a hit / out of the throw.
+- **`tools/yuya_msc_test.py`** (g1g7's yuya.mscsb, this tico.mscsb, `--vl`): 0 failed.
+- **`tools/msc_stack_check.py`:** tico 0 of 429 scripts with problems, globals 93 of 128.
+- **Sm4shCommand round trip:** body effect.bin 186 / 186, Highway Star 56 / 56, 0 differ.
+- **`tools/port_check.py`** over phase 1 ... g1g7 and this package: 0 errors, 62 warnings, 20 notes, as g1g7's baseline. B1 is one leftover fewer and E3 one common effect fewer (AttackImpact).
+- **`tools/effect_ref_check.py ... --ids 0x34A002A 2B 2C 2D 39 3A 3D`:** one ERROR, R11 (Rosalina's vanilla 0x15122004 pair, as before, unused).
+  - The foot flames are crossed flat cards. R15 called them an open dome, so `_flat_pieces` now reports a mesh of several separate flat pieces as R13.
+  - The gion meshes are flat (R13 WARN) on purpose: they face the camera.
+- **ptcl validate:** clean, 103 shaders (1 added: the distortion).
+
+### Previews
+
+`tools/yuya_fx_preview.py extras --bank --scripts --model --motion --skeleton --tico-skeleton --rpx --ecmn --clips --out --motions [--only hits,distortion,models,smears,rush]` writes (CLIPS: a folder holding the user's clips as d2.mp4 / e3.mp4):
+- `hits` (L / M / H / rush next to clip e3's light and heavy hits);
+- `distortion` (the shift on a grid);
+- `models` (flames on HsAttackDashHit, move aura on HsSpecialNHit, the fist copies on the side special, the three onomatopoeia; next to clips d2 / e3);
+- `smears` (every Sword_Glow on its move, next to e3's 5H);
+- `rush` (the overlay fade next to d2).
+
+Each is a PNG and an MP4. `flash` draws the on / off flashes at spine1's height.
+
+### Build
+
+    python3 -I tools/yuya_fx.py bank PHASE1/fighter/yuya/effect/yuya ASBR/launch_eff/ecmn.xfbin OUT/effect/yuya \
+        P220DEC/4fgm01eff1.xfbin --body-xfbin P220DEC/4hws01col0.xfbin \
+        --bayonetta VANILLA/fighter/bayonetta/effect/bayonetta/bayonetta.010d0000.ptcl --gion GION/gion.xfbin
+    python3 -I tools/yuya_fx.py hitfx --base G1G7/fighter/yuya/script/animcmd --out OUT/animcmd --rpx G1G7/cross_f.rpx \
+        --model MODEL --motion MOTION --skeleton body_skeleton.json --tico-skeleton tico_skeleton.json \
+        --motions yuya_motions.json (phase 6's) yuya_motions.json (g1g7's)
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb
+
+`hitfx` refuses an effect.bin that already holds its polls (a second pass would add each twice). Give it the scripts
+from before it, e.g. g1g7's, or a later game.bin with them.
+
+No new ACMD command or variable is introduced, so Sm4shCommand's command list is unchanged. No new script either, so
+ModAnimNames.txt is unchanged.
+
+## Up special (Stand off): the hits link (Dec 18)
+
+The user: "Can you make it so Yuya's up special hits connect into each other with the 3rd hit launching the opponent
+up with medium knockback capped at 140kb using our Extra_ hitboxes?" The three-hit up special is the Stand-off one,
+Highway Star's rising chop (HsOffSpecialHi / HsOffSpecialAirHi, motion 0x91; the Stand-on one has a single 26% hit).
+Its hits come on game 34 / 44 / 54 while he flies at 1 - 2 units a frame. ASBR's first two (6% at 361, KBG 105,
+BKB 30) knocked the victim away while he flew on, so the next one missed.
+`tools/yuya_upb_link_acmd.py` (a post-process on tico game.bin, run before `yuya_fx.py hitfx`, whose hit windows
+read the Extra commands too):
+
+| Hit | Was | Now |
+|---|---|---|
+| 1 (34 - 35) | Special_Hitbox 6%, 361, KBG 105, BKB 30, size 4.63 | Extra_Special_Hitbox 6%, **367**, KBG 100, **set 50**, BKB 0, size 4.63, SDI x 0.5 |
+| 2 (44 - 45) | the same, size 4.63 | the same as hit 1, **size 6** |
+| 3 (54 - 55) | Special_Hitbox 8%, 86, KBG 105, BKB 70, size 4.89 | Extra_Special_Hitbox (49 parameters) 8%, 86, KBG 105, BKB 70, **size 6, KBMax 140** |
+
+- **Angle 367:** the victim is given the hitbox's own motion over the frame (`docs/native-notes.md` "Special angles
+  365 - 367"), on the ground too, so it is carried along Highway Star's flight into the next hit.
+- **Set knockback 50:** 20 frames of hitstun at any percent, more than the 10 frames to the next hit plus hitlag, and
+  under tumble.
+- **Hit 3:** ASBR's launch, about 104 knockback at 0%, 140 from about 50% (100-weight). It is held to 140 by the
+  knockback limits (exe_v46z_ui13 / gkb24, `tools/hitbox_kb_cave.py`), which are in Yuya's exe (0x02C218EC hooked in
+  c5f30431 and d0e095e6).
+- **Unchanged:** damage, hit frames, effects, sounds and hitlag.
+- **The flight still has to reach hit 3:** an uncharged flight lasts 23.5 frames from motion frame 34, to 57.5. A wall
+  with no ledge, a ceiling or a ledge catch before that clears the hits (`yy_tv_end` / `yy_ledge`), as before.
+- **Not confirmed in game:** angle 367 on an article's hitbox. The native notes read it from the code, and it isn't
+  tested yet.

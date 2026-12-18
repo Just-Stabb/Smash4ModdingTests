@@ -5001,10 +5001,100 @@ int yy_fx_vis;              // shown on the last yy_vis (0 / 1)
 int yy_fx_t;                // frames since the aura was made
 int yy_fx_h;                // the aura's effect handle
 
+// at his spine1's height (ASBR plays the Stand flashes on spine1: his bind 12.76 units over TransN)
 void yy_fx_flash(int id)
 {
-    EffectModule(0x3, id, PostureModuleF(0x1), PostureModuleF(0x2) + 10.25f * yy_scale(), PostureModuleF(0x3), 0, 0,
+    EffectModule(0x3, id, PostureModuleF(0x1), PostureModuleF(0x2) + 12.76f * yy_scale(), PostureModuleF(0x3), 0, 0,
                  0, yy_scale(), 0, 0xffffffff);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// ASBR's own effects of Highway Star (fighters/yuya/README.md "Effects from ASBR's data"), from yy_vis every frame:
+// - the Stand-on onomatopoeia (0x34A003D, gion_stand_on01: STY_S_IN's ME_GION_BEGIN STAND_ON, offset (100, 0) px,
+//   scale 1.6) with the on flash, world-placed (its letters face the camera: rotation 0);
+// - the foot flames (0x34A0039, 4hws01_eff_aura02 moved by 4hws01_eff_spa_bullet00_lp) while ASBR runs that loop:
+//   his HsAttackDashHit (motion 149, spa_09_hit) and the Stand-off side / down special's runner (Yuya's mode 12, the
+//   Stand off: he is hidden, so the effect sync is cleared and his effects shown, as the Greninja skeleton's carrier);
+//   a one-loop (28-frame) one-shot model made again every 28 frames, so it ends by itself within a loop when the calls
+//   stop (a mode that skips yy_vis);
+// - the move aura (0x34A003A, 4hws01_eff_aura01 at 0.25) on his LLegJ / RLegJ (0x7D3 / 0x7D5, position only) while he
+//   is shown in HsSpecialNHit (motion 148, spa_08_hit) or Yuya's forward throw (his motion 0x78, atk_6nage_hit),
+//   renewed every 400 frames (its 401-frame model) or when gone.
+// Both are killed at once when he is hidden or shown (the Stand on / off, a hit) and when no longer wanted. Plain
+// globals and effect state, no RNG: deterministic.
+// ---------------------------------------------------------------------------------------------------------------
+int yy_ff_t;                // the foot flames: frames since made (0: none)
+int yy_ma_t;                // the move aura: frames since made (0: none)
+int yy_ma_h;                // its (left leg's) effect handle
+
+void yy_fx_gion_on()
+{
+    EffectModule(0x3, 0x34a003d, PostureModuleF(0x1) + 5.8f * PostureModuleF(0) * yy_scale(),
+                 PostureModuleF(0x2) + 12.76f * yy_scale(), PostureModuleF(0x3), 0, 0, 0, 1.6f * yy_scale(), 0,
+                 0xffffffff);
+}
+
+void yy_fx_moves_off()
+{
+    if (yy_ff_t)
+    {
+        EffectModule(0x2723, 0x34a0039, 0x1, 0x1);
+        EffectModule(0x26, 0x1);
+    }
+    if (yy_ma_t)
+    {
+        EffectModule(0x2723, 0x34a003a, 0x1, 0x1);
+    }
+    yy_ff_t = 0;
+    yy_ma_t = 0;
+}
+
+void yy_fx_moves(int on)
+{
+    int hm;
+    float md;
+    if (yy_slot < 0 || yy_slot > 7)
+    {
+        yy_fx_moves_off();
+        return;
+    }
+    hm = MotionModule(0x7);
+    md = yy_shared(yy_slot, 7);
+    if ((on && hm == 0x95) || (on == 0 && md > 11.5f && md < 12.5f && yy_shared(yy_slot, 0) < 0.5f))
+    {
+        if (yy_ff_t == 0 || yy_ff_t >= 0x1c)
+        {
+            EffectModule(0x2723, 0x34a0039, 0x1, 0x1);
+            EffectModule(0x26, 0);
+            EffectModule(0x1c, 0x1);
+            EffectModule(0x2712, 0x34a0039, 0x7d0, 0, 0, 0, 0, 0, 0, yy_scale(), 0);
+            yy_ff_t = 0;
+        }
+        yy_ff_t += 0x1;
+    }
+    else if (yy_ff_t)
+    {
+        EffectModule(0x2723, 0x34a0039, 0x1, 0x1);
+        EffectModule(0x26, 0x1);
+        yy_ff_t = 0;
+    }
+    if (on && (hm == 0x94 || (int)WorkModuleF(0, 0x0f0000a0 + 8 * (yy_slot + 3) + 3) == 0x78))
+    {
+        if (yy_ma_t == 0 || yy_ma_t >= 0x190 || EffectModule(0x1a, yy_ma_h) == 0)
+        {
+            EffectModule(0x2723, 0x34a003a, 0x1, 0x1);
+            EffectModule(0x2717, 0x34a003a, 0x7d3, 0, 0, 0, 0, 0, 0, yy_scale(), 0);
+            yy_ma_h = EffectModule(0x30);
+            EffectModule(0x2717, 0x34a003a, 0x7d5, 0, 0, 0, 0, 0, 0, yy_scale(), 0);
+            yy_ma_t = 0;
+        }
+        yy_ma_t += 0x1;
+    }
+    else if (yy_ma_t)
+    {
+        EffectModule(0x2723, 0x34a003a, 0x1, 0x1);
+        yy_ma_t = 0;
+    }
 }
 
 void yy_fx_aura()
@@ -5024,7 +5114,9 @@ void yy_vis(int on)
     {
         if (yy_fx_vis == 0)
         {
+            yy_fx_moves_off();
             yy_fx_flash(0x34a002a);
+            yy_fx_gion_on();
             yy_fx_aura();
         }
         else
@@ -5036,14 +5128,17 @@ void yy_vis(int on)
             }
         }
         yy_fx_vis = 0x1;
+        yy_fx_moves(0x1);
         return;
     }
     if (yy_fx_vis)
     {
+        yy_fx_moves_off();
         yy_fx_flash(0x34a002b);
         EffectModule(0x2723, 0x34a002d, 0x1, 0x1);
     }
     yy_fx_vis = 0;
+    yy_fx_moves(0);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
