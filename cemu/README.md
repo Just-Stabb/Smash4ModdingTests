@@ -11968,6 +11968,22 @@ judged from R229's restore timings first.
 - Not yet run in the game: 0228's state check (R228), 0229's step -> swap time on / off and with rollbacks (R229), frame
   rate on a slower PC with 0229 on. 0230 (aborting abandoned GPU draws) waits for R229's restore times.
 
+### Build record: 0230 (Sudden Death keeps NU's scenes) and R230_present_ab.bat
+
+- 0230: a session that starts in the same battle (a seed from the battle sequence's state 2 enter, the seed hook's caller
+  0x02FB82E8; or 0158's Sudden Death session) skips 0182's net at its start and carries its records on (`CEMU_SMASH4_RB_SD_NET`,
+  on by default). `phase3/R230_present_ab.bat`: R229's run 3 with the present mode as the one change (mailbox, fifo with Cemu's
+  queue limit 1, Cemu's own setting).
+- Agent commit 765043f, merged 125a5ed. Mine: the chain 0101 - 0230 (126 patches) applied on a clean 29f2f1f checkout, its `src/`
+  identical to the agent's tree; the whole store test built and run there: all passed (TestSuddenDeathNet0230 among them);
+  check_gameplay_sites 0 of 3631 differ on vanilla v288, be400445 and d0e095e6; rpx_reloc_at exit 0 on 0230's code words in the
+  three; check_loaded_words 0 ERROR (2956 words); 308 bats 0 ERROR. The state 2 enter's words read in the vanilla exe
+  (0x02FB82DC lwz r4, 0x24(r30); 0x02FB82E4 bl 0x02D87E00; 0x02FF6A0C the battle set-up's seed call).
+- Actions run 50380434934 (125a5ed): success. Main artifact 17266538849 (sha256 a0bd83c7...), kit artifact 17267186116 (sha256
+  bd1d40a1...). Cemu.exe sha1 aa499e60... in both, with 0230's log text; the main artifact's 308 bats match the repo
+  (R230_present_ab.bat among them). Sent as `cemu-smash4-0230.zip` (the main artifact).
+- Not yet run in the game: Sudden Death's effects with rollbacks (a tied timed match, `[rb] 0230:` at its start), the R230 A/B.
+
 ### 0230: Sudden Death keeps NU's scenes (R229 run 3: "Sudden Death also stopped drawing effects")
 
 R229 run 3 (`phase3/R229_looptop_ab.bat` 3: sync rollbacks every 4 frames back 2, the byte check): the timed match tied, the game went
