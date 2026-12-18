@@ -125,7 +125,15 @@ def g1(a):
     ev.append((t['real_frame'](fin['frame']), 'throw', Y.convert(fin, 'throw'),
                '4hws01 SPA_S_14 anm %d DAMAGE_SET_DIRECT %s dmg %d (%.2g, %.2g)' % (
                    fin['frame'], fin['reaction'][10:], fin['dmg'], fin['h'], fin['v'])))
+    for _f, _w, c, _s in ev:
+        c['dmg'] = c['dmg'] * G1_DAMAGE_SCALE
     return ev, t['length']
+
+
+# The user (2026-12-18): the grab's ASBR damage (36 % over its six hits) is too much for a Smash throw: every hit is
+# scaled by this, keeping ASBR's spread (0.5: 4 / 4.75 / 3 / 3 / 3 / 0.25 = 18 %, about Bowser's side special).
+# Knockback (angle, KBG, BKB) is unchanged.
+G1_DAMAGE_SCALE = 0.5
 
 
 def g1_script(ev, ros_throwf, pummel):

@@ -2134,13 +2134,15 @@ NoGrabRelease 1, 5.75, effect 0x1A) moved onto ThrowN (26), one frame each; Thro
 
 | Game frame | Damage | Angle / KBG / BKB | From (ASBR) |
 |---|---|---|---|
-| 1 | 8 % | 80 / 100 / 30 (the pummel's) | 4hws01 SPA_S_13 anm 16 ATKHIT THROW_COMMAND dmg 20 (the catch: ASBR deals it on the grab) |
-| 17, 49, 73, 97 | 9.5, 6, 6, 6 % | 80 / 100 / 30 | 4hws01 SPA_S_14 ME_DAMAGE_SET_DIRECT DUMMY_NOREACTION anm 8 / 24 / 36 / 48, dmg 24 / 15 / 15 / 15 |
-| 139 (throw) | 0.5 % | 53 / 95 / 60 | anm 69 DAMAGE_ID_SMASH dmg 1, vector (1.5, 2), level 17 |
+| 1 | 4 % | 80 / 100 / 30 (the pummel's) | 4hws01 SPA_S_13 anm 16 ATKHIT THROW_COMMAND dmg 20 (the catch: ASBR deals it on the grab) |
+| 17, 49, 73, 97 | 4.75, 3, 3, 3 % | 80 / 100 / 30 | 4hws01 SPA_S_14 ME_DAMAGE_SET_DIRECT DUMMY_NOREACTION anm 8 / 24 / 36 / 48, dmg 24 / 15 / 15 / 15 |
+| 139 (throw) | 0.25 % | 53 / 95 / 60 | anm 69 DAMAGE_ID_SMASH dmg 1, vector (1.5, 2), level 17 |
 
 Six hits, as the user's clip counts. Frames through the clip's rates (rate 1: anm f -> game 2f + 1); values by
 `yuya_acmd.py`'s conversion rule (0.4 x damage to the nearest 0.5; a launch's angle from its vector, KBG by level, BKB
-40 + 10 x its vertical speed): **36 % in all (tunable in the script; it is a lot for a throw)**. Left out: Yuya's
+40 + 10 x its vertical speed): 36 % in all, then **halved at the user's request (2026-12-18: "Lower grab damage")**:
+`G1_DAMAGE_SCALE` 0.5 in `yuya_followups_acmd.py`, every hit scaled, ASBR's spread and the knockback kept, **18 %
+in all** (about Bowser's side special). Left out: Yuya's
 ME_FWDVELOCITY_SET -30 at anm 13 (his step back: the held fighter hangs on his ThrowN). The pre-hits' angle / KBG are
 the pummel's (they don't release the fighter); the camera work is not attempted. Highway Star's HsSpecialNHit plays at
 his normal place (ASBR's RESET_POS at 0; he deals no hit of his own: ASBR's hits are through Yuya). The victim's ThrownF
