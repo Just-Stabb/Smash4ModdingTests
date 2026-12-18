@@ -4141,3 +4141,35 @@ off in a session.
   a desync.
 - **Coverage**: every phase 2 result is from one stage and two fighters. Stage 3 sessions on other stages and fighters (and Final
   Smashes, items) are where phase 5's hardening starts.
+
+### R228 results (the user's run, 2026-12-18): 0228's skips fire, game state unchanged, the byte check too noisy to rank them
+
+The user ran `R228_skip_check.bat` on the 0228 - 0229 build (Cemu.exe 9cc1a2d1; Ryzen 7 9700X, RTX 3080, 4K preset) and sent
+`R228_logs.zip`. It set `CEMU_SMASH4_RB_SKIP_RENDER=all` and `CEMU_SMASH4_RB_SKIP_CHECK=1` (0229 off).
+- **Session 1** (sync rollbacks 3 back every 4th frame, 7548 frames): every 600 frames, 150 of 600 frames re-run. Restores
+  were 1.38 - 1.52 ms avg, re-runs 0.84 - 0.90 ms a frame, saves 0.55 - 0.61 ms.
+  - **The skips fire.** In the window to frame 1200, the 2D layers' draws were skipped 306 times and made 1494 times in a
+    batch's last pass (the last pass is never skipped). The overlays, the UI's second pass, preRenderUi and updateVisualList
+    were skipped 99 - 102 times each (498 - 501 made), runRenderCallbacks 495 (2505 made).
+  - **No call outside a draw side.**
+  - **Gameplay checksums:** 0 mismatches against the reference.
+- **The byte check differs in every batch, the "no skip" turn too.** Totals to frame 1200, bytes a batch:
+  - no skip: 16 batches, 3232 bytes (about 200 a batch);
+  - every skip: 17, 4149 (about 245);
+  - each function alone: 177 - 290 a batch.
+  The 12 detailed checks (frames 240 - 284) show the kinds already known as re-run noise (cemu/README "The byte check points
+  elsewhere", "The effect heap fragments with rollbacks"):
+  - the camera block's 45 bytes (the same `daadd75d...` pattern) and its copy in the effect library's view block (`eft+0x45b4f`);
+  - the effect heap's and the `fm` heap's free-list pointers;
+  - root-heap list pointers;
+  - `.data` counters;
+  - one batch at frame 276 with 2101 bytes.
+  NU heap (`nu+`) differences appear in 3 of the 12, all skip turns (frames 244, 256, 260). Two of them are allocator
+  pointers. Frame 260's are a byte 01 -> 03 at a 0x48 stride in two 0x1000 blocks (draw items' flags?). With one check per
+  turn and that noise, it's not attributable to a skip.
+- **Session 2** had no rollbacks (0 of 0 frames), so it says nothing about the skips. Its 1593 ms save at about frame 1800 is
+  a one-off hitch (the window's average 3.4 ms).
+- **Verdict:** keep 0228's default (the four skips). The game state is the same (checksums). The byte check can't separate the
+  skips from the known re-run noise. A clean per-function ranking would need that noise masked (the camera block, the heaps'
+  free lists), and is left until it matters. The time saved isn't measured: the check's turns dilute it. R229's runs measure
+  the timing.
