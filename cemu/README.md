@@ -11904,6 +11904,11 @@ is drawn and swapped right after it is simulated. 0229 ports it as probe hooks, 
   - Run 1 (on) against run 2 (off): the `[lt]` path line and `[pu]` read -> swap. Expect about 16 - 33 ms less on.
   - Run 3: on with sync rollbacks (depth 2, every 4) and the byte check. Expect no differences, no hang and 60 fps.
   - Then a two-PC match with both PCs on 0229.
+- **Results (the user's R229 runs, 2026-12-18; `docs/rollback-phase3.md` "R229 run 1 results")**: in a match, step -> shown swap
+  17.7 ms on against 49.0 ms off (31 ms less), the same 60 fps, 0 checksum mismatches. With sync rollbacks, a restore's batch
+  delays the frame after it when no frame is queued in the swapchain (the stutter next to restores); at 160 Hz the emulated vsync
+  alternates 12.5 / 18.75 ms too. `phase3/R230_present_ab.bat` compares the present modes with rollbacks (mailbox, fifo with a
+  queue of 1, Cemu's own setting).
 
 Not verified (reasoned only; nothing could be run here):
 - The frame rate with the render serialized before the step. The render (core 0, ~0.28 ms of host CPU) and the step (core 1,
