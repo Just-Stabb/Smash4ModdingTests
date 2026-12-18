@@ -523,7 +523,8 @@ the user's clips.
 ### Highway Star's move auras
 
 The blue `4hws01_eff_aura01` flame, the foot flames `aura02` / `aura02b` and the sphere `aura03` belong to specific
-moves (GHA, throws, specials). Build them when those moves are ported:
+moves (GHA, throws, specials). `aura01` and `aura02` are now built (below); `aura02b` and `aura03` are not. Build
+them when those moves are ported:
 - the flame as an effect model (Option B);
 - the small ones as ptcl or effect models.
 
@@ -553,6 +554,15 @@ sizes, speeds and emission shapes (the build sizes and spreads them by eye, READ
   ecmn's 125 billboards has header field 50 (0x32), read as a half size in cm (a 1 m quad; the distortion disc mesh is
   +-51.5 cm): inferred, not proven. The flame billboards (bd_stand_aura00 / 01) draw `stand_aura02` (the flame mask)
   over `stand_aura04` (gold strands).
+
+### Built: the hit effects, smears, onomatopoeia, distortion and move effects
+
+fighters/yuya/README.md "Effects from ASBR's data":
+- `ecmn_common_hit00` - `03` as hit sets chosen by ASBR's strength (the SFX level field), with QUAKE on heavy hits;
+- the nuccChunkTrail windows as Sword_Glow, the textures on ids 53 - 55;
+- the common ME_GION_BEGIN glyphs from `gion.xfbin` (the 4FGM ones are encrypted in patch 2.2.0);
+- `ecmn_hitsimble07`'s refraction through Bayonetta's mode-5 shader;
+- Highway Star's foot flames (`4hws01_eff_aura02`), his move aura (`aura01`) and the side special's arm copies (`l_arm01` / `r_arm01`).
 
 ## The helper: `tools/asbr_eff_info.py`
 

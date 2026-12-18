@@ -66,6 +66,7 @@ EFFECT_CMDS = ('Graphic_Effect', 'Graphic_Effect2', 'Graphic_Effect3', 'Graphic_
                'AFTER_IMAGE_OFF')
 TEMPLATE_GLOW = ('PtcRosettaTicoImpactLight', 'flare1')    # camera billboard, BC4 128, additive, combiner 2
 TEMPLATE_LINE = ('PtcRosettaTicoDead2', 'DeadLine1')       # directional (type 3) BC4 32x128, combiner 2
+TEMPLATE_ALPHA = ('PtcRosettaAttackFlash1', 'flare1_apha1')  # camera billboard, BC4, alpha blend (shader 3)
 FOREVER = 0x7FFFFFFF
 
 # ---------------------------------------------------------------- the flashes (ASBR's particle records)
@@ -115,18 +116,254 @@ STAND_OFF = [
     dict(kind=LINES, life=8, base=(BILL, BILL), scale=((0.2, 1.0), (0.25, 1.5), (0.3, 2.0)), count=50,
          colour=((0, 0, 0),) * 3, alpha=(1.0, 1.0, 1.0)),
 ]
+# ecmn_stand_rush00 (spawned on the player, trall / spine1, without standAuraScale: base 10). Its billboards' UV
+# tracks (11 samples, one every 2 ASBR frames): bd_shock00 the shock's (UV_SHOCK); bd_hitsimble08 wave01 at U scale 3,
+# V offset 0 -> -1; bd_add_ring00 hitring00, V offset 0 -> -0.75. The first build drew all three unscrolled.
+UV_RUSH_WAVE = [(-0.1 * i, 1.0) for i in range(11)]
+UV_RUSH_RING = [(-0.075 * i, 1.0) for i in range(11)]
 STAND_RUSH = [
     dict(kind=STREAK, life=20, base=(20.0, 30.0), scale=((0.1, 1.0), (0.1, 0.5), (0.1, 0.1)), count=8,
          colour=((0.961,) * 3, (1, 1, 1), (1, 1, 1)), alpha=(1.0, 1.0, 0.0)),
-    dict(kind=SHOCK, life=20, base=10.0, scale=(1.5, 2.0, 2.5),
+    dict(kind=SHOCK, life=20, base=10.0, scale=(1.5, 2.0, 2.5), uv=UV_SHOCK,
          colour=((1, 1, 1),) * 3, alpha=(1.0, 1.0, 0.0)),
-    dict(kind=WAVE, life=20, base=10.0, scale=(2.0, 2.5, 3.0),
+    dict(kind=WAVE, life=20, base=10.0, scale=(2.0, 2.5, 3.0), uv=UV_RUSH_WAVE,
          colour=((1, 1, 1),) * 3, alpha=(0.821, 0.8, 0.0)),
-    dict(kind=RING, life=20, base=11.0, scale=(2.0, 2.2, 2.4),
+    dict(kind=RING, life=20, base=10.0, scale=(2.0, 2.2, 2.4), uv=UV_RUSH_RING,
          colour=((1, 1, 1), (0.918,) * 3, (0.749,) * 3), alpha=(1.0, 1.0, 1.0)),
 ]
 FADE_TAIL = 0.7          # alpha held at its last key to 70 % of the life, then to 0 (ASBR's pieces cut at their life
                          # end; an added fade, approximated)
+
+# ---------------------------------------------------------------- the hit effects (ecmn_common_hit00 - 03)
+# ASBR's hit effect by the attack's damage block (4fgm01prm / 4hws01prm, +0x5C: 6 hit00 light, 7 hit01 medium, 8
+# hit02 heavy, 9 hit03 the rushes' hits). Here by the hitbox: SFXLevel 0 / 1 / 2 -> L / M / H, a set-knockback hit
+# (FKB > 0: the rapid hits ASBR plays hit03 on) -> RUSH. Each strength is two sets (an eft set holds 16 emitters at
+# most): PtcYuyaHit* (the glow, the star, sparks, spikes) and PtcYuyaInk* (the black ink and splash flipbooks, the
+# grey shock). Every value is the record's (ecmn.xfbin nuccChunkParticle: its node table gives each record's
+# billboard / model; fighters/yuya/README.md "Effects from ASBR's data"): life x 2 (30 fps), scale keys (x, y), colour keys
+# x the texture's own colour (its alpha-weighted mean: the template draws a BC4 shape in the particle's colour), alpha
+# keys. A billboard's UV track picks a flipbook cell (splash00 / splash04 / ink03: 4 x 4 cells over the life,
+# smoke_line00 4 x 2, hit_effect00's 2 x 2 star atlas white / yellow / orange / red) or scrolls a ring: drawn as
+# slices (emitters one after another, each with its cell baked). The model pieces (ptcl_hitsimble12: the 3D spike
+# star hitsimble13 with spark05 sliding along it; ptcl_line01: the line fan) are baked to front-view textures.
+HIT_L, HIT_M, HIT_H, HIT_RUSH = 'L', 'M', 'H', 'R'
+HIT_BILL = 10.0          # a billboard: ASBR's 1 m quad at 0.1 (as the flashes; no standAuraScale on a victim)
+HIT_SIZE = 0.5           # the call's size: hit00's star (3 -> 0.8 -> 0.9 of the quad) at 40 - 45 cm, as clip e3 shows it
+#                          (ASBR's own call scale is not in the data: fitted to the clip, approximated)
+HIT_SLICES = 3           # a flipbook drawn as this many cells
+TEX_TINT = {'ecmn_spark05': (0.914, 0.533, 0.165), 'ecmn_spark06': (0.882, 0.412, 0.043),
+            'ecmn_smoke_line00': (0.855, 0.855, 0.855)}         # alpha-weighted means (textures: #E9882A etc.)
+STAR05_CELLS = 4         # bd_hitsimble05: hit_effect00's 2 x 2 cells, one a sample (4 samples over the life)
+
+
+def _k(a, b, c):
+    return (a, b, c)
+
+
+def hit_pieces(level):
+    """(flash pieces, ink pieces) for a strength: the records of ecmn_common_hit00 (L) / 01 (M) / 02 (H) / 03 (R).
+    A piece: kind 'bb' (a camera billboard) or 'dir' (directional), tex (a hit_texture key; a list: one a slice),
+    life (game frames), scale keys ((x, y) x 3), colour (rgb x 3), alpha (x 3), blend (1 add, 0 alpha), count,
+    radius (an emission circle, units), speed (units a frame, outward), spin (a random turn)"""
+    g = {HIT_L: 1, HIT_M: 2, HIT_H: 3, HIT_RUSH: 1}[level]
+    s05, s06 = TEX_TINT['ecmn_spark05'], TEX_TINT['ecmn_spark06']
+    glow_s = {1: _k(1, 2.5, 4), 2: _k(2, 4, 6), 3: _k(3, 5, 7)}[g]
+    glow_a = {HIT_L: 0.66, HIT_M: 0.562, HIT_H: 0.546, HIT_RUSH: 0.66}[level]
+    flash = [
+        # bd_add_particle00: particle01's falloff (UV scale 2, mirrored), the orange glow
+        dict(kind='bb', tex='glow', life=16, scale=[(v, v) for v in glow_s],
+             colour=((1, .559, .235), (1, .749, .216), (1, .898, .22)), alpha=(1.0, glow_a, 0.0), blend=1),
+        # ptcl_hitsimble12: hitsimble13's spikes, spark05 sliding out along them (7 frames: 14), x 0.7 (L / R) or 1
+        dict(kind='bb', tex=['star13_%d' % k for k in range(HIT_SLICES)], life=14, base=27.0,
+             scale=[(0.7 if level in (HIT_L, HIT_RUSH) else 1.0,) * 2] * 3, colour=(s05,) * 3,
+             alpha=(1.0, 1.0, 1.0), blend=1, count=2 if level == HIT_H else 1),
+        # particle03: spark05 streaks (the 5.4 x 30 cm model), speed 20 cm an ASBR frame
+        dict(kind='dir', tex='spark05', life={1: 20, 2: 16, 3: 16}[g], base=(0.54, 3.0),
+             scale={1: ((0.7, 4), (0.4, 2), (0, 0)), 2: ((1.5, 4), (0.75, 2), (0, 0)),
+                    3: ((2, 5), (1, 5), (0, 0))}[g],
+             colour=(s05,) * 3, alpha=(1.0, 1.0, 0.0), blend=1, speed=1.0,
+             count={HIT_L: 2, HIT_M: 2, HIT_H: 3, HIT_RUSH: 1}[level]),
+        # bd_hitsimble06: spark06's orange spikes
+        dict(kind='bb', tex='spark06', life=12,
+             scale={1: ((.3, .4), (.4, .8), (.5, 1.2)), 2: ((.3, .6), (.4, 1), (.5, 1.4)),
+                    3: ((.4, 1), (.5, 1.8), (.6, 2.6))}[g],
+             colour=(s06,) * 3, alpha=(1.0, 1.0, 0.0), blend=1, count=1 if level == HIT_RUSH else 2),
+        # bd_hitsimble05: hit_effect00's star, a cell a sample (white, yellow, orange, red), 3 ASBR frames
+        dict(kind='bb', tex=['star05_%d' % k for k in range(STAR05_CELLS)], life=6,
+             scale=[(v, v) for v in {1: (3, .8, .9), 2: (5, 2.5, 3), 3: (7, 2.5, 3)}[g]],
+             colour=('cell',) * 3, alpha=(1.0, 1.0, 0.76), blend=1),
+    ]
+    ink = [
+        # bd_splash00: the black splash flipbook (4 x 4 over 15 ASBR frames)
+        dict(kind='bb', tex=['splash00_%d' % k for k in range(HIT_SLICES)], life=30,
+             scale=[(v, v) for v in ((2, 2.2, 2.4) if g == 1 else (2.5, 2.7, 2.9))],
+             colour=((0, 0, 0),) * 3, alpha=(1.0, 1.0, 1.0), blend=0),
+    ]
+    if level == HIT_RUSH:
+        return ink + flash, []          # one set: the ink's emitters first, the flash drawn over them (as hit_effect_cmds)
+    if g >= 2:
+        flash += [
+            # hitsimble13 (the record with x 0.2 - 0.4, y 3 - 5): long thin spikes, spark06
+            dict(kind='bb', tex='spark06', life=12, scale=((.2, 3), (.3, 4), (.4, 5)), colour=(s06,) * 3,
+                 alpha=(1.0, 1.0, 0.0), blend=1, count=3 if g == 3 else 2),
+            # bd_hitsimble07: smoke_line00's 4 x 2 flipbook (its middle cell), grey, faint
+            dict(kind='bb', tex='smoke', life=16, scale=[(v, v) for v in (3, 3.2, 3.4)],
+                 colour=(TEX_TINT['ecmn_smoke_line00'],) * 3, alpha=(1.0, 0.383, 0.354), blend=0),
+        ]
+    if g == 3:
+        flash += [
+            # bd_hitsimblering40f_00: hitring00 scrolled (V -0.038 a sample), white -> gold -> orange
+            dict(kind='bb', tex=['ring40_%d' % k for k in range(2)], life=40, scale=[(v, v) for v in (2, 2.5, 3)],
+                 colour=((1, 1, 1), (1, .851, .157), (.906, .467, 0)), alpha=(1.0, 1.0, 1.0), blend=1),
+            # ptcl_line01: the line fan (spark05), 6 turned at random, x 3 -> 2.5 -> 3
+            dict(kind='bb', tex='line01', life=20, base=8.7, scale=[(v, v) for v in (3, 2.5, 3)],
+                 colour=(s05,) * 3, alpha=(1.0, 1.0, 1.0), blend=1, count=6),
+        ]
+    n_ink = {1: 1, 2: 2, 3: 3}[g]
+    ink += [
+        # bd_ink00 - 03: ink00's four splats (two drawn), black, scattered (+0x24: 0.5 m)
+        dict(kind='bb', tex='ink00_0', life=6 if g == 1 else 8, scale=[(v, v) for v in (.5, .55, .6)],
+             colour=((0, 0, 0),) * 3, alpha=(1.0, 1.0, 0.0), blend=0, count=n_ink, radius=5.0),
+        dict(kind='bb', tex='ink00_3', life=6 if g == 1 else 8, scale=[(v, v) for v in (.5, .55, .6)],
+             colour=((0, 0, 0),) * 3, alpha=(1.0, 1.0, 0.0), blend=0, count=n_ink, radius=5.0),
+        # bd_ink06: ink03's black flipbook x wave01 (its second texture, scrolled U 0 -> 1)
+        dict(kind='bb', tex=['ink06_%d' % k for k in range(HIT_SLICES)], life=32,
+             scale=[(v, v) for v in ((1, 1.2, 1.4) if g == 1 else (1.5, 1.2, 1.4))],
+             colour=((0, 0, 0),) * 3, alpha=(1.0, 1.0, 0.0), blend=0),
+        # bd_splash04: the black splash flipbook
+        dict(kind='bb', tex=['splash04_%d' % k for k in range(HIT_SLICES)], life=32,
+             scale=[(v, v) for v in ((1, 1.2, 1.4) if g == 1 else (1.5, 1.8, 2.1))],
+             colour=((0, 0, 0),) * 3, alpha=(1.0, 1.0, 0.0), blend=0),
+    ]
+    if g >= 2:
+        ink += [
+            # bd_ink04: ink01's thin splatter, black
+            dict(kind='bb', tex='ink01', life=12, scale=[(v, v) for v in (1.5, 1.2, 1.4)], colour=((0, 0, 0),) * 3,
+                 alpha=(1.0, 1.0, 0.0), blend=0, count=2, radius=5.0),
+            # bd_shock00 (grey .937 -> .8): the shock's UV track
+            dict(kind='bb', tex=['hshock_%d' % k for k in range(2)], life=16, scale=[(v, v) for v in (1.6, 1.8, 2)],
+                 colour=((.937,) * 3, (.918,) * 3, (.8,) * 3), alpha=(1.0, 1.0, 1.0), blend=1),
+        ]
+    if g == 3:
+        # bd_splash01: a black splash thrown out (speed 6 cm an ASBR frame)
+        ink.append(dict(kind='bb', tex='splash01', life=12, scale=[(v, v) for v in (1, 1.2, 1.4)],
+                        colour=((0, 0, 0),) * 3, alpha=(1.0, 1.0, 0.0), blend=0, speed=0.3))
+    return flash, ink
+
+
+HIT_TEXTURES = ('ecmn_particle01', 'ecmn_spark05', 'ecmn_spark06', 'ecmn_hit_effect00', 'ecmn_splash00',
+                'ecmn_splash01', 'ecmn_splash04', 'ecmn_ink00', 'ecmn_ink01', 'ecmn_ink03', 'ecmn_wave01',
+                'ecmn_shock00', 'ecmn_smoke_line00', 'ecmn_hitring00')
+
+
+def cell(arr, cols, rows, k):
+    """flipbook cell k (row-major from the top left) of arr [h, w(, c)]"""
+    h, w = arr.shape[:2]
+    ch, cw = h // rows, w // cols
+    r, c = divmod(k, cols)
+    return arr[r * ch:(r + 1) * ch, c * cw:(c + 1) * cw]
+
+
+def alpha_of(img):
+    return np.asarray(img, np.float64)[..., 3] / 255.0
+
+
+def mean_tint(img):
+    a = np.asarray(img, np.float64)
+    w = a[..., 3:4] / 255.0
+    return tuple(float(x) for x in (a[..., :3] * w).sum((0, 1)) / max(w.sum(), 1e-6) / 255.0)
+
+
+def raster(pos, uv, faces, tex, uvo=(0.0, 0.0), uvs=(1.0, 1.0), size=128, extent=None):
+    """a model's front view (x, y; its own units) as intensity: each triangle filled with the texture at its pixels' UV
+    (x uvs + uvo, wrapped), the layers added (an additive model) and clipped to 1. extent: the half size drawn"""
+    pos = np.asarray(pos, float)
+    ext = extent or float(np.abs(pos[:, :2]).max())
+    xy = (pos[:, :2] / ext * 0.5 + 0.5) * (size - 1)
+    xy[:, 1] = (size - 1) - xy[:, 1]
+    out = np.zeros((size, size))
+    for f in np.asarray(faces).reshape(-1, 3):
+        a, b, c = xy[f]
+        x0, x1 = int(max(0, np.floor(min(a[0], b[0], c[0])))), int(min(size - 1, np.ceil(max(a[0], b[0], c[0]))))
+        y0, y1 = int(max(0, np.floor(min(a[1], b[1], c[1])))), int(min(size - 1, np.ceil(max(a[1], b[1], c[1]))))
+        if x1 < x0 or y1 < y0:
+            continue
+        yy, xx = np.mgrid[y0:y1 + 1, x0:x1 + 1]
+        d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1])
+        if abs(d) < 1e-9:
+            continue
+        l1 = ((b[1] - c[1]) * (xx - c[0]) + (c[0] - b[0]) * (yy - c[1])) / d
+        l2 = ((c[1] - a[1]) * (xx - c[0]) + (a[0] - c[0]) * (yy - c[1])) / d
+        l3 = 1 - l1 - l2
+        m = (l1 >= -0.01) & (l2 >= -0.01) & (l3 >= -0.01)
+        if not m.any():
+            continue
+        u = (l1 * uv[f[0], 0] + l2 * uv[f[1], 0] + l3 * uv[f[2], 0]) * uvs[0] + uvo[0]
+        v = (l1 * uv[f[0], 1] + l2 * uv[f[1], 1] + l3 * uv[f[2], 1]) * uvs[1] + uvo[1]
+        val = bilinear(tex, u % 1.0, v % 1.0)
+        out[yy[m], xx[m]] += val[m]
+    return np.clip(out, 0.0, 1.0)
+
+
+def ecmn_mesh(xf, clump):
+    import xfbin as X
+    for cl in xf.clumps():
+        if cl['name'] == clump:
+            for m in X.all_models(cl):
+                if m.type == 'nuccChunkModel' and m.data:
+                    me = m.parsed()['nud']['groups'][0]['meshes'][0]
+                    return (np.asarray(me['pos'], float)[:, :3], np.asarray(me['uv'][0], float),
+                            np.asarray(me['faces']).reshape(-1, 3))
+    raise KeyError(clump)
+
+
+def hit_textures(xfbin_path):
+    """{key: intensity [h, w]} the hit pieces' textures, {key: rgb} the star cells' colours"""
+    import xfbin as X
+    tex = asbr_textures(xfbin_path, HIT_TEXTURES)
+    xf = X.load(xfbin_path)
+    out, tint = {}, {}
+    out['glow'] = resize(mirror_quarter(intensity(tex['ecmn_particle01'])), 128, 128)
+    out['spark05'] = resize(intensity(tex['ecmn_spark05']) / 0.85, 128, 32).clip(0, 1)
+    out['spark06'] = resize(alpha_of(tex['ecmn_spark06']), 128, 64)
+    for k in range(STAR05_CELLS):              # uvo (0, 0) (0.5, 0) (0, 0.5) (0.5, 0.5): row-major cells
+        c = cell(np.asarray(tex['ecmn_hit_effect00']), 2, 2, k)
+        out['star05_%d' % k] = resize(alpha_of(c), 128, 128)
+        tint['star05_%d' % k] = mean_tint(c)
+    for name, key in (('ecmn_splash00', 'splash00'), ('ecmn_splash04', 'splash04')):
+        for k in range(HIT_SLICES):
+            n = int((k + 0.5) * 16 / HIT_SLICES)
+            out['%s_%d' % (key, k)] = resize(alpha_of(cell(np.asarray(tex[name]), 4, 4, n)), 128, 128)
+    wave = alpha_of(tex['ecmn_wave01'])
+    for k in range(HIT_SLICES):
+        n = int((k + 0.5) * 16 / HIT_SLICES)
+        ink = resize(alpha_of(cell(np.asarray(tex['ecmn_ink03']), 4, 4, n)), 64, 128)
+        h, w = ink.shape
+        yy, xx = np.mgrid[0:h, 0:w]
+        # its second texture: wave01 at UV scale (1, 0.5), U offset n / 15 (the track's p)
+        w2 = bilinear(wave, xx / float(w) + n / 15.0, yy / float(h) * 0.5 + 0.5)
+        out['ink06_%d' % k] = resize(ink * w2, 128, 128)
+    for q in (0, 3):
+        out['ink00_%d' % q] = resize(alpha_of(cell(np.asarray(tex['ecmn_ink00']), 2, 2, q)), 64, 64)
+    out['ink01'] = resize(alpha_of(tex['ecmn_ink01']), 128, 128)
+    out['splash01'] = resize(alpha_of(tex['ecmn_splash01']), 64, 64)
+    out['smoke'] = resize(intensity(cell(np.asarray(tex['ecmn_smoke_line00']), 4, 2, 4)) / 0.86, 128, 128).clip(0, 1)
+    t = {k: intensity(v) for k, v in tex.items()}
+    for k in range(2):
+        out['hshock_%d' % k] = polar(t['ecmn_shock00'], 0.25, 0.98, soft=0.25,
+                                     vmap=uv_at(dict(uv=UV_SHOCK, life=16), (k + 0.5) / 2))
+        out['ring40_%d' % k] = polar(t['ecmn_hitring00'], 0.55, 0.98, repeats=2, vmap=(-0.038 * 20 * (k + 0.5) / 2, 1))
+    # ptcl_hitsimble12 (7 ASBR frames): hitsimble13 with spark05 at UV offset (0 -> -1, -0.92 -> 0), UV scale
+    # (1 -> 2, 1.8 -> 5) (its material curves 0, 1, 8, 9), the spikes' far half (z > 0) and near half together
+    sp = intensity(tex['ecmn_spark05'])
+    pos, uv, faces = ecmn_mesh(xf, 'ecmn_hitsimble13')
+    for k in range(HIT_SLICES):
+        f = (k + 0.5) / HIT_SLICES
+        out['star13_%d' % k] = raster(pos, uv, faces, sp, uvo=(-f, -0.92 + 0.92 * f), uvs=(1 + f, 1.8 + 3.2 * f),
+                                      extent=135.0)
+    pos, uv, faces = ecmn_mesh(xf, 'ecmn_line01')
+    out['line01'] = raster(pos, uv, faces, sp, uvo=(0.0, 0.0), uvs=(2.0, 1.0), extent=43.6)   # V offset's middle
+    return out, tint
 
 # ---------------------------------------------------------------- the aura (ecmn_stand_loop_aura00)
 # Placed as ASBR places it (docs/asbr-stand-effects.md): the rig's mesh bones skin00 / skin01 sit at z -80 under trall
@@ -263,7 +500,7 @@ def piece_textures(tex, vmap=(0.0, 1.0)):
     t = {k: intensity(v) for k, v in tex.items()}
     return {
         RING: polar(t['ecmn_hitring00'], 0.55, 0.98, repeats=2, vmap=vmap),
-        WAVE: polar(t['ecmn_wave01'], 0.45, 0.98, repeats=2),
+        WAVE: polar(t['ecmn_wave01'], 0.45, 0.98, repeats=3, vmap=vmap),      # bd_hitsimble08: U scale 3
         SHOCK: polar(t['ecmn_shock00'], 0.25, 0.98, repeats=1, soft=0.25, vmap=vmap),
         # ecmn_bd_stand_aura00 / 01: ecmn_stand_aura04 (the strands) x ecmn_stand_aura02 (the flame mask: the first
         # build took aura01, the aura's), UV scale (3, 0.25) from V 0.44 (the scroll over its 5 frames negligible)
@@ -395,6 +632,97 @@ def piece_emitter(p, tmpl, piece, texture, part=(0.0, 1.0)):
     p.set_field(em, 'color_scale', 1.0)
     p.set_texture(em, 0, as_bc4(texture))
     return em
+
+
+def hit_emitter(p, tmpl, pc, texture, k=0, n=1, tint=None):
+    """a copy of the template made into hit piece PC (hit_pieces), or its slice k of n (an equal part of the life,
+    emitted when the one before ends)"""
+    em = bytearray(tmpl)
+    life = pc['life']
+    start, end = int(round(k * life / float(n))), int(round((k + 1) * life / float(n)))
+    t0, t1 = k / float(n), (k + 1) / float(n)
+    p.set_field(em, 'ptcl_life', max(1, end - start))
+    p.set_field(em, 'ptcl_life_random', 0)
+    p.set_field(em, 'one_time', 1)
+    p.set_field(em, 'emit_start', start)
+    p.set_field(em, 'end_frame', start + 1)
+    p.set_field(em, 'emit_rate', float(pc.get('count', 1)))
+    p.set_field(em, 'emit_rate_random', 0)
+    p.set_key_anims(em, [])
+    p.set_field(em, 'gravity', [0.0, 0.0, 0.0])
+    p.set_field(em, 'air_resistance', 1.0)
+    p.set_field(em, 'init_velocity_random', 0.0)
+    p.set_field(em, 'emitter_velocity', 0.0)
+    p.set_field(em, 'blend_type', pc['blend'])
+    keys = [np.asarray(curve3(pc['scale'], t), float) for t in (t0, (t0 + t1) / 2, t1)]
+    if pc['kind'] == 'dir':
+        bw, bl = pc['base']
+        p.set_field(em, 'scale', [bw, bl])
+        three_keys(p, em, 'scale', keys, (50, 50))
+    else:
+        b = pc.get('base', HIT_BILL)
+        r0 = np.maximum(keys[0], 1e-3)
+        three_keys(p, em, 'scale', [kk / r0 for kk in keys], (50, 50))
+        p.set_field(em, 'scale', [float(b * r0[0]), float(b * r0[1])])
+    r = pc.get('radius', 0.0)
+    if pc['kind'] == 'dir' or r or pc.get('speed'):
+        # out from the middle in the screen's plane (the call's XY): a circle volume (XZ) turned by X 90 degrees
+        p.set_field(em, 'volume_type', 3)
+        p.set_field(em, 'volume_radius', [max(r, 0.5), 0.0, max(r, 0.5)])
+        p.set_emitter_srt(em, (1, 1, 1), (math.pi / 2, 0, 0), (0, 0, 0))
+    else:
+        p.set_field(em, 'volume_type', 0)
+        p.set_emitter_srt(em, (1, 1, 1), (0, 0, 0), (0, 0, 0))
+    p.set_field(em, 'figure_velocity', float(pc.get('speed', 0.0)))
+    spin = pc['kind'] == 'bb' and (n == 1 or str(pc['tex'][0]).startswith('star05'))
+    p.set_field(em, 'rotation_random', [0.0, 0.0, 2 * math.pi if spin else 0.0])
+    a0, a1, a2, s1, s2 = alpha_ramp(pc)
+    if n > 1:
+        a0, a1, a2 = (float(curve3((a0, a1, a2), t, s1, s2)) for t in (t0, (t0 + t1) / 2, t1))
+        s1 = s2 = 0.5
+    p.set_field(em, 'alpha_init', float(a0))
+    p.set_field(em, 'alpha_diff21', float(a1 - a0))
+    p.set_field(em, 'alpha_diff32', float(a2 - a1))
+    p.set_field(em, 'alpha_section1', float(s1))
+    p.set_field(em, 'alpha_section2', float(max(s2, 0.5)))
+    if pc['colour'][0] == 'cell':
+        ck = [tuple(tint) + (1.0,)] * 3
+    else:
+        ck = [tuple(float(x) for x in curve3(pc['colour'], t)) + (1.0,) for t in (t0, (t0 + t1) / 2, t1)]
+    p.set_color_keys(em, 0, ck, typ=2)
+    p.set_color_keys(em, 1, [ck[0]], typ=0)
+    for m, s in ((1, 0), (2, 50), (3, 100)):
+        p.set_field(em, 'color_section%d' % m, [s, s])
+    p.set_field(em, 'color_scale', 1.0)
+    p.set_texture(em, 0, as_bc4(texture))
+    return em
+
+
+ID_HITS = tuple(range(0x34A0030, 0x34A0037))      # HIT_SETS' entries, in order
+HIT_SETS = ('PtcYuyaHitL', 'PtcYuyaHitM', 'PtcYuyaHitH', 'PtcYuyaHitRush', 'PtcYuyaInkL', 'PtcYuyaInkM',
+            'PtcYuyaInkH')
+
+
+def hit_sets(p, ecmn, tmpl):
+    """the hit sets: {name: set index}; tmpl: {'add', 'alpha', 'dir'} template emitters"""
+    tex, tint = hit_textures(ecmn)
+    out = {}
+    for level in (HIT_L, HIT_M, HIT_H, HIT_RUSH):
+        flash, ink = hit_pieces(level)
+        for name, pieces in (('PtcYuyaHit' + {'R': 'Rush'}.get(level, level), flash), ('PtcYuyaInk' + level, ink)):
+            if not pieces:
+                continue
+            ems, names = [], []
+            for pc in pieces:
+                texs = pc['tex'] if isinstance(pc['tex'], list) else [pc['tex']]
+                t = tmpl['dir' if pc['kind'] == 'dir' else ('add' if pc['blend'] else 'alpha')]
+                for k, key in enumerate(texs):
+                    ems.append(hit_emitter(p, t, pc, tex[key], k, len(texs), tint.get(key)))
+                    names.append(key)
+            assert len(ems) <= 16, (name, len(ems))
+            out[name] = p.new_set(name, ems, names)
+    assert sorted(out) == sorted(HIT_SETS), sorted(out)
+    return out
 
 
 def null_emitter(p, tmpl):
@@ -609,21 +937,462 @@ def write_feet(foot_xfbin, out_dir):
     return a, b
 
 
+# ================================================================ Highway Star's effect models (4fgm01eff1.xfbin)
+def quat_mat(q):
+    x, y, z, w = q
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def eff_meshes(xfbin_path, clump):
+    """[{name, pos [n, 3] (ASBR cm, the mesh bone's frame), nrm, uv, uv1, col, faces}] of a clump's models"""
+    import xfbin as X
+    xf = X.load(xfbin_path)
+    out = []
+    for cl in xf.clumps():
+        if cl['name'] != clump:
+            continue
+        for m in X.all_models(cl):
+            if m.type != 'nuccChunkModel' or not m.data:
+                continue
+            for g in m.parsed()['nud']['groups']:
+                for me in g['meshes']:
+                    pos = np.asarray(me['pos'], float)[:, :3]
+                    nrm = np.asarray(me['nrm'], float)[:, :3] if me.get('nrm') is not None else np.zeros_like(pos)
+                    out.append(dict(name=m.name, pos=pos, nrm=nrm, uv=np.asarray(me['uv'][0], float),
+                                    uv1=np.asarray(me['uv'][1], float) if len(me['uv']) > 1 else None,
+                                    col=np.asarray(me['color'], float) if me.get('color') is not None else None,
+                                    faces=np.asarray(me['faces']).reshape(-1, 3)))
+    assert out, clump
+    return out
+
+
+def model_files(d, meshes, mats, textures, bones, frames, anim_nodes):
+    """an effect model folder: nud (meshes), nut (textures: [(id, rgba)]), vbn (bones: [(name, parent)]), omo
+    (anim_nodes: {bone name: (pos a frame, scale a frame)}; the others still), mta (mats), xmb"""
+    import mta
+    import nud
+    import nut
+    import xv2_to_nud as XV
+    os.makedirs(d, exist_ok=True)
+    data = bytearray(nud.write(meshes))
+    struct.pack_into('>4f', data, 0x20, *nud._sphere(np.concatenate([m.polygons[0].pos for m in meshes])))
+    open(os.path.join(d, 'model.nud'), 'wb').write(bytes(data))
+    open(os.path.join(d, 'model.nut'), 'wb').write(nut.write_ntwu([(i, 0x33, rgba) for i, rgba in textures]))
+    hs = [zlib.crc32(n.encode()) & 0xFFFFFFFF for n, _p in bones]
+    open(os.path.join(d, 'model.vbn'), 'wb').write(XV.vbn_le([(n, p, h) for (n, p), h in zip(bones, hs)]))
+    o = XV.omo_new(frames)
+    for (n, _p), h in zip(bones, hs):
+        pos, scl = anim_nodes.get(n, ([(0, 0, 0)] * frames, [(1, 1, 1)] * frames))
+        XV.omo_node(o, h, pos, [(0, 0, 0, 1)] * frames, scl)
+    open(os.path.join(d, 'model.omo'), 'wb').write(o.encode())
+    open(os.path.join(d, 'model.mta'), 'wb').write(mta.write(frames, mats, rate=60, unk=1))
+    open(os.path.join(d, 'model.xmb'), 'wb').write(XV.effect_xmb())
+    return d
+
+
+def effect_material(name, flags, dst, tex_id, gain, scale_uv=(1.0, 1.0), trans=(0.0, 0.0), cull=0):
+    """an effect-shader material: dst 1 alpha blended, 2 additive (cull 0 both faces, 1029 back faces culled)"""
+    import nud
+    import xv2_to_nud as XV
+    mat = nud.Material(flags, 5, dst, 0, 0, cull, 0, 0)
+    mat.textures.append(dict(hash=tex_id, map_mode=0, wrap_s=1, wrap_t=1, min_f=3, mag_f=2, mip=6, unk=0, unk2=0))
+    hbits, hval = XV.float_hash(name)
+    mat.props = [('NU_effRotUV', [0.0] * 4), ('NU_effScaleUV', list(scale_uv) + [0.0, 0.0]),
+                 ('NU_effTransUV', list(trans) + [0.0, 0.0]), ('NU_effColorGain', list(gain)),
+                 ('NU_materialHash', [hval, 0.0, 0.0, 0.0])]
+    return mat, hbits
+
+
+def mesh_poly(pos, nrm, uv, faces, alpha=None):
+    import nud
+    poly = nud.Polygon()
+    poly.pos, poly.nrm = pos, nrm
+    a = np.ones(len(pos)) if alpha is None else alpha
+    poly.col = np.stack([np.full(len(a), 127.0)] * 3 + [np.round(np.clip(a, 0, 1) * 127.0)], 1)
+    poly.uvs = [uv]
+    poly.idx = faces.reshape(-1)
+    return poly
+
+
+# ---- the side special's arm after-images (4hws01_eff_l_arm01 / r_arm01)
+# ASBR's side special (Highway Star's 4hws01_spa_05) leaves copies of his arm (the arm01 meshes: his forearm and hand,
+# materials 4hws01bod1_skin / _metal on his body texture t_4hws01_body01_d, alpha byte 205) along the punches. The
+# meshes are in their own frame: where they sit on his hand comes from a rigid fit of the mesh onto his body's forearm
+# and hand (4hws01bod1.xfbin, the vertices weighted to "l / r forearm" and below; ICP, median distance 1.0 / 1.4 cm):
+# ARM_TO_HAND takes an arm-mesh point to the ASBR hand bone's frame (cm). His Smash hand's frame is A R C
+# (tico_skeleton.json, frame change C), so a hand-frame point p is 0.1 C^T p in LHandN's / RHandN's.
+ID_ARM_L, ID_ARM_R = 0x34A0037, 0x34A0038
+ARM_CLUMPS = {'l': '4hws01_eff_l_arm01', 'r': '4hws01_eff_r_arm01'}
+ARM_TO_HAND = {
+    'l': [[-0.0637, -0.9943, -0.0853, -5.245], [-0.1063, 0.0917, -0.9901, -0.3948], [0.9923, -0.054, -0.1116, -0.1961]],
+    'r': [[0.0511, -0.9949, -0.087, -5.3305], [0.0932, 0.0915, -0.9914, -0.3565], [0.9943, 0.0426, 0.0974, 0.3034]]}
+HAND_C = {'l': (-0.664519, -0.01263, -0.014882, 0.747016), 'r': (0.664526, 0.012631, -0.014883, 0.74701)}
+ARM_TEX = 0x154AFA04
+ARM_ALPHA = 205 / 255.0          # the materials' alpha byte
+ARM_LIFE, ARM_HOLD = 6, 2        # a copy lives 6 frames (ASBR's record: 2 ASBR frames, a copy an ASBR frame; the
+#                                  clip shows three behind the arm), held ARM_HOLD frames, then faded out
+ARM_EVERY = 2                    # a copy every 2 frames (one an ASBR frame)
+ARM_TEXTURE = 't_4hws01_body01_d_#0'   # 4hws01col0.xfbin (costume 0's colour textures)
+
+
+def arm_meshes(foot_xfbin, side):
+    M = np.asarray(ARM_TO_HAND[side])
+    Ct = quat_mat(HAND_C[side]).T
+    out = []
+    for me in eff_meshes(foot_xfbin, ARM_CLUMPS[side]):
+        out.append(dict(me, pos=(me['pos'] @ M[:, :3].T + M[:, 3]) @ Ct.T * 0.1, nrm=me['nrm'] @ M[:, :3].T @ Ct.T))
+    return out
+
+
+def write_arms(foot_xfbin, body_xfbin, out_dir):
+    import nud
+    from PIL import Image
+    tex = asbr_textures(body_xfbin, (ARM_TEXTURE,))[ARM_TEXTURE]
+    rgba = np.asarray(Image.fromarray(np.asarray(tex, np.uint8)).resize((512, 512), Image.BILINEAR))
+    gain = [[1.0, 1.0, 1.0, ARM_ALPHA * (1.0 if f < ARM_HOLD else max(
+        0.0, 1.0 - (f - ARM_HOLD) / float(ARM_LIFE - 1 - ARM_HOLD)))] for f in range(ARM_LIFE)]
+    dirs = []
+    for side, name in (('l', 'EffYuyaArmL'), ('r', 'EffYuyaArmR')):
+        meshes, mats = [], []
+        for k, me in enumerate(arm_meshes(foot_xfbin, side)):
+            poly = mesh_poly(me['pos'], me['nrm'], me['uv'], me['faces'])
+            mname = '%s_%d' % (name, k)
+            mat, hbits = effect_material(mname, FOOT_FLAGS, 1, ARM_TEX, gain[0])
+            poly.materials = [mat]
+            mesh = nud.Mesh(mname, [poly], bone=0, bind=8)
+            mesh.sphere = nud._sphere(poly.pos)
+            meshes.append(mesh)
+            mats.append(dict(name=mname, hash=hbits, props=[dict(name='NU_effColorGain', values=gain, u2=0)]))
+        dirs.append(model_files(os.path.join(out_dir, 'model', name), meshes, mats, [(ARM_TEX, rgba)],
+                                [('TopN', -1)], ARM_LIFE, {}))
+    return dirs
+
+
+# ---- the foot flames (4hws01_eff_aura02, moved by 4hws01_eff_spa_bullet00_lp)
+# Two flames (the clump's mesh, instances aura02_r000 / l000) on his running feet: the loop's 14 frames (28 here) move
+# them (x +-10 cm to the side, y -22 .. 18 along the run, z 1.7 .. 10 up: the feet's stride; its small turns about X left
+# out). The material: aura03 (64 x 64, #7566E0, UV x 2) x aura04 (#4947BC .. #4ACAFF), additive (glare 0.01): baked to
+# one texture (aura03 at UV x 2 times aura04). Bones TopN, FlameR, FlameL (each flame's mesh bound to its bone), the
+# model one loop long and one-shot (efc 0x100: gone when its animation ends), made again every loop by tico.c yy_ff
+# while it is wanted: when the calls stop (a mode that skips yy_vis, e.g. the wait after a hit) the flames are gone
+# within a loop, with no kill needed.
+ID_FOOTFLAME, ID_MOVEAURA = 0x34A0039, 0x34A003A
+FLAME_CLUMP, FLAME_ANIM = '4hws01_eff_aura02', '4hws01_eff_spa_bullet00_lp'
+FLAME_TEX = 0x154AFA05
+FLAME_LOOP = 28                  # game frames (14 ASBR)
+FLAME_FRAMES = FLAME_LOOP + 1   # frame 28 = frame 0: made again at 28 (yy_ff), no gap
+FLAME_GAIN = (1.5, 1.0)          # NU_effColorGain rgb (the glare stand-in, as the aura's), alpha
+FLAME_A = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]])   # ASBR (Z up, -Y ahead) -> Smash (Y up, +Z)
+
+
+def flame_tracks(foot_xfbin):
+    """{'r', 'l': [FLAME_LOOP + 1, 3] the flames' places (Smash units, TransN's frame) a game frame}"""
+    import xfbin as X
+    import xfbin_to_fbx as XF
+    xf = X.load(foot_xfbin)
+    for c in xf.chunks:
+        if c.type == 'nuccChunkAnm' and c.name == FLAME_ANIM:
+            a = X.parse_anm(c)
+            out = {}
+            for e in a['entries']:
+                if e['kind'] != 'bone':
+                    continue
+                nm = a['clumps'][e['clump']]['bones'][e['index']]
+                if nm.endswith('_r000') or nm.endswith('_l000'):
+                    fr, v = X.curve_keys(XF.entry_channels(e)['location'], a['frame_size'])
+                    at = np.arange(FLAME_LOOP + 1) / 2.0
+                    xyz = np.stack([np.interp(at, fr, v[:, k]) for k in range(3)], 1)
+                    out[nm[-4]] = xyz @ FLAME_A.T * 0.1
+            assert sorted(out) == ['l', 'r'], out
+            return out
+    raise KeyError(FLAME_ANIM)
+
+
+def flame_texture(foot_xfbin):
+    tex = asbr_textures(foot_xfbin, ('4hws01_eff_aura03', '4hws01_eff_aura04'))
+    a3 = np.asarray(tex['4hws01_eff_aura03'], np.float64) / 255.0
+    a4 = np.asarray(tex['4hws01_eff_aura04'], np.float64) / 255.0
+    h, w = a4.shape[:2]
+    yy, xx = np.mgrid[0:h, 0:w]
+    m = bilinear(a3, (xx + 0.5) / w * 2.0, ((yy + 0.5) / h * 2.0) % 1.0)          # aura03 at UV scale 2
+    return np.clip(np.concatenate([a4[..., :3] * m[..., :3], (a4[..., 3] * m[..., 3])[..., None]], -1) * 255,
+                   0, 255).astype(np.uint8)
+
+
+def write_foot_flames(foot_xfbin, out_dir):
+    import nud
+    tr = flame_tracks(foot_xfbin)
+    gain = [FLAME_GAIN[0]] * 3 + [FLAME_GAIN[1]]
+    meshes, mats = [], []
+    for b, side in ((1, 'r'), (2, 'l')):
+        for k, me in enumerate(eff_meshes(foot_xfbin, FLAME_CLUMP)):
+            poly = mesh_poly((me['pos'] @ FLAME_A.T) * 0.1, me['nrm'] @ FLAME_A.T, me['uv'], me['faces'],
+                             me['col'][:, 3] if me['col'] is not None else None)
+            mname = 'EffYuyaFootFlame_%s%d' % (side, k)
+            mat, hbits = effect_material(mname, AURA_FLAGS, 2, FLAME_TEX, gain)
+            poly.materials = [mat]
+            mesh = nud.Mesh(mname, [poly], bone=b, bind=8)
+            mesh.sphere = nud._sphere(poly.pos + tr[side].mean(0))
+            meshes.append(mesh)
+            mats.append(dict(name=mname, hash=hbits, props=[dict(name='NU_effColorGain', values=[gain] * FLAME_FRAMES,
+                                                                 u2=0)]))
+    nodes = {'Flame' + s.upper(): ([tuple(tr[s][f % FLAME_LOOP]) for f in range(FLAME_FRAMES)],
+                                   [(1, 1, 1)] * FLAME_FRAMES) for s in 'rl'}
+    return model_files(os.path.join(out_dir, 'model', 'EffYuyaFootFlame'), meshes, mats,
+                       [(FLAME_TEX, flame_texture(foot_xfbin))], [('TopN', -1), ('FlameR', 0), ('FlameL', 0)],
+                       FLAME_FRAMES, nodes)
+
+
+# ---- the move aura (4hws01_eff_aura01, its loop 4hws01_eff_ptcl_aura01)
+# The Stand aura's two shells (skin00 / skin01: the same rig, mesh bone z -80) in Highway Star's blue aura01 (256 x 256,
+# #2E1AC8, brightest #BDBEFF), scrolled as ASBR's material curves 0 / 1 (U 0 -> 1, V 0 -> 6 / 7 over 200 ASBR frames,
+# as the Stand aura), its mask aura02 (UV x 2 / 3) baked into the vertex alpha (curve 2's mask scroll left out, as the
+# Stand aura's), opacity 0.5 (curve 9), additive. ASBR plays it at 0.25 on his leg locators in 4fgm01_atk_6nage_hit (the
+# forward throw) and his 4hws01_spa_08_hit (the command grab's hit): tico.c yy_ma puts one on each of his LLegJ /
+# RLegJ (position only: the shells stand upright).
+MOVE_CLUMP = '4hws01_eff_aura01'
+MOVE_TEX = 0x154AFA06
+MOVE_AURA_SCALE = 0.25
+
+
+def write_move_aura(foot_xfbin, out_dir):
+    import nud
+    tex = asbr_textures(foot_xfbin, ('4hws01_eff_aura01', '4hws01_eff_aura02'))
+    mask = intensity(tex['4hws01_eff_aura02'])
+    blue = np.asarray(tex['4hws01_eff_aura01'], np.uint8)
+    meshes, mats = [], []
+    for sh in eff_meshes(foot_xfbin, MOVE_CLUMP):
+        key = 'ecmn_stand_aura00_' + sh['name'][-6:]            # skin00 / skin01: the Stand aura's UV numbers
+        mu, mv = AURA_MASK_SCALE[key]
+        a = (sh['col'][:, 3] if sh['col'] is not None else 1.0) * bilinear(mask, sh['uv1'][:, 0] * mu,
+                                                                            sh['uv1'][:, 1] * mv)
+        poly = mesh_poly(((sh['pos'] + AURA_MESH_BONE) @ FLAME_A.T) * AURA_UNIT * MOVE_AURA_SCALE,
+                         sh['nrm'] @ FLAME_A.T, sh['uv'], sh['faces'], a)
+        name = 'EffYuyaMoveAura_%s' % sh['name'][-6:]
+        trans = [list(aura_uv_trans(key, f)) + [0.0, 0.0] for f in range(AURA_FRAMES)]
+        mat, hbits = effect_material(name, AURA_FLAGS, 2, MOVE_TEX, [AURA_GAIN[0]] * 3 + [AURA_GAIN[1]],
+                                     AURA_UV_SCALE[key], trans[0][:2])
+        poly.materials = [mat]
+        mesh = nud.Mesh(name, [poly], bone=0, bind=8)
+        mesh.sphere = nud._sphere(poly.pos)
+        meshes.append(mesh)
+        mats.append(dict(name=name, hash=hbits, props=[dict(name='NU_effTransUV', values=trans, u2=0)]))
+    return model_files(os.path.join(out_dir, 'model', 'EffYuyaMoveAura'), meshes, mats, [(MOVE_TEX, blue)],
+                       [('TopN', -1)], AURA_FRAMES, {})
+
+
+# ---- the Stand on / off distortion (ecmn_ptcl_hitsimble07)
+# ASBR's stand_start00 / stand_end00 bend the picture behind with ecmn_hitsimble07: an annulus (radii 4.4 / 11.5 /
+# 39.1 / 51.5 cm, its vertex colour the mask: black, white, white, black) mapped polar (V inward -> outward) with
+# ecmn_normal01 (256 x 256 DXT1), the record: life 10 game frames, scale 2 -> 2.2 -> 2.4 (x standAuraScale 0.8), alpha
+# .734 -> .6 -> 0 (x the material's 205). Rosalina's bank has no distortion-pass shader (its ring1_riflaction1 is
+# mode 0: a colour draw), so the template is Bayonetta's vanilla PtcBayonettaEntry `ciecle1_rif` (shader mode 5, a
+# camera-facing mesh billboard, particle type 0, life 10 like ASBR's), imported with its shader (ptcl.import_emitter:
+# one shader added). Its pixel program (shader 34, disassembled): offset = (clamp(vc.rgb x (c1 + (c0 - c1) t0.rgb)) -
+# 0.5) x clamp(c0.a x vc.a x t0.a) x CB4[0].x / (960, 540). So: c0 white, c1 black (offset = t0 - 0.5, the normal map
+# as ASBR's), vertex rgb 1 and the mask in the vertex alpha, ASBR's mesh and UVs as the primitive (XY, a billboard).
+DIST_TEMPLATE = ('PtcBayonettaEntry', 'ciecle1_rif')
+DIST_LIFE = 10
+DIST_SCALE = (2.0, 2.2, 2.4)
+DIST_ALPHA = (0.734, 0.6, 0.0)
+DIST_MAT_ALPHA = 205 / 255.0
+
+
+def distortion_emitter(p, bayo, ecmn):
+    si, k = find_emitter(bayo, *DIST_TEMPLATE)
+    em = p.import_emitter(bayo, si, k, skip_slots=(0,))
+    me = eff_meshes(ecmn, 'ecmn_hitsimble07')[0]
+    pos = np.asarray(me['pos'], float).copy()
+    pos[:, 2] = 0.0
+    pos *= 0.1                                     # cm -> units (the scale keys and standAuraScale on the emitter)
+    n = len(pos)
+    col = np.ones((n, 4))
+    col[:, 3] = me['col'][:, 0]                    # the mask (grey: r = g = b) in the vertex alpha
+    nrm = np.tile([0.0, 0.0, 1.0], (n, 1))
+    prim = p.add_primitive(pos, nrm, col, me['uv'], me['faces'].reshape(-1))
+    struct.pack_into('>i', em, 0x2DC, prim)
+    p.set_field(em, 'ptcl_life', DIST_LIFE)
+    p.set_field(em, 'ptcl_life_random', 0)
+    p.set_field(em, 'one_time', 1)
+    p.set_field(em, 'emit_start', 0)
+    p.set_field(em, 'end_frame', 1)
+    p.set_field(em, 'emit_rate', 1.0)
+    p.set_field(em, 'emit_rate_random', 0)
+    p.set_field(em, 'emitter_velocity', 0.0)
+    p.set_field(em, 'figure_velocity', 0.0)
+    p.set_field(em, 'gravity', [0.0, 0.0, 0.0])
+    p.set_field(em, 'volume_type', 0)
+    p.set_emitter_srt(em, (1, 1, 1), (0, 0, 0), (0, 0, 0))
+    s0 = DIST_SCALE[0] * STAND_AURA
+    p.set_field(em, 'scale', [s0, s0])
+    p.set_field(em, 'scale_random', [0.0, 0.0])
+    three_keys(p, em, 'scale', [(v / DIST_SCALE[0],) * 2 for v in DIST_SCALE], (50, 50))
+    a0, a1, a2 = (a * DIST_MAT_ALPHA for a in DIST_ALPHA)
+    p.set_field(em, 'alpha_init', float(a0))
+    p.set_field(em, 'alpha_diff21', float(a1 - a0))
+    p.set_field(em, 'alpha_diff32', float(a2 - a1))
+    p.set_field(em, 'alpha_section1', 0.5)
+    p.set_field(em, 'alpha_section2', 0.5)
+    p.set_color_keys(em, 0, [(1.0, 1.0, 1.0, 1.0)], typ=0)
+    p.set_color_keys(em, 1, [(0.0, 0.0, 0.0, 1.0)], typ=0)
+    tex = asbr_textures(ecmn, ('ecmn_normal01',))['ecmn_normal01']
+    rgba = np.asarray(tex, np.uint8).copy()
+    rgba[..., 3] = 255
+    p.set_texture(em, 0, rgba, gx2fmt=0x31)        # DXT1 as ASBR's, the channels R G B A (the program reads rgb)
+    return em
+
+
+# ---- the onomatopoeia (gion: ASBR's data/ui/duel/gion/gion.xfbin, launch data)
+# A gion is a flat mesh of letters (pixels, y down, z 0) coloured by its UVs into gion_cmn (64 x 64: light grey
+# #D1D2D1, black), the material's alpha 205, with a 15-frame (30 fps) animation of its one bone: scale 0 -> 1 -> 1.2,
+# a drift upward, hidden at frame 15. ME_GION_BEGIN (prm opcode 0xA1) plays one at a bone, a screen offset (px) and a
+# scale. Yuya's (4fgm01) and Highway Star's (4hws01) commands name the common CMN_ATK_M_CURVE (gion_cmn_swing02),
+# CMN_ATK_H_STRAIGHT (gion_cmn_attack01) and STAND_ON (gion_stand_on01), and their own 4FGM_* ids (spa_dokyuuuun,
+# spa_gaon, spa_guii, hha_dohhyaa ...) whose glyphs are only in patch 2.2.0's gion_4fgm01.xfbin, which is encrypted
+# (no NUCC header): those can't be ported. Here an effect model each (one-shot): the glyph at GION_UNIT units a pixel
+# (Yuya stands about 322 px in ASBR's 1280-wide frame, 18.6 units: 0.058), its animation baked a game frame. The
+# letters read the right way from either side: the front faces as drawn, a mirrored copy wound the other way, and the
+# back faces culled (cull 1029), so a call needs no facing branch.
+GION_UNIT = 0.058
+GION_LIFE = 30                       # 15 ASBR frames
+GION_ALPHA = 205 / 255.0
+GION_TEX = 0x154AFA07
+GION_MODELS = (('EffYuyaGionSwing02', 'gion_cmn_swing02'), ('EffYuyaGionAttack01', 'gion_cmn_attack01'),
+               ('EffYuyaGionStandOn', 'gion_stand_on01'))
+ID_GION_SWING, ID_GION_ATTACK, ID_GION_STANDON = 0x34A003B, 0x34A003C, 0x34A003D
+
+
+def gion_track(gion_xfbin, clump):
+    """[(pos (px, y down), scale, shown)] a game frame, GION_LIFE of them"""
+    import xfbin as X
+    import xfbin_to_fbx as XF
+    xf = X.load(gion_xfbin)
+    for c in xf.chunks:
+        if c.type == 'nuccChunkAnm' and c.name == clump:
+            a = X.parse_anm(c)
+            e = [e for e in a['entries'] if e['kind'] == 'bone'][0]
+            ch = XF.entry_channels(e)
+            fl, loc = X.curve_keys(ch['location'], a['frame_size'])
+            fs, scl = X.curve_keys(ch['scale'], a['frame_size'])
+            fv, vis = X.curve_keys(ch['toggled'], a['frame_size'])
+            out = []
+            for g in range(GION_LIFE):
+                t = g / 2.0
+                p = [float(np.interp(t, fl, loc[:, k])) for k in range(3)]
+                s = float(np.interp(t, fs, scl[:, 0]))
+                shown = float(vis[np.searchsorted(fv, t, side='right') - 1, 0]) > 0.5
+                out.append((p, s, shown))
+            return out
+    raise KeyError(clump)
+
+
+def gion_poly(me, mirror=False):
+    """the glyph in Smash units (x right, y up, facing +Z), wound counter-clockwise toward +Z; mirror: x mirrored,
+    wound toward -Z (the copy that reads right from behind)"""
+    pos = np.asarray(me['pos'], float)[:, :3] * GION_UNIT
+    pos = np.stack([pos[:, 0], -pos[:, 1], np.zeros(len(pos))], 1)
+    if mirror:
+        pos[:, 0] = -pos[:, 0]
+    f = np.asarray(me['faces']).reshape(-1, 3).copy()
+    a, b, c = pos[f[:, 0]], pos[f[:, 1]], pos[f[:, 2]]
+    area = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+    flip = area < 0 if not mirror else area > 0
+    f[flip] = f[flip][:, [0, 2, 1]]
+    nrm = np.tile([0.0, 0.0, -1.0 if mirror else 1.0], (len(pos), 1))
+    return pos, nrm, f
+
+
+def write_gion(gion_xfbin, out_dir):
+    import nud
+    tex = np.asarray(asbr_textures(gion_xfbin, ('gion_cmn',))['gion_cmn'], np.uint8)
+    dirs = []
+    for name, clump in GION_MODELS:
+        tr = gion_track(gion_xfbin, clump)
+        meshes, mats = [], []
+        for k, me in enumerate(eff_meshes(gion_xfbin, clump)):
+            for side, mirror in (('f', False), ('b', True)):
+                pos, nrm, f = gion_poly(me, mirror)
+                poly = mesh_poly(pos, nrm, me['uv'], f)
+                mname = '%s_%d%s' % (name, k, side)
+                mat, hbits = effect_material(mname, FOOT_FLAGS, 1, GION_TEX, [1.0, 1.0, 1.0, GION_ALPHA], cull=1029)
+                poly.materials = [mat]
+                mesh = nud.Mesh(mname, [poly], bone=1, bind=8)
+                mesh.sphere = nud._sphere(poly.pos)
+                meshes.append(mesh)
+                mats.append(dict(name=mname, hash=hbits, props=[dict(
+                    name='NU_effColorGain', values=[[1.0, 1.0, 1.0, GION_ALPHA if sh else 0.0] for _p, _s, sh in tr],
+                    u2=0)]))
+        nodes = {'Gion': ([(p[0] * GION_UNIT, -p[1] * GION_UNIT, 0.0) for p, _s, _sh in tr],
+                          [(s, s, s) if sh else (0.0, 0.0, 0.0) for _p, s, sh in tr])}
+        dirs.append(model_files(os.path.join(out_dir, 'model', name), meshes, mats, [(GION_TEX, tex)],
+                                [('TopN', -1), ('Gion', 0)], GION_LIFE, nodes))
+    return dirs
+
+
+# ---- the swing smears (ASBR's nuccChunkTrail: two bones, a billboard texture, on / off times)
+# Smash's trail (Sword_Glow) draws a texture named by id from the executable's name table, looked up among the
+# fighters' effect/<bank>/trail/*.nut. No new name without an executable change: ids 53 - 55 name
+# eff_enem_MI_porky_zanzo01 - 03, textures no vanilla folder ships (the trail folders: common, enemy/mczakostalfos,
+# enemy/mcblade and the fighters' own Tex<Fighter>... names) and no mod here uses, so ASBR's trail textures go there
+# (effect/yuya/trail/). ASBR's run V along the trail (V 0 the newest, fading to the tail) and U across; Smash's U along
+# the trail (the blade at U 1) and V across: transposed, U = 1 - V. White, as ASBR's (its colour words 0xff = 1.0 and
+# up, an HDR gain a bloom draws brighter; Smash's trail shader 1 has no colour: rgb = t0.rgb t0.a, alpha t0.a).
+TRAIL_IDS = {'ecmn_trail00': 53, 'ecmn_trail02': 54, 'ecmn_sword_trail00': 55}
+TRAIL_NAMES = {53: 'eff_enem_MI_porky_zanzo01', 54: 'eff_enem_MI_porky_zanzo02', 55: 'eff_enem_MI_porky_zanzo03'}
+
+
+def trail_texture(img):
+    from PIL import Image
+    a = np.asarray(img, np.float64)[..., 3] / 255.0
+    a = a[::-1, :].T                                # [U_asbr, V_asbr] -> rows V_smash = U_asbr, cols U_smash = 1 - V
+    a = np.asarray(Image.fromarray((a * 255).astype(np.uint8)).resize((128, 128), Image.BICUBIC), np.uint8)
+    rgba = np.full((128, 128, 4), 255, np.uint8)
+    rgba[..., 3] = a
+    return rgba
+
+
+def write_trails(ecmn, out_dir):
+    import nut
+    tex = asbr_textures(ecmn, tuple(TRAIL_IDS))
+    d = os.path.join(out_dir, 'trail')
+    os.makedirs(d, exist_ok=True)
+    out = []
+    for name, tid in TRAIL_IDS.items():
+        path = os.path.join(d, TRAIL_NAMES[tid] + '.nut')
+        open(path, 'wb').write(nut.write_ntp3([(0, nut.NTP3_FORMATS['dxt5'], [trail_texture(tex[name])])]))
+        out.append(path)
+    return out
+
+
 # ================================================================ bank
-def build_bank(in_dir, xfbin_path, out_dir, log=print, foot_xfbin=None):
+def build_bank(in_dir, xfbin_path, out_dir, log=print, foot_xfbin=None, body_xfbin=None, bayo=None, gion=None):
+    """the bank: Rosalina's 42 entries emptied, then (in this order, each id asserted) the Stand on / off / rush flashes
+    and the aura (0x2A - 0x2D), the Stand-off footprints (0x2E / 0x2F: foot_xfbin), and with the full set of inputs
+    (foot_xfbin 4fgm01eff1, body_xfbin 4hws01col0, bayo: Bayonetta's vanilla ptcl, gion: gion.xfbin) the hit effects
+    (0x30 - 0x36), the arm after-images (0x37 / 0x38), the foot flames (0x39), the move aura (0x3A), the onomatopoeia
+    (0x3B - 0x3D), the distortion in the on / off flashes and the trail textures"""
     import efc as EFC
     import ptcl as P
     stem = 'yuya.010d0000'
     p = P.Ptcl(open(os.path.join(in_dir, stem + '.ptcl'), 'rb').read())
     e = EFC.Efc(open(os.path.join(in_dir, stem + '.efc'), 'rb').read())
     assert len(e.entries) == OLD_ENTRIES, len(e.entries)
+    full = all((foot_xfbin, body_xfbin, bayo, gion))
     shaders = p.shader_count()
     tex = asbr_textures(xfbin_path, ASBR_TEXTURES)
     pt = piece_textures(tex)
     glow = p.emitter_bytes(*find_emitter(p, *TEMPLATE_GLOW))
     line = p.emitter_bytes(*find_emitter(p, *TEMPLATE_LINE))
+    alpha = p.emitter_bytes(*find_emitter(p, *TEMPLATE_ALPHA))
     none = p.new_set('PtcYuyaNone', [null_emitter(p, glow)], ['none'])
     sets = {}
+    dist = None
+    if full:
+        b = P.Ptcl(open(bayo, 'rb').read())
+        dist = distortion_emitter(p, b, xfbin_path)
+        assert p.shader_count() == shaders + 1, 'the distortion brought %d shaders' % (p.shader_count() - shaders)
     for name, pieces in (('PtcYuyaStandOn', STAND_ON), ('PtcYuyaStandOff', STAND_OFF),
                          ('PtcYuyaStandRush', STAND_RUSH)):
         ems, names = [], []
@@ -633,8 +1402,13 @@ def build_bank(in_dir, xfbin_path, out_dir, log=print, foot_xfbin=None):
                     piece_textures(tex, uv_at(pc, (part[0] + part[1]) / 2))[pc['kind']]
                 ems.append(piece_emitter(p, line if pc['kind'] in (LINES, STREAK) else glow, pc, t, part))
                 names.append(pc['kind'] + ('' if part == (0.0, 1.0) else str(k)))
+        if dist is not None and name != 'PtcYuyaStandRush':
+            ems.append(bytearray(dist))
+            names.append('distortion')
         sets[name] = p.new_set(name, ems, names)
-    assert p.shader_count() == shaders, 'a new emitter brought a shader'
+    if full:
+        sets.update(hit_sets(p, xfbin_path, {'add': glow, 'alpha': alpha, 'dir': line}))
+    assert p.shader_count() == shaders + (1 if full else 0), 'a new emitter brought a shader'
     for i in range(OLD_ENTRIES):
         e.entries[i] = [e.entries[i][0], none + 1, 0, 0, 0]
     ids = [e.add(sets['PtcYuyaStandOn'] + 1, None, 0x100), e.add(sets['PtcYuyaStandOff'] + 1, None, 0x100),
@@ -643,14 +1417,29 @@ def build_bank(in_dir, xfbin_path, out_dir, log=print, foot_xfbin=None):
     if foot_xfbin:
         feet = [e.add(0, 'EffYuyaFootmark', FOOT_EFC_FLAGS), e.add(0, 'EffYuyaFootSole', FOOT_EFC_FLAGS)]
         assert [BANK << 16 | i for i in feet] == [ID_FOOTMARK, ID_FOOTSOLE], feet
+    if full:
+        more = [e.add(sets[n] + 1, None, 0x100) for n in HIT_SETS]
+        more += [e.add(0, 'EffYuyaArmL', FOOT_EFC_FLAGS), e.add(0, 'EffYuyaArmR', FOOT_EFC_FLAGS),
+                 e.add(0, 'EffYuyaFootFlame', FOOT_EFC_FLAGS), e.add(0, 'EffYuyaMoveAura', AURA_EFC_FLAGS)]
+        more += [e.add(0, n, FOOT_EFC_FLAGS) for n, _c in GION_MODELS]
+        want = list(ID_HITS) + [ID_ARM_L, ID_ARM_R, ID_FOOTFLAME, ID_MOVEAURA, ID_GION_SWING, ID_GION_ATTACK,
+                                ID_GION_STANDON]
+        assert [BANK << 16 | i for i in more] == want, [hex(BANK << 16 | i) for i in more]
     os.makedirs(out_dir, exist_ok=True)
     open(os.path.join(out_dir, stem + '.ptcl'), 'wb').write(p.build())
     open(os.path.join(out_dir, stem + '.efc'), 'wb').write(e.build())
     write_aura(xfbin_path, tex, out_dir)
     if foot_xfbin:
         write_feet(foot_xfbin, out_dir)
-    log('bank: %d sets (+%d), %d entries (0x34A0000 - 0x34A0029 -> PtcYuyaNone; 0x%X - 0x%X new), shaders %d (none '
-        'added)' % (len(p.sets), len(sets) + 1, len(e.entries), ID_ON, ID_AURA, p.shader_count()))
+    if full:
+        write_arms(foot_xfbin, body_xfbin, out_dir)
+        write_foot_flames(foot_xfbin, out_dir)
+        write_move_aura(foot_xfbin, out_dir)
+        write_gion(gion, out_dir)
+        write_trails(xfbin_path, out_dir)
+    log('bank: %d sets, %d entries (0x34A0000 - 0x34A0029 -> PtcYuyaNone; 0x%X - 0x%X new), shaders %d (%s)'
+        % (len(p.sets), len(e.entries), ID_ON, (BANK << 16) + len(e.entries) - 1, p.shader_count(),
+           'one added: the distortion' if full else 'none added'))
     return p, e
 
 
@@ -748,7 +1537,10 @@ def from_timeline(items):
     return out
 
 
-HIT_CMDS = ('Hitbox', 'Special_Hitbox', 'Extended_Hitbox', 'Extended_Special_Hitbox')
+# the Extra_ ones (tools/acmd_ext_cave.py): Special_Hitbox's / Extended_Special_Hitbox's 41 / 43 params in the same order
+# (bone, size, offsets, SFX level at the same indices), then the extras
+HIT_CMDS = ('Hitbox', 'Special_Hitbox', 'Extended_Hitbox', 'Extended_Special_Hitbox', 'Extra_Special_Hitbox',
+            'Extra_Extended_Special_Hitbox')
 
 
 def hit_windows(game_cmds):
@@ -1003,6 +1795,467 @@ def build_scripts(a, log=print):
     return a.out
 
 
+# ================================================================ hitfx: hit effects, shake, smears, onomatopoeia
+# `yuya_fx.py hitfx` reworks the installed effect scripts (the chain's, g1g7's) in place of the first build's attack
+# effects:
+# - hit effects by ASBR's strength: a hitbox's SFXLevel is ASBR's strength (yuya_acmd.convert: level_raw L / M / H ->
+#   0 / 1 / 2) and a set knockback (FKB > 0) is ASBR's DAMAGE_ID_RUSH (the rushes' hits, hit03). Per hit window the
+#   strongest level among its boxes (any rush box: RUSH) picks the sets: PtcYuyaHit* + PtcYuyaInk* (ecmn_common_hit00 L,
+#   01 M, 02 H, 03 rush). ACMD does not run in hitlag, so the effect is played on the frame after the hit (when the
+#   victim's hitlag ends): from the window's frame to its end, every frame, `Float_Var_Compare(VAR_13, ==, 0) True{
+#   Hit_Check(0, since the move started, a hurtbox) True{ the two effects, QUAKE(3) on a heavy hit, VAR_13 = 1 } }`,
+#   VAR_13 set to 0 at the window's start (VAR_13: free in his scripts and MSC, a per-object cave variable). Hit_Check
+#   since the move started: a later window plays on its first frame once anything has hit (Hit_Reset would cut the
+#   hit-cancels that read the same log). Placed where the box is that frame (forward kinematics of the slot's own
+#   animation), at HIT_SIZE. The shake: QUAKE kind 3 (M) on heavy (H) hits only (clip e3: the light and medium hits
+#   don't shake the camera, the heavy one does); none on rush hits. No RNG, no knockback / damage / hitlag change.
+# - the swing smears: ASBR's nuccChunkTrail windows (TRAILS) as Sword_Glow between the two bones (each a joint and an
+#   offset by FK at the window's middle), Terminate_Sword_Glow at the off time; the AttackLine dropped where a smear
+#   is drawn.
+# - the onomatopoeia: ASBR's ME_GION_BEGIN commands with a common glyph (GIONS): the glyph at the bone's place (FK)
+#   plus its screen offset (forward, up) at the PRM scale, turned to the camera (Y 90: either side reads right).
+# - the side special's arm after-images (Highway Star's specials / hsspecialairs).
+# - the Stand Rush: the flash at his spine1 and his body greyed (Color_Overlay) and faded back over 36 frames
+#   (Change_Overlay to alpha 0), ended with Terminate_Overlays at the script's end. See-through is not possible from
+#   ACMD (no command sets a fighter's model alpha): the grey overlay alone.
+VAR_HIT = 0x0F00030D                     # VAR_13
+VAR_VX = 0x0F00030E                      # VAR_14: the victim's forward offset (body 0x266)
+TRUE_ID, ELSE_ID = 0xA5BD4F32, 0x895B9275
+HIT_ID = {HIT_L: (0x34A0030, 0x34A0034), HIT_M: (0x34A0031, 0x34A0035), HIT_H: (0x34A0032, 0x34A0036),
+          HIT_RUSH: (0x34A0033, None)}
+HIT_QUAKE = {HIT_H: 3}
+HIT_POLL_MAX = 24                        # frames a window is polled at most
+RUSH_OVERLAY = (160.0, 160.0, 170.0, 200.0)   # Color_Overlay: grey (ASBR: the user grey and see-through, clip d2)
+RUSH_FADE = 36.0                         # Change_Overlay's transition: back over 0.6 s (clip d2: 0.5 - 0.8 s)
+SPINE1 = {'body': '4fgm01t0 spine1', 'tico': '4hws01t0 spine1'}
+
+# ASBR's trails (4fgm01mot1 / 4hws01mot1.xfbin nuccChunkTrail, decoded: two bones, the billboard, samples, the on / off
+# times in anm frames): anm -> [(bone 1, bone 2, texture, samples, [(on, off)])]. Left out: atk_4nage_hit / 6nage_hit
+# (5 trails each on 4hws01leg1, the leg model Highway Star's throws swap in: not in his Smash rig).
+TRAILS = {
+    '4fgm01_atk_2h': [('4fgm01t0 r foot', '4fgm01t0 r calf', 'ecmn_trail00', 4, [(5, 10)])],
+    '4fgm01_atk_5m': [('ecmn_dmy001', 'ecmn_dmy002', 'ecmn_trail00', 4, [(3, 7)])],
+    '4fgm01_atk_8h': [('ecmn_dmy002', 'ecmn_dmy003', 'ecmn_trail00', 4, [(4, 5)])],
+    '4fgm01_bas_recovery': [('4fgm01t0 r foot', '4fgm01t0 r toe0', 'ecmn_trail00', 4, [(1, 4)]),
+                            ('4fgm01t0 l foot', '4fgm01t0 l toe0', 'ecmn_trail00', 4, [(1, 4)])],
+    '4fgm01_bas_air_recovery': [('4fgm01t0 r foot', '4fgm01t0 r toe0', 'ecmn_trail00', 4, [(2, 6)]),
+                                ('4fgm01t0 l foot', '4fgm01t0 l toe0', 'ecmn_trail00', 4, [(2, 5)])],
+    '4hws01_atk_s_2m': [('4hws01t0 l finger2', '4hws01t0 l arm bone06', 'ecmn_trail00', 4, [(4, 7)])],
+    '4hws01_atk_s_5h': [('4hws01t0 r finger1', '4hws01t0 r finger4', 'ecmn_trail00', 5, [(7, 10)])],
+    '4hws01_atk_s_8m': [('4hws01t0 r finger1', '4hws01t0 r finger4', 'ecmn_trail00', 8, [(3, 5)]),
+                        ('4hws01t0 l finger1', '4hws01t0 l finger4', 'ecmn_trail00', 8, [(8, 9)])],
+    '4hws01_bas_s_air_recovery': [('4hws01t0 r foot', '4hws01t0 r toe0', 'ecmn_trail00', 4, [(1, 4)]),
+                                  ('4hws01t0 l foot', '4hws01t0 l toe0', 'ecmn_trail00', 2, [(1, 4)])],
+    '4hws01_spa_04': [('4hws01t0 r finger22', '4hws01t0 r hand', 'ecmn_sword_trail00', 8, [(7, 10), (16, 19)]),
+                      ('4hws01t0 l finger22', '4hws01t0 l hand', 'ecmn_sword_trail00', 8, [(12, 15)])],
+    '4hws01_spa_06': [('ecmn_dmy001', 'ecmn_dmy002', 'ecmn_trail02', 15, [(16, 24)])],
+    '4hws01_spa_07': [('4hws01t0 r finger2', '4hws01t0 r arm bone06', 'ecmn_trail00', 4, [(8, 11)])],
+    '4hws01_spa_08_hit': [('4hws01t0 l finger1', '4hws01t0 l finger4', 'ecmn_trail00', 5, [(5, 8)])],
+}
+TRAIL_FADE = 2
+
+# ASBR's ME_GION_BEGIN with a common glyph (4fgm01prm / 4hws01prm: the anm, its frame, the bone, the gion id -> our
+# model, the screen offset (px: x forward, y down), the scale). Left out: the 4FGM_* glyphs (encrypted, above), the walk /
+# run / crouch / down steps (CMN_WALK at toe0 frames 16 / 33, CMN_RUN_LOOP, CMN_CROUCH, CMN_DMG_DOWN_01 / 02).
+GIONS = [
+    ('4fgm01_atk_2h', 8, '4fgm01t0 r foot', ID_GION_SWING, (-50, -70), 0.8),             # ATK_2H CMN_ATK_M_CURVE
+    ('4fgm01_spa_03', 5, '4fgm01t0 r hand', ID_GION_ATTACK, (50, 10), 0.7),              # SPA_03 CMN_ATK_H_STRAIGHT
+    ('4fgm01_spa_03_01', 5, '4fgm01t0 r hand', ID_GION_ATTACK, (300, 80), 0.7),          # SPA_05
+    ('4fgm01_spa_03_02', 5, '4fgm01t0 r hand', ID_GION_ATTACK, (275, -120), 0.7),        # SPA_06
+    ('4fgm01_spa_03_03', 5, '4fgm01t0 r hand', ID_GION_ATTACK, (275, -130), 0.7),        # SPA_07
+    ('4hws01_atk_s_5h', 8, '4hws01t0 r hand', ID_GION_SWING, (-75, 0), 0.8),             # HS ATK_S_5H CMN_ATK_M_CURVE
+]
+ARM_CLIP = '4hws01_spa_05'
+ARM_FRAMES = range(16, 39, ARM_EVERY)    # the punches' frames (ACMD), a copy of each arm every ASBR frame
+ARM_BONES = {'l': 0x7DC, 'r': 0x7DE}     # his LHandN / RHandN (2001 + jtb entry)
+BULLET_WINDOW = (16, 31)                 # body 0x266: the bullets' MSC hits (tools/yuya_followups_acmd.py: 16 - 30)
+BULLET_SLOT = 0x266
+
+
+def block(cond, body, else_body=None):
+    """cond + True{body} [Else{else_body}]: the block lengths in words (True's own 2, its body, Else's 2)"""
+    bw = sum(words(c) for c in body)
+    if else_body is None:
+        return list(cond) + [acmd.Command(TRUE_ID, [2 + bw])] + list(body)
+    ew = sum(words(c) for c in else_body)
+    return (list(cond) + [acmd.Command(TRUE_ID, [2 + bw + 2])] + list(body) + [acmd.Command(ELSE_ID, [2 + ew])]
+            + list(else_body))
+
+
+def extents(cmds):
+    """[(start, end)] command index ranges of every block's body"""
+    pos, at = [], 0
+    for c in cmds:
+        pos.append(at)
+        at += words(c)
+    out = []
+    for i, c in enumerate(cmds):
+        if c.ident in BLOCKS and c.params:
+            end_w = pos[i] + int(c.params[0])
+            j = i + 1
+            while j < len(cmds) and pos[j] < end_w:
+                j += 1
+            out.append((i + 1, j))
+    return out
+
+
+def segments(cmds):
+    """[(frame, [cmds])] a script cut at its top-level FRAME / WAIT (a block kept whole with the frame it starts in),
+    or None when a FRAME / WAIT or a loop is inside a block"""
+    inner = set()
+    for a, b in extents(cmds):
+        inner.update(range(a, b))
+    out, at = [(0.0, [])], 0.0
+    for i, c in enumerate(cmds):
+        if c.ident == acmd.END:
+            continue
+        if c.name in ('Set_Loop', 'Goto', 'JUMP', 'CALL'):
+            return None
+        if c.name in ('FRAME', 'WAIT'):
+            if i in inner:
+                return None
+            at = max(at, float(c.params[0])) if c.name == 'FRAME' else at + float(c.params[0])
+            out.append((at, []))
+            continue
+        out[-1][1].append(c)
+    return out
+
+
+def merge(segs, items):
+    """segments + [(frame, [cmds])] -> one FRAME-only script (items after a frame's own commands)"""
+    at = {}
+    for f, cs in segs:
+        at.setdefault(f, []).extend(cs)
+    for f, cs in items:
+        at.setdefault(float(f), []).extend(cs)
+    out = []
+    for f in sorted(at):
+        if not at[f]:
+            continue
+        if f > 0:
+            out.append(C('FRAME', float(f)))
+        out.extend(at[f])
+    return out + [acmd.Command(acmd.END)]
+
+
+def flat_windows(cmds):
+    """hit windows [(start, end, [boxes])] of a game script whose blocks hold no FRAME / WAIT (both branches of an If
+    counted: his Stand branches only set flags); None for loops / timing inside a block"""
+    segs = segments(cmds)
+    if segs is None:
+        return None
+    out, live = [], False
+    for f, cs in segs:
+        for c in cs:
+            if c.name in HIT_CMDS:
+                if not live:
+                    out.append([f, None, []])
+                    live = True
+                if out[-1][0] == f:
+                    out[-1][2].append(c)
+            elif c.name == 'Remove_All_Hitboxes' and live:
+                out[-1][1] = f
+                live = False
+    for w in out:
+        if w[1] is None:
+            w[1] = w[0] + HIT_POLL_MAX
+    return [tuple(w) for w in out]
+
+
+def window_level(boxes):
+    if any(float(h.params[6]) > 0 for h in boxes):
+        return HIT_RUSH
+    return (HIT_L, HIT_M, HIT_H)[max(0, min(2, max(int(h.params[19]) for h in boxes)))]
+
+
+def hit_effect_cmds(level, pos, z_var=None):
+    """the hit's two effects (+ the shake) at pos (model space: depth, up, forward); z_var: the forward offset from a
+    variable (the victim's). The ink (black, alpha blended) is made first and the flash (additive) after it, so the
+    flash draws over it as in ASBR (clip e3: the hit's middle bright on its first frames; eft draws a manager's sets in
+    the order they were made: not checked in game)"""
+    flash, ink = HIT_ID[level]
+    z = var_word(z_var) if z_var else r2(pos[2])
+    out = []
+    for gid in (ink, flash):
+        if gid:
+            out.append(C('Graphic_Effect2', gid, 0, 0.0, r2(pos[1]), z, 0.0, 0.0, 0.0, HIT_SIZE,
+                         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0))
+    if level in HIT_QUAKE:
+        out.append(C('QUAKE', HIT_QUAKE[level]))
+    return out
+
+
+def hit_poll(level, pos, z_var=None, pre=()):
+    inner = list(pre) + hit_effect_cmds(level, pos, z_var) + [C('SET_FLOAT', 1.0, VAR_HIT)]
+    return block([C('Float_Var_Compare', VAR_HIT, 0, 0.0)], block([C('Hit_Check', 0, 0, 2)], inner))
+
+
+class Pose:
+    """model-space places of a kind's bones on a record's animation"""
+    def __init__(self, rig, anim):
+        import yuya_acmd as Y
+        self.rig, self.anim, self.Y = rig, anim, Y
+        self.by_joint = {Y.acmd_joint(j): n for n, j in rig.joints.items()}
+
+    def world(self, frame):
+        return self.rig.world(self.anim, int(round(frame)))
+
+    def box(self, frame, h):
+        bone = self.by_joint.get(h.params[2])
+        off = np.array([float(x) for x in h.params[9:12]])
+        if bone is None:
+            return off
+        W = self.world(frame)[bone]
+        R = W[:3, :3] / np.linalg.norm(W[:3, :3], axis=0, keepdims=True)
+        return W[:3, 3] + R @ off
+
+    def bone_at(self, frame, asbr_name):
+        b = self.rig.bone(asbr_name)
+        return None if b is None else self.world(frame)[b][:3, 3]
+
+    def on_joint(self, frame, asbr_name):
+        """(ACMD joint id, offset in its frame) of an ASBR bone, or None"""
+        b = self.rig.bone(asbr_name)
+        if b is None:
+            return None
+        j = self.rig.attach(b)
+        W = self.world(frame)
+        off = self.Y.to_local(W[j], W[b][:3, 3])
+        return self.Y.acmd_joint(self.rig.joints[j]), off
+
+
+def anm_frame(rec, anm, f):
+    """an anm frame of the record's clip -> the ACMD frame (FRAME(n) is game frame n + 1), or None (another clip)"""
+    import yuya_acmd as Y
+    clip = rec['clips'][0]
+    if clip[:clip.index('[')] != anm:
+        return None
+    lo = int(clip[clip.index('[') + 1:-1].split('-')[0])
+    return float(Y.timing_of(rec)['real_frame'](f - lo) - 1)
+
+
+def clip_of(rec):
+    clip = rec['clips'][0]
+    return clip[:clip.index('[')]
+
+
+def trail_items(rec, pose, windows, log):
+    out = []
+    anm = clip_of(rec)
+    busy = []
+    for b1, b2, texname, samples, wins in TRAILS.get(anm, []):
+        for on, off in wins:
+            f0, f1 = anm_frame(rec, anm, on), anm_frame(rec, anm, off)
+            if any(a < f1 and f0 < b for a, b in busy):
+                log('  %s: trail %s - %s at %g - %g left out: one Sword_Glow at a time' % (anm, b1, b2, f0, f1))
+                continue
+            mid = (f0 + f1) / 2.0
+            p1, p2 = pose.on_joint(mid, b1), pose.on_joint(mid, b2)
+            if p1 is None or p2 is None:
+                # ASBR's animated dummies (ecmn_dmy*): the strongest box of the window under way, from its joint to
+                # its centre
+                hs = [w for w in windows if w[0] <= f1 and f0 <= w[1]]
+                if not hs:
+                    log('  %s: trail on %s / %s: no bone and no hit window: left out' % (anm, b1, b2))
+                    continue
+                h = max(hs[0][2], key=lambda c: float(c.params[3]))
+                off = np.array([float(x) for x in h.params[9:12]])
+                p1, p2 = (h.params[2], off * 0.25), (h.params[2], off)
+            busy.append((f0, f1))
+            (j1, o1), (j2, o2) = p1, p2
+            out.append((f0, [C('Sword_Glow', TRAIL_IDS[texname], 0, samples, j1, r2(o1[0]), r2(o1[1]), r2(o1[2]),
+                               j2, r2(o2[0]), r2(o2[1]), r2(o2[2]), 1, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+                               0, 0, 0, 0xB, 1)]))
+            out.append((max(f1, f0 + 1), [C('Terminate_Sword_Glow', TRAIL_FADE)]))
+    return out
+
+
+def gion_items(rec, pose):
+    out = []
+    anm = clip_of(rec)
+    for g_anm, f, bone, gid, (ox, oy), scale in GIONS:
+        if g_anm != anm:
+            continue
+        fr = anm_frame(rec, anm, f)
+        p = pose.bone_at(fr, bone)
+        if p is None:
+            continue
+        out.append((fr, [C('Graphic_Effect2', gid, 0, 0.0, r2(p[1] - oy * GION_UNIT), r2(p[2] + ox * GION_UNIT),
+                           0.0, 90.0, 0.0, scale, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)]))
+    return out
+
+
+def arm_items(rec):
+    if clip_of(rec) != ARM_CLIP:
+        return []
+    return [(float(f), [C('Graphic_Effect2', ID_ARM_L if s == 'l' else ID_ARM_R, ARM_BONES[s], 0.0, 0.0, 0.0,
+                          0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0) for s in 'lr']) for f in ARM_FRAMES]
+
+
+def rush_rework(cmds, pose, at_frames):
+    """the rush blocks (VAR_30 == 1: the flash) with the flash at spine1 that frame and the body greyed"""
+    out, at = [], 0.0
+    i = 0
+    while i < len(cmds):
+        c = cmds[i]
+        if c.name == 'FRAME':
+            at = float(c.params[0])
+        if (c.name == 'Float_Var_Compare' and i + 3 < len(cmds) and cmds[i + 1].ident == TRUE_ID
+                and cmds[i + 2].name == 'Graphic_Effect2' and cmds[i + 2].params[0] == ID_RUSH):
+            body = []
+            j = i + 2
+            while j < len(cmds) and cmds[j].name != 'FRAME' and cmds[j].ident != acmd.END:
+                body.append(cmds[j])
+                j += 1
+            p = pose.bone_at(at, SPINE1['body'])
+            ge = list(body[0].params)
+            if p is not None:
+                ge[2:5] = [0.0, r2(p[1]), r2(p[2])]
+            body[0] = acmd.Command(body[0].ident, ge)
+            body += [C('Color_Overlay', *RUSH_OVERLAY), C('Change_Overlay', RUSH_FADE, *(RUSH_OVERLAY[:3] + (0.0,)))]
+            out += block([c], body)
+            at_frames.append(at)
+            i = j
+            continue
+        out.append(c)
+        i += 1
+    return out
+
+
+def drop_ids(ids):
+    return lambda c: is_effect(c) and bool(c.params) and c.params[0] in ids
+
+
+def hitfx_script(kind, h, eff, game, rec, rig, log, bullet=False, rush=False):
+    """eff.scripts[h] reworked; a short note"""
+    esc = eff.scripts.get(h, [acmd.Command(acmd.END)])
+    if esc and esc[0].name == 'JUMP':
+        return None
+    gsc = game.scripts.get(resolve(game, h), [])
+    windows = flat_windows(gsc) if not bullet else []
+    if windows is None:
+        log('  %s 0x%08X: game script with loops / timing in a block: no hit effects' % (kind, h))
+        windows = []
+    pose = Pose(rig, rec['motion']) if rec and rec['motion'] in rig.omos else None
+    has_trail = bool(rec and pose and TRAILS.get(clip_of(rec)))
+    impacts = []
+    at = 0.0
+    for c in esc:
+        if c.name == 'FRAME':
+            at = float(c.params[0])
+        elif c.name == 'WAIT':
+            at += float(c.params[0])
+        elif is_effect(c) and c.params and c.params[0] == IMPACT:
+            impacts.append((at, c))
+    gone = (IMPACT, LINE) if has_trail else (IMPACT,)
+    rush_frames = []
+    base = clean(esc, drop_ids(gone))
+    if rush and pose:
+        base = rush_rework(base, pose, rush_frames)
+    segs = segments(base)
+    if segs is None:
+        log('  %s 0x%08X: effect script with loops / timing in a block: left as it is' % (kind, h))
+        return None
+    items = []
+    for f, end, boxes in windows:
+        lvl = window_level(boxes)
+        top = max(boxes, key=lambda b: float(b.params[3]))
+        imp = [c for fi, c in impacts if abs(fi - f) < 1.5]
+        items.append((f, [C('SET_FLOAT', 0.0, VAR_HIT)]))
+        for g in range(int(f) + 1, int(min(end, f + HIT_POLL_MAX)) + 2):
+            if pose is not None:
+                p = pose.box(g, top)
+            elif imp:
+                p = [float(x) for x in imp[0].params[2:5]]
+            else:
+                p = hit_points(top)[0]
+            items.append((float(g), hit_poll(lvl, p)))
+    if bullet:
+        f0, f1 = BULLET_WINDOW
+        items.append((float(f0), [C('SET_FLOAT', 0.0, VAR_HIT)]))
+        pre = [C('Position_Offset_Get', 2, 0, 1, VAR_VX)]
+        for g in range(f0 + 1, f1 + 2):
+            items.append((float(g), hit_poll(HIT_H, (0.0, BODY_CENTRE[1], 0.0), VAR_VX, pre)))
+    if pose is not None:
+        items += trail_items(rec, pose, windows, log)
+        items += gion_items(rec, pose)
+    if rec:
+        items += arm_items(rec)
+    if rush_frames:
+        import yuya_acmd as Y
+        last = float(Y.timing_of(rec)['length']) - 1.0
+        items.append((max(last, max(rush_frames) + 1), [C('Terminate_Overlays')]))
+    if not items and segs == segments(esc):
+        return None
+    eff.scripts[h] = merge(segs, items)
+    return '%d windows, %d trail / gion / arm items' % (len(windows) + (1 if bullet else 0),
+                                                        sum(1 for _f, cs in items if cs and cs[0].name in (
+                                                            'Sword_Glow', 'Graphic_Effect2')))
+
+
+def records_by_script(kind, eff, table, hashes, recs):
+    """{script crc: record} (a Stand-on / Highway Star script by its own name, a slot's by the motion table)"""
+    out = {}
+    for r in recs:
+        if r['kind'] != kind or not r.get('clips'):
+            continue
+        h = acmd.crc(r['script'].lower()) if r.get('script') else None
+        if h in eff.scripts and h not in table:
+            out.setdefault(h, r)
+            continue
+        want = int(r['hash'], 16) if r.get('hash') else None
+        for i, x in enumerate(hashes):
+            if x == want and i < len(table) and table[i]:
+                out.setdefault(table[i], r)
+    return out
+
+
+def build_hitfx(a, log=print):
+    import json
+    import mtable
+    import yuya_acmd as Y
+    if os.path.abspath(a.base) != os.path.abspath(a.out):
+        if os.path.isdir(a.out):
+            raise SystemExit('%s exists: give a new folder' % a.out)
+        shutil.copytree(a.base, a.out)
+    mo = Y.Motions(a.rpx)
+    recs = []
+    for path in a.motions:
+        d = json.load(open(path))
+        recs += d['body'] + d['tico']
+    rigs = {'body': Y.Rig(a.skeleton, os.path.join(a.model, 'body', 'c00', 'model.vbn'),
+                          os.path.join(a.motion, 'body', 'main.pac')),
+            'tico': Y.Rig(a.tico_skeleton, os.path.join(a.model, 'tico', 'c00', 'model.vbn'),
+                          os.path.join(a.motion, 'tico', 'main.pac'))}
+    report = {}
+    for kind, sub in (('body', 'body'), ('tico', os.path.join('weapon', 'tico'))):
+        d = os.path.join(a.out, sub)
+        game = acmd.ACMDFile.load(os.path.join(d, 'game.bin'))
+        eff = acmd.ACMDFile.load(os.path.join(d, 'effect.bin'))
+        table = mtable.read(os.path.join(d, 'motion.mtable'))
+        hashes = mo.body if kind == 'body' else mo.tico
+        if any(c.name == 'SET_FLOAT' and c.params == [1.0, VAR_HIT] for sc in eff.scripts.values() for c in sc):
+            raise SystemExit('%s: its effect.bin has hitfx\'s polls already (VAR_13 = 1): give the effect.bin from '
+                             'before hitfx (a second pass would add every poll twice)' % d)
+        byscript = records_by_script(kind, eff, table, hashes, recs)
+        done = []
+        hs = sorted(set([x for x in table if x]) | set(byscript))
+        for h in hs:
+            if h not in eff.scripts:
+                continue
+            bullet = kind == 'body' and len(table) > BULLET_SLOT and table[BULLET_SLOT] == h
+            rush = kind == 'body' and h in {acmd.crc(n) for n in RUSH_SCRIPTS}
+            note = hitfx_script(kind, h, eff, game, byscript.get(h), rigs[kind], log, bullet=bullet, rush=rush)
+            if note:
+                done.append((h, note))
+        eff.save(os.path.join(d, 'effect.bin'))
+        left = [hex(c.params[0]) for sc in eff.scripts.values() for c in sc
+                if is_effect(c) and c.params and c.params[0] == IMPACT]
+        report[kind] = (len(done), left)
+        log('%s: %d effect scripts reworked; AttackImpact left in %d commands' % (kind, len(done), len(left)))
+    return report
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -1011,12 +2264,23 @@ def main():
     b.add_argument('xfbin')
     b.add_argument('out_dir')
     b.add_argument('foot_xfbin', nargs='?', help="ASBR's 4fgm01eff1.xfbin: the Stand-off footprints too")
+    b.add_argument('--body-xfbin', help="ASBR's 4hws01col0.xfbin (the arm after-images' texture)")
+    b.add_argument('--bayonetta', help="vanilla fighter/bayonetta/effect/bayonetta/bayonetta.010d0000.ptcl (the "
+                   "distortion template)")
+    b.add_argument('--gion', help="ASBR's data/ui/duel/gion/gion.xfbin (the onomatopoeia)")
     s = sub.add_parser('scripts')
     for k in ('base', 'out', 'rpx', 'model', 'motion', 'skeleton', 'tico_skeleton'):
         s.add_argument('--' + k.replace('_', '-'), required=True)
+    x = sub.add_parser('hitfx', help='the hit effects, smears, onomatopoeia, arm after-images and the rush overlay')
+    for k in ('base', 'out', 'rpx', 'model', 'motion', 'skeleton', 'tico_skeleton'):
+        x.add_argument('--' + k.replace('_', '-'), required=True)
+    x.add_argument('--motions', nargs='+', required=True, help="yuya_motions.py's json files (the clips and rates)")
     a = ap.parse_args()
-    if a.cmd == 'bank':
-        build_bank(a.in_dir, a.xfbin, a.out_dir, foot_xfbin=a.foot_xfbin)
+    if a.cmd == 'hitfx':
+        build_hitfx(a)
+    elif a.cmd == 'bank':
+        build_bank(a.in_dir, a.xfbin, a.out_dir, foot_xfbin=a.foot_xfbin, body_xfbin=a.body_xfbin, bayo=a.bayonetta,
+                   gion=a.gion)
     else:
         build_scripts(a)
 

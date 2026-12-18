@@ -2,14 +2,20 @@
 """Checks of tools/yuya_fx.py (Yuya's effects, fighters/yuya/README.md "Effects (first build)") and of Highway Star's
 Stand flashes / aura in tico.c (yy_vis).
 
-  python3 -I tools/yuya_fx_test.py [--bank OUT_EFFECT_DIR] [--scripts OUT_ANIMCMD] [--msc TICO.mscsb]
+  python3 -I tools/yuya_fx_test.py [--bank OUT_EFFECT_DIR] [--scripts OUT_ANIMCMD] [--hitfx OUT_ANIMCMD]
+      [--msc TICO.mscsb]
 
 With no option: the pure parts (the texture bakes, the script cleaning with its blocks / loops, the attack effects'
 geometry, the Stand Rush call). --bank: yuya_fx.py bank's output (ids, sets, the old entries emptied, no new shader,
 the aura model; with the footprints, 0x34A002E / 2F their models, one-shot). --scripts: yuya_fx.py scripts' output (no
 Rosalina / Luma effect left, Highway Star's effect commands only Smash's common attack effects and, in the footprint
-carriers only, the footprints: no AttackLine there, an impact each hit window, the stomps' prints on their frames). --msc: tico.c compiled (the flashes and the aura through yy_vis, run in
-yuya_msc_test.py's interpreter with the game's modules mocked).
+carriers only, the footprints: no AttackLine there, an impact each hit window, the stomps' prints on their frames).
+With the full bank (62 entries): the hit sets, the arm / foot-flame / move-aura / onomatopoeia models, the trail
+textures, the distortion emitters on Bayonetta's refraction shader. --hitfx: yuya_fx.py hitfx's output (no AttackImpact,
+every hit poll's blocks and sets, QUAKE on heavy hits only, the smears, body 0x266's bullet polls, the Stand Rush
+overlay, the onomatopoeia, the arm after-images). --msc: tico.c compiled (the flashes, the STAND ON letters and the aura
+through yy_vis, the foot flames and the move aura (yy_fx_moves), run in yuya_msc_test.py's interpreter with the game's
+modules mocked).
 """
 import argparse
 import math
@@ -192,6 +198,62 @@ def pure():
     check('rush: no animation: on joint 12 as it was, the id changed', r.params[:2] == [FX.ID_RUSH, FX.RUSH_BONE])
 
 
+def hitfx_pure():
+    # the strength -> the sets (ASBR's level_raw in the SFX level field, params[19]; a rush box: FKB params[6] > 0)
+    def box(level, fkb=0):
+        b = [0] * 24
+        b[3], b[6], b[19] = 5.0, fkb, level
+        return C('Hitbox', *b)
+    check('hitfx: the strength from the strongest box (SFX level 0 / 1 / 2 -> L / M / H), any rush box -> RUSH',
+          [FX.window_level([box(0)]), FX.window_level([box(0), box(1)]), FX.window_level([box(2), box(0)]),
+           FX.window_level([box(2), box(0, 100)])] == [FX.HIT_L, FX.HIT_M, FX.HIT_H, FX.HIT_RUSH])
+    ids = {lv: [c.params[0] for c in FX.hit_effect_cmds(lv, (0.0, 9.0, 4.0)) if c.name == 'Graphic_Effect2']
+           for lv in (FX.HIT_L, FX.HIT_M, FX.HIT_H, FX.HIT_RUSH)}
+    check('hitfx: L -> ink 0x34A0034 then 0x34A0030 (the flash made last: drawn over the ink), M -> 0x35 + 0x31, '
+          'H -> 0x36 + 0x32, rush -> 0x33 alone',
+          ids == {FX.HIT_L: [0x34A0034, 0x34A0030], FX.HIT_M: [0x34A0035, 0x34A0031],
+                  FX.HIT_H: [0x34A0036, 0x34A0032], FX.HIT_RUSH: [0x34A0033]}, str(ids))
+    quakes = {lv: [c.params for c in FX.hit_effect_cmds(lv, (0.0, 9.0, 4.0)) if c.name == 'QUAKE']
+              for lv in (FX.HIT_L, FX.HIT_M, FX.HIT_H, FX.HIT_RUSH)}
+    check('hitfx: the shake QUAKE(3) on a heavy hit only (clip e3)', quakes == {
+        FX.HIT_L: [], FX.HIT_M: [], FX.HIT_H: [[3]], FX.HIT_RUSH: []}, str(quakes))
+    poll = FX.hit_poll(FX.HIT_H, (0.0, 9.0, 4.0))
+    names = [c.name for c in poll]
+    check('hitfx poll: VAR_13 == 0 True{ Hit_Check(0, 0, 2) True{ the effects, the shake, VAR_13 = 1 } }',
+          names[:2] == ['Float_Var_Compare', 'True'] and names[2:4] == ['Hit_Check', 'True'] and
+          names[-1] == 'SET_FLOAT' and poll[-1].params == [1.0, FX.VAR_HIT] and
+          poll[0].params == [FX.VAR_HIT, 0, 0.0] and poll[2].params == [0, 0, 2], str(names))
+    check('hitfx poll: each True\'s offset (its own 2 words + its body) lands on the block\'s end',
+          poll[1].params[0] == words(poll[1:]) and poll[3].params[0] == words(poll[3:]),
+          '%d %d / %d %d' % (poll[1].params[0], words(poll[1:]), poll[3].params[0], words(poll[3:])))
+    import port_check as PC
+    check('hitfx poll: port_check S41 passes it (and with an Else)',
+          not PC.acmd_block_errors(poll) and not PC.acmd_block_errors(
+              FX.block([C('Hit_Check', 0, 0, 2)], [ge2(1)], [ge2(2), ge2(3)])))
+    xb = [0] * 47
+    xb[3], xb[19] = 5.0, 2
+    xs = [C('FRAME', 34.0), C('Extra_Special_Hitbox', *xb), C('FRAME', 36.0), C('Remove_All_Hitboxes'),
+          C('FRAME', 44.0), C('Extra_Extended_Special_Hitbox', *([0] * 3 + [5.0] + [0] * 15 + [1] + [0] * 29)),
+          C('FRAME', 46.0), C('Remove_All_Hitboxes'), acmd.Command(acmd.END)]
+    w = FX.flat_windows(xs)
+    check('hitfx: Extra_Special_Hitbox / Extra_Extended_Special_Hitbox windows read (their SFX level as Special_\'s)',
+          [(a, b, FX.window_level(bx)) for a, b, bx in w] == [(34.0, 36.0, FX.HIT_H), (44.0, 46.0, FX.HIT_M)], str(w))
+    z = FX.hit_effect_cmds(FX.HIT_H, (0.0, 9.5, 0.0), FX.VAR_VX)
+    check('hitfx: the bullets\' hits at the victim (the forward offset from VAR_14)',
+          z[0].params[4] == FX.var_word(FX.VAR_VX), str(z[0].params[2:5]))
+
+    # the trail texture: ASBR's V (along, 0 the newest) -> Smash's U (along, the blade at 1), white
+    img = np.zeros((64, 32, 4), np.uint8)
+    img[0:4, :, 3] = 255                         # ASBR's newest end (V 0) bright
+    t = FX.trail_texture(img)
+    check('trail texture: 128 x 128 white, ASBR\'s newest end (V 0) at Smash\'s blade (U 1, the right)',
+          t.shape == (128, 128, 4) and (t[..., :3] == 255).all() and t[:, -2:, 3].mean() > 200 and
+          t[:, :100, 3].max() < 30, '%.0f %.0f' % (t[:, -2:, 3].mean(), t[:, :100, 3].max()))
+    check('trail ids: 53 - 55 named eff_enem_MI_porky_zanzo01 - 03', sorted(FX.TRAIL_NAMES) == [53, 54, 55] and
+          sorted(FX.TRAIL_IDS.values()) == [53, 54, 55] and
+          all(FX.TRAIL_NAMES[i] == 'eff_enem_MI_porky_zanzo0%d' % (i - 52) for i in (53, 54, 55)))
+
+
 def bits(v):
     return struct.unpack('>I', struct.pack('>f', v))[0]
 
@@ -266,9 +328,12 @@ def bank(d):
     p = P.Ptcl(open(stem + '.ptcl', 'rb').read())
     e = EFC.Efc(open(stem + '.efc', 'rb').read())
     check('bank: ptcl validates', p.validate() == [], str(p.validate()[:3]))
-    feet = len(e.entries) == FX.OLD_ENTRIES + 6
-    check('bank: 46 entries (42 + 4), 48 with the footprints', len(e.entries) == FX.OLD_ENTRIES + 4 or feet,
-          str(len(e.entries)))
+    full = len(e.entries) == FX.OLD_ENTRIES + 20
+    feet = len(e.entries) == FX.OLD_ENTRIES + 6 or full
+    check('bank: 46 entries (42 + 4), 48 with the footprints, 62 with everything',
+          len(e.entries) == FX.OLD_ENTRIES + 4 or feet, str(len(e.entries)))
+    if full:
+        bank_full(d, p, e)
     if feet:
         for g, name, life in ((FX.ID_FOOTMARK, 'EffYuyaFootmark', FX.FOOTMARK_LIFE),
                               (FX.ID_FOOTSOLE, 'EffYuyaFootSole', FX.FOOTSOLE_LIFE)):
@@ -304,6 +369,147 @@ def bank(d):
     md = os.path.join(d, 'model', 'EffYuyaStandAura')
     check('bank: the aura model\'s files', all(os.path.exists(os.path.join(md, 'model.' + k))
                                               for k in ('nud', 'nut', 'vbn', 'omo', 'mta', 'xmb')))
+
+
+def bank_full(d, p, e):
+    import nud
+    import nut
+    for g, name in zip(FX.ID_HITS, FX.HIT_SETS):
+        x = e.entries[g & 0xFFFF]
+        check('bank: 0x%X -> %s, one-shot' % (g, name), x[1] == p.find_set(name) + 1 and x[2] == 0 and x[0] == 0x100,
+              str(x))
+    models = [(FX.ID_ARM_L, 'EffYuyaArmL', FX.FOOT_EFC_FLAGS), (FX.ID_ARM_R, 'EffYuyaArmR', FX.FOOT_EFC_FLAGS),
+              (FX.ID_FOOTFLAME, 'EffYuyaFootFlame', FX.FOOT_EFC_FLAGS),
+              (FX.ID_MOVEAURA, 'EffYuyaMoveAura', FX.AURA_EFC_FLAGS)] + \
+        [(g, n, FX.FOOT_EFC_FLAGS) for g, (n, _c) in zip((FX.ID_GION_SWING, FX.ID_GION_ATTACK, FX.ID_GION_STANDON),
+                                                       FX.GION_MODELS)]
+    for g, name, flags in models:
+        x = e.entries[g & 0xFFFF]
+        md = os.path.join(d, 'model', name)
+        check('bank: 0x%X -> the model %s (flags 0x%X), its files' % (g, name, flags),
+              x[0] == flags and x[1] == 0 and x[2] and e.models[x[2] - 1] == name and
+              all(os.path.exists(os.path.join(md, 'model.' + k)) for k in ('nud', 'nut', 'vbn', 'omo', 'mta', 'xmb')),
+              str(x))
+    md = os.path.join(d, 'model', 'EffYuyaFootFlame')
+    check('bank: the foot flames one loop (%d frames: renewed every %d by tico.c)' % (FX.FLAME_FRAMES, FX.FLAME_LOOP),
+          omo.Omo(open(os.path.join(md, 'model.omo'), 'rb').read()).frames == FX.FLAME_FRAMES)
+    for name, _c in FX.GION_MODELS:
+        md = os.path.join(d, 'model', name)
+        ms = nud.read(os.path.join(md, 'model.nud'))
+        culls = {m_.cull for me in ms for q in me.polygons for m_ in q.materials} if hasattr(
+            ms[0].polygons[0], 'materials') else None
+        raw = open(os.path.join(md, 'model.nud'), 'rb').read()
+        fr = omo.Omo(open(os.path.join(md, 'model.omo'), 'rb').read()).frames
+        pos = np.concatenate([q.pos for me in ms for q in me.polygons])
+        check('bank: %s: a front and a mirrored back mesh, flat (z 0), back faces culled (1029), %d frames, the '
+              'texture 0x%X' % (name, FX.GION_LIFE, FX.GION_TEX),
+              sorted(me.name[-2:] for me in ms) == ['0b', '0f'] and np.abs(pos[:, 2]).max() < 1e-6 and
+              (culls == {1029} if culls is not None else struct.pack('>H', 1029) in raw) and fr == FX.GION_LIFE and
+              nut.load(os.path.join(md, 'model.nut'))[1][0].tex_id == FX.GION_TEX,
+              str((sorted(me.name for me in ms), fr, culls)))
+    for tid, tname in FX.TRAIL_NAMES.items():
+        path = os.path.join(d, 'trail', tname + '.nut')
+        ok = os.path.exists(path)
+        if ok:
+            (tex_id, fmt, img), = nut.read_ntp3(open(path, 'rb').read())
+            ok = fmt == 2 and img.shape == (128, 128, 4) and img[..., 3].max() > 200
+        check('bank: trail/%s.nut (id %d): NTP3 DXT5 128 x 128' % (tname, tid), ok)
+    for name in ('PtcYuyaStandOn', 'PtcYuyaStandOff'):
+        si = p.find_set(name)
+        n = len(p.sets[si]['emitters'])
+        em = p.emitter_bytes(si, n - 1)
+        sh = p.field(em, 'shader_index')
+        check('bank: %s ends in the distortion (Bayonetta\'s refraction shader, the last one: %d of %d), a '
+              'one-shot camera-facing mesh, %d frames' % (name, sh, p.shader_count(), FX.DIST_LIFE),
+              p.emitter_name(em) == 'distortion' and sh == p.shader_count() - 1 and
+              p.field(em, 'ptcl_life') == FX.DIST_LIFE and p.field(em, 'one_time') == 1 and
+              p.field(em, 'primitive_index') >= 0, str((p.emitter_name(em), sh, p.field(em, 'ptcl_life'))))
+    users = [(si, k) for si in range(len(p.sets)) for k in range(len(p.sets[si]['emitters']))
+             if p.field(p.emitter_bytes(si, k), 'shader_index') == p.shader_count() - 1]
+    check('bank: the refraction shader only on the two distortion emitters', len(users) == 2, str(users))
+
+
+def hitfx(d):
+    """yuya_fx.py hitfx's output (DIR/body, DIR/weapon/tico: game.bin with effect.bin)"""
+    import port_check as PC
+    hits = set(FX.ID_HITS)
+    for kind, sub in (('body', 'body'), ('tico', os.path.join('weapon', 'tico'))):
+        eff = acmd.ACMDFile.load(os.path.join(d, sub, 'effect.bin'))
+        imp = [h for h, sc in eff.scripts.items() for c in sc if FX.is_effect(c) and c.params and
+               c.params[0] == FX.IMPACT]
+        check('hitfx %s: no AttackImpact left (the hit effects replace it)' % kind, not imp, str(imp[:5]))
+        bad, polls, quake, lone_q, glow = [], 0, 0, [], []
+        for h, sc in eff.scripts.items():
+            errs = PC.acmd_block_errors(sc)
+            if errs:
+                bad.append(('%08X' % h, errs[:1]))
+            zero = False
+            for i, c in enumerate(sc):
+                if c.name == 'SET_FLOAT' and c.params == [0.0, FX.VAR_HIT]:
+                    zero = True
+                if c.name == 'Hit_Check':
+                    polls += 1
+                    pre = sc[i - 2:i + 2]
+                    body = []
+                    j = i + 2
+                    while j < len(sc) and sc[j].name != 'SET_FLOAT':
+                        body.append(sc[j])
+                        j += 1
+                    gids = [x.params[0] for x in body if x.name == 'Graphic_Effect2']
+                    qs = [x for x in body if x.name == 'QUAKE']
+                    ok = (zero and pre[0].name == 'Float_Var_Compare' and pre[0].params[0] == FX.VAR_HIT and
+                          sc[i + 1].ident == FX.TRUE_ID and j < len(sc) and sc[j].params == [1.0, FX.VAR_HIT] and
+                          gids and set(gids) <= hits and
+                          (bool(qs) == (0x34A0032 in gids)) and all(q.params == [3] for q in qs))
+                    if qs:
+                        quake += 1
+                    if not ok:
+                        bad.append(('%08X' % h, i, gids))
+                if c.name == 'QUAKE' and not any(x.name == 'Hit_Check' for x in sc[max(0, i - 8):i]):
+                    lone_q.append('%08X' % h)
+                if c.name == 'Sword_Glow':
+                    glow.append((h, i))
+                    rest = sc[i + 1:]
+                    if not (c.params[0] in FX.TRAIL_NAMES and any(x.name == 'Terminate_Sword_Glow' for x in rest)):
+                        bad.append(('%08X' % h, 'Sword_Glow', c.params[0]))
+        check('hitfx %s: every script\'s blocks sound (port_check S41); each poll: VAR_13 zeroed before, VAR_13 == 0 '
+              'True{ Hit_Check True{ a hit set (+ ink), QUAKE(3) with the heavy set only, VAR_13 = 1 } }; each '
+              'Sword_Glow on ids 53 - 55, ended' % kind, not bad, str(bad[:4]))
+        check('hitfx %s: polls written (%d, %d with the shake)' % (kind, polls, quake), polls > 50 and quake > 0)
+        check('hitfx %s: no other QUAKE added (a shake only from a hit)' % kind,
+              not lone_q or kind == 'tico', str(lone_q[:4]))
+        check('hitfx %s: smears drawn (%d Sword_Glow)' % (kind, len(glow)), len(glow) >= 3)
+    body = acmd.ACMDFile.load(os.path.join(d, 'body', 'effect.bin'))
+    tico = acmd.ACMDFile.load(os.path.join(d, 'weapon', 'tico', 'effect.bin'))
+    import mtable
+    table = mtable.read(os.path.join(d, 'body', 'motion.mtable'))
+    b = body.scripts[table[FX.BULLET_SLOT]]
+    tl = FX.timeline([c for c in b if c.name in ('FRAME', 'WAIT', 'Hit_Check', 'Position_Offset_Get')]) or []
+    frames = sorted({f for f, c in tl if c.name == 'Hit_Check'})
+    check('hitfx body 0x266 (the dash attack\'s follow-up): a heavy poll each frame 17 - 32 at the victim',
+          frames == [float(f) for f in range(FX.BULLET_WINDOW[0] + 1, FX.BULLET_WINDOW[1] + 2)] and
+          sum(c.name == 'Position_Offset_Get' for c in b) == len(frames), str(frames))
+    for n in FX.RUSH_SCRIPTS:
+        sc = body.scripts.get(acmd.crc(n), [])
+        names = [c.name for c in sc]
+        i = names.index('Color_Overlay') if 'Color_Overlay' in names else -1
+        ok = i > 0 and sc[i].params == list(FX.RUSH_OVERLAY) and names[i + 1] == 'Change_Overlay' and \
+            sc[i + 1].params == [FX.RUSH_FADE] + list(FX.RUSH_OVERLAY[:3]) + [0.0] and 'Terminate_Overlays' in names
+        ge = [c for c in sc if c.name == 'Graphic_Effect2' and c.params[0] == FX.ID_RUSH]
+        ok = ok and ge and all(abs(c.params[3] - 12.0) < 2.0 for c in ge)
+        check('hitfx %s: the Rush flash at spine1, his body greyed then faded back over %g frames, the overlay ended'
+              % (n, FX.RUSH_FADE), bool(ok), str([(c.params[2:5]) for c in ge]))
+    for g, what in ((FX.ID_GION_SWING, 'swing'), (FX.ID_GION_ATTACK, 'attack')):
+        n = sum(1 for f in (body, tico) for sc in f.scripts.values() for c in sc if c.name == 'Graphic_Effect2' and
+                c.params[0] == g)
+        check('hitfx: the %s onomatopoeia drawn (%d calls, turned Y 90 to the camera)' % (what, n), n >= 1 and all(
+            c.params[6] == 90.0 for f in (body, tico) for sc in f.scripts.values() for c in sc
+            if c.name == 'Graphic_Effect2' and c.params[0] == g))
+    arms = [(c.params[0], c.params[1]) for sc in tico.scripts.values() for c in sc if c.name == 'Graphic_Effect2' and
+            c.params[0] in (FX.ID_ARM_L, FX.ID_ARM_R)]
+    check('hitfx tico: the side special\'s fist after-images on his hands (LHandN 0x7DC / RHandN 0x7DE), one of '
+          'each every 2 frames 16 - 38', len(arms) % (2 * len(FX.ARM_FRAMES)) == 0 and arms and
+          set(arms) == {(FX.ID_ARM_L, 0x7DC), (FX.ID_ARM_R, 0x7DE)}, str((len(arms), set(arms))))
 
 
 def scripts(d):
@@ -362,9 +568,11 @@ def msc(path):
     L.frame()
     f = fx()
     on = [a for a in f if a[0] == 0x3]
-    check('MSC Stand on: shown, the on flash (0x34A002A) at his place, 10.25 up',
-          L.vis == 1 and len(on) == 1 and on[0][1] == FX.ID_ON and
-          abs(T.i2f(on[0][2]) - L.pos[0]) < 1e-4 and abs(T.i2f(on[0][3]) - (L.pos[1] + 10.25)) < 1e-4,
+    check('MSC Stand on: shown, the on flash (0x34A002A) at his place, 12.76 up (spine1), then the STAND ON letters '
+          '(0x34A003D) 5.8 ahead, size 1.6',
+          L.vis == 1 and len(on) == 2 and on[0][1] == FX.ID_ON and on[1][1] == FX.ID_GION_STANDON and
+          abs(T.i2f(on[0][2]) - L.pos[0]) < 1e-4 and abs(T.i2f(on[0][3]) - (L.pos[1] + 12.76)) < 1e-4 and
+          abs(T.i2f(on[1][2]) - (L.pos[0] + 5.8 * L.lr)) < 1e-4 and abs(T.i2f(on[1][8]) - 1.6) < 1e-6,
           str([hex(a[1]) for a in on]))
     check('MSC Stand on: the aura (0x34A002D) killed (1, 1) then made on RotN (2001: 0x7D0 + his jtb entry 1; 2002 is '
           'HipN, the first build\'s: upside down)',
@@ -396,16 +604,100 @@ def msc(path):
     check('MSC held hidden: nothing new', fx() == [])
     L.slot(2, x=30.0, y=10.0, on=1.0, claim=2.0)
     L.frame()
-    check('MSC shown again: the on flash and the aura', [(a[0], a[1]) for a in fx()] ==
-          [(0x3, FX.ID_ON), (0x2723, FX.ID_AURA), (0x2712, FX.ID_AURA)])
+    check('MSC shown again: the on flash, the letters and the aura', [(a[0], a[1]) for a in fx()] ==
+          [(0x3, FX.ID_ON), (0x3, FX.ID_GION_STANDON), (0x2723, FX.ID_AURA), (0x2712, FX.ID_AURA)])
     L.slot(2, x=30.0, y=10.0, on=0.0, claim=2.0)
     L.frame()
     check('MSC Stand off: the off flash, the aura killed', [(a[0], a[1]) for a in fx()] ==
           [(0x3, FX.ID_OFF), (0x2723, FX.ID_AURA)])
+    msc_moves(L, fx)
     src = open(cpath).read()
     code = '\n'.join(l.split('//')[0] for l in src.splitlines())
     check('MSC tico.c: no EffectModule call on 0x327xxxx (Luma\'s KO effect, its attack effect: gone)',
           'EffectModule(0x3, 0x327' not in code and 'EffectModule(0xb, 0x327' not in code)
+
+
+def msc_moves(L, fx):
+    """the foot flames / the move aura (tico.c yy_fx_moves): Highway Star's motion is read the frame after it is set"""
+    import yuya_msc_test as T
+    FF, MA = FX.ID_FOOTFLAME, FX.ID_MOVEAURA
+
+    def ops():
+        return [(a[0], a[1]) for a in fx()]
+    made = [(0x2723, FF), (0x26, 0), (0x1C, 1), (0x2712, FF)]
+    L.slot(2, x=30.0, y=10.0, on=1.0, claim=2.0)
+    L.frame()
+    seen = []
+    for i in range(3):
+        L.slot(2, x=30.0, y=10.0, on=1.0, claim=2.0, motion=0x266, frame=float(i + 1))
+        L.frame()
+        seen.append(ops())
+    check('MSC HsAttackDashHit (his motion 149): the foot flames made on TransN (2000) in the effect-sync-free mode, '
+          'nothing more the next frame', [x for x in seen if x] == [made] and
+          [a for a in fx() if a[0] == 0x2712] == [] and L.G('yy_ff_t') > 0, str(seen))
+    n = 0
+    for i in range(FX.FLAME_LOOP - 2):
+        L.slot(2, x=30.0, y=10.0, on=1.0, claim=2.0, motion=0x266, frame=float(i + 4))
+        L.frame()
+        n += len(fx())
+    L.frame()
+    check('MSC the foot flames made again every %d frames (one loop of the model), nothing between' % FX.FLAME_LOOP,
+          n == 0 and ops() == made, str((n, ops())))
+    L.slot(2, x=30.0, y=10.0, on=1.0, claim=2.0, motion=0x0)
+    L.frame()
+    L.frame()
+    check('MSC out of it: the flames killed, the effect sync back on (EffectModule 0x26, 1)',
+          ops() == [(0x2723, FF), (0x26, 1)] and L.G('yy_ff_t') == 0, str(ops()))
+    for i in range(2):
+        L.slot(2, x=30.0, y=10.0, on=1.0, claim=2.0, motion=0x265, frame=float(i + 1))
+        L.frame()
+    got = fx()
+    check('MSC HsSpecialNHit (his motion 148): the move aura on LLegJ / RLegJ (0x7D3 / 0x7D5), the left\'s handle kept',
+          [(a[0], a[1], a[2] if a[0] == 0x2717 else None) for a in got] ==
+          [(0x2723, MA, None), (0x2717, MA, 0x7D3), (0x2717, MA, 0x7D5)] and L.fx.get(L.G('yy_ma_h')) == MA,
+          str([(hex(a[0]), hex(a[1])) for a in got]))
+    L.slot(2, x=30.0, y=10.0, on=1.0, claim=2.0, motion=0x265, frame=3.0)
+    L.frame()
+    check('MSC the move aura held: asked alive by its handle, nothing new', ops() == [] and
+          L.count(0x1C, (0x1A, L.G('yy_ma_h'))) == 1)
+    L.clear_effects()
+    L.frame()
+    check('MSC the move aura gone (the clear-all): made again',
+          [x[0] for x in ops() if x[1] == MA] == [0x2723, 0x2717, 0x2717], str(ops()))
+    L.slot(2, x=30.0, y=10.0, on=1.0, hide=1.0, claim=2.0, motion=0x265, frame=4.0)
+    L.frame()
+    check('MSC hidden (a hit) in it: the move aura killed first, then the off flash',
+          ops()[:2] == [(0x2723, MA), (0x3, FX.ID_OFF)] and L.G('yy_ma_t') == 0, str(ops()))
+    L.slot(2, x=30.0, y=10.0, on=1.0, claim=2.0)
+    L.frame()
+    L.frame()
+    L.floats[T.KIND + 8 * (2 + 3) + 3] = float(0x78)
+    L.frame()
+    check('MSC Yuya\'s forward throw (his motion 0x78) with the Stand shown: the move aura', [x[0] for x in ops()] ==
+          [0x2723, 0x2717, 0x2717], str(ops()))
+    L.floats[T.KIND + 8 * (2 + 3) + 3] = 0.0
+    L.frame()
+    check('MSC out of the throw: the move aura killed', ops() == [(0x2723, MA)] and L.G('yy_ma_t') == 0, str(ops()))
+    L.slot(2, x=30.0, y=10.0, on=0.0, claim=2.0)
+    L.frame()
+    seen = []
+    for i in range(3):
+        L.slot(2, x=30.0, y=10.0, on=0.0, claim=2.0, mode=12.0)
+        L.frame()
+        seen.append(ops())
+    check('MSC Stand off, the side / down special\'s runner (Yuya\'s mode 12), hidden: the foot flames once',
+          seen == [made, [], []] and L.vis == 0, str(seen))
+    L.slot(2, x=30.0, y=10.0, on=0.0, claim=2.0, mode=0.0)
+    L.frame()
+    check('MSC the runner over: the flames killed, the sync back', ops() == [(0x2723, FF), (0x26, 1)], str(ops()))
+    L.slot(2, x=30.0, y=10.0, on=0.0, claim=2.0, mode=12.0)
+    L.frame()
+    L.slot(2, x=30.0, y=10.0, on=1.0, claim=2.0, mode=12.0)
+    L.frame()
+    got = ops()
+    on = got.index((0x3, FX.ID_ON)) if (0x3, FX.ID_ON) in got else -1
+    check('MSC shown (Stand on) with the flames up: they are killed (the sync back) before the on flash',
+          on > 1 and got[on - 2:on] == [(0x2723, FF), (0x26, 1)] and L.G('yy_ff_t') == 0, str(got))
 
 
 def main():
@@ -413,14 +705,18 @@ def main():
     ap.add_argument('--bank')
     ap.add_argument('--scripts')
     ap.add_argument('--msc')
+    ap.add_argument('--hitfx')
     a = ap.parse_args()
     pure()
+    hitfx_pure()
     feet_turn()
     feet_pure()
     if a.bank:
         bank(a.bank)
     if a.scripts:
         scripts(a.scripts)
+    if a.hitfx:
+        hitfx(a.hitfx)
     if a.msc:
         msc(a.msc)
     print('%d failed' % len(FAILS))
