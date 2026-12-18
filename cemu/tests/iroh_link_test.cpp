@@ -62,6 +62,8 @@ struct MemWire
 	uint64_t tooBig = 0, sent = 0;
 	size_t maxSeen = 0;
 	bool closed = false;                             // 0173: one end closed the connection (both ends down)
+	int64_t cutAfter[2] = { -1, -1 };              // 0232: a side's datagrams lost after this many (a crashed Cemu: no goodbye)
+	uint64_t sentBy[2] = { 0, 0 };
 };
 struct MemPipe : Pipe
 {
@@ -81,6 +83,9 @@ struct MemPipe : Pipe
 			return -8;                               // iroh's S4I_ERR_TOO_BIG on a fresh path
 		}
 		w->sent++;
+		if (w->cutAfter[side] >= 0 && (int64_t)w->sentBy[side] >= w->cutAfter[side])
+			return 0;                                // 0232
+		w->sentBy[side]++;
 		std::uniform_real_distribution<double> u(0, 100);
 		if (u(w->rng) < w->lossPct)
 			return 0;
@@ -755,6 +760,296 @@ static void TestRematch0190()
 		CHECK(!s2.AbortAsked());
 	}
 	CHECK(!mh->Attached(Mux::CH_BATTLE) && !mg->Attached(Mux::CH_BATTLE));
+}
+
+// 0232 (the user, 2026-12-18: "When a player disconnects from a lobby or closes the game when connected to a host, the host's game freezes
+// indefinitely until closed with Task Manager"): the other side gone while this side waits for it. Two sessions over the in-memory pipe;
+// one side stops as a crashed / closed Cemu (its datagrams no longer arrive: no goodbye) or its connection closes (iroh's own word):
+// - mid-handshake (the agreement): heard, then silent: the host's Start ends after peerGoneMs (not the barrier's); closed: at once; the
+//   guest whose host is gone (the host's link closed: silent) ends the same way (symmetric); without the fix (peerGoneMs 0) the host
+//   still waits at the test's timeout (the barrier's 60 s here, 600 s in Cemu): the hang
+// - after the agreement, at GekkoNet's start (the frame-0 barrier): the guest agreed and never came to its first frame: the host ends
+// - mid-match: the guest's connection closes: the host ends at once (not after GekkoNet's 5 s); silent (no close): GekkoNet's 5 s as before
+// - a guest that starts late (longer than peerGoneMs: nothing heard from it yet): no false end, the battle as always
+// - 0231's linger on the frames: the PC that ended closes during it: its linger ends on time, the other side at once
+// - the match link (the results' and the copy's waits, the probe's RbF2Wait): PeerClosed when the pipe closes, never before
+static void PgCut(MemWire& w, int side, int64_t after)
+{
+	std::lock_guard<std::mutex> l(w.mu);
+	w.cutAfter[side] = after;
+}
+static bool PgLogged(PeerGame& g, const std::string& what)
+{
+	std::lock_guard<std::mutex> l(g.logMu);
+	for (auto& x : g.logs)
+		if (x.find(what) != std::string::npos)
+			return true;
+	return false;
+}
+static std::string PgLine(PeerGame& g, const char* what)
+{
+	std::lock_guard<std::mutex> l(g.logMu);
+	for (auto& x : g.logs)
+		if (x.find(what) != std::string::npos)
+			return x;
+	return "(none)";
+}
+static long long PgMs(std::chrono::steady_clock::time_point t0)
+{
+	return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+}
+struct PgPair
+{
+	std::shared_ptr<MemWire> w = std::make_shared<MemWire>();
+	std::shared_ptr<Mux> mh = std::make_shared<Mux>(std::make_shared<MemPipe>(w, 0)), mg = std::make_shared<Mux>(std::make_shared<MemPipe>(w, 1));
+	PeerGame g[2];
+	Session s[2];
+	Config c[2];
+	std::thread t[2];
+	std::atomic<bool> done[2] = { false, false };
+	std::atomic<int> ran[2] = { -1, -1 };              // -1: not started (Start false)
+	std::atomic<long long> endMs[2] = { -1, -1 };      // from t0
+	std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+	PgPair(uint32_t goneMs, uint32_t barrierMs = 60000, const SimLink& sim = SimLink())
+	{
+		c[0] = PeerConfig(Kind::Host, mh, sim);
+		c[1] = PeerConfig(Kind::Join, mg, sim);
+		for (int p = 0; p < 2; p++)
+		{
+			c[p].peerGoneMs = goneMs;
+			c[p].barrierTimeoutMs = barrierMs;
+			g[p].s = &s[p];
+			g[p].port = p;
+		}
+	}
+	// side p: Start after startDelayMs, then frames (0: Start only, the game never at its first frame: its thread stops there)
+	void Go(int p, int frames, int startDelayMs = 0)
+	{
+		t[p] = std::thread([this, p, frames, startDelayMs] {
+			if (startDelayMs)
+				std::this_thread::sleep_for(std::chrono::milliseconds(startDelayMs));
+			const bool st = s[p].Start(c[p], &g[p]);
+			if (st && frames)
+				ran[p] = g[p].Run(frames);
+			else if (st)
+				ran[p] = 0;
+			endMs[p] = PgMs(t0);
+			done[p] = true;
+		});
+	}
+	bool Wait(int p, int ms) { return WaitFor([&] { return done[p].load(); }, ms); }
+	void Finish()
+	{
+		for (int p = 0; p < 2; p++)
+		{
+			if (!done[p])
+				s[p].Abort("the test's clean-up");
+			if (t[p].joinable())
+				t[p].join();
+			if (s[p].Active())
+				s[p].End("the test's clean-up");
+		}
+	}
+	~PgPair() { Finish(); }
+};
+static void TestPeerGone0232()
+{
+	const uint32_t G = 3000;                           // (the tests' peerGoneMs; Cemu's default 8000)
+	std::vector<std::string> fails;
+	// A. mid-handshake: the host's datagrams lost (no agreement can come), the guest's arrive (its hellos resent: alive); then the guest
+	// stops (a crash: nothing more from it): the host's wait ends G after its last datagram, not at the barrier's 60 s. A2: the same the
+	// other way round (the host stops): the guest's wait ends
+	for (int side = 0; side < 2; side++)
+	{
+		PgPair p(G);
+		PgCut(*p.w, side, 0);
+		p.Go(0, 100);
+		p.Go(1, 100, 200);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+		CHECK(!p.done[0] && !p.done[1]);
+		const auto tc = std::chrono::steady_clock::now();
+		PgCut(*p.w, 1 - side, 0);
+		const int w = side;                            // (the side whose wait ends: the one whose own datagrams were lost first)
+		CHECK(p.Wait(w, (int)G + 3000));
+		const long long ms = PgMs(tc);
+		CHECK(p.ran[w] == 0 && !p.s[w].Active() && !p.s[w].Started() && p.s[w].GetStats().peerGone == 1);
+		CHECK(ms >= (long long)G - 400 && ms < (long long)G + 1500);   // (its hellos resent every 100 ms: the last one up to then before the cut)
+		CHECK(p.s[w].EndReason().find("0232: the other side is gone (nothing at all from it for ") != std::string::npos &&
+			p.s[w].EndReason().find(" ms (CEMU_SMASH4_NET_PEER_GONE_MS 3000), while this side waited for the agreement (the hellos and the match))") !=
+			std::string::npos);
+		CHECK(PgLogged(p.g[w], "[net] 0232: the other side is GONE: nothing at all from it for ") && PgLogged(p.g[w], ", while this side waited "
+			"for the agreement (the hellos and the match) (") && PgLogged(p.g[w], " ms into the wait): the session ends now (not after the barrier's "
+			"60 s); this PC carries on as after any session's end"));
+		if (!p.s[w].EndReason().empty() && p.s[w].GetStats().peerGone != 1)
+			printf("  ended: %s\n", p.s[w].EndReason().c_str());
+		printf("0232 A%s: the %s stopped mid-handshake: the %s's session ended %lld ms after its last datagram: %s\n", side ? "2" : "",
+			side ? "host" : "guest", side ? "guest" : "host", ms, PgLine(p.g[w], "[net] 0232").c_str());
+	}
+	// A without the fix (CEMU_SMASH4_NET_PEER_GONE_MS=off: 0101 - 0231's): the host still waits at the test's timeout (G + 3 s)
+	{
+		PgPair p(0);
+		PgCut(*p.w, 0, 0);
+		p.Go(0, 100);
+		p.Go(1, 100, 200);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+		PgCut(*p.w, 1, 0);
+		if (!p.Wait(0, (int)G + 3000))
+		{
+			char t[200];
+			snprintf(t, sizeof t, "the host's wait for a guest gone mid-handshake ends (still waiting %u ms after its last datagram: the "
+				"barrier's 60 s here, CEMU_SMASH4_NET_WAIT's 600 s in Cemu)", G + 3000);
+			fails.push_back(t);
+		}
+		CHECK(!p.done[0] && p.s[0].GetStats().peerGone == 0);
+		const auto ta = std::chrono::steady_clock::now();
+		p.s[0].Abort("the test's timeout");
+		p.s[1].Abort("the test's timeout");
+		CHECK(p.Wait(0, 2000) && p.Wait(1, 2000) && PgMs(ta) < 2000);
+	}
+	// B. mid-handshake, the connection closes (iroh's word): both sides at once
+	{
+		PgPair p(G);
+		PgCut(*p.w, 0, 0);
+		p.Go(0, 100);
+		p.Go(1, 100, 200);
+		std::this_thread::sleep_for(std::chrono::milliseconds(700));
+		const auto tc = std::chrono::steady_clock::now();
+		{
+			std::lock_guard<std::mutex> l(p.w->mu);
+			p.w->closed = true;
+		}
+		CHECK(p.Wait(0, 2000) && p.Wait(1, 2000) && PgMs(tc) < 1000);
+		for (int q = 0; q < 2; q++)
+		{
+			CHECK(p.ran[q] == 0 && p.s[q].EndReason() == "0232: the other side is gone (its connection closed, while this side waited for the "
+				"agreement (the hellos and the match))");
+			if (p.s[q].GetStats().peerGone != 1)
+				printf("  side %d ended: %s\n", q, p.s[q].EndReason().c_str());
+		}
+		printf("0232 B: the connection closed mid-handshake: both sessions ended within %lld ms: %s\n", PgMs(tc), PgLine(p.g[0], "[net] 0232").c_str());
+	}
+	// C. agreed, then the guest stops before GekkoNet's start (a crash at the battle's load; 150 ms of simulated latency each way keeps
+	// GekkoNet's start well after the agreement): the host ends in its wait for the start
+	{
+		SimLink slow;
+		slow.latencyMs = 150;
+		PgPair p(G, 60000, slow);
+		p.Go(0, 100);
+		p.Go(1, 100, 200);
+		CHECK(WaitFor([&] { return p.s[0].GetStats().agreeMs > 0 || p.done[0]; }, 5000));
+		PgCut(*p.w, 1, 0);
+		const auto tc = std::chrono::steady_clock::now();
+		const bool startedThen = p.s[0].Started();
+		CHECK(p.Wait(0, (int)G + 3000));
+		const long long ms = PgMs(tc);
+		CHECK(!startedThen && p.ran[0] == 0 && p.s[0].GetStats().peerGone == 1 && !p.s[0].Started() && ms < (long long)G + 1500);
+		CHECK(p.s[0].EndReason().find("0232: the other side is gone (nothing at all from it for ") != std::string::npos &&
+			(p.s[0].EndReason().find("while this side waited for GekkoNet's start (the frame-0 barrier))") != std::string::npos ||
+			p.s[0].EndReason().find("while this side held the start (0145) for GekkoNet's start)") != std::string::npos));
+		if (p.s[0].GetStats().peerGone != 1)
+			printf("  ended: %s (started then %d)\n", p.s[0].EndReason().c_str(), (int)startedThen);
+		printf("0232 C: agreed, then nothing from the guest: the host ended %lld ms after: %s\n", ms, PgLine(p.g[0], "[net] 0232").c_str());
+	}
+	// D. mid-match, the guest's connection closes: the host ends at once (GekkoNet's 5 s not waited for); E. silent, no close: GekkoNet's
+	{
+		for (int closeIt = 1; closeIt >= 0; closeIt--)
+		{
+			PgPair p(G);
+			p.g[1].endAtRunEnd = false;
+			p.Go(0, 3000);
+			p.Go(1, 150, 200);
+			CHECK(p.Wait(1, 10000) && p.ran[1] == 150);
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			const auto tc = std::chrono::steady_clock::now();
+			{
+				std::lock_guard<std::mutex> l(p.w->mu);
+				if (closeIt)
+					p.w->closed = true;
+				else
+					p.w->cutAfter[1] = 0;
+			}
+			CHECK(p.Wait(0, 8000));
+			const long long ms = PgMs(tc);
+			CHECK(p.ran[0] > 140 && p.ran[0] < 400 && p.g[0].desyncFrame == -99 && p.g[0].inputsBad == 0 && p.g[0].tokensBad == 0);
+			if (closeIt)
+			{
+				CHECK(ms < 1000 && p.s[0].GetStats().peerGone == 1 && p.s[0].EndReason() == "0232: the other side is gone (its connection closed, "
+					"while this side waited for the other side's input (a stall))");
+				printf("0232 D: the guest's connection closed at frame %d: the host's session ended %lld ms after (GekkoNet's %u ms not waited "
+					"for): %s\n", p.ran[1].load(), ms, (unsigned)p.c[0].stallTimeoutMs, PgLine(p.g[0], "[net] 0232").c_str());
+			}
+			else
+			{
+				CHECK(ms >= 4000 && ms < 7500 && p.s[0].GetStats().peerGone == 0);
+				printf("0232 E: the guest silent at frame %d (no close): GekkoNet's own disconnect after %lld ms, as before: %s\n", p.ran[1].load(), ms,
+					p.s[0].EndReason().c_str());
+			}
+		}
+	}
+	// F. a guest that starts 4 s after the host (longer than G: nothing heard from it yet, no end; the host's pings meanwhile): the battle as
+	// always
+	{
+		PgPair p(G);
+		p.Go(0, 300);
+		p.Go(1, 300, 4000);
+		CHECK(p.Wait(0, 30000) && p.Wait(1, 30000));
+		CHECK(p.ran[0] == 300 && p.ran[1] == 300 && p.s[0].GetStats().peerGone == 0 && p.s[1].GetStats().peerGone == 0);
+		CHECK(p.s[0].EndReason() == "the test's match end" && p.g[0].Final(290) && p.g[1].Final(290));
+		CHECK(!PgLogged(p.g[0], "[net] 0232") && !PgLogged(p.g[1], "[net] 0232"));
+		printf("0232 F: a guest 4 s late (the host's wait %lld ms): no end, 300 frames on both sides, the same states\n", p.endMs[0].load());
+	}
+	// H. (0231's linger on the frames) the host's match ends (its End lingers on its passes: Tick) and its PC closes right after: its linger
+	// ends on time (its polls of a closed connection never wait), the guest (still playing) ends at once on the closed connection
+	{
+		PgPair p(G);
+		p.c[0].lingerOnFrames = true;
+		p.Go(0, 150);
+		p.Go(1, 3000, 200);
+		CHECK(p.Wait(0, 10000) && p.ran[0] == 150 && !p.s[0].Active());
+		const auto tc = std::chrono::steady_clock::now();
+		{
+			std::lock_guard<std::mutex> l(p.w->mu);
+			p.w->closed = true;
+		}
+		bool lingerDone = false;
+		while (!lingerDone && PgMs(tc) < 3000)
+		{
+			lingerDone = p.s[0].Tick();
+			std::this_thread::sleep_for(std::chrono::milliseconds(16));
+		}
+		const long long lingerMs = PgMs(tc);
+		CHECK(lingerDone && lingerMs < 1000 && p.s[0].EndReason() == "the test's match end");
+		CHECK(p.Wait(1, 2000) && PgMs(tc) < 1500 && p.ran[1] > 140 && p.ran[1] < 400 && p.s[1].GetStats().peerGone == 1);
+		CHECK(p.s[1].EndReason() == "0232: the other side is gone (its connection closed, while this side waited for the other side's input (a stall))");
+		printf("0232 H: the host's PC closed in its match end's linger (0231): its linger done %lld ms after, the guest's session ended at frame "
+			"%d: %s\n", lingerMs, p.ran[1].load(), PgLine(p.g[1], "[net] 0232").c_str());
+	}
+	// G. the match link (the copy's and the results' waits): PeerClosed only once its pipe closed
+	{
+		auto w = std::make_shared<MemWire>();
+		auto mh = std::make_shared<Mux>(std::make_shared<MemPipe>(w, 0)), mg = std::make_shared<Mux>(std::make_shared<MemPipe>(w, 1));
+		MatchLink a, b;
+		std::string err;
+		CHECK(a.Open(mh, err) && b.Open(mg, err));
+		a.SetHello("f2=1\nrole=host\n");
+		b.SetHello("f2=1\nrole=join\n");
+		CHECK(WaitFor([&] { return a.HelloAcked() && b.HelloAcked(); }, 5000));
+		CHECK(!a.PeerClosed() && !b.PeerClosed());
+		{
+			std::lock_guard<std::mutex> l(w->mu);
+			w->closed = true;
+		}
+		CHECK(a.PeerClosed() && b.PeerClosed());
+		MatchLink u;                                   // (over UDP: never)
+		CHECK(!u.PeerClosed());
+	}
+	CHECK(fails.size() == 1);
+	std::string failText;
+	for (const std::string& f : fails)
+		failText += (failText.empty() ? "" : "; ") + f;
+	printf("0232: the other side gone while this side waits: mid-handshake (silent: after %u ms; closed: at once; the other side too), at "
+		"GekkoNet's start, mid-match (closed: at once; silent: GekkoNet's 5 s), a PC closed in 0231's linger (both sides end on time), a late side never taken as gone, the match link's "
+		"closed pipe; without the fix these fail: %s\n", G, failText.c_str());
 }
 
 // ---- real iroh: two rooms in this process through the local relay ----
@@ -1866,6 +2161,7 @@ int main()
 	TestRoomLink();                                    // 0183
 	TestPairMemory();
 	TestRematch0190();                                 // 0190
+	TestPeerGone0232();                                // 0232
 	TestMeshMemory(3);                                 // 0173
 	TestMeshMemory(4);
 	TestMeshLeave();

@@ -15633,6 +15633,23 @@ static void TestRulesHost0163()
 		CHECK(F2Until([&] { uint32 q = 0; std::vector<uint8> pp; return s_f2Link->Latest('L', q, pp) && q == 2; }));
 		CHECK(!RbF2Wait('Z', 1, seq, p, "test's other message"));
 		CHECK(logText().find("the test's other message didn't come in 0 s") != std::string::npos);
+		// 0232: the host back in its rules screen (the wait paused for as long as it stays there) and Cemu stopping the game (0200's
+		// shutdown: the window's close joins the game thread waiting here): the wait ends at once
+		l[1] = RB_F2_L_RULES;
+		fakeHost.Post('L', 3, l);
+		CHECK(F2Until([&] { uint32 q = 0; std::vector<uint8> pp; return s_f2Link->Latest('L', q, pp) && q == 3; }));
+		std::thread stop([] {
+			std::this_thread::sleep_for(std::chrono::milliseconds(600));
+			s_titleGone = true;
+		});
+		const auto t1 = std::chrono::steady_clock::now();
+		const bool got2 = RbF2Wait('Y', 1, seq, p, "test's third message");
+		const auto ms2 = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t1).count();
+		stop.join();
+		s_titleGone = false;
+		CHECK(!got2 && ms2 >= 550 && ms2 < 1500);
+		CHECK(logText().find("[net] 0232: the test's third message's wait ended: Cemu is stopping the game (0200's shutdown)") != std::string::npos);
+		CHECK(!s_f2Link->PeerClosed());                // (over UDP: never; over iroh: TestPeerGone0232 in iroh_link_test.cpp)
 	}
 
 	fakeHost.Close();
@@ -24019,6 +24036,286 @@ static void TestLeave0192()
 		"connection closed (dropped at once), the station left at the next copy, this PC still the host, the guest's entry and member out, "
 		"the room open, the guest rejoins; the guest: the host gone (the station left, then -0x3EB); the "
 		"summary's 0192 line; without the fix these fail: %s\n", failText.c_str());
+}
+
+// 0232 (the user, 2026-12-18: "When a player disconnects from a lobby or closes the game when connected to a host, the host's game freezes
+// indefinitely until closed with Task Manager"): the other PC's leave calls the game's own NETROOM station left 0x029EBAFC (a guest whose
+// host left: then 0x029EB730 -0x3EB) on the game thread. That code waits for a game mutex (0x029E450C -> ... -> OSLockMutex) whose holder,
+// another game thread, waits for nn_fp's answer, and iosu_fpd answers through FriendsProbeFaked, which takes s_fpMutex: held over the
+// calls (0183 - 0231), nothing ever moves. Modelled here: the game's call waits (2 s at most, the test's own timeout) for an IOSU thread's
+// FriendsProbeFaked. The fix (L1): the calls made with the lock released, the IOSU thread answers at once; the watchdog (W1) names the call
+// and the locks. Without the fix (CEMU_SMASH4_ROOM_LEAVE_LOCK=held: 0192's) the IOSU thread can't answer until the call returns: the
+// game's freeze (here the 2 s timeout)
+static void TestLeaveUnlocked0232()
+{
+	const auto cfg0 = s_netCfg;
+	PPCInterpreter_t cpu{};
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0232_leave.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	auto summary = [] {
+		RbFpWriteSummary("the test");
+		std::ifstream f(ActiveSettings::GetUserDataPath("smash4_friends_probe.txt"));
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	const fs::path idFile = ActiveSettings::GetConfigPath("smash4_net_fake_id.txt");
+	std::error_code ec;
+	for (const char* v : { "CEMU_SMASH4_NET", "CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS", "CEMU_SMASH4_ROOM_DRAIN", "CEMU_SMASH4_ROOM_STATION_LEFT",
+		"CEMU_SMASH4_ROOM_LINK_CLOSE", "CEMU_SMASH4_ROOM_LEAVE_LOCK", "CEMU_SMASH4_NET_PEER_GONE_MS" })
+		unsetenv(v);
+	{
+		std::ofstream fo(idFile, std::ios::trunc);
+		fo << "Smash 4 netplay (patch 0172): this player's made-up id, a random value (no account's): 00123456\n";
+	}
+	s_fp3ProfDone = false;
+	setenv("CEMU_SMASH4_NET_NAME", "HOST", 1);
+	const uint32 pid = 0x7E123456, bob = 0x7E00B0B0;
+	const uint32 nr = FP4_NETROOM, ctl = nr + FP5_CTL_OFF, T = nr + 0x48;
+	s_fp7MuxTest.reset();
+	s_fp7Call = Fp7Call;
+	s_fp7NoThread = true;
+	s_fp7OnCall = nullptr;
+	s_fp7Calls.clear();
+	s_pgUnlockedCalls = s_pgLockedCalls = s_pgDogReports = 0;
+	uint32 epoch = 0xE232;
+	std::unique_ptr<Fp7Other> other;
+	auto install = [&](const char* lock) {
+		other = std::make_unique<Fp7Other>(bob, "OTHER", epoch++);
+		s_fp7MuxTest = other->mine;
+		if (lock)
+			setenv("CEMU_SMASH4_ROOM_LEAVE_LOCK", lock, 1);
+		else
+			unsetenv("CEMU_SMASH4_ROOM_LEAVE_LOCK");
+		setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", "rooms", 1);
+		RbNetReadSettings();
+		Fp7Code();
+		RbFpInstall();
+		CHECK(s_fp7On && s_fp192Left && s_fp192CloseDrop);
+	};
+	auto cleanup = [&] {
+		s_fp7OnCall = nullptr;
+		Fp5Task(FP5_TASK2, "TaskCleanup", 0x1019BA84);
+		Fp5Queue(cpu, FP5_TASK2, 0x0338C2A0, 0x029D9E00, 0x029DA700);
+		FpStart(cpu, FP5_TASK2);
+		FpUpdate(cpu, FP5_TASK2);
+		FpEnd(cpu, FP5_TASK2, RB_FP_TOK);
+		s_fp7Calls.clear();
+	};
+	auto entryIndex = [&](uint32 id) {
+		for (uint32 i = 0; i < 4; i++)
+			if (memory_readU32(T + 0x18 + i * 0x14) == id)
+				return (int)i;
+		return 0xFF;
+	};
+	auto inUse = [&](uint32 i) { return memory_readU32(T + 0x18 + i * 0x14 + 0xC) != 0; };
+	// the game's calls: each waits for an IOSU thread's nn_fp answer (FriendsProbeFaked: s_fpMutex), 2 s at most; the watchdog run (its own
+	// thread, as 0009's) with the call's clock set 6 s back
+	uint32 answered = 0, timedOut = 0;
+	std::vector<std::thread> iosu;
+	PPCInterpreter_t cpu2{};
+	auto game = [&](const Fp7GuestCall& g) {
+		if (g.fn == RB_FP7_LEFT || g.fn == RB_FP7_ERROR)
+		{
+			auto done = std::make_shared<std::promise<void>>();
+			std::future<void> f = done->get_future();
+			iosu.emplace_back([done] {
+				FriendsProbeFaked("nn_fp (the test's IOSU thread)", "the friend list, asked while the game's call waits");
+				done->set_value();
+			});
+			if (f.wait_for(std::chrono::seconds(2)) == std::future_status::ready)
+				answered++;
+			else
+				timedOut++;                              // (the game's freeze: it would wait for ever)
+			if (g.fn == RB_FP7_LEFT)
+			{
+				s_pgCallNs = NowNs() - 6000000000ll;
+				std::thread([] { RbPgDog(); }).join();
+			}
+		}
+		if (g.fn == RB_FP7_LEFT && g.a == nr)
+		{
+			const int i = entryIndex(g.b);
+			if (i == 0xFF)
+				return;
+			const uint32 e = T + 0x18 + i * 0x14;
+			memory_writeU32(e, 0xFF);
+			memory_writeU32(e + 4, 0);
+			memory_writeU8(e + 0x10, 0);
+			memory_writeU16(e + 8, 0);
+			memory_writeU32(e + 0xC, 0);
+			if (memory_readU8(T + 1) == (uint8)i)
+				memory_writeU8(T + 1, 0xFF);
+		}
+		else if (g.fn == RB_FP7_HUB && g.type == 0x8D)
+		{
+			uint32 i = 0;
+			while (i < 4 && inUse(i))
+				i++;
+			Fp7Entry(nr, i, g.src, false);
+			Fp6Send(cpu2, 0x8E, 0, 5, 0x6C0, 0x0338CF2C);
+		}
+	};
+	auto joinIosu = [&] {
+		for (std::thread& t : iosu)
+			t.join();
+		iosu.clear();
+	};
+	auto hostRoom = [&] {
+		other->Hello(0, 0);
+		Fp7Pump(*other);
+		Fp7ToMatching(cpu, 0x029DA090);
+		CHECK(s_fp6Room && s_fp7MyState == 1);
+		FpUpdate(cpu, FP5_TASK2);
+		FpEnd(cpu, FP5_TASK2, RB_FP_TOK);
+		Fp7Pump(*other);
+		Fp6Station(cpu, ctl, nr);
+		s_fp7OnCall = game;
+		other->Hello(2, pid);
+		other->Game(0x8D, 3, 0xFF, 0x134);
+		Fp7Pump(*other);
+		for (int f = 0; f < 3; f++)
+			Fp7CopyFrame(cpu);
+		Fp7Pump(*other);
+		CHECK(inUse(1) && entryIndex(bob) == 1 && s_fp7Both);
+	};
+
+	// A. the install: L1 on by default, the session's peer-gone time (8 s)
+	install(nullptr);
+	CHECK(s_pgLeaveUnlocked && s_netCfg.peerGoneMs == 8000);
+	CHECK(has("[fp] 0232: a room leave's game calls (NETROOM's station left, a guest's network error) made with the probe's lock released (L1; "
+		"a call not back in 5 s logged with every game thread: W1)\n"));
+
+	// B. this PC hosts; the guest closes Cemu: the station left called with the lock free, the IOSU thread answers in it, the watchdog's
+	// line says the lock is free; the guest's entry out, the host carries on (the next frame copies as before)
+	hostRoom();
+	s_fp7Calls.clear();
+	other->wire->down = true;
+	Fp7Pump(*other, 1);
+	CHECK(!s_fp7Alive && s_fp7Leave.on && !s_fp7Leave.wasHost);
+	Fp7CopyFrame(cpu);
+	joinIosu();
+	CHECK(answered == 1 && timedOut == 0 && s_fp7Calls.size() == 1 && s_fp7Calls[0].fn == RB_FP7_LEFT && !inUse(1));
+	CHECK(s_pgUnlockedCalls == 1 && s_pgLockedCalls == 0 && s_pgDogReports == 1 && s_pgCallNs == 0);
+	CHECK(has("[fp] 0232 +") && has(": the leave's game call (0x029ebafc) made with the probe's lock released (its other threads, iosu_fpd's "
+		"nn_fp answers among them, go on meanwhile)"));
+	CHECK(has(": WATCHDOG: the leave's game call 0x029ebafc hasn't come back in 6.0 s: the game thread waits inside it; the probe's lock free "
+		"(L1: released over the call), the room link's lock free; every game thread below"));
+	CHECK(has(": the leave's game call 0x029ebafc came back after 6.0 s"));
+	CHECK(has("the other PC's player (0x7e00b0b0, its index 1) left (its connection closed): NETROOM's station left 0x029EBAFC called"));
+	Fp7CopyFrame(cpu);                                   // (the host's next frame: nothing more called)
+	CHECK(s_fp7Calls.size() == 1 && s_fp6Room && s_fp7MyState == 1);
+	{
+		const std::string sm = summary();
+		CHECK(sm.find("pass 7, 0232 (a leave never hangs): the leave's game calls made with the probe's lock released 1 times, held 0 times "
+			"(CEMU_SMASH4_ROOM_LEAVE_LOCK=free); a call not back in 5 s reported 1 times\n") != std::string::npos);
+	}
+	other->wire->down = false;
+	cleanup();
+
+	// C. this PC joins; the host closes Cemu: both calls (the station left, the network error -0x3EB) with the lock free
+	install(nullptr);
+	other->Hello(1, bob);
+	Fp7Pump(*other);
+	Fp7ToMatching(cpu, 0x029DA0C4);
+	CHECK(s_fp6Room && s_fp7MyState == 2 && s_fp7RoomHost == bob);
+	FpUpdate(cpu, FP5_TASK2);
+	FpEnd(cpu, FP5_TASK2, RB_FP_TOK);
+	Fp7Pump(*other);
+	Fp6Station(cpu, ctl, nr);
+	memory_writeU8(T, 0);
+	memory_writeU8(T + 1, 1);
+	Fp7Entry(nr, 0, bob, true);
+	Fp7Entry(nr, 1, pid, false);
+	memory_writeU32(nr + RB_FP6_JOIN, 2);
+	s_fp7OnCall = game;
+	s_fp7Calls.clear();
+	other->wire->down = true;
+	Fp7Pump(*other, 1);
+	CHECK(!s_fp7Alive && s_fp7Leave.on && s_fp7Leave.wasHost);
+	Fp7CopyFrame(cpu);
+	joinIosu();
+	CHECK(answered == 3 && timedOut == 0 && s_fp7Calls.size() == 2 && s_fp7Calls[1].fn == RB_FP7_ERROR && !inUse(0));
+	CHECK(s_pgUnlockedCalls == 2 && s_pgLockedCalls == 0);
+	CHECK(has(": the leave's game calls (0x029ebafc, then 0x029EB730) made with the probe's lock released"));
+	other->wire->down = false;
+	cleanup();
+
+	// D. without the fix (CEMU_SMASH4_ROOM_LEAVE_LOCK=held: 0183 - 0231's): the IOSU thread can't answer while the game's call runs
+	std::vector<std::string> fails;
+	install("held");
+	CHECK(!s_pgLeaveUnlocked && has("[fp] 0232: a room leave's game calls (NETROOM's station left, a guest's network error) made WITH the "
+		"probe's lock held (CEMU_SMASH4_ROOM_LEAVE_LOCK=held: 0192's)\n"));
+	hostRoom();
+	s_fp7Calls.clear();
+	other->wire->down = true;
+	Fp7Pump(*other, 1);
+	const uint32 out0 = timedOut;
+	Fp7CopyFrame(cpu);
+	joinIosu();                                          // (it answers once the call has returned and the lock is released)
+	if (timedOut != out0)
+		fails.push_back("the nn_fp answer (iosu_fpd's FriendsProbeFaked) while the leave's game call waits for it (2 s: the host's freeze)");
+	if (logText().find("the probe's lock HELD (L1: held over the call)") != std::string::npos)
+		fails.push_back("the probe's lock free while the game's call runs (the watchdog's line)");
+	CHECK(s_pgLockedCalls == 1 && !inUse(1) && has(": the leave's game call (0x029ebafc) made WITH the probe's lock held"));
+	other->wire->down = false;
+	cleanup();
+	CHECK(fails.size() == 2);
+	std::string failText;
+	for (const std::string& f : fails)
+		failText += (failText.empty() ? "" : "; ") + f;
+	// an unknown value: free
+	install("maybe");
+	CHECK(s_pgLeaveUnlocked && has("made with the probe's lock released (L1; a call not back in 5 s logged with every game thread: W1) "
+		"(CEMU_SMASH4_ROOM_LEAVE_LOCK=maybe: not free or held: free)\n"));
+	cleanup();
+
+	// off again
+	for (const char* v : { "CEMU_SMASH4_NET_FRIENDS_PROBE", "CEMU_SMASH4_ROOM_LEAVE_LOCK" })
+		unsetenv(v);
+	RbNetReadSettings();
+	Fp7Code();
+	RbFpInstall();
+	CHECK(!s_fpOn && !s_fp7On && s_pgLeaveUnlocked);
+	memory_writeU32(RB_FP_T1, RB_FP_T1_WORD);
+	memory_writeU32(RB_FP3_LIBNET_PTR, 0);
+	for (uint32 a : { RB_FP_NETSYS_PTR, RB_FP_NETROOM_PTR, RB_FP_SESSION_PTR, RB_FP4_NEXF, RB_FP4_SESSION, RB_FP4_TRANSPORT, RB_FP6_CTX_PTR,
+		RB_FP6_MSG_PTR, RB_FP6_SEQ })
+		memory_writeU32(a, 0);
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		s_fp7Link.reset();
+		s_fp7Mux.reset();
+		s_fp7Peer = RbFp7Peer();
+		s_fp7Inbox.clear();
+		s_fp7Leave = RbFp7Leave();
+		s_fp7Alive = false;
+		s_fp7MyState = s_fp7RoomHost = 0;
+	}
+	s_fp7MuxTest.reset();
+	s_fp7Call = RbFp7CallGuest;
+	s_fp7OnCall = nullptr;
+	other.reset();
+	s_netCfg = cfg0;
+	s_log.close();
+	if (!s_fail)
+		std::remove(lp.c_str());
+	fs::remove(idFile, ec);
+	unsetenv("CEMU_SMASH4_NET_NAME");
+	Smash4NetName::SetOverride(nullptr);
+	Smash4NetName::Reload();
+	s_fp3ProfDone = false;
+	std::remove(ActiveSettings::GetUserDataPath("smash4_friends_probe.txt").string().c_str());
+	printf("0232: a room leave never hangs the other PC: the game's station left (and a guest's network error) called with the probe's lock "
+		"released, an IOSU thread's nn_fp answer (FriendsProbeFaked) taken while the game's call waits for it (the host: the guest gone; the "
+		"guest: the host gone), the watchdog's line (the call, the locks free), the summary's 0232 line; without the fix "
+		"(CEMU_SMASH4_ROOM_LEAVE_LOCK=held) these fail: %s\n", failText.c_str());
 }
 
 
@@ -36335,6 +36632,7 @@ int main()
 	TestRoomRematch0190();                               // 0190
 	TestJoin0191();                                      // 0191
 	TestLeave0192();                                     // 0192
+	TestLeaveUnlocked0232();                             // 0232
 	TestRoomPerPlayer0194();                             // 0194
 	TestStageChoice0195();                               // 0195
 	TestProfileIcon0196();                               // 0196
