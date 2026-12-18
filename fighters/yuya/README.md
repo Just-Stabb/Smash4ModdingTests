@@ -2220,3 +2220,32 @@ read in its code (the user's clips show the GOBACK as the move plays through, e.
         --cur (the install's data folder) --out OUT --table TABLE.txt
     python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o yuya.mscsb
     python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb
+
+## Up special (Stand off): the hits link (Dec 18)
+
+The user: "Can you make it so Yuya's up special hits connect into each other with the 3rd hit launching the opponent
+up with medium knockback capped at 140kb using our Extra_ hitboxes?" The three-hit up special is the Stand-off one,
+Highway Star's rising chop (HsOffSpecialHi / HsOffSpecialAirHi, motion 0x91; the Stand-on one has a single 26% hit).
+Its hits come on game 34 / 44 / 54 while he flies at 1 - 2 units a frame. ASBR's first two (6% at 361, KBG 105,
+BKB 30) knocked the victim away while he flew on, so the next one missed.
+`tools/yuya_upb_link_acmd.py` (a post-process on tico game.bin, run before `yuya_fx.py hitfx`, whose hit windows
+read the Extra commands too):
+
+| Hit | Was | Now |
+|---|---|---|
+| 1 (34 - 35) | Special_Hitbox 6%, 361, KBG 105, BKB 30, size 4.63 | Extra_Special_Hitbox 6%, **367**, KBG 100, **set 50**, BKB 0, size 4.63, SDI x 0.5 |
+| 2 (44 - 45) | the same, size 4.63 | the same as hit 1, **size 6** |
+| 3 (54 - 55) | Special_Hitbox 8%, 86, KBG 105, BKB 70, size 4.89 | Extra_Special_Hitbox (49 parameters) 8%, 86, KBG 105, BKB 70, **size 6, KBMax 140** |
+
+- **Angle 367:** the victim is given the hitbox's own motion over the frame (`docs/native-notes.md` "Special angles
+  365 - 367"), on the ground too, so it is carried along Highway Star's flight into the next hit.
+- **Set knockback 50:** 20 frames of hitstun at any percent, more than the 10 frames to the next hit plus hitlag, and
+  under tumble.
+- **Hit 3:** ASBR's launch, about 104 knockback at 0%, 140 from about 50% (100-weight). It is held to 140 by the
+  knockback limits (exe_v46z_ui13 / gkb24, `tools/hitbox_kb_cave.py`), which are in Yuya's exe (0x02C218EC hooked in
+  c5f30431 and d0e095e6).
+- **Unchanged:** damage, hit frames, effects, sounds and hitlag.
+- **The flight still has to reach hit 3:** an uncharged flight lasts 23.5 frames from motion frame 34, to 57.5. A wall
+  with no ledge, a ceiling or a ledge catch before that clears the hits (`yy_tv_end` / `yy_ledge`), as before.
+- **Not confirmed in game:** angle 367 on an article's hitbox. The native notes read it from the code, and it isn't
+  tested yet.
