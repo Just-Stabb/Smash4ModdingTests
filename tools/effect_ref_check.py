@@ -36,7 +36,8 @@ in game as a flat disc; its regular ball the same):
                            own, on half model.omo's frames or more), in a model with no _BILLBOARD bone: a ball from
                            the side is an ellipse, a flat one a disc
   WARN  R13 flat-mesh      a mesh flat in its own space (< 10%) in a model with no _BILLBOARD bone: edge-on from some
-                           angles (right for a ring on the ground, a disc where a ball was meant)
+                           angles (right for a ring on the ground, a disc where a ball was meant); also a mesh of two
+                           or more separate pieces each flat (crossed cards: Yuya's foot flames), not an R15 dome
   ERROR R15 open-dome      a mesh with an open rim as wide as itself (>= 90%: a dome / bowl, XV2's ball halves, the
                            whole mesh on one side of its rim) in a model with no _BILLBOARD bone: from its open side
                            or edge-on it reads as a disc
@@ -277,6 +278,38 @@ def _triangles(poly):
     return np.array(out, np.int64).reshape(-1, 3)
 
 
+def _flat_pieces(pts, tris):
+    """the number of separate pieces (vertices welded by position) when a mesh is two or more, each flat: crossed
+    cards (ASBR's foot flames: a flame quad in each of two planes), seen face-on from one side or the other, not a
+    dome; else 0"""
+    import numpy as np
+    key = {}
+    weld = [key.setdefault(tuple(np.round(p, 3)), len(key)) for p in pts.tolist()]
+    up = list(range(len(key)))
+
+    def root(a):
+        while up[a] != a:
+            up[a] = up[up[a]]
+            a = up[a]
+        return a
+    for t in tris.tolist():
+        for a, b in ((t[0], t[1]), (t[1], t[2])):
+            ra, rb = root(weld[a]), root(weld[b])
+            if ra != rb:
+                up[ra] = rb
+    used = sorted({i for t in tris.tolist() for i in t})
+    pieces = {}
+    for i in used:
+        pieces.setdefault(root(weld[i]), []).append(i)
+    if len(pieces) < 2:
+        return 0
+    for idx in pieces.values():
+        r = _extent_ratio(pts[idx])
+        if r is None or r >= FLAT:
+            return 0
+    return len(pieces)
+
+
 def _open_rim(pts, tris):
     """the extent of a mesh's open rim (edges of one triangle, vertices welded by position) over its own widest"""
     import numpy as np
@@ -349,6 +382,11 @@ def check_shape(ov, name, mname, gs, rep, vanilla=None):
         if r0 < FLAT:
             rep('WARN', 'R13 flat-mesh', '%s mesh %s: flat in its own space (thinnest %.0f%% of its widest), no '
                 '_BILLBOARD bone: edge-on from some angles' % (who, mesh.name, 100 * r0))
+            continue
+        cards = _flat_pieces(pts, tris) if len(tris) else 0
+        if cards:
+            rep('WARN', 'R13 flat-mesh', '%s mesh %s: %d crossed flat pieces, no _BILLBOARD bone: each edge-on from '
+                'some angles' % (who, mesh.name, cards))
             continue
         rim = _open_rim(pts, tris) if len(tris) else 0.0
         if rim >= OPEN_RIM:
