@@ -3248,3 +3248,23 @@ Not planned work: the assumption above (PC only) still holds. If a Wii U version
   (a frame's writes, "Memory" above). The rollback depth the console can afford follows from those two numbers.
 - Every Cemu-side hook that changes game state in a session (seeds, the determinism fixes, the room's rules) would
   need a console twin, and both sides would have to agree on the patch set (the hello).
+
+### Update (the user, 2026-12-18): wanted if rollback gets cheap enough
+
+- The user: "If these optimizations make rollback cheap enough, I'd like real hardware Wii U rollback". So the console
+  version becomes planned work once the Cemu-Poyo ports (Cemu patches 0228 onwards: fewer render calls on re-runs, the
+  loop-top lag fix, aborting abandoned GPU draws; `docs/rollback-phase3.md`) are measured. The first step is still
+  the console measurement above: one re-run frame and one save's copy, on a console.
+- Our game-aware design (a known set of saved regions, re-run passes that skip the render) is the one that can carry
+  over to a console. Cemu-Poyo's whole-machine snapshot (all RAM, threads, GPU state) needs an emulator.
+- **Running core 0 and core 1 in parallel (deferred; keep for later).** Suggested by Cemu-Poyo's author: core 0's
+  scene render and core 1's logic could run in parallel if they sync on the main loop. Checked 2026-12-18 and not worth
+  it on Cemu for now, because:
+  - phase 0 measured core 0's scene render at about 0.28 ms of host CPU a frame (core 1's logic 1.4 - 1.9 ms, sound
+    0.85 ms, the command manager 0.36 ms);
+  - re-run frames already skip the scene render (0023);
+  - the loop-top order already makes the two cores take turns;
+  - our rollback assumes Cemu's single-core mode throughout.
+- On a console the cores run in parallel anyway. Any console rollback has to stop or sync the other cores around its
+  saves and restores, and could use a free core's time. So revisit this there, and on Cemu if slower PCs or deeper
+  rollbacks need it.
