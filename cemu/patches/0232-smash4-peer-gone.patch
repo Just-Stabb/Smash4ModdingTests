@@ -1,0 +1,574 @@
+diff --git a/src/Cafe/CMakeLists.txt b/src/Cafe/CMakeLists.txt
+index da02bfa4..8b2a314e 100644
+--- a/src/Cafe/CMakeLists.txt
++++ b/src/Cafe/CMakeLists.txt
+@@ -35,6 +35,7 @@ add_library(CemuCafe
+   Smash4/Smash4AddFriendData.h
+   Smash4/Smash4FriendRooms.inl
+   Smash4/Smash4SlowPass.inl
++  Smash4/Smash4PeerGone.inl
+   Smash4/Smash4Net.cpp
+   Smash4/Smash4Net.h
+   Smash4/Smash4NetName.cpp
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 72afd160..5bf277d2 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -1442,6 +1442,9 @@ namespace Smash4Net
+ 		bool advHave = false;
+ 		uint64_t advCount = 0;
+ 		std::string peerEnded;
++		// 0232: when anything last came from the other side (heard: since Open), the pipe seen connected while open, the last liveness ping
++		bool heard = false, pipeWasUp = false;
++		std::chrono::steady_clock::time_point heardAt{}, liveAt{};
+ 
+ 		void RawSend(const uint8_t* d, size_t n)
+ 		{
+@@ -1669,6 +1672,8 @@ namespace Smash4Net
+ 			}
+ 			if (type == 'Q')
+ 			{
++				if (!text.empty() && text[0] == 'k')
++					return;                            // 0232: a liveness ping's answer (no round trip taken)
+ 				const long long sent = atoll(text.c_str());
+ 				const long long us = (long long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() - sent;
+ 				if (us > 0 && us < 30000000ll && rtts.size() < 100000)
+@@ -1745,6 +1750,8 @@ namespace Smash4Net
+ 		// one datagram from the other side: a control message, or GekkoNet's (queued)
+ 		void Take(const uint8_t* buf, int got)
+ 		{
++			heard = true;                              // 0232
++			heardAt = std::chrono::steady_clock::now();
+ 			if (got >= 5 && memcmp(buf, CTL_MAGIC, 4) == 0)
+ 			{
+ 				OnControl((char)buf[4], std::string((const char*)buf + 5, (size_t)got - 5));
+@@ -1837,6 +1844,8 @@ namespace Smash4Net
+ 	bool Link::Open(uint16_t localPort, const std::string& peer, const SimLink& sim, uint32_t simSeed, std::string& error)
+ 	{
+ 		Close();
++		m->heard = m->pipeWasUp = false;            // 0232
++		m->liveAt = {};
+ #ifdef _WIN32
+ 		WSADATA wd;
+ 		if (WSAStartup(MAKEWORD(2, 2), &wd) != 0)
+@@ -1918,6 +1927,8 @@ namespace Smash4Net
+ 	bool Link::Open(std::shared_ptr<Mux> mux, const SimLink& sim, uint32_t simSeed, std::string& error, uint8_t peerId, const std::string& name)
+ 	{
+ 		Close();
++		m->heard = m->pipeWasUp = false;            // 0232
++		m->liveAt = {};
+ 		if (!mux)
+ 		{
+ 			error = "no iroh connection";
+@@ -2154,6 +2165,35 @@ namespace Smash4Net
+ 
+ 	uint64_t Link::AdvCount() const { return m->advCount; }
+ 
++	// 0232
++	int64_t Link::HeardMsAgo() const
++	{
++		if (!m->heard)
++			return -1;
++		return (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - m->heardAt).count();
++	}
++	bool Link::PeerClosed()
++	{
++		if (!m->mux || !m->mux->GetPipe())
++			return false;
++		const bool up = m->mux->GetPipe()->Connected();
++		if (up)
++			m->pipeWasUp = true;
++		return m->pipeWasUp && !up;
++	}
++	void Link::LiveTick(uint32_t everyMs)
++	{
++		if (!m->Up())
++			return;
++		const auto now = std::chrono::steady_clock::now();
++		const auto every = std::chrono::milliseconds(everyMs ? everyMs : 1);
++		if ((m->heard && now - m->heardAt < every) || now - m->liveAt < every)
++			return;
++		m->liveAt = now;
++		// (the answer's text isn't a number: Impl::OnControl's 'Q' takes no round trip from it, here or on an older build)
++		m->Control('P', Fmt("k%lld", (long long)std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count()));
++	}
++
+ 	void Link::SendEnd(const std::string& text)
+ 	{
+ 		if (!m->Up())
+@@ -3277,6 +3317,8 @@ namespace Smash4Net
+ 			}
+ 			if (m_link->Agreed())
+ 				break;
++			if (PeerGone("waited for the agreement (the hellos and the match)", t0))
++				return Result::Ended;                  // 0232
+ 			const auto now = std::chrono::steady_clock::now();
+ 			const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - t0).count();
+ 			if (ms >= (long long)m_cfg.barrierTimeoutMs)
+@@ -3361,6 +3403,8 @@ namespace Smash4Net
+ 		const int n = (int)m_links.size();
+ 		while (true)
+ 		{
++			if (TakeAbort())
++				return Result::Ended;                  // 0232: as Agree's (0190 / 0200: the room's leave, Cemu stopping the game)
+ 			bool all = true;
+ 			for (int i = 0; i < n; i++)
+ 			{
+@@ -3401,6 +3445,8 @@ namespace Smash4Net
+ 			}
+ 			if (all)
+ 				break;
++			if (PeerGone("waited for the agreement with every other player", t0))
++				return Result::Ended;                  // 0232
+ 			const auto now = std::chrono::steady_clock::now();
+ 			const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - t0).count();
+ 			auto waiting = [&]() {
+@@ -3544,6 +3590,8 @@ namespace Smash4Net
+ 				m_src->Poll();                         // (its health messages: the other side's disconnect timer)
+ 			if (!SessionEvents(-1, t0))
+ 				return Result::Ended;
++			if (PeerGone(m_started ? "held the start (0145)" : "held the start (0145) for GekkoNet's start", t0))
++				return Result::Ended;                  // 0232
+ 			const auto now = Clock::now();
+ 			if (m_started && startedAt == Clock::time_point{})
+ 				startedAt = now;
+@@ -3764,6 +3812,8 @@ namespace Smash4Net
+ 		};
+ 		while (true)
+ 		{
++			if (TakeAbort())
++				return Result::Ended;                  // 0232: as Hold's (0190 / 0200)
+ 			ForLinks([&](Link& l) { l.Pump(); l.PingTick(m_cfg.pingEveryMs); });
+ 			if (!m_started)
+ 				(void)m_src->Update();
+@@ -3771,6 +3821,8 @@ namespace Smash4Net
+ 				m_src->Poll();
+ 			if (!SessionEvents(-1, t0))
+ 				return Result::Ended;
++			if (PeerGone(m_started ? "held the start (0173)" : "held the start (0173) for GekkoNet's start", t0))
++				return Result::Ended;                  // 0232
+ 			const auto now = Clock::now();
+ 			if (m_started && startedAt == Clock::time_point{})
+ 				startedAt = now;
+@@ -4263,9 +4315,56 @@ namespace Smash4Net
+ 				return Result::Ended;
+ 			if (TakeAbort())
+ 				return Result::Ended;                  // 0190: the other PC left (the room link): no 5 s stall
++			// 0232: before GekkoNet's start the other side's silence or its closed connection; once started a closed connection at once
++			// (GekkoNet's disconnect timeout takes the silence; a mesh's leave is GekkoNet's: the others play on)
++			if ((!m_started || m_links.empty()) && PeerGone(m_started ? "waited for the other side's input (a stall)" :
++				"waited for GekkoNet's start (the frame-0 barrier)", stallFrom, !m_started))
++				return Result::Ended;
+ 		}
+ 	}
+ 
++	// 0232: the other side (a mesh: another player still in) gone while this side waits for it: one line, then the session's end (the game
++	// carries on as after any session's end: the probe's own end path)
++	bool Session::PeerGone(const char* wait, std::chrono::steady_clock::time_point t0, bool silence)
++	{
++		if (!m_active || !m_cfg.peerGoneMs || !IsPeer(m_cfg.kind))
++			return false;
++		std::string why;
++		int who = -1;
++		auto look = [&](Link& l, int slot) {
++			if (!why.empty())
++				return;
++			l.LiveTick(PEER_PING_MS);
++			if (l.PeerClosed())
++			{
++				why = "its connection closed";
++				who = slot;
++				return;
++			}
++			const int64_t ago = l.HeardMsAgo();
++			if (silence && ago >= (int64_t)m_cfg.peerGoneMs)
++			{
++				why = Fmt("nothing at all from it for %lld ms (CEMU_SMASH4_NET_PEER_GONE_MS %u)", (long long)ago, m_cfg.peerGoneMs);
++				who = slot;
++			}
++		};
++		if (m_link)
++			look(*m_link, 1 - LocalSlot());
++		for (size_t i = 0; i < m_links.size(); i++)
++			if (m_links[i] && !(m_leftMask & (1u << i)))
++				look(*m_links[i], (int)i);
++		if (why.empty())
++			return false;
++		const long long waited = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
++		const std::string other = m_links.empty() ? std::string("the other side") : Fmt("player %d", who + 1);
++		m_st.peerGone++;
++		if (m_game)
++			m_game->Log(Fmt("[net] 0232: %s is GONE: %s, while this side %s (%lld ms into the wait): the session ends now (not after the "
++				"barrier's %u s); this PC carries on as after any session's end", other.c_str(), why.c_str(), wait, waited, m_cfg.barrierTimeoutMs / 1000));
++		End(Fmt("0232: %s is gone (%s, while this side %s)", other.c_str(), why.c_str(), wait));
++		return true;
++	}
++
+ 	// a load the game corrects or declines: true when the boundary goes on (declined: the held saves answered; made with a live frame after
+ 	// it); false: the batch first (or the session ended)
+ 	bool Session::Correction(const Plan& p)
+@@ -4951,6 +5050,7 @@ namespace Smash4Net
+ 		bool learn = false, learned = false;
+ 		bool wsa = false;
+ 		std::shared_ptr<Mux> mux;                     // 0162: the iroh connection's match channel instead of the socket
++		bool pipeWasUp = false;                       // 0232: its pipe seen connected since Open
+ 		uint32_t nonce = 0, peerNonce = 0;
+ 		struct Out { uint32_t seq = 0; std::vector<uint8_t> payload; bool acked = false; uint32_t attempts = 0;
+ 			std::chrono::steady_clock::time_point last{}; };
+@@ -5242,6 +5342,7 @@ namespace Smash4Net
+ 		m->peer = sockaddr_in{};
+ 		m->peerText = "the other player (iroh)";
+ 		m->mux = mux;
++		m->pipeWasUp = false;
+ 		mux->Attach(Mux::CH_MATCH, true);
+ 		m->stop = false;
+ 		m->thread = std::thread([this] {
+@@ -5361,6 +5462,23 @@ namespace Smash4Net
+ 
+ 	MatchLinkStats MatchLink::Stats() const { std::unique_lock _l(m->mu); return m->st; }
+ 
++	// 0232: over a mux, its pipe was connected since Open and isn't now (never over UDP)
++	bool MatchLink::PeerClosed()
++	{
++		std::shared_ptr<Mux> mux;
++		{
++			std::unique_lock _l(m->mu);
++			mux = m->mux;
++		}
++		if (!mux || !mux->GetPipe())
++			return false;
++		const bool up = mux->GetPipe()->Connected();
++		std::unique_lock _l(m->mu);
++		if (up)
++			m->pipeWasUp = true;
++		return m->pipeWasUp && !up;
++	}
++
+ 	void MatchLink::SetDropFilter(std::function<bool(char, uint32_t, uint32_t)> f)
+ 	{
+ 		std::unique_lock _l(m->mu);
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index 0d86e6e3..bad75b4d 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -256,6 +256,7 @@ namespace Smash4Net
+ 		return true;
+ 	}
+ 	constexpr uint32_t MAX_PLAYERS = 4;
++	constexpr uint32_t PEER_PING_MS = 500;             // 0232: the liveness ping of a wait that heard nothing this long (Config::peerGoneMs)
+ 	struct Config
+ 	{
+ 		Kind kind = Kind::Off;
+@@ -273,6 +274,13 @@ namespace Smash4Net
+ 		SimLink sim;
+ 		uint32_t simSeed = 1;
+ 		uint32_t barrierTimeoutMs = 600000; // the frame-0 barrier: the agreement and GekkoNet's start (CEMU_SMASH4_NET_WAIT)
++		// 0232: the other side gone while this side waits for it (the agreement, the hold, GekkoNet's start; a stall): its connection
++		// closed (the transport's own word: at once), or nothing at all from it for peerGoneMs after it was heard (a closed or crashed
++		// Cemu, a lost network: no goodbye comes). The session ends there (one line: which wait, how long silent) instead of after the
++		// barrier's 600 s. While waiting, a side that heard nothing for PEER_PING_MS pings ('P', "k" and its time: every build since 0145
++		// answers 'Q' whenever its link is read; the answer is no round-trip sample). CEMU_SMASH4_NET_PEER_GONE_MS (0 / off: none of it,
++		// the barrier's timeout only)
++		uint32_t peerGoneMs = 8000;
+ 		bool pace = true;               // frame-advantage pacing (CEMU_SMASH4_NET_PACE)
+ 		PaceMode paceMode = PaceMode::Own;   // 0212: how (pace on): each PC its own 60 (own), the side ahead slows (even: 0186's)
+ 		double frameMs = 1000.0 / 60.0; // a frame's time (the pacing's unit)
+@@ -1148,6 +1156,12 @@ namespace Smash4Net
+ 		void SendAdv(int stamp, int advantage, uint32_t delay);
+ 		bool AdvHeard(int& stamp, int& advantage, uint32_t& delay) const;
+ 		uint64_t AdvCount() const;                  // 'A' messages taken from the other side
++		// 0232: how long ago anything at all came from the other side on this link (-1: nothing yet since Open); its connection closed
++		// (over a mux: the pipe was connected while the link was open and isn't now; never over UDP); a liveness ping ('P' "k<time>",
++		// answered 'Q' by every build since 0145, taken as no round-trip sample) when nothing came for everyMs and none went for everyMs
++		int64_t HeardMsAgo() const;
++		bool PeerClosed();
++		void LiveTick(uint32_t everyMs);
+ 		// 0220: the match ended for everyone ('Z': the words, "slot frame withSlot", resent while the sender lingers); PeerEnded: the other
+ 		// side's ("" none)
+ 		void SendEnd(const std::string& text);
+@@ -1181,6 +1195,7 @@ namespace Smash4Net
+ 		uint64_t advSent = 0;
+ 		float meshAheadMin = 0, meshAheadMax = 0;
+ 		int meshAheadSlot = -1;
++		uint32_t peerGone = 0;                           // 0232: the session ended because the other side was gone in a wait (0 / 1)
+ 	};
+ 
+ 	// 0143: the late input's counters (Session::GetLateStats)
+@@ -1315,6 +1330,9 @@ namespace Smash4Net
+ 		template<typename F> void ForLinks(F f) { if (m_link) f(*m_link); for (auto& l : m_links) if (l) f(*l); }
+ 		void SetDelayBeforeStart(uint32_t d);                          // 0145: before the first add
+ 		bool SessionEvents(int k, std::chrono::steady_clock::time_point t0);
++		// 0232: the other side (a mesh: any other player) gone in `wait` (Config::peerGoneMs): the session ended here (true). silence: the
++		// silence counts too (else only a closed connection: GekkoNet's own disconnect timeout covers the silence once it started)
++		bool PeerGone(const char* wait, std::chrono::steady_clock::time_point t0, bool silence = true);
+ 		void Pace(double waitedMs = 0);
+ 		void PaceOwn(float ahead, double waitedMs);                    // 0212
+ 		void SaveRecording();
+@@ -1411,6 +1429,7 @@ namespace Smash4Net
+ 		// the other side's latest message of a type (false: none yet)
+ 		bool Latest(char type, uint32_t& seq, std::vector<uint8_t>& payload) const;
+ 		MatchLinkStats Stats() const;
++		bool PeerClosed();                              // 0232: its connection closed (over a mux: the pipe was connected, isn't now)
+ 		// tests: drop this side's outgoing datagrams for which the filter says true (type, seq, attempt from 0)
+ 		void SetDropFilter(std::function<bool(char type, uint32_t seq, uint32_t attempt)> f);
+ 		void Pump();                                    // receive and resend (the thread calls it every 5 ms; tests may too)
+diff --git a/src/Cafe/Smash4/Smash4PeerGone.inl b/src/Cafe/Smash4/Smash4PeerGone.inl
+new file mode 100644
+index 00000000..8133539d
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4PeerGone.inl
+@@ -0,0 +1,127 @@
++// patch 0232 (included in Smash4Probe.cpp, namespace Smash4Probe): a player who leaves never hangs the other PC.
++//
++// The user (2026-12-18): "When a player disconnects from a lobby or closes the game when connected to a host, the host's game freezes
++// indefinitely until closed with Task Manager." Both kinds of leave end in the same place on the host: the room link sees the other PC
++// gone (0192: its connection closed; 0183: 8 s of nothing) and the next lib::net copy calls the game's own "a player left", NETROOM's
++// station left 0x029EBAFC (a guest whose host left: then NETROOM's network error 0x029EB730). 0183 - 0231 made those calls holding the
++// probe's s_fpMutex (RbFp7Frame). They are game code that can wait for another of the game's threads: 0x029EBAFC -> 0x029E450C ->
++// 0x0300174C -> 0x02396C2C -> 0x03376098 -> 0x03375FB8 takes an OSLockMutex (read in cross_f v288: the first branch of R's "a player
++// left"). Cemu's own threads take s_fpMutex too: iosu_fpd answers the game's nn_fp calls through FriendsProbeFaked, and the friend leaving
++// is exactly when the game asks nn_fp about friends (its presence changes the same moment). A game thread that holds that mutex and waits
++// for nn_fp's answer, an IOSU thread that waits for s_fpMutex, and the game thread that waits for the mutex: none ever moves. The game
++// thread never comes back to the scheduler, so Cemu's window close (OSSchedulerEnd's join) waits for ever too: Task Manager.
++// What 0232 does:
++//  - L1: the station left and the network error are called with s_fpMutex released (as the messages' delivery before them already was:
++//    "the game's handlers send through 0x033949DC: the lock taken there"); the bookkeeping after the calls takes it again.
++//    CEMU_SMASH4_ROOM_LEAVE_LOCK=held: 0192's (the lock held over the calls; the tests' "without the fix").
++//  - W1: a watchdog line (0009's watchdog thread, every 250 ms) when a leave's game call hasn't returned in RB_PG_DOG_MS: which call,
++//    for how long, whether s_fpMutex / s_fp7Mu are free, then every game thread's pc / lr / callers (0009's dump): if a leave ever hangs
++//    again, the log says where.
++//  - The netplay session (Smash4Net, Config::peerGoneMs, CEMU_SMASH4_NET_PEER_GONE_MS, 8000 by default): the agreement, the hold and
++//    GekkoNet's start (the frame-0 barrier: up to CEMU_SMASH4_NET_WAIT's 600 s) end when the other side's connection closes or nothing at
++//    all came from it for that long after it was heard; a stall after the start ends at once on a closed connection (GekkoNet's own 5 s
++//    for the silence, as before). The mesh's agreement and hold also take 0190's Abort now (0200's shutdown).
++//  - The match copy's waits (0148 RbF2Wait, the game thread): Cemu stopping the game ends them (0200's s_titleGone), and the other PC's
++//    closed connection ends them too (0163's rules-screen pause never outlasts it).
++// Nothing here runs in a battle frame or changes what is sent: no input delay, no wire change (the session's liveness pings are 0145's
++// 'P', which every build since 0145 answers; their text "k..." is no round-trip sample on either build).
++
++constexpr uint32 RB_PG_DOG_MS = 5000;               // W1: a leave's game call running this long is reported (once per call)
++constexpr uint32 RB_PG_GONE_DEFAULT = 8000;         // CEMU_SMASH4_NET_PEER_GONE_MS's default (the room link's own 8 s)
++
++static std::atomic<sint64> s_pgCallNs{ 0 };        // W1: when the leave's game call began (0: none running)
++static std::atomic<uint32> s_pgCallFn{ 0 };
++static std::atomic<bool> s_pgCallReported{ false };
++static uint32 s_pgUnlockedCalls = 0, s_pgLockedCalls = 0, s_pgDogReports = 0;
++static bool s_pgLockLogged = false;
++static std::string s_pgGoneNote, s_pgLockNote;    // the settings' words, logged at the install
++
++// CEMU_SMASH4_NET_PEER_GONE_MS (the session's) and CEMU_SMASH4_ROOM_LEAVE_LOCK (L1), read with the netplay settings
++static void RbPgReadSetting()
++{
++	s_netCfg.peerGoneMs = RB_PG_GONE_DEFAULT;
++	s_pgGoneNote.clear();
++	s_pgLockNote.clear();
++	if (const char* v = Setting("CEMU_SMASH4_NET_PEER_GONE_MS"); v && *v)
++	{
++		char* end = nullptr;
++		const unsigned long n = std::strtoul(v, &end, 0);
++		if (RbSettingIsOff(v))
++			s_netCfg.peerGoneMs = 0;
++		else if (end && !*end && n >= 1000 && n <= 600000)
++			s_netCfg.peerGoneMs = (uint32)n;
++		else
++			s_pgGoneNote = fmt::format(" (CEMU_SMASH4_NET_PEER_GONE_MS={}: not off or 1000 - 600000: {})", v, RB_PG_GONE_DEFAULT);
++	}
++	const char* l = Setting("CEMU_SMASH4_ROOM_LEAVE_LOCK");
++	s_pgLeaveUnlocked = !(l && IEq(l, "held"));
++	if (l && *l && !IEq(l, "held") && !IEq(l, "free"))
++		s_pgLockNote = fmt::format(" (CEMU_SMASH4_ROOM_LEAVE_LOCK={}: not free or held: free)", l);
++	s_pgLockLogged = false;
++}
++
++// the room's (the friends probe's install, after 0192's line)
++static std::string RbPgLeaveText()
++{
++	return fmt::format("a room leave's game calls (NETROOM's station left, a guest's network error) made {}{}", s_pgLeaveUnlocked ?
++		"with the probe's lock released (L1; a call not back in 5 s logged with every game thread: W1)" : "WITH the probe's lock held "
++		"(CEMU_SMASH4_ROOM_LEAVE_LOCK=held: 0192's)", s_pgLockNote);
++}
++// the netplay session's (its install line)
++static std::string RbPgText()
++{
++	return fmt::format("{}{}", s_netCfg.peerGoneMs ? fmt::format("the other side gone in a wait for it (the agreement, the hold, GekkoNet's "
++		"start) after {} ms of nothing from it, or at once when its connection closes (a stall after the start too: GekkoNet's {} ms for the "
++		"silence) (CEMU_SMASH4_NET_PEER_GONE_MS)", s_netCfg.peerGoneMs, s_netCfg.stallTimeoutMs) : std::string("CEMU_SMASH4_NET_PEER_GONE_MS="
++		"off: the waits for the other side end only at their timeouts (the barrier's CEMU_SMASH4_NET_WAIT)"), s_pgGoneNote);
++}
++
++// L1 (the game thread, RbFp7DoLeave, just before its game calls): counted, the watchdog's clock started; the first one logged
++static void RbPgBeforeLeaveCall(uint32 fn, bool wasHost)
++{
++	(s_pgLeaveUnlocked ? s_pgUnlockedCalls : s_pgLockedCalls)++;
++	s_pgCallFn = fn;
++	s_pgCallReported = false;
++	s_pgCallNs = NowNs();
++	if (!s_pgLockLogged)
++	{
++		s_pgLockLogged = true;
++		Log("[fp] 0232 +{:.1f}: the leave's game call{} (0x{:08x}{}) made {}", RbFpSecs(), wasHost ? "s" : "", fn, wasHost ?
++			", then 0x029EB730" : "", s_pgLeaveUnlocked ? "with the probe's lock released (its other threads, iosu_fpd's nn_fp answers among them, "
++			"go on meanwhile)" : "WITH the probe's lock held (CEMU_SMASH4_ROOM_LEAVE_LOCK=held: 0192's)");
++	}
++}
++static void RbPgAfterLeaveCall()
++{
++	const sint64 t0 = s_pgCallNs.exchange(0);
++	if (t0 && s_pgCallReported.load())
++		Log("[fp] 0232 +{:.1f}: the leave's game call 0x{:08x} came back after {:.1f} s", RbFpSecs(), s_pgCallFn.load(), (NowNs() - t0) / 1e9);
++}
++
++// W1 (0009's watchdog thread, every 250 ms)
++static void RbPgDog()
++{
++	const sint64 t0 = s_pgCallNs.load();
++	if (!t0 || s_pgCallReported.load() || NowNs() - t0 < (sint64)RB_PG_DOG_MS * 1000000)
++		return;
++	s_pgCallReported = true;
++	s_pgDogReports++;
++	const bool fpFree = s_fpMutex.try_lock();
++	if (fpFree)
++		s_fpMutex.unlock();
++	const bool f7Free = s_fp7Mu.try_lock();
++	if (f7Free)
++		s_fp7Mu.unlock();
++	Log("[fp] 0232 +{:.1f}: WATCHDOG: the leave's game call 0x{:08x} hasn't come back in {:.1f} s: the game thread waits inside it; the "
++		"probe's lock {} (L1: {}), the room link's lock {}; every game thread below", RbFpSecs(), s_pgCallFn.load(), (NowNs() - t0) / 1e9,
++		fpFree ? "free" : "HELD", s_pgLeaveUnlocked ? "released over the call" : "held over the call", f7Free ? "free" : "HELD");
++	RbDogDump(NowNs() - t0);
++}
++
++// the friends probe's summary (smash4_friends_probe.txt): its line after 0192's
++static std::string RbPgSummary()
++{
++	return fmt::format("pass 7, 0232 (a leave never hangs): the leave's game calls made with the probe's lock released {} times, held {} times "
++		"(CEMU_SMASH4_ROOM_LEAVE_LOCK={}); a call not back in {} s reported {} times\n", s_pgUnlockedCalls, s_pgLockedCalls,
++		s_pgLeaveUnlocked ? "free" : "held", RB_PG_DOG_MS / 1000, s_pgDogReports);
++}
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index a325af3d..7000ff65 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -7524,6 +7524,7 @@ namespace Smash4Probe
+ 		}
+ 	}
+ 
++	static void RbPgDog();                            // 0232 (Smash4PeerGone.inl): a leave's game call that doesn't come back
+ 	static void RbDogLoop()
+ 	{
+ 		int dumps = 0;
+@@ -7533,6 +7534,7 @@ namespace Smash4Probe
+ 			if (s_titleGone.load())
+ 				continue;                             // 0200: the title is shutting down
+ 			RbGsDog();                                // 0146: the GPU stopped and the logic thread didn't end the session
++			RbPgDog();                                // 0232: a room leave's game call that doesn't come back
+ 			if (!s_rbSession || !s_rbEverRolled)
+ 			{
+ 				dumps = 0;
+@@ -24967,6 +24969,20 @@ namespace Smash4Probe
+ 		bool held = false, peerRules = false;
+ 		while (true)
+ 		{
++			// 0232: Cemu stopping the game ends the wait (the game thread waits here: the window's close joined it), and so does the other
++			// PC's closed connection (the rules screen's pause, 0163, never outlasts it)
++			if (s_titleGone.load())
++			{
++				Log("[net] 0232: the {}'s wait ended: Cemu is stopping the game (0200's shutdown)", what);
++				return false;
++			}
++			if (s_netCfg.peerGoneMs && s_f2Link->PeerClosed())
++			{
++				Log("[net] 0232: {} is GONE: its connection closed, while this side waited {:.1f} s for the {}{}: the wait ends (this match is "
++					"this side's own set-up)", other, (NowNs() - t0) / 1e9, what, peerRules ? " (the host in its rules screen: 0163's pause)" : "");
++				RbF2Notify(fmt::format("{} left (the connection closed)", other), 10000);
++				return false;
++			}
+ 			{
+ 				// 0163: while the host is in its rules screen (its 'L' says so) the wait doesn't count
+ 				uint32 lsq = 0;
+@@ -29303,9 +29319,17 @@ namespace Smash4Probe
+ 		RbNetReadSettingsBase();
+ 		RmmAfterNetSettings();                        // 0189: the room's matches (level 7): the F2 - F4 menu features off
+ 	}
++	static void RbPgReadSetting();                    // 0232 (Smash4PeerGone.inl)
++	static std::string RbPgText();
++	static std::string RbPgLeaveText();
++	static void RbPgBeforeLeaveCall(uint32 fn, bool wasHost);
++	static void RbPgAfterLeaveCall();
++	static std::string RbPgSummary();
++	static bool s_pgLeaveUnlocked = true;
+ 	static void RbNetReadSettingsBase()
+ 	{
+ 		s_netCfg = Smash4Net::Config();
++		RbPgReadSetting();                            // 0232: CEMU_SMASH4_NET_PEER_GONE_MS, CEMU_SMASH4_ROOM_LEAVE_LOCK (every mode, the room's too)
+ 		s_cdOn = s_cdRbFromDefault = false;           // 0145
+ 		s_f2Mode = RB_F2_OFF;                         // 0148
+ 		s_olEntry = RB_OL_SMASH;                      // 0157
+@@ -35579,11 +35603,14 @@ namespace Smash4Probe
+ 		const uint32 fn = s_fp192Left ? RB_FP7_LEFT : RB_FP7_HOST_CHANGE;
+ 		RbFp7Regs r;
+ 		RbFp7Save(h, r);
++		RbPgBeforeLeaveCall(fn, lv.wasHost);           // 0232: the game's calls without the probe's lock (the log line once)
+ 		s_fp7Call(fn, nr, lv.pid, 0, 0);
+-		s_fp7LeftCalls++;
+ 		if (lv.wasHost)
+ 			s_fp7Call(RB_FP7_ERROR, nr, (uint32)-0x3EB, 2, 0);
+ 		RbFp7Restore(h, r);
++		RbPgAfterLeaveCall();                         // 0232
++		std::unique_lock _lk(s_fpMutex);             // 0232: the bookkeeping under it again (recursive: 0192's held it already)
++		s_fp7LeftCalls++;
+ 		// 0192: a guest's leave on the host keeps the host index (the host's own entry); 0x029EBFC4 made it the departed guest's
+ 		const uint8 hostAfter = RbFpRead8(nr + 0x48);
+ 		std::string hostText;
+@@ -35751,8 +35778,17 @@ namespace Smash4Probe
+ 		}
+ 		if (lv.on)
+ 		{
+-			std::unique_lock _l(s_fpMutex);
++			// 0232: NETROOM's station left (and a guest's network error) are game code that may wait for another of the game's threads (its
++			// OSLockMutex, 0x029E450C -> 0x0300174C -> ... -> 0x03375FB8), and Cemu's own threads take s_fpMutex too (iosu_fpd's nn_fp answers
++			// through FriendsProbeFaked): held over the call, a thread of the game that waits for nn_fp's answer while it holds that mutex
++			// never gets it, and the game thread never comes back (the field's frozen host). Called with the lock released, as the
++			// messages' delivery above (CEMU_SMASH4_ROOM_LEAVE_LOCK=held: 0192's, held: the tests' without the fix)
++			std::unique_lock _l(s_fpMutex, std::defer_lock);
++			if (!s_pgLeaveUnlocked)
++				_l.lock();
+ 			RbFp7DoLeave(h, lv);
++			if (!_l.owns_lock())
++				_l.lock();
+ 			RbFpWriteSummary("the other PC left the room");
+ 		}
+ 	}
+@@ -36076,6 +36112,7 @@ namespace Smash4Probe
+ 			"times, moved {} times; the room link dropped at its connection's close {} times (CEMU_SMASH4_ROOM_LINK_CLOSE={})\n", s_fp192Left ?
+ 			"NETROOM's station left 0x029EBAFC" : "NETROOM's host change 0x029EBFC4 (0183's)", s_fp192Left ? "game" : "0183", s_fp192HostKept,
+ 			s_fp192HostMoved, s_fp192Closes, s_fp192CloseDrop ? "drop" : "wait");
++		f << RbPgSummary();                       // 0232
+ 		f << fmt::format("pass 7: the last station table: {}\n", s_fp7Table.empty() ? std::string("(not seen)") : s_fp7Table);
+ 		if (on185)
+ 			f << fmt::format("pass 7, 0185 (the With Friends list): nn_fp's notifications to the game's handler: 6 (presence) {}, 9 (added) {} "
+@@ -36956,6 +36993,7 @@ namespace Smash4Probe
+ 						"open for a rejoin)" : "CEMU_SMASH4_ROOM_STATION_LEFT=0183: NETROOM's host change 0x029EBFC4 (0183 - 0191's call: a "
+ 						"departed guest becomes the host's room's host)", s_fp192CloseDrop ? "(CEMU_SMASH4_ROOM_LINK_CLOSE=drop) drops the room "
+ 						"link at once" : "(CEMU_SMASH4_ROOM_LINK_CLOSE=wait) waits for the link's 8 s timeout");
++					Log("[fp] 0232: {}", RbPgLeaveText());   // 0232: a leave never hangs (Smash4PeerGone.inl)
+ 					if (!s_fp191On)
+ 					{
+ 						Log("[fp] 0191: the receive with lib::net's drain off NOT placed ({}): the other PC's messages only while its byte +0xA9C7C is set "
+@@ -37360,6 +37398,8 @@ namespace Smash4Probe
+ 			s_rbHoldAudio ? "on" : "off", s_rbAttribFrames, s_rbAttribFirst, s_rbAttribEvery, RB_STEP_RET_SITE, retOk ? "on" : "MISSING",
+ 			s_rbDrawEx ? "left out" : "restored", [] { std::string p; for (auto& n : s_rbParkNames) p += (p.empty() ? "" : ", ") + n; return p.empty() ? std::string("none") : p; }(),
+ 			s_rbParkMs, s_rbParkAnyWait ? "" : ", only waits on the game's own objects count");
++		if (s_rbMode == RB_NET && Smash4Net::IsPeer(s_netCfg.kind))
++			Log("[net] 0232: {}", RbPgText());       // (a peer gone in a wait)
+ 		if (s_rbMode == RB_NET && Smash4Net::IsGame(s_netCfg.kind))
+ 			Log("[net] GekkoNet (0120 - 0130, commit {}) drives the rollbacks: CEMU_SMASH4_NET={} ({}), {}; window {} (CEMU_SMASH4_NET_WINDOW), "
+ 				"input delay {} (CEMU_SMASH4_NET_DELAY), desync detection on, pacing {}, the simulated link {}; corrections from frame {}, the first "
+@@ -38229,6 +38269,7 @@ namespace Smash4Probe
+ #include "Cafe/Smash4/Smash4Stages.inl"            // patch 0188: Miiverse in the room, Minecraft World's biome, the per-match seeds
+ #include "Cafe/Smash4/Smash4Music.inl"             // patch 0209: a netplay battle's music pick the same on both PCs
+ #include "Cafe/Smash4/Smash4LobbyDelay.inl"        // patch 0227: the friend lobby's input delay setting
++#include "Cafe/Smash4/Smash4PeerGone.inl"          // patch 0232: a player who leaves never hangs the other PC
+ 
+ 	// ---- 0184: the Profile screen's name editor (Online > Internet Options > Profile; docs/with-friends-piggyback.md 19) ----
+ 	// OptionViewProfileScene (its vtable 0x10029568 at +0x54, stored by the ctor at 0x021BEA4C) shows the own Mii's name in its purple oval:

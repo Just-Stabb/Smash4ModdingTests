@@ -3236,6 +3236,13 @@ In priority order; a "round" is a patch plus a test run by the user (about half 
 - **Floating point.** Both sides run the same recompiler on x86-64, so results should match between PCs. To be
   confirmed by the phase 1 test. Orca (Dolphin, Brawl) found JIT floating-point edge cases between Macs and PCs; with
   Windows x86-64 players only, that case doesn't arise.
+- **A player leaving (patch 0232, 2026-12-18).** The user: "When a player disconnects from a lobby or closes the game when connected
+  to a host, the host's game freezes indefinitely until closed with Task Manager." The probe called the game's "a player left"
+  (NETROOM's station left) holding its own lock, which Cemu's nn_fp answers need while the game's code waits for a game thread that
+  waits for nn_fp: a deadlock read from the code (cemu/README.md "### 0232"). 0232 calls it with the lock released, logs a leave call
+  that doesn't come back, and ends every netplay wait for the other side when its connection closes or after 8 s of nothing from it
+  (`CEMU_SMASH4_NET_PEER_GONE_MS`); no wire change. The rule for later work: no wait for the other PC without a bound shorter than
+  the user's patience and a way out on Cemu's shutdown, and no game code called while holding a lock another Cemu thread needs.
 
 ## A console version (future; the user, 2026-12-13)
 
