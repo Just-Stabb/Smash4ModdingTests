@@ -189,7 +189,10 @@
 // inside the draw side of a re-run pass that isn't the batch's last, the check mode's turns and counts, the 600-frame line).
 // 0229: the loop-top order (TestLoopTop0229: Cemu-Poyo's; refused / off / on, the cave's words, a match's pass through the cave, the next
 // top's skips, a re-run pass without the vsync wait or the token, 0028's wait dropped, the path, the hello's looptop=on, the [lt] line).
-// Build and run against a Cemu tree with patches 0101-0229 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0230: Sudden Death keeps NU's scenes (TestSuddenDeathNet0230: a tie's re-seed from the battle sequence's state 2 enter, or 0158's Sudden
+// Death session, skips 0182's net at the session's start and carries its records; the results' net after it takes out only the left-overs;
+// without the fix the battle's custom draw is gone for Sudden Death; a new battle's start nets as before; the install's words, the setting).
+// Build and run against a Cemu tree with patches 0101-0230 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -35160,6 +35163,271 @@ static void TestLoopTop0229()
 		"pass without the vsync wait or the token; 0028's wait dropped; the path to the swap; the hello's looptop=on; the [lt] line\n");
 }
 
+// 0230 (R229 run 3: "Sudden Death also stopped drawing effects"): Sudden Death is a new session in the same battle, and 0182's net at the
+// next session's start took the battle's live NU::CustomDraw instances out of its scenes. Modelled on TestSceneFix0182 (Sf0182's scene
+// manager, its flush through the hooks' HLEs): a timed match's session puts A (a live custom draw the battle keeps to its end), L (a left-
+// over nothing takes out) and D (put in and taken out) in; the tie's re-seed from the battle sequence's state 2 enter (HLE_BattleSeed from
+// 0x02FB82E8) starts Sudden Death's session: with the fix nothing is taken out and the records are carried (a restore in Sudden Death as
+// before), the battle's teardown takes A and Sudden Death's own S out through the flush and the results' net takes out L only; without it
+// (CEMU_SMASH4_RB_SD_NET=off: 0229's picture) A is gone for all of Sudden Death. A real new battle (a seed from the battle's set-up
+// 0x02FF6A10, a Training / quit exit with no results' build): 0182's net at its start as before. 0158's Sudden Death session (netplay) the
+// same; the results' build clearing the mark; a re-run's seed ignored; the install's words, the setting, the log lines
+static void TestSuddenDeathNet0230()
+{
+	using namespace Sf0182;
+	const std::string logPath = ActiveSettings::GetUserDataPath("rbtest_0230_sd_net.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(logPath, std::ios::out | std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(logPath);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	const uint32 mgr0 = memory_readU32(RB_SC_MGR), logic0 = s_logicThread, idx0 = s_sessionIndex;
+	const int mode0 = s_rbMode;
+	const bool sess0 = s_rbSession, ready0 = s_rbScReady, on0 = s_rbSfOn, sdnOn0 = s_rbSdnOn, sd0 = s_sdSession, det0 = s_detOn,
+		rerun0 = s_rbRerun, p20 = s_p2;
+	const uint64 frame0 = s_frame;
+	s_logicThread = CurThreadDet();
+	s_rbSfCall = Call;
+	s_detOn = false;                                  // (HLE_BattleSeed's det side not modelled here: TestSuddenDeath0158 has it)
+	s_p2 = false;
+	s_sdSession = false;
+	s_rbRerun = false;
+	constexpr uint32 A = 0x41800000, L = 0x41810000, D = 0x41820000, S = 0x41830000, SEQ = 0x22170000;
+	auto seed = [&](uint32 lr) {
+		PPCInterpreter_t cpu{};
+		cpu.spr.LR = lr;
+		cpu.gpr[4] = 0x805CCC63;
+		cpu.gpr[30] = lr == RB_SDN_SEED_RET ? SEQ : 0x12345;
+		cpu.instructionPointer = SEED_SITE;
+		HLE_BattleSeed(&cpu);
+		CHECK(cpu.gpr[3] == 0x10570000 && cpu.instructionPointer == SEED_SITE + 4);
+	};
+	auto results = [&] {
+		PPCInterpreter_t cpu{};
+		cpu.gpr[1] = 0x22160100;
+		cpu.instructionPointer = RB_SF_RESULTS;
+		HLE_RbSfResults(&cpu);
+	};
+	auto sessionStart = [&](uint32 index) {
+		s_sessionIndex = index;
+		s_rbSession = true;
+		s_frame = 0;
+		RbSfSessionStart();                           // (Rb_SessionInit's call, at the session's first frame)
+	};
+	// the timed match: session 1 (a new battle: nothing to net)
+	auto match = [&] {
+		SfSetup();
+		for (uint32 a : { A, L, D, S })
+			Inst(a);
+		s_rbMode = RB_SYNC;
+		s_rbStopped = false;
+		s_rbSfHooked = true;
+		s_rbSdnReady = true;
+		{
+			std::unique_lock _l(s_rbSfMutex);
+			s_rbSfIn.clear();
+			s_rbSfEv.clear();
+		}
+		sessionStart(1);
+		s_frame = 4;
+		Queue(1, A, 0x10, 1);                         // the stage's custom draw (frame 4 of R229 run 3)
+		Flush();
+		s_frame = 1277;
+		Queue(1, L, 0x20, 2);                         // a left-over: nothing takes it out
+		Flush();
+		s_frame = 2000;
+		Queue(1, D, 0x30, 1);
+		Flush();
+		s_frame = 2001;
+		Queue(2, D, 0, 1);
+		Flush();
+		CHECK(Text(1) == fmt::format("{:08x}", A) && Text(2) == fmt::format("{:08x}", L));
+		s_frame = 7548;
+		s_rbSession = false;                          // the match's session ends ("a new battle seed")
+	};
+
+	// (a) Sudden Death: the tie's re-seed from state 2's enter, Sudden Death's session
+	std::string sdScene1;
+	auto suddenDeath = [&](bool fix) {
+		s_rbSdnOn = fix;
+		match();
+		const uint64 netOut0 = s_rbSfNetOut, runs0 = s_rbSfNetRuns;
+		seed(RB_SDN_SEED_RET);
+		CHECK(s_rbSdnSeed && s_rbSdnSeq == SEQ);
+		sessionStart(2);
+		CHECK(!s_rbSdnSeed);                          // (the mark used)
+		if (fix)
+		{
+			CHECK(Text(1) == fmt::format("{:08x}", A) && Text(2) == fmt::format("{:08x}", L) && s_rbSfNetOut == netOut0 && s_rbSfNetRuns == runs0);
+			CHECK(s_rbSfIn.size() == 2 && s_rbSfBattleFrom == 2 && s_rbSfSession == 3);
+			CHECK(has("[rb] 0230: Sudden Death (the battle carries on: the battle sequence 0x22170000's state 2 enter re-seeded it, 0x02fb82e4): "
+				"0182's net at the session's start skipped, 2 records carried into session 2 (in the scenes 0 / 1 / 1, put in during session 1)"));
+			CHECK(RbSfSessionText() == "0 / 1 / 1 (0230: 2 of them carried from this battle's earlier session at its Sudden Death)");
+		}
+		else
+		{
+			CHECK(Text(1).empty() && Text(2).empty() && s_rbSfNetOut == netOut0 + 2);
+			CHECK(has("[rb] 0230: Sudden Death (the battle carries on: the battle sequence 0x22170000's state 2 enter re-seeded it, 0x02fb82e4), "
+				"CEMU_SMASH4_RB_SD_NET=off: 0182's net at the session's start made (as 0229) on its 2 records"));
+			CHECK(has("[rb] 0182: at the next session's start: instance 0x41800000 (vtable 0x10207b48) taken out of scene 1: put in at frame 4 of "
+				"session 1 and never taken out"));
+		}
+		// Sudden Death's frames: S put in at 10; a restore to 9 at 11 takes S out (put in after the restored point), not the carried ones;
+		// the re-run puts S in again
+		s_frame = 10;
+		Queue(1, S, 0x40, 1);
+		Flush();
+		s_frame = 11;
+		RbSfBeforeRestore(9);
+		RbSfAfterRestore(9);
+		CHECK(Text(1) == (fix ? fmt::format("{:08x}", A) : std::string()));
+		s_frame = 10;
+		Queue(1, S, 0x40, 1);
+		Flush();
+		sdScene1 = Text(1);                           // what Sudden Death draws through
+		CHECK(sdScene1 == (fix ? fmt::format("{:08x} {:08x}", A, S) : fmt::format("{:08x}", S)));
+		// Sudden Death's game set; the battle's teardown takes its own out through the flush (A, S); the results screen's build
+		s_frame = 300;
+		s_rbSession = false;
+		Queue(2, A, 0, 1);
+		Queue(2, S, 0, 1);
+		Flush();
+		const uint64 out1 = s_rbSfNetOut;
+		results();
+		CHECK(Text(0).empty() && Text(1).empty() && Text(2).empty());
+		if (fix)
+		{
+			CHECK(s_rbSfNetOut == out1 + 1);              // L only: the battle's left-over
+			CHECK(has("[rb] 0182: at the results screen's build: instance 0x41810000 (vtable 0x10207b48) taken out of scene 2: put in at frame "
+				"1277 of session 1 and never taken out"));
+			CHECK(has("[rb] 0182: at the results screen's build: the instances the session's frames put in a scene and nothing took out: 1 taken "
+				"out of the scenes (looked at 1)"));
+		}
+		else
+			CHECK(s_rbSfNetOut == out1);
+	};
+	suddenDeath(true);
+	const std::string fixed1 = sdScene1;
+	RbSfLog("test:");
+	CHECK(has("[rb] test: session 2 frame 300: 0230 (CEMU_SMASH4_RB_SD_NET=on): seeds from the battle sequence's state 2 enter (Sudden Death) 1; "
+		"session starts in the same battle that skipped 0182's net 1 (records carried 2), that made it (off) 0"));
+	// without the fix (CEMU_SMASH4_RB_SD_NET=off: 0229's net at Sudden Death's start): the battle's custom draw A taken out for all of it
+	suddenDeath(false);
+	printf("0230: without the fix Sudden Death's scene 1 holds [%s] (its custom draw 0x%08x taken out at its start: no effects drawn); with "
+		"it [%s]\n", sdScene1.c_str(), A, fixed1.c_str());
+	s_rbSdnOn = true;
+
+	// (b) a real new battle (Training / quit: no results' build): a seed from the battle's set-up, 0182's net at its start as before
+	match();
+	seed(0x02FF6A10);
+	CHECK(!s_rbSdnSeed);
+	const uint64 out2 = s_rbSfNetOut;
+	const size_t lines0 = logText().size();
+	sessionStart(2);
+	CHECK(Text(1).empty() && Text(2).empty() && s_rbSfNetOut == out2 + 2 && s_rbSfIn.empty() && s_rbSfBattleFrom == 3);
+	CHECK(logText().find("[rb] 0182: at the next session's start: the instances the session's frames put in a scene and nothing took out: 2 "
+		"taken out of the scenes (looked at 2)", lines0) != std::string::npos && logText().find("[rb] 0230", lines0) == std::string::npos);
+	// a Sudden Death seed then a new battle's (no session between): the new battle's wins
+	match();
+	seed(RB_SDN_SEED_RET);
+	seed(0x02FF6A10);
+	sessionStart(2);
+	CHECK(Text(1).empty() && Text(2).empty() && s_rbSfIn.empty());
+	// the results' build clears the mark (a battle over: no Sudden Death after its results)
+	match();
+	seed(RB_SDN_SEED_RET);
+	results();
+	CHECK(!s_rbSdnSeed);
+	// a re-run's seed changes nothing
+	s_rbRerun = true;
+	seed(RB_SDN_SEED_RET);
+	CHECK(!s_rbSdnSeed);
+	s_rbRerun = false;
+
+	// (c) netplay: 0158's Sudden Death session (state 3's enter; s_sdSession set by RbSdSessionStart before the session's first frame)
+	match();
+	s_sdSession = true;
+	sessionStart(2);
+	CHECK(Text(1) == fmt::format("{:08x}", A) && Text(2) == fmt::format("{:08x}", L) && s_rbSfIn.size() == 2);
+	CHECK(has("[rb] 0230: Sudden Death (the battle carries on: 0158's Sudden Death session, state 3's enter 0x02fb8c30): 0182's net at the "
+		"session's start skipped, 2 records carried into session 2"));
+	s_sdSession = false;
+	// 0230 not ready (a word not as read): 0182's net at Sudden Death's start
+	match();
+	s_rbSdnReady = false;
+	seed(RB_SDN_SEED_RET);
+	CHECK(!s_rbSdnSeed);
+	s_sdSession = true;
+	sessionStart(2);
+	CHECK(Text(1).empty() && Text(2).empty());
+	s_sdSession = false;
+
+	// the install: every word as the three exes have them (0182 hooked): ready; a word not as read: not; 0182 not hooked: not; off: ready
+	// (Sudden Death still noted for the log), its line
+	for (const RbSfWord& w : s_rbSdnWords)
+		memory_writeU32(w.a, w.w);
+	s_rbSfHooked = true;
+	s_rbSdnOn = true;
+	RbSdnInstall();
+	CHECK(s_rbSdnReady && has("[rb] 0230: Sudden Death keeps NU's scenes (CEMU_SMASH4_RB_SD_NET=on): a session that starts in the same battle "
+		"(a seed from the battle sequence's state 2 enter, 0x02fb82e4; or 0158's Sudden Death session) skips 0182's net at its start and carries "
+		"its records on; 10 code words checked"));
+	memory_writeU32(0x02FB82E4, 0x4BDCFB21);
+	RbSdnInstall();
+	CHECK(!s_rbSdnReady && has("[rb] 0230: Sudden Death's scenes NOT kept: 0x02fb82e4 is 0x4bdcfb21, expected 0x4bdcfb1d (bl 0x02D87E00: the "
+		"battle seed (SEED_SITE: its caller 0x02FB82E8)): 0182's net at every session's start (as 0229)"));
+	memory_writeU32(0x02FB82E4, 0x4BDCFB1D);
+	memory_writeU32(0x1014B994, 0);
+	RbSdnInstall();
+	CHECK(!s_rbSdnReady && has("0x1014b994 is 0x00000000, expected 0x02fb8290"));
+	memory_writeU32(0x1014B994, 0x02FB8290);
+	s_rbSfHooked = false;
+	RbSdnInstall();
+	CHECK(!s_rbSdnReady);
+	s_rbSfHooked = true;
+	setenv("CEMU_SMASH4_RB_SD_NET", "off", 1);
+	s_rbSdnOn = !Setting("CEMU_SMASH4_RB_SD_NET") || SettingOn("CEMU_SMASH4_RB_SD_NET");
+	RbSdnInstall();
+	CHECK(!s_rbSdnOn && s_rbSdnReady && has("[rb] 0230: Sudden Death's scenes: off (CEMU_SMASH4_RB_SD_NET=off): 0182's net at every "
+		"session's start, Sudden Death's too (as 0229); 10 code words checked"));
+	unsetenv("CEMU_SMASH4_RB_SD_NET");
+	s_rbSdnOn = !Setting("CEMU_SMASH4_RB_SD_NET") || SettingOn("CEMU_SMASH4_RB_SD_NET");
+	CHECK(s_rbSdnOn);
+
+	for (const RbSfWord& w : s_rbSdnWords)
+		memory_writeU32(w.a, 0);
+	s_rbSfHooked = s_rbSdnReady = s_rbSdnSeed = false;
+	s_rbSdnCarries = s_rbSdnCarried = s_rbSdnSeeds = s_rbSdnOffSkips = 0;
+	s_rbSfCall = RbSfCallGuest;
+	{
+		std::unique_lock _l(s_rbSfMutex);
+		s_rbSfIn.clear();
+		s_rbSfEv.clear();
+	}
+	s_rbSfOn = on0;
+	s_rbSdnOn = sdnOn0;
+	s_rbScReady = ready0;
+	s_rbSession = sess0;
+	s_rbMode = mode0;
+	s_sdSession = sd0;
+	s_detOn = det0;
+	s_p2 = p20;
+	s_rbRerun = rerun0;
+	s_logicThread = logic0;
+	s_sessionIndex = idx0;
+	s_frame = frame0;
+	memory_writeU32(RB_SC_MGR, mgr0);
+	s_log.close();
+	std::remove(logPath.c_str());
+	printf("0230: Sudden Death (the battle sequence's state 2 re-seed, or 0158's session) skips 0182's net at its start and carries the records "
+		"(the battle's custom draws kept, a restore in it as before, the results' net after it takes out only the left-over); a new battle's "
+		"start nets as before; the mark cleared by a new seed and the results, a re-run's seed ignored; the install's words and the setting\n");
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -35784,6 +36052,7 @@ int main()
 	TestDelaySetting0227();                              // 0227
 	TestRerunSkip0228();                                 // 0228
 	TestLoopTop0229();                                   // 0229
+	TestSuddenDeathNet0230();                            // 0230
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

@@ -4205,3 +4205,26 @@ RTX 3080, 4K preset, Cemu's VSync "match emulated display", FIFO, 2 swapchain im
 - **The A/B**: 0229 takes a match's step -> swap from about 49.0 ms to about 17.7 ms, **31 ms (about 1.9 frames) less**, with
   the same frame pacing. Keep 0229 on by default.
 - **Still to run**: run 3 (on, with sync rollbacks and the byte check), for restore times under 0229, which decide 0230.
+
+### R229 run 3: Sudden Death lost its effects (0230)
+
+The user ran `R229_looptop_ab.bat`'s run 3 (0229 on, sync rollbacks every 4 frames back 2, the byte check) and sent
+`R229_RB_logs.zip`: "Extremely snappy like test 1. Some picture stuttering", and "Sudden death also stopped drawing effects".
+- **The cause**: the timed match tied, and Sudden Death began a new det session (session 2) in the same battle. 0182's net at the
+  next session's start took out the 9 instances session 1 had put in NU's scenes and nothing took out (put in at frames 4 - 7547),
+  all of vtable 0x1020B100, **NU::CustomDraw** (the battle's custom-draw hooks, through which the effect library draws). The net
+  assumes the battle was torn down between two sessions; Sudden Death carries the same battle on. R228's (10) and M4_2F's (10)
+  Sudden Death had the same lines. In netplay 0158 starts a new session there too.
+- **The signal**: Sudden Death's session is armed by a battle seed from the battle sequence's state 2 enter (0x02FB82E4, the seed
+  hook's caller 0x02FB82E8), the running sequence re-seeding itself through its own state slot; a battle's start seeds from its set-up
+  (caller 0x02FF6A10). In every log here 0x02FB82E8 came only before a tie's Sudden Death. 0158's Sudden Death session (state 3's enter,
+  netplay) counts too.
+- **0230** (`CEMU_SMASH4_RB_SD_NET`, on by default; `off` is 0229's behaviour): a session that starts in the same battle skips 0182's
+  net and carries 0182's records on, so the results screen's build after Sudden Death (or the next battle's start) nets only the real
+  left-overs; a new battle's start as before. Logged `[rb] 0230: Sudden Death (the battle carries on: ...): 0182's net at the
+  session's start skipped, N records carried into session M ...`. No new hook (10 words checked in the three exes), host-side, no
+  wire or hello change. Details: `cemu/README.md`, "0230".
+- **Numbering**: "0230" above (aborting a restore's abandoned GPU draws) was a plan, not a patch; if it is made it takes a later
+  number.
+- **To run**: a timed match to a tie with rollbacks (R229's run 3 again): Sudden Death's effects drawn, the `[rb] 0230:` line at its
+  start and no 0182 take-outs there, then the results' net after it.

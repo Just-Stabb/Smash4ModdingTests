@@ -4,10 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0229 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0230 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
-  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143, and run 86's crash family's fix (run 72's draw path by default for host / join, NU's command manager's update nodes retired once, the faces' measurement at the DMA'd block), 0144, and run 88's countdown without lockstep (the start held until a stable round trip and agreed, the auto delay decided there), 0145, and run 89's N13C crash fix (the effect manager's end marker kept off the pending display lists, the GPU's indirect buffers checked, the GPU waits bounded), 0146, and the friend kit for run 91 (two PCs over a VPN: each side's own controller, the results screen confirming only the local player, the hello's exe and mod files check, run 90's bad GPU call cut at its list's end), 0147; 0148 - 0227 each in its own section below; and two optimizations ported from Cemu-Poyo (`AlephZeroChill/Cemu-Poyo`, MPL 2.0, credited in `THIRD_PARTY_NOTICES.txt`): more of a re-run pass's draw side skipped, 0228, and the main loop's loop-top order, 0229).
+  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143, and run 86's crash family's fix (run 72's draw path by default for host / join, NU's command manager's update nodes retired once, the faces' measurement at the DMA'd block), 0144, and run 88's countdown without lockstep (the start held until a stable round trip and agreed, the auto delay decided there), 0145, and run 89's N13C crash fix (the effect manager's end marker kept off the pending display lists, the GPU's indirect buffers checked, the GPU waits bounded), 0146, and the friend kit for run 91 (two PCs over a VPN: each side's own controller, the results screen confirming only the local player, the hello's exe and mod files check, run 90's bad GPU call cut at its list's end), 0147; 0148 - 0227 each in its own section below; and two optimizations ported from Cemu-Poyo (`AlephZeroChill/Cemu-Poyo`, MPL 2.0, credited in `THIRD_PARTY_NOTICES.txt`): more of a re-run pass's draw side skipped, 0228, and the main loop's loop-top order, 0229; and R229 run 3's fix for Sudden Death's lost effects (0182's net at a session's start skipped when the battle carries on), 0230).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -51,6 +51,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0147-smash4-friend-kit.patch` | The friend kit (F1, run 91): two PCs over Radmin VPN, each player on their own controller. `CEMU_SMASH4_NET_PADS=remap`: each side's Controller 1 plays its own port, a stand-in pad (`CEMU_SMASH4_NET_OTHER_PAD`, auto: the next controller Cemu has) the other side's; the hellos compare the stand-in's controller type with the other side's own. `CEMU_SMASH4_NET_PEER=any` (the host): the socket on every interface, the peer learned from the first hello. The results screen (`CEMU_SMASH4_NET_RESULTS`, auto): the other side's slot's "confirms here" bit (PLAYERINFO 0x10472888 + slot x 0x3A0 + 0x54, bit 31) cleared at the builder's read (0x0218117C), so only the local player confirms; the fallback reads the other side's pad as unplugged. The hello's hashes: the RPX Cemu loaded (run 90 hashed /vol/code, which Cemu doesn't mount) and the update's patch folder, with plain refusals naming the folders that differ. Run 90's N14AJ command buffer error: a GPU call into a pending display list cut at that list's end (0146's guard kept behind it). Bats `cemu/phase3/F1_host.bat` / `F1_join.bat`, guide `docs/friend-beta-guide.md` (why: "0147" below) |
 | `patches/0228-smash4-rerun-skip-draws.patch` | Ported from Cemu-Poyo's "Level 1" resim skips (MPL 2.0, commit d60bd20; credited in `THIRD_PARTY_NOTICES.txt`). A re-run pass that isn't its batch's last also skips four draw-only sub-calls of the scene's draw (the 2D layers' draws 0x02919E48, two overlays 0x03023DC8 / 0x0287E96C, the UI's second pass 0x0309BF60), on the logic thread inside the main loop's draw side (0x033FA790 to the render's kick) only. `CEMU_SMASH4_RB_SKIP_RENDER`: on (the default), `scene` (0023's alone), `all` (with a test tier of three more), `0` / `off` (nothing skipped, 0023 included); `CEMU_SMASH4_RB_SKIP_CHECK=1` (a test: the batches take turns and the byte check counts differences by turn; `phase3/R228_skip_check.bat`). An `[rb] ... 0228:` line every 600 frames; the hello's information key `~rerunskip` |
 | `patches/0229-smash4-loop-top.patch` | Ported from Cemu-Poyo's loop-top pacing and early swap (MPL 2.0, commit b5db241; credited in `THIRD_PARTY_NOTICES.txt`). In a match's passes the main loop kicks the render, waits for it, ends it, hands it to NU's command manager, then waits for the vsync itself and steps (a cave on the kick's call 0x033FA7BC; the next pass's top skips its wait 0x033026E0 and hand-over 0x03302840); the swap thread's own vsync wait is skipped once per frame handed over and the swap flushed at once (GX2). About two frames less from a pad read to its picture (to be measured). Re-run passes reorder too but don't wait for the vsync; 0133's last render off and 0028's batch-end wait dropped with it. `CEMU_SMASH4_LOOPTOP`: 1 (the default), 0 (the game's order). `[lt] 0229:` lines (applied / off / NOT applied with the word that differs; every 600 live passes), the path in 0139 / 0143's lines; the hello's `looptop=on` (a mix refused); `phase3/R229_looptop_ab.bat` |
+| `patches/0230-smash4-sudden-death-scene-net.patch` | R229 run 3 (sync rollbacks, a timed match tied): "Sudden Death also stopped drawing effects" (R228 the same). Sudden Death is a new session in the same battle, and 0182's net at the next session's start took the battle's live NU::CustomDraw instances (vtable 0x1020B100: how the effect library draws) out of its scenes. Now a session that starts in the same battle (a seed from the battle sequence's state 2 enter, 0x02FB82E4 -> the seed hook's caller 0x02FB82E8; or 0158's Sudden Death session) skips that net and carries 0182's records on, so the results screen's build after Sudden Death (or the next battle's start) nets only the real left-overs; a new battle's start (a seed from its set-up 0x02FF6A10) as before. No new hook (10 words checked, all or none). `CEMU_SMASH4_RB_SD_NET`: on (the default), off (0182's net at every start, as 0229). `[rb] 0230:` lines at the install, at the transition and in 0182's 600-frame line |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -188,6 +189,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0135-smash4-redirect-every-dep
 rem 0136 - 0227: each cemu\patches\0*.patch after 0135 the same way, in file-name order, then:
 git apply path\to\Smash4ModdingTests\cemu\patches\0228-smash4-rerun-skip-draws.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0229-smash4-loop-top.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0230-smash4-sudden-death-scene-net.patch
 git clone https://github.com/HeatXD/GekkoNet dependencies\GekkoNet
 git -C dependencies\GekkoNet checkout 5d7b05cd8cc067e890b34d3c7757c707145fd408
 ```
@@ -11939,7 +11941,8 @@ Checked here (0229):
   relocations, applied before the hooks check the words.
 - The GX2 swap side is stubbed in the store test. Its token rules are reasoned, not run.
 
-0230 (aborting a restore's abandoned GPU draws instead of waiting, Poyo's "abort abandoned GPU draws on restore") isn't made yet.
+The abort of a restore's abandoned GPU draws instead of waiting (Poyo's "abort abandoned GPU draws on restore"; planned here as
+"0230", a number 0230's Sudden Death fix now has) isn't made yet.
 Under 0229 a restore meets the live render already done (above), so 0032 / 0035's waits mostly return at once. Its value is to be
 judged from R229's restore timings first.
 
@@ -11959,6 +11962,106 @@ judged from R229's restore timings first.
   Sent as `cemu-smash4-0228-0229.zip` (the main artifact).
 - Not yet run in the game: 0228's state check (R228), 0229's step -> swap time on / off and with rollbacks (R229), frame
   rate on a slower PC with 0229 on. 0230 (aborting abandoned GPU draws) waits for R229's restore times.
+
+### 0230: Sudden Death keeps NU's scenes (R229 run 3: "Sudden Death also stopped drawing effects")
+
+R229 run 3 (`phase3/R229_looptop_ab.bat` 3: sync rollbacks every 4 frames back 2, the byte check): the timed match tied, the game went
+into Sudden Death, and in Sudden Death no effects were drawn. The probe log, at session 2's start (Sudden Death is a new det session):
+`[rb] 0182: at the next session's start: instance 0x64230dc0 (vtable 0x1020b100) taken out of scene 1: put in at frame 4 of session 1
+and never taken out`, nine such lines (scenes 1 and 2, put in at frames 4 - 7547), then `9 taken out of the scenes`. R228 (10) and M4_2F
+(10) show the same at their Sudden Death. Vtable 0x1020B100's type info (0x1020B0B0) names **NU::CustomDraw**: the battle's custom-draw
+hooks in NU's scenes, through which the effect library draws. 0182's net "at the next session's start" assumed the battle was torn down
+between two sessions. Sudden Death isn't a teardown: the battle's scenes and draw objects carry on, so the net took live instances out.
+0158 starts a new netplay session for Sudden Death too, so netplay had it as well.
+
+What was read (vanilla v288, be400445 and Yuya's d0e095e6: the same words; `check_gameplay_sites.py`'s 0230 sites):
+- **The battle sequence's state slots** (0158's tables: three slots a state, enter / update / exit, 0x1014B344 .. and the second class's
+  0x1014B964 ..): state 2's enter is **0x02FB8290** (0x1014B374 / 0x1014B994), right before state 3's, Sudden Death's 0x02FB8C30
+  (0x1014B38C / 0x1014B9AC).
+- **State 2's enter re-seeds the running battle**: r30 = the sequence (0x02FB82A0 `mr r30, r3`), 0x02FB82DC `lwz r4, 0x24(r30)` (the
+  sequence's seed), **0x02FB82E4 `bl 0x02D87E00`**, the battle seed the probe hooks at its first word (SEED_SITE); so the seed hook sees
+  the caller **0x02FB82E8**. A battle's own set-up seeds from 0x02FF69A8 (0x02FF6A0C, the caller 0x02FF6A10). (0158's note that
+  Sudden Death reaches no battle seed was wrong: it reaches this one, from state 2, not 0x02FF69A8.)
+- **The field logs**: the seed from 0x02FB82E8 came only at a tie's Sudden Death (R228, M4_2F, R229 run 3: at the timed match's frame
+  7548, 128 frames after its game set); every battle's start came from 0x02FF6A10 (288 starts in the logs here) or the room's
+  waiting stage's 0x02FDA3BC (136). In a local run it is this seed that ends the match's det session ("a new battle seed") and arms
+  Sudden Death's.
+- **Why it marks the battle carrying on**: the sequence that seeds is the running one, called through its own state slot; the fighters
+  are re-made in it (0158's 300 %) and the battle's scenes, stage and draw objects are kept. The game's own teardown at the battle's end
+  takes them out through the flush 0182 notes (M4_2F's Sudden Death session: "removes 20", its instances in the scenes 0 / 0 / 0 at
+  its end).
+
+Why this signal and not another:
+- "No results' build since the last session's end" doesn't work: in a local run the det session spans the results screen and the
+  menus (it ends at the next battle's seed), and a Training / quit exit never reaches the results' build; that is the case the net at a
+  session's start is for.
+- A teardown hook would be a new site and a new guess; a class filter (leave NU::CustomDraw alone) would keep a real CustomDraw leak.
+- 0158's enter hook (0x02FB8C30) is placed only in netplay, so a local run has no state 3 signal; the seed hook runs in every run.
+  Both signals are used, so the order of state 2 and state 3 doesn't matter.
+
+What 0230 does (`CEMU_SMASH4_RB_SD_NET`, on by default; `off`: 0229's behaviour, 0182's net at every session's start):
+- **At every battle seed** (SEED_SITE, live passes only): the mark is set when the caller is 0x02FB82E8 (the sequence noted for the log)
+  and cleared by any other caller (a new battle). The results screen's build clears it too.
+- **At a session's start** (0182's `RbSfSessionStart`, at the session's first frame): when the mark is set, or 0158's Sudden Death
+  session is starting (`s_sdSession`, set by 0158's start just before), the battle carries on: 0182's net is skipped and every record
+  (instance, scene) 0182 holds is carried into the new session as it is (its own session and frame kept, so the net's lines stay true).
+  0182's restore bookkeeping starts afresh as before (a restore can't reach before the session's start). The mark is used up.
+- **After Sudden Death**: the battle's teardown takes its own instances out through the flush (noted, so out of the records); the
+  results screen's build (or, without one, the next battle's session start) nets what is left: only the real left-overs.
+- **A new battle's start** (a seed from 0x02FF6A10, 0x02FDA3BC or any other caller): 0182's net as before.
+- **0182's counts**: "this session's instances in the scenes a / b / c" counts the battle's sessions (the carried records with the new
+  session's) and says how many were carried: `(0230: N of them carried from this battle's earlier session at its Sudden Death)`. The
+  net's own counts (runs, taken out) don't move at a skipped net.
+- **Host-side and deterministic**: the mark is a host variable on the logic thread, set from the game's own calls, the same on both
+  PCs; not in the snapshot, no guest memory written, no wire or hello change, no input delay.
+
+Logged:
+- At the install: `[rb] 0230: Sudden Death keeps NU's scenes (CEMU_SMASH4_RB_SD_NET=on): a session that starts in the same battle (...)
+  skips 0182's net at its start and carries its records on; 10 code words checked`; with `off`: `[rb] 0230: Sudden Death's scenes: off
+  (CEMU_SMASH4_RB_SD_NET=off): ...`; a word not as read: `[rb] 0230: Sudden Death's scenes NOT kept: 0x.. is 0x.., expected 0x.. (what):
+  0182's net at every session's start (as 0229)`. Nothing when 0182 isn't on (its own line says why).
+- At the transition: `[rb] 0230: Sudden Death (the battle carries on: the battle sequence 0x...'s state 2 enter re-seeded it,
+  0x02fb82e4): 0182's net at the session's start skipped, N records carried into session M (in the scenes a / b / c, put in during
+  session K); the results screen's build or the next battle's start nets them` (or `... 0158's Sudden Death session, state 3's enter
+  0x02fb8c30 ...`); with `off`: `[rb] 0230: Sudden Death (...), CEMU_SMASH4_RB_SD_NET=off: 0182's net at the session's start made (as
+  0229) on its N records`.
+- With 0182's line every 600 frames and at the session's end, once there has been one: `[rb] ... 0230 (CEMU_SMASH4_RB_SD_NET=on): seeds
+  from the battle sequence's state 2 enter (Sudden Death) N; session starts in the same battle that skipped 0182's net N (records
+  carried N), that made it (off) N` (since the install).
+
+The words checked at the install, all or none (only when 0182 is hooked): 0x02FB8290 `mflr r0`, 0x02FB82A0 `mr r30, r3`, 0x02FB82DC
+`lwz r4, 0x24(r30)`, 0x02FB82E4 `bl 0x02D87E00`, 0x02FB82E8 `lwz r12, 0x37c(r30)`, 0x02FF6A0C `bl 0x02D87E00`, and the slots 0x1014B374 /
+0x1014B994 (0x02FB8290), 0x1014B38C / 0x1014B9AC (0x02FB8C30). No hook is placed; the seed hook (SEED_SITE, checked by the probe's
+install) already runs.
+
+Checked here (0230):
+- The chain 0101 - 0230 applies at `29f2f1f` in `LC_ALL=C` order (126 patches), giving the same tree the patch was made from.
+- `rollback_store_test.cpp` `TestSuddenDeathNet0230` (35 checks), on Sf0182's model of the scene manager: a timed match's session puts
+  A (a custom draw the battle keeps), L (a left-over) and D (in and out) in; the tie's re-seed through `HLE_BattleSeed` from 0x02FB82E8
+  starts Sudden Death's session: nothing taken out, the two records carried, the log line, 0182's count text; a restore in Sudden Death
+  takes out only its own S; the teardown's removes (A, S) through the flush, then the results' build takes out L only. **Without the
+  fix** (the same scenario, `CEMU_SMASH4_RB_SD_NET=off`): A and L taken out at Sudden Death's start, its scene 1 holds [41830000]
+  against [41800000 41830000] with it (the battle's custom draw gone for all of Sudden Death). A real new battle (a seed from 0x02FF6A10,
+  no results' build): 0182's net takes both out, no 0230 line; a Sudden Death seed followed by a new battle's: the net; the results'
+  build clears the mark; a re-run's seed changes nothing; 0158's Sudden Death session carries the same; 0230 not ready: the net; the
+  install (ready, a code word and a slot not as read, 0182 not hooked, off).
+- The whole store test (built with `run_rollback_store_test.sh`'s commands on that tree): all passed on two of three runs; the first had
+  5 failures in 0158's two-Cemu Time tie (that side's Sudden Death session not started over loopback: `started 0`; the timed Stock tie
+  passed), a timing case in a test 0230 doesn't reach (no 0182 / 0230 install in it); the next two runs passed it (58 frames the same).
+- `Smash4Probe.cpp` compiles in the store test's build (g++ 13, `-std=c++20`).
+- `check_gameplay_sites.py`: 6 code sites and 4 data words for 0230, the same in the vanilla exe, be400445 and d0e095e6 (0 of 3631
+  differ on each). `rpx_reloc_at.py` exit 0 on the 10 words (no relocation on the code words; the slots carry the exe's own ADDR32
+  to .text). `check_loaded_words.py`: 0 ERROR on the three exes.
+
+Risks (inferred, for the field run):
+- That state 2's enter is reached only on the way into Sudden Death (seen so in every log here; its callers through the state slots
+  weren't traced to the state change). If it were reached for another kind of restart in a running battle, the battle would carry on
+  there too, which is what the carry assumes.
+- A real left-over from the timed match now stays in its scene through Sudden Death (up to its end), as any left-over waits for the
+  battle's end in one session.
+
+The number 0230 was earlier named for aborting a restore's abandoned GPU draws (Poyo's, above); if that is made, it takes a later
+number.
 
 ## Updating the base
 

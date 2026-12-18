@@ -3990,6 +3990,25 @@ DATA_SITES += [
     (0x100B1D74, 0x028FA184, "0229: BattleUiManager's vtable slot: its update (wrapped: a live match's passes)"),
 ]
 
+# 0230 (R229 run 3: Sudden Death lost its effects): the battle sequence's state 2 enter (its slots in the two classes' state tables, in
+# DATA_SITES, right before state 3's: Sudden Death) re-seeds the running battle before Sudden Death: its seed call 0x02FB82E4 with the
+# sequence's +0x24 (the probe's seed hook sees the caller 0x02FB82E8); a battle's own set-up seeds at 0x02FF6A0C (a new battle). No new
+# hook: 0230 reads the seed hook's LR
+SITES += [
+    (0x02FB8290, "mflr r0", "0230: mflr r0: the battle sequence's state 2 enter"),
+    (0x02FB82A0, "mr r30, r3", "0230: mr r30, r3: the sequence"),
+    (0x02FB82DC, "lwz r4, 0x24(r30)", "0230: lwz r4, 0x24(r30): the sequence's seed"),
+    (0x02FB82E4, "bl 0x2d87e00", "0230: bl 0x2d87e00: the battle seed (its caller 0x02FB82E8: Sudden Death's)"),
+    (0x02FB82E8, "lwz r12, 0x37c(r30)", "0230: lwz r12, 0x37c(r30): after it, the same sequence goes on"),
+    (0x02FF6A0C, "bl 0x2d87e00", "0230: bl 0x2d87e00: a battle's own seed (its set-up 0x02FF69A8: a new battle)"),
+]
+DATA_SITES += [
+    (0x1014B374, 0x02FB8290, "0230: the battle sequence's state slots: state 2's enter"),
+    (0x1014B38C, 0x02FB8C30, "0230: state 3's enter (Sudden Death, 0158's)"),
+    (0x1014B994, 0x02FB8290, "0230: the second class's slots: state 2's enter"),
+    (0x1014B9AC, 0x02FB8C30, "0230: its state 3's enter"),
+]
+
 # 0188: be400445's biome cave (biome_select_cave.py; the hook H8 at 0x04B7F144): checked only where 0x02D1FDD8 branches to it
 # (the vanilla exe has no cave: "absent", not a difference)
 CAVE_SITE = 0x02D1FDD8
