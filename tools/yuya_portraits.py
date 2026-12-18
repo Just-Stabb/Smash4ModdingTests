@@ -71,7 +71,7 @@ face's eye midpoint E and its eye-to-chin height s (the same measure on every fi
 - Highway Star stays wherever the crop takes him in (chr_11 / 13 / 90 and the strip chr_12: ASBR's composition).
 - stock_90: the head alone (yuya_head), fitted into the box Rosalina's head takes in her icon, with her icon's dark
   outline and drop shadow (ultimate_portraits.style_fit on her icon).
-- chrn_11 / chrn_12 / chrn_40: "YUYA FUNGAMI" in the game's plate style (tools/sm4shclonetool plates: small capitals,
+- chrn_11 / chrn_12 / chrn_40: "YUYA" (the user's Dec 18 rename; "YUYA FUNGAMI" before) in the game's plate style (tools/sm4shclonetool plates: small capitals,
   outline, drop shadow) in Rosalina's plates' colours and layout; the game's own plates have no Y / F / G / M among
   the glyph sources here.
 """
@@ -120,7 +120,7 @@ STOCK_CUT = 0.12                                      # stock_90: the head cut t
 PLAIN = ('chr_11', 'chr_12', 'chr_13', 'chr_70', 'chr_90')
 HEX = ('chr_00', 'chr_10')
 PLATES = ('chrn_11', 'chrn_12', 'chrn_40')
-PLATE_TEXT = 'Yuya Fungami'
+PLATE_TEXT = 'Yuya'
 UI = 'Yuya'
 
 

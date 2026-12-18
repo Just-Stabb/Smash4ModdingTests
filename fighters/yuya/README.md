@@ -1,8 +1,8 @@
 # Yuya Fungami (`yuya`): phase 1
 
 Yuya Fungami (JoJo's Bizarre Adventure, from All-Star Battle R: ASBR) with his Stand Highway Star, as a **new kind
-`0x4A`**: folder `fighter/yuya`, Capitalised name `Yuya`, character id **68**, menu name **"Yuya Fungami"**, subtitle
-**"Speed King"**, on **Rosalina's base** (`rosetta`, `0x27`). Highway Star is **his own Luma**: weapon kind **`0x1AB`**
+`0x4A`**: folder `fighter/yuya`, Capitalised name `Yuya`, character id **68**, menu name **"Yuya"** (the user, Dec 18: "Rename Yuya from \"Yuya Fungami\" to Yuya";
+phase 1 to the follow-ups package shipped "Yuya Fungami"), subtitle **"Speed King"**, on **Rosalina's base** (`rosetta`, `0x27`). Highway Star is **his own Luma**: weapon kind **`0x1AB`**
 (a copy of Rosalina's `tico`, article 0 of Yuya's own article list), driven by its own MSC.
 
 Phase 1 is a test of the one thing the whole design rests on (`docs/yuya-build-plan.md` 2.1 / 2.2): **can Luma be
@@ -63,7 +63,8 @@ kinds past 0x1AA left out), so the earlier chain steps make the same bytes whate
 - `sound/config/commonsoundtable.csb`: the user's file plus record 0x47 for Yuya = Rosalina's (`fighter_extras.py
   common ... --only yuya`).
 - `ui/message/melee.msbt` (English): the user's with MmelCharaN_68 "Yuya Fungami", the C / R "YUYA FUNGAMI", the
-  subtitle "Speed King". French / Spanish: not shipped (the user's files hold no port names).
+  subtitle "Speed King". Renamed Dec 18 (follow-ups package): N "Yuya", C / R "YUYA" (`extra_kinds.json` title "Yuya";
+  phase 1's file with the three texts set, every other text unchanged, round trip checked). French / Spanish: not shipped (the user's files hold no port names).
 - `ui/replace/chr/...`: Rosalina's vanilla portraits under Yuya's names (47 files, texture ids 0x28010900 -
   0x2801092E); `chr_40` / `chrn_41` don't exist for her in the UI dump.
 
@@ -244,7 +245,7 @@ support on a plain copy). Still to see in game.
 
 ## What to test in game (no debug build needed)
 
-Install the package, pick **Yuya Fungami** (Rosalina's art, id 68), Training mode or a match.
+Install the package, pick **Yuya** (Rosalina's art, id 68), Training mode or a match.
 
 1. **At the start Highway Star is off** (nothing next to Yuya). Hold shield and press special on the ground: Yuya drops
    his shield, and a few frames in **Luma appears just behind his shoulder**. Do it again: he disappears.
@@ -675,9 +676,10 @@ c04 - c07 repeat them). Phase 2's (all rendered, `build` without `--art`, still 
   50) s 40; chr_10 E (93, 63) s 40). Every corner clear (port_check U7).
 - stock_90: his head alone (cut under the chin), fitted into Rosalina's head box with her icon's dark outline (her rim's
   colour, 44 / 44 / 44) and drop shadow.
-- chrn_11 / chrn_12 / chrn_40 (the name plates, image-based: the game draws no text there): "YUYA / FUNGAMI" in the
-  game's plate style (`tools/sm4shclonetool` plates, DF Mincho SU) in Rosalina's plates' colours and layout. The
-  msbt text (melee.msbt) is phase 1's.
+- chrn_11 / chrn_12 / chrn_40 (the name plates, image-based: the game draws no text there): "YUYA / FUNGAMI" (since the
+  Dec 18 rename "YUYA", one line: `PLATE_TEXT`; the rebuild changed only these three files) in the game's plate style
+  (`tools/sm4shclonetool` plates, DF Mincho SU) in Rosalina's plates' colours and layout. The msbt text (melee.msbt) is
+  phase 1's (renamed Dec 18).
 - Contact sheet (every set and colour beside Rosalina and the user's Marth / Ike / Link / Robin / Hero) and the select
   grid (`gigamac_build.py css-preview` with the user's chr_10 and his) are in the package's `previews/`.
 - The art update (scratch `yuya_ui2/ui/`, on top of phase 2): the 35 files that changed (chr_00 x8, chr_10, chr_11 x8,

@@ -808,7 +808,7 @@ def ini_text(s):
 def write_forge(rows, fgroups, bnames, fprows, out):
     d = os.path.join(out, 'SmashForge', 'param_labels')
     os.makedirs(d, exist_ok=True)
-    L = [';Yuya Fungami (kind 0x4A, Rosalina\'s slot) and Highway Star (her Luma article): fighter_param_vl_yuya.bin.',
+    L = [';Yuya (kind 0x4A, Rosalina\'s slot) and Highway Star (her Luma article): fighter_param_vl_yuya.bin.',
          ';Written by tools/yuya_param_labels.py; full descriptions: reference/params/vl/Yuya_and_Highway_Star.csv.',
          ';Labels: "Stand on:" a Stand-on stat, "HS:" read for Highway Star, "Stand off:" a Stand-off special,',
          ';"unused:" nothing reads this file\'s copy for Yuya, "?" read but its effect is not traced.',
@@ -875,10 +875,10 @@ def write_forge(rows, fgroups, bnames, fprows, out):
     open(os.path.join(d, 'fighter_param_vl_yuya.ini'), 'w', newline='\r\n').write('\n'.join(L) + '\n')
     pos = fprows[0]['entry_pos']
     F = ['name=^fighter_param$',
-         ';Yuya Fungami\'s row (kind 0x4A) of fighter_param.bin, added to Forge\'s fighter_param.ini.',
+         ';Yuya\'s row (kind 0x4A) of fighter_param.bin, added to Forge\'s fighter_param.ini.',
          ';Every label here names entry %d only, so no other fighter\'s row changes. Forge\'s own value labels' % pos,
          ';(fighter_param.ini, listed first) win for the values they name; these fill the rest.',
-         '[Entry]', 'group=1', 'entry=%d' % pos, 'name=Yuya Fungami (0x4A)']
+         '[Entry]', 'group=1', 'entry=%d' % pos, 'name=Yuya (0x4A)']
     for r in fprows:
         nm = r['name'] or 'value %d' % r['index']
         if r['index'] in {idx for _k, idx, _n, _d in STATS}:
@@ -891,8 +891,8 @@ def write_forge(rows, fgroups, bnames, fprows, out):
     return d
 
 
-README_TXT = """Smash Forge labels for Yuya Fungami / Highway Star
-==================================================
+README_TXT = """Smash Forge labels for Yuya / Highway Star
+==========================================
 
 param_labels\\fighter_param_vl_yuya.ini   his vl file (data\\param\\fighter\\fighter_param_vl_yuya.bin)
 param_labels\\fighter_param_yuya.ini      his row (entry %(pos)d) of data\\param\\fighter\\fighter_param.bin
@@ -950,7 +950,7 @@ def write_xlsx(rows, fprows, hs, body, cons, out):
     head_fill = PatternFill('solid', fgColor='404040')
     head_font = Font(bold=True, color='FFFFFF')
     intro = [
-        ['Yuya Fungami / Highway Star: params'],
+        ['Yuya / Highway Star: params'],
         ['Files: data/param/fighter/fighter_param_vl_yuya.bin (sheets "vl ..."), data/param/fighter/fighter_param.bin '
          'row 74 (sheet "fighter_param row 74"). Values are the shipped ones (vl params package).'],
         ['Edit vl values with Smash Forge (labels: SmashForge/param_labels) or python3 tools/fighter_param_vl.py set '

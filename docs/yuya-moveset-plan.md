@@ -56,7 +56,7 @@ Technical (on hold, docs/moveset-mapper.md; Kirby's copy waits for the next Kirb
 
 ## The user's answers (build questions)
 
-- **Name:** "Yuya Fungami", subtitle "Speed King".
+- **Name:** "Yuya Fungami", subtitle "Speed King". (Renamed "Yuya" at the user's request, Dec 18.)
 - **Grab and throws:** his ASBR grab (`atk_nage_str`) for grab / dash grab / pivot grab, ASBR's forward throw
   (`atk_6nage_hit`) and back throw (`atk_4nage_hit`), in both forms. Still open: pummel, up and down throws.
 - **Stand toggle:** no cooldown; it has its own startup and end lag (ASBR's `STY_S_IN` / `STY_S_OUT`); the Stand

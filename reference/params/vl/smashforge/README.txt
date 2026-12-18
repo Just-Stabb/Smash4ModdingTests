@@ -1,5 +1,5 @@
-Smash Forge labels for Yuya Fungami / Highway Star
-==================================================
+Smash Forge labels for Yuya / Highway Star
+==========================================
 
 param_labels\fighter_param_vl_yuya.ini   his vl file (data\param\fighter\fighter_param_vl_yuya.bin)
 param_labels\fighter_param_yuya.ini      his row (entry 74) of data\param\fighter\fighter_param.bin

@@ -409,7 +409,7 @@
       "cap": "Yuya",
       "base": "rosetta",
       "ai": "base",
-      "ui": {"id": 68, "name": "Yuya", "title": "Yuya Fungami", "subtitle": "Speed King", "series": "jojo"},
+      "ui": {"id": 68, "name": "Yuya", "title": "Yuya", "subtitle": "Speed King", "series": "jojo"},
       "weapons": {
         "tico": "0x1AB"
       },
