@@ -3255,6 +3255,12 @@ Not planned work: the assumption above (PC only) still holds. If a Wii U version
   version becomes planned work once the Cemu-Poyo ports (Cemu patches 0228 onwards: fewer render calls on re-runs, the
   loop-top lag fix, aborting abandoned GPU draws; `docs/rollback-phase3.md`) are measured. The first step is still
   the console measurement above: one re-run frame and one save's copy, on a console.
+- **A condition, not only a goal** (the user, 2026-12-18): "I'd want Wii U rollback only if we can make it cross compatible
+  with Cemu". A console-only version isn't wanted. Before any console rollback work, show that a console and Cemu stay bit for bit
+  in step: the same saved and restored state, and the same determinism hooks on both sides.
+  - First check: record the same match's per-frame state hashes (our checksum log) on a console and on Cemu, from the same
+    inputs, and compare them.
+  - Only if they match frame for frame is the console version worth building.
 - Our game-aware design (a known set of saved regions, re-run passes that skip the render) is the one that can carry
   over to a console. Cemu-Poyo's whole-machine snapshot (all RAM, threads, GPU state) needs an emulator.
 - **Running core 0 and core 1 in parallel (deferred; keep for later).** Suggested by Cemu-Poyo's author: core 0's
