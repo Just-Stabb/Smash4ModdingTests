@@ -4,10 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0230 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0231 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
-  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143, and run 86's crash family's fix (run 72's draw path by default for host / join, NU's command manager's update nodes retired once, the faces' measurement at the DMA'd block), 0144, and run 88's countdown without lockstep (the start held until a stable round trip and agreed, the auto delay decided there), 0145, and run 89's N13C crash fix (the effect manager's end marker kept off the pending display lists, the GPU's indirect buffers checked, the GPU waits bounded), 0146, and the friend kit for run 91 (two PCs over a VPN: each side's own controller, the results screen confirming only the local player, the hello's exe and mod files check, run 90's bad GPU call cut at its list's end), 0147; 0148 - 0227 each in its own section below; and two optimizations ported from Cemu-Poyo (`AlephZeroChill/Cemu-Poyo`, MPL 2.0, credited in `THIRD_PARTY_NOTICES.txt`): more of a re-run pass's draw side skipped, 0228, and the main loop's loop-top order, 0229; and R229 run 3's fix for Sudden Death's lost effects (0182's net at a session's start skipped when the battle carries on), 0230).
+  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143, and run 86's crash family's fix (run 72's draw path by default for host / join, NU's command manager's update nodes retired once, the faces' measurement at the DMA'd block), 0144, and run 88's countdown without lockstep (the start held until a stable round trip and agreed, the auto delay decided there), 0145, and run 89's N13C crash fix (the effect manager's end marker kept off the pending display lists, the GPU's indirect buffers checked, the GPU waits bounded), 0146, and the friend kit for run 91 (two PCs over a VPN: each side's own controller, the results screen confirming only the local player, the hello's exe and mod files check, run 90's bad GPU call cut at its list's end), 0147; 0148 - 0227 each in its own section below; and two optimizations ported from Cemu-Poyo (`AlephZeroChill/Cemu-Poyo`, MPL 2.0, credited in `THIRD_PARTY_NOTICES.txt`): more of a re-run pass's draw side skipped, 0228, and the main loop's loop-top order, 0229; and R229 run 3's fix for Sudden Death's lost effects (0182's net at a session's start skipped when the battle carries on), 0230; and the stutter at a match's start and end with the slow-pass diagnostic, 0231).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -52,6 +52,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0228-smash4-rerun-skip-draws.patch` | Ported from Cemu-Poyo's "Level 1" resim skips (MPL 2.0, commit d60bd20; credited in `THIRD_PARTY_NOTICES.txt`). A re-run pass that isn't its batch's last also skips four draw-only sub-calls of the scene's draw (the 2D layers' draws 0x02919E48, two overlays 0x03023DC8 / 0x0287E96C, the UI's second pass 0x0309BF60), on the logic thread inside the main loop's draw side (0x033FA790 to the render's kick) only. `CEMU_SMASH4_RB_SKIP_RENDER`: on (the default), `scene` (0023's alone), `all` (with a test tier of three more), `0` / `off` (nothing skipped, 0023 included); `CEMU_SMASH4_RB_SKIP_CHECK=1` (a test: the batches take turns and the byte check counts differences by turn; `phase3/R228_skip_check.bat`). An `[rb] ... 0228:` line every 600 frames; the hello's information key `~rerunskip` |
 | `patches/0229-smash4-loop-top.patch` | Ported from Cemu-Poyo's loop-top pacing and early swap (MPL 2.0, commit b5db241; credited in `THIRD_PARTY_NOTICES.txt`). In a match's passes the main loop kicks the render, waits for it, ends it, hands it to NU's command manager, then waits for the vsync itself and steps (a cave on the kick's call 0x033FA7BC; the next pass's top skips its wait 0x033026E0 and hand-over 0x03302840); the swap thread's own vsync wait is skipped once per frame handed over and the swap flushed at once (GX2). About two frames less from a pad read to its picture (to be measured). Re-run passes reorder too but don't wait for the vsync; 0133's last render off and 0028's batch-end wait dropped with it. `CEMU_SMASH4_LOOPTOP`: 1 (the default), 0 (the game's order). `[lt] 0229:` lines (applied / off / NOT applied with the word that differs; every 600 live passes), the path in 0139 / 0143's lines; the hello's `looptop=on` (a mix refused); `phase3/R229_looptop_ab.bat` |
 | `patches/0230-smash4-sudden-death-scene-net.patch` | R229 run 3 (sync rollbacks, a timed match tied): "Sudden Death also stopped drawing effects" (R228 the same). Sudden Death is a new session in the same battle, and 0182's net at the next session's start took the battle's live NU::CustomDraw instances (vtable 0x1020B100: how the effect library draws) out of its scenes. Now a session that starts in the same battle (a seed from the battle sequence's state 2 enter, 0x02FB82E4 -> the seed hook's caller 0x02FB82E8; or 0158's Sudden Death session) skips that net and carries 0182's records on, so the results screen's build after Sudden Death (or the next battle's start) nets only the real left-overs; a new battle's start (a seed from its set-up 0x02FF6A10) as before. No new hook (10 words checked, all or none). `CEMU_SMASH4_RB_SD_NET`: on (the default), off (0182's net at every start, as 0229). `[rb] 0230:` lines at the install, at the transition and in 0182's 600-frame line |
+| `patches/0231-smash4-match-edge-hitches.patch` | The user: "Can you fix the long stutter at the start and end of each match?" (R228, R229). The end with rollbacks (1.6 - 1.9 s at the results' load) was 0142's eviction past its cap, an O(n^2) scan for the oldest block per block: now one sort a save, the same blocks in the same order (`CEMU_SMASH4_RB_QUARANTINE_EVICT`: sort, scan). The start's rollback set-up (137 - 192 ms at frame 1): the OS-object scan's search and the mirror's fill on the set-up's threads (`CEMU_SMASH4_RB_SETUP_THREADS`, half the PC's, 4 at most), the mirror's memory kept across sessions (`CEMU_SMASH4_RB_MIRROR_KEEP`, on) and made before the battle on a host thread (`CEMU_SMASH4_RB_MIRROR_EARLY`, on). A netplay match's end: the 300 ms linger on the main loop's passes, one GekkoNet poll each (`CEMU_SMASH4_NET_LINGER`: frames, block). The diagnostic for the rest (the game's own load, Cemu's compiles, the attribution): every main-loop pass of 25 ms or more logged in normal play, `[slow] 0231:` lines (the frame, the guest threads' times, idle, the swap / presents / vsyncs, the probe's work, the file commands, Cemu's shader and pipeline compiles; `CEMU_SMASH4_SLOW_PASS_MS`, `CEMU_SMASH4_SLOW_PASS_MAX`), and the set-up's parts (`[rb] 0231:`). Game state, the snapshot, the wire and the hello unchanged |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -190,6 +191,7 @@ rem 0136 - 0227: each cemu\patches\0*.patch after 0135 the same way, in file-nam
 git apply path\to\Smash4ModdingTests\cemu\patches\0228-smash4-rerun-skip-draws.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0229-smash4-loop-top.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0230-smash4-sudden-death-scene-net.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0231-smash4-match-edge-hitches.patch
 git clone https://github.com/HeatXD/GekkoNet dependencies\GekkoNet
 git -C dependencies\GekkoNet checkout 5d7b05cd8cc067e890b34d3c7757c707145fd408
 ```
@@ -12083,6 +12085,129 @@ Risks (inferred, for the field run):
 
 The number 0230 was earlier named for aborting a restore's abandoned GPU draws (Poyo's, above); if that is made, it takes a later
 number.
+
+### 0231: the stutter at a match's start and end (the user: "Can you fix the long stutter at the start and end of each match?")
+
+What was read: R229's logs (runs 1 - 3 and run 3 again at 120 Hz) and R228's: the `[read N] frame ms avg / max` lines (the time
+between two pad reads of channel 0, 60 reads a window), 0063's LP lines, the `[rb] session ... set up in` / 0151 mirror lines and
+0142's lines; and the probe's code for a battle's start (Det_OnBattleSeed, Det_StartSession, Rb_SessionInit, RbBuildRegions,
+RbScanOsObjects, the attribution at frames 120 - 122) and end (MatchOverAt, Rb_OnStepEnd, RbSave's hooks, 0142's RbQzAtSave, RbNetEnd,
+Session::End, Det_EndSession, Rb_SessionEnd).
+
+What each hitch was (the evidence, the cost, whose):
+- **The match's end with rollbacks: 1.6 - 1.9 s, ours (0142).** R228 `[read 20160] ... max 1599.02` (session 2's 600-frame line:
+  `saves 600 (3.381 ms avg, 1593.536 max`, 0142 `freed early over the cap 8638`), R229 run 3 `[read 14160] ... max 1879.85`, its run at
+  120 Hz `[read 13260] ... max 1890.32`; each window holds 0142's `the quarantine holds 0x16.. bytes, over its cap (0x1000000 ...) ...
+  freed early at the live save of frame N`, at the results screen's load (the game frees most of NU's graphics heap in one frame: ~22
+  MiB held against the 16 MiB cap). 0142's eviction picked the oldest held block by a scan of the whole map, once per block freed early:
+  O(n^2), thousands of blocks against a map of tens of thousands, in one save on the logic thread. The runs without rollbacks have
+  none of it (their end: 204 / 253 ms, below).
+- **The rollback set-up at a session's frame 1: 137 - 192 ms, ours (0007 / 0151).** `set up in 137 ms` (run 3 at 120 Hz), 146 / 179
+  (run 3, sessions 1 and 2), 192 / 187 (R228); of it the mirror's allocation and first fill 71 - 123 ms (`allocated and filled ... in N
+  ms`: 778 MiB, 199308 pages), the rest (~65 ms) the region set, chiefly (from the code; the new `[rb] 0231:` line splits it) the
+  OS-object scan of every region word by word (RbScanOsObjects). Not in the LP lines (0063's timing starts after it). Sudden Death is a new session: the set-up again.
+- **The battle's own start: ~170 ms, not ours.** The start window's longest frame is the same with and without rollbacks (R229 run 1
+  173.7, run 2 166.5, run 3 160.6 - 205) and the menus' scene changes take 248 - 263 ms in every run, sessions or not: the game's load
+  and Cemu (file reads, shader / pipeline compiles); the diagnostic below names it in the next run.
+- **The attribution at frames 119 - 122: 28 - 77 ms (LP lines 32 / 45 / 64 / 77, run 3 at 120 Hz), ours, kept.** It finds the snapshot's
+  exclusions (it adds them), in netplay at frame 120 by the preset (P172). Not moved here: it is functional; moving it earlier or
+  spreading it is a separate change with its own run.
+- **A netplay match's end: 300 ms more, ours (0127).** `Session::End(why, lingerMs = 300)` polled GekkoNet in a loop on the logic
+  thread for 300 ms (the other side's last inputs) at every netplay match's end, then wrote the recording. Not in R229's logs (no
+  netplay), read from the code.
+- **The results' load without rollbacks: 204 / 253 ms, not ours** (runs 1 / 2: no session work there); the diagnostic names it.
+
+What 0231 changes (each its own setting; game state, the snapshot, the wire and the hello unchanged):
+- **0142's eviction by one sort a save** (`CEMU_SMASH4_RB_QUARANTINE_EVICT`: `sort`, the default; `scan`: 0142's): the held blocks
+  sorted by their hold order once, then freed oldest first while over the cap: the same blocks in the same order (the store test
+  checks it against the scan), O(n log n). The store test's 12000 held / 8134 freed early: 1.8 ms against 357 - 413 ms by the scan.
+  The guest frees themselves (one call each) are as before.
+- **The set-up's own threads** (`CEMU_SMASH4_RB_SETUP_THREADS`, by default half the PC's threads, 4 at most; 1: the logic thread
+  alone): the OS-object scan's search over a region of 16 MiB or more is split over them (reads of guest memory only; what they find
+  is handled on the logic thread in address order, so the exclusions and the log lines are the same), and the mirror's first fill is
+  copied in 16 MiB pieces on them (the same bytes as RbCopyAll). This VM: the scan of 778 MiB 320 -> 97 ms on 4 threads, the copy
+  68 - 98 -> 43 - 54 ms.
+- **The mirror's memory kept across sessions** (`CEMU_SMASH4_RB_MIRROR_KEEP`, on; off: given back at the session's end, as 0151):
+  the next session's set-up (Sudden Death's too) only fills it. It stays in host RAM (778 MiB with the Extended Memory pack) in the
+  menus after the first rollback session.
+- **The mirror's memory made before the battle** (`CEMU_SMASH4_RB_MIRROR_EARLY`, on): at a battle's arming, when no kept mirror is
+  big enough, a host thread makes it (its pages touched) during the battle's load: the last session's size, else what the regions'
+  heaps hold now, with 256 MiB more room (not touched) for a heap made after the seed. The set-up waits for that thread, takes the
+  memory when it is big enough (a kept or early one within its room grows without moving), else makes it as before. Host memory only:
+  the thread never touches guest memory or the store.
+- **The netplay linger on the main loop's passes** (`CEMU_SMASH4_NET_LINGER`: `frames`, the default; `block`: 0127's): End returns
+  at once (the session is no longer Active, nothing it would answer is kept), and `Session::Tick` (from the main loop's scene step
+  hook, once a pass) polls GekkoNet once and resends this PC's 'Z' every 20 ms; the linger ends once 300 ms went by **and** one poll
+  per 16 ms of it was made (19: a long pass doesn't shorten it), then the recording, the leave and the end's log lines (`[net] the
+  GekkoNet session ends: ...`, now about 300 ms after the match's end). A Start while lingering finishes it first (polled out as End
+  would have); the title's shutdown cuts it at the next pass; the next title's install and the session's destructor finish it at
+  once (the recording written). `RecordingPath()` names the file to be written while lingering (the result line's "recorded to").
+- **The slow-pass diagnostic** (`CEMU_SMASH4_SLOW_PASS_MS`, 25 ms; 0: off; `CEMU_SMASH4_SLOW_PASS_MAX`, 200): on in normal play (the
+  preset leaves it at its defaults), in and outside rollback sessions, wherever the main loop's scene step hook runs (determinism on,
+  as the preset has it). A pass is from one live scene step of the main loop to the next (a batch's re-run passes are folded into the
+  live pass they run in). Its costs: two clock reads a guest thread switch (OnThreadLoad / OnThreadStore), a few atomics a pass, a
+  clock read per probe log line; a line only for a slow pass.
+
+Logged (0231):
+- At the probe's install: `[slow] 0231: main-loop passes of 25 ms or more logged (CEMU_SMASH4_SLOW_PASS_MS; the first 200 of a session
+  or of the menus between two, CEMU_SMASH4_SLOW_PASS_MAX, then those of 100 ms or more, 100 more): where the time went` (or `... is off`).
+- A slow pass: `[slow] 0231: pass P (session S frame F[, rollback] | the menus[ after session S]), T ms[ with N re-run passes]: threads
+  'name' X (the main loop), 'name' X, ... [, N more X]; idle X; [the game's swap at +X, ][N presents (the last at +X, the longest X ms),
+  ]N vsyncs[; probe: rb set-up X, saves X, of them 0142's quarantine X, restores X, netplay X, checksums X, the attribution X, the
+  session's end X, log X (N lines)][; files: N opens, N reads (X MiB), N writes (N on the main loop's thread)][; Cemu: N shaders
+  compiled X ms (on the GPU thread X), N waits for a shader's compile X ms (on the GPU thread X), N pipelines made X ms (on the GPU
+  thread X)]`. The threads' times are guest threads' host time in the pass (the top 4 of 0.5 ms or more, the rest summed); idle is the
+  rest (no guest thread ran: Cemu waited for the GPU, a vsync, a timer or a file). The probe's work is inside the threads' times. The
+  compiles are Cemu's Vulkan shader compiles (`RendererShaderVk::CompileInternal`), waits for a compile (`PreponeCompilation`: on the
+  GPU thread a stall) and pipelines made (`vkCreateGraphicsPipelines`), any host thread (OpenGL: not counted).
+- A span's end (a session's end, the menus' end at the next session): `[slow] 0231: session S | the menus after session S (passes A -
+  B): N passes, M of 25 ms or more (X ms in all; K logged[, J past the cap]), the longest X ms (pass P[, frame F])`.
+- At each rollback session's set-up: `[rb] 0231: the set-up's parts: the regions X ms (the OS-object scan X ms on N threads), the
+  mirror's memory X ms (kept from the last session (N MiB) | made before the battle (N MiB touched in X ms on its thread[, X ms waited
+  for]) | made now[ (the one made before the battle, N MiB, too small)]), its fill X ms on N threads, the rest X ms
+  (CEMU_SMASH4_RB_SETUP_THREADS N, CEMU_SMASH4_RB_MIRROR_KEEP on|off, CEMU_SMASH4_RB_MIRROR_EARLY on|off)`, before the `[rb] session
+  ...` line.
+
+Files: `Smash4Probe.cpp` (the eviction, the set-up's threads, the mirror, the linger's tick, the counters' hooks), the new
+`Smash4SlowPass.inl` (the diagnostic), `Smash4Probe.h` (OnFsReadBytes, OnHostCompile), `Smash4Net.h` / `.cpp` (the linger on Tick),
+`coreinit_FS.cpp` (a read's bytes), `RendererShaderVk.cpp` and `VulkanPipelineCompiler.cpp` (the compile counts), `CMakeLists.txt`.
+No game code word is read, hooked or written that 0230 didn't.
+
+Checked here (0231):
+- The chain 0101 - 0231 applies at `29f2f1f` in `LC_ALL=C` order (127 patches), giving the same tree the patch was made from.
+- `rollback_store_test.cpp` `TestEdgeHitches0231`: 0142's eviction of 12000 held blocks over the cap (a tenth out of reach, some of
+  them given back) by the sort and by the scan: the same blocks freed in the same order, the same left held, the same counts, the order
+  oldest first, the sort faster; the OS-object scan of a 40 MiB range with objects at the 4 threads' pieces' edges (both byte orders,
+  some not plausible): the same exclusions in the same order on 1 and 4 threads, a save's page on one thread; the mirror's fill on 4
+  threads and on 1 equal to RbCopyAll's bytes over 3 regions; the mirror made before the battle and taken, kept (nothing made again,
+  grown in its room without moving), a kept one too small made now, nothing made off / in a session / without rollbacks; RbRfPoke
+  leaves a kept mirror alone outside a session; the slow-pass lines (a slow pass's threads, probe work, files and compiles, a quick
+  pass not logged, a re-run pass folded in, the cap and the 100 ms pass past it, the span's summary, off). The whole store test: all
+  passed.
+- `net_mapping_test.cpp` `TestLingerOnFrames0231`: two GekkoNet sessions over loopback (20 ms +- 4) to a match's end with `block`,
+  with `frames` ticked every 16 ms and every 60 ms: every frame's real inputs run on both sides, the recordings written, the end's log
+  line; End 317 - 324 ms with `block`, 0.0 ms with `frames` (the linger 324 - 326 ms in 19 ticks; 1102 ms in 18 at 60 ms a pass); a
+  Start during a linger waits its rest out, CutLinger ends it at the next Tick, FinishLinger(false) and the destructor at once (the
+  recording written). The whole net test: all passed on 2 of 3 runs here; one run had a timing failure in 0212's two-session own-pacing
+  test (`st.ownCatchLocal >= 1`, which runs before 0231's and doesn't reach the linger; the 0230 build's run passed it too).
+- `Smash4Probe.cpp` and `Smash4Net.cpp` compile in the store test's build (g++ 13, `-std=c++20`); `coreinit_FS.cpp`,
+  `VulkanPipelineCompiler.cpp` and `RendererShaderVk.cpp`'s changed lines have no compile error with `-fsyntax-only` (the files' own
+  Vulkan / glslang headers aren't all here). `tools/bat_paren_check.py cemu`: 0 ERROR.
+
+Test run: `phase3/R231_hitch_check.bat`: 1 = a normal match without rollbacks, 2 = the same with R229 run 3's rollback test (sync,
+every 4 frames back 2, the byte check), both with the diagnostic; the logs zipped as `R231_PLAIN_logs.zip` / `R231_RB_logs.zip`.
+
+Risks (inferred, for the field run):
+- The set-up's threads read guest memory while the logic thread waits in the set-up; in single-core mode (rollback's requirement)
+  nothing else runs guest code then, Cemu's GPU thread aside (it writes command / texture memory outside the regions it reads here,
+  as during 0151's own scan).
+- The kept mirror holds 778 MiB in the menus after a rollback session (`CEMU_SMASH4_RB_MIRROR_KEEP=off` gives it back); the early
+  one is made during the battle's load and competes with it for memory bandwidth for ~0.1 s.
+- The linger's polls come once a pass (16 ms) instead of every 1 ms; GekkoNet sends this side's unacknowledged inputs at every poll,
+  so the other side gets them within a pass. A slow pass stretches the linger (19 polls at least), never shortens it.
+- The attribution's 28 - 77 ms at frames 119 - 122 and the game's own start (~170 ms) and results' load (~200 - 250 ms) remain; the
+  remedies to weigh once the R231 lines name them: the attribution earlier in the countdown or over more frames; Cemu's shader /
+  pipeline caches warmed (a first run compiles what later runs load), async pipeline compiles; the probe's file loads if any.
 
 ## Updating the base
 
