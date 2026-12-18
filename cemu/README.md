@@ -11988,6 +11988,28 @@ judged from R229's restore timings first.
   (R230_present_ab.bat among them). Sent as `cemu-smash4-0230.zip` (the main artifact).
 - Not yet run in the game: Sudden Death's effects with rollbacks (a tied timed match, `[rb] 0230:` at its start), the R230 A/B.
 
+### Build record: 0231 - 0232 (the match edges' stutter and a slow-pass diagnostic; a player who leaves never hangs the other PC)
+
+- 0231: 0142's quarantine eviction by one sort a save (the 1.6 - 1.9 s freeze at the results' load with rollbacks), the rollback
+  set-up's scan and the mirror's fill on threads, the mirror kept across sessions and made during the battle's load, 0127's 300 ms
+  end wait spread over passes, the `[slow] 0231:` lines (passes of 25 ms or more, in normal play too); `phase3/R231_hitch_check.bat`.
+  0232: the room leave's game calls made with the probe's lock released (the host's freeze: a game thread waiting for nn_fp while
+  iosu_fpd waits for the lock), a watchdog line for a leave call that doesn't return, the session's waits ended when the other side's
+  connection closes or after `CEMU_SMASH4_NET_PEER_GONE_MS` (8000) of silence once heard, the match copy's wait ended at Cemu's
+  shutdown or a closed connection.
+- Agent commits 918a56a (merged c4b3398) and 73e6810 (merged 12bac24). Mine, on clean 29f2f1f checkouts: 0101 - 0231 (127) and
+  0101 - 0232 (128) apply; the store test all passed on 0231's chain; on 0232's chain the store test failed 20 checks in 0158's
+  two-process Sudden Death test when run alongside the iroh test (both sides "started 0"), and passed all twice run alone (the same
+  test flaked for 0230's agent); the iroh link test (TestPeerGone0232's A - H) and the net mapping test (TestLingerOnFrames0231)
+  passed; check_gameplay_sites 0 of 3631 differ on vanilla v288, be400445 and d0e095e6; rpx_reloc_at exit 0 on 0x029EBAFC /
+  0x029EB730 / 0x029E450C; check_loaded_words 0 ERROR; 309 bats 0 ERROR. Read: the leave's lock is released around the game calls
+  (RbFp7Frame is entered with s_fpMutex unlocked), each session's link resets its "heard" state at Open.
+- Actions run 50405506023 (12bac24): success. Main artifact 17277410703 (sha256 57e4a8a8...), kit artifact 17275934654 (sha256
+  6a4e81b6...). Cemu.exe sha1 5947d1df... in both; patches-applied ends with 0232; the main artifact's 309 bats match the repo
+  (R230 / R231 among them). Sent as `cemu-smash4-0230-0232.zip` and `cemu-smash4-friend-kit-0230-0232.zip`.
+- Not yet run in the game: 0231's set-up time and `[slow]` lines on the user's PC, 0232's leaves on two PCs (a guest closing Cemu in
+  the room, the host closing it, a guest leaving the lobby), 0230's Sudden Death with rollbacks, the R230 A/B.
+
 ### 0230: Sudden Death keeps NU's scenes (R229 run 3: "Sudden Death also stopped drawing effects")
 
 R229 run 3 (`phase3/R229_looptop_ab.bat` 3: sync rollbacks every 4 frames back 2, the byte check): the timed match tied, the game went
