@@ -4197,5 +4197,11 @@ RTX 3080, 4K preset, Cemu's VSync "match emulated display", FIFO, 2 swapchain im
 - **Gameplay checksums**: 0 mismatches against the reference in every window.
 - The 24 `GX2RSetAttributeBuffer` lines at the match's start are the known stage burst (caller 0x036F3DAC, frame 0, before
   any rollback; `docs/rollback-netplay.md`).
-- **Still to run**: run 2 (0229 off), for the same in-match step -> swap figure; run 3 (on, with sync rollbacks and the byte
-  check), for restore times under 0229, which decide 0230.
+- **Run 2 (0229 off, `R229_OFF_logs.zip`)**, the user: "Slightly less snappy. No screen tearing or side effects". Every window
+  from the match's start to frame 7887 ran the game's order: **48.98 - 49.07 ms** step -> shown swap (max 49.5 - 52.7 ms;
+  hand-over -> swap 16.3 ms), the same as the menus. (With 0229 off the gate isn't consulted, so the line counts every pass as
+  "in a match".) Frame pacing the same as run 1 (16.67 ms avg), 0 checksum mismatches in 13 windows, the same 24-line
+  `GX2RSetAttributeBuffer` burst.
+- **The A/B**: 0229 takes a match's step -> swap from about 49.0 ms to about 17.7 ms, **31 ms (about 1.9 frames) less**, with
+  the same frame pacing. Keep 0229 on by default.
+- **Still to run**: run 3 (on, with sync rollbacks and the byte check), for restore times under 0229, which decide 0230.
