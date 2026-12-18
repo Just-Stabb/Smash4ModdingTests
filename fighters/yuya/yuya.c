@@ -6732,6 +6732,7 @@ void func_271()
 
 void func_272()
 {
+    yy_dh_t = -1;                           // bug 1216 G7: not in the follow-up
     func_22(0x56, 0, 1.0f);
     yy_dash_stop();                         // phase 4 fix: no slide from the dash / run
     WorkModule(0x16, 0x1e00006f);
@@ -6750,6 +6751,10 @@ void func_272()
 void func_273()
 {
     int var0;
+    if (yy_dh_loop())
+    {
+        return;                             // bug 1216 G7: the follow-up's last bullets still on their way
+    }
     if (CancelModule(0x2713) == 0x1 && func_39() != 0)
     {
         return;
@@ -37597,7 +37602,8 @@ int yy_air_step()
 
 // ---------------------------------------------------------------------------------------------------------------
 // Hitboxes phase (fighters/yuya/README.md "Phase 2: hitboxes"): the Stand-on motions. The exe's motion table has his
-// 18 StandOn motions at 0x253 - 0x264 (exe_chain.py step yuya_motions); every motion change goes through global21
+// 18 StandOn motions at 0x253 - 0x264 (exe_chain.py step yuya_motions; the follow-ups StandOnSpecialNHit 0x265 and
+// StandOnAttackDashHit 0x266: step yuya_motions2, bug 1216 G1 / G7); every motion change goes through global21
 // (func_107), which sends these base slots to their StandOn motion while the Stand is on (VAR_24) and Highway Star
 // is shown (VAR_25 0). Shared with the Luma (SLOTn_SHARED_3 / 4 seen from it):
 //   VAR_27 (0x0F00031B) the motion Yuya plays (after the map), every frame (func_82, the per-frame hook)
@@ -37608,6 +37614,10 @@ int yy_air_step()
 
 int yy_standon_motion(int m)
 {
+    if (m == 0x78 && yy_n_cmd)
+    {
+        return 0x265;               // bug 1216 G1: the command grab's throw (ThrowF's status) -> StandOnSpecialNHit
+    }                               // (spa_08_hit; exe step yuya_motions2). Status int 0x11000002 stays 0x78 (ThrownF)
     if (yy_var(0) < 0.5f || yy_var(1) > 0.5f || yy_rush_on)
     {
         return m;
@@ -37934,7 +37944,7 @@ void yy_chain_frame()
     step = st % 0x8;
     if (step > 0 && st / 0x8 % 0x2 == 0)
     {
-        k = (int)(yy_var(2) + 0.5f);
+        k = (int)(yy_var(2) + 0.5f) % 0x8;  // (+ 8 x (slot + 1): the dash attack's follow-up, tico.c yy_dh_report)
         if (AttackModule(0x2726, 0x6) || k == 0x3 || k == 0x7)
         {
             st = st + 0x8;                  // it hit / was shielded (his or Highway Star's): the chain is open
@@ -38486,7 +38496,8 @@ void yy_n_grab_loop()
     }
 }
 
-// CatchWait's exit (func_1065): the command grab's throw is the forward throw (the stand-in for spa_08_hit: README)
+// CatchWait's exit (func_1065): the command grab's throw is the forward throw's status (0x11000002 0x78: the victim's
+// ThrownF), playing StandOnSpecialNHit (spa_08_hit: yy_standon_motion, bug 1216 G1)
 int yy_cmd_throw_pick()
 {
     if (yy_n_cmd && global6 == 0x3e)
@@ -39548,3 +39559,264 @@ void yy_fp_modes()
     }
     yy_dr_on = 0;
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Bug 1216 G7: the dash attack's follow-up (ASBR PL_ANM_SPA_S_16, spa_09_hit: "the follow-up triggered on hit"). When
+// Highway Star's lunge (StandOnAttackDash 0x254, SPA_S_15) hits a fighter (weapons/tico.c yy_dh_report: VAR_26 + 8 x
+// (its slot + 1)), the dash attack (status 0x27) goes on with StandOnAttackDashHit (0x266, exe step yuya_motions2; Highway
+// Star plays C00HsAttackDashHit where his lunge left him). ASBR's Yuya spawns 31 footprint bullets at the enemy
+// (ME_ENTRY_SKILL_ANY 4FGM_SLOT_15 - 22 with their ME_ENTRY_SKILL_ANY_COORD_TO_ENEMY3D offsets, anm 4 - 12) that home on
+// his spine; here their hits, on the frames they land (tools/yuya_followups_acmd.py: the skill objects' speeds and
+// waits, two hits a 1/30 s tick, each its half's damage), are Yuya's own boxes (MSC AttackModule) on that fighter where
+// he is that frame: bone 0 at his offset, a capsule over his body. No hitlag (the bullets' HitStop 0). The Stand goes
+// off on ASBR's ME_STAND_DISAPPEARANCE frame (anm 13; yy_dh_stand_off() 0 keeps it on), as in the user's clip, where
+// Yuya ends alone. The last bullet lands after the 28-frame motion: its last frame is held until it has.
+// ---------------------------------------------------------------------------------------------------------------
+int yy_dh_t;                // frames into the follow-up (0 its first); -1 not in it
+int yy_dh_k;                // the next hit (yy_dh_frame order)
+int yy_dh_s;                // the slot of the fighter the lunge hit
+int yy_dh_on;               // 1: a box was made last frame (cleared this frame)
+
+// 1: ASBR's Stand off at the follow-up's anm 13 (the user's clip: Yuya ends alone); 0: the Stand stays on
+int yy_dh_stand_off()
+{
+    return 1;
+}
+
+float yy_dh_r()
+{
+    return 6.0f;            // the box's radius (world units: a fighter's width)
+}
+
+float yy_dh_y0()
+{
+    return 4.0f;            // ... its capsule from this far above his feet
+}
+
+float yy_dh_y1()
+{
+    return 12.0f;           // ... to this far
+}
+
+void yy_dh_box(float dmg)
+{
+    int s;
+    float sc;
+    float dx;
+    float dy;
+    s = yy_dh_s;
+    if (s < 0 || s > 0x7 || WorkModuleF(0, 0x0f000023 + 0x4 * s) == 0.0f)
+    {
+        return;
+    }
+    sc = yy_var(5);                         // his size (offsets and radii are x it)
+    if (sc < 0.3f)
+    {
+        sc = 1.0f;
+    }
+    dx = (WorkModuleF(0, 0x0f000020 + 0x4 * s) - PostureModuleF(0x1)) * PostureModuleF(0) / sc;
+    dy = (WorkModuleF(0, 0x0f000021 + 0x4 * s) - PostureModuleF(0x2)) / sc;
+    // id 0, part 0, bone 0; hitlag 0; SFX kick, type foot; facing 0 (away from Yuya); DisableHitlag
+    AttackModule(0x272c, 0, 0, 0, dmg, yy_dh_angle(), yy_dh_kbg(), 0, yy_dh_bkb(), yy_dh_r() / sc, 0.0f,
+        dy + yy_dh_y0() / sc, dx, 0, 0.0f, 0.0f, 1.0f, 0, 0, 0, 0, 0x2, 0x3, 0x1, 0x6, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0,
+        0, 0, 0, 0, 0x1, 0, 0, 0.0f, dy + yy_dh_y1() / sc, dx);
+}
+
+// this frame's hit, if one lands; last frame's box cleared first (a new box re-hits: a new hit log)
+void yy_dh_hits()
+{
+    if (yy_dh_on)
+    {
+        AttackModule(0x2719);
+        yy_dh_on = 0;
+    }
+    if (yy_dh_k >= yy_dh_count() || (float)yy_dh_t < yy_dh_frame(yy_dh_k))
+    {
+        return;
+    }
+    yy_dh_box(yy_dh_dmg(yy_dh_k));
+    yy_dh_k += 0x1;
+    yy_dh_on = 0x1;
+}
+
+// the dash attack's loop (func_273): 1 holds the follow-up's last frame (nothing else this frame)
+int yy_dh_loop()
+{
+    int m;
+    int k;
+    m = MotionModule(0x7);
+    if (m == 0x254)
+    {
+        k = (int)(yy_var(2) + 0.5f);
+        if (k < 0x8)
+        {
+            return 0;
+        }
+        yy_set(2, (float)(k % 0x8));
+        yy_dh_s = k / 0x8 - 0x1;
+        yy_dh_t = 0;
+        yy_dh_k = 0;
+        yy_dh_on = 0;
+        MotionModule(0x1, 0x266, 0, 1.0f);
+        yy_dh_hits();
+        return 0;
+    }
+    if (m != 0x266 || yy_dh_t < 0)
+    {
+        return 0;
+    }
+    yy_dh_t += 0x1;
+    yy_dh_hits();
+    if (yy_dh_stand_off() && (float)yy_dh_t >= yy_dh_off_frame() && (float)yy_dh_t < yy_dh_off_frame() + 0.5f)
+    {
+        yy_set(0, 0.0f);                    // ASBR's ME_STAND_DISAPPEARANCE (0, 0): Stand off
+    }
+    if (MotionModule(0x2712) && (yy_dh_k < yy_dh_count() || yy_dh_on) && global18 == 0)
+    {
+        return 0x1;                         // (and the last box's frame: it is out until the next)
+    }
+    return 0;
+}
+
+// --- generated by tools/yuya_followups_acmd.py --c (ASBR PL_ANM_SPA_S_16 spa_09_hit's bullets): begin
+int yy_dh_count()
+{
+    return 13;
+}
+
+// the follow-up's frame (from 0, its first frame) hit k lands on and its damage
+float yy_dh_frame(int k)
+{
+    if (k == 0)
+    {
+        return 16.0f;    // game 17: bullet03 anm 6, bullet03 anm 6, bullet03 anm 6
+    }
+    if (k == 1)
+    {
+        return 17.0f;    // game 18: bullet03 anm 6, bullet03 anm 6
+    }
+    if (k == 2)
+    {
+        return 18.0f;    // game 19: bullet03 anm 6, bullet03 anm 6, bullet03 anm 6, bullet06 anm 6
+    }
+    if (k == 3)
+    {
+        return 19.0f;    // game 20: bullet06 anm 6, bullet04 anm 7, bullet04 anm 7, bullet04 anm 7
+    }
+    if (k == 4)
+    {
+        return 20.0f;    // game 21: bullet06 anm 6, bullet06 anm 6
+    }
+    if (k == 5)
+    {
+        return 21.0f;    // game 22: bullet05 anm 7, bullet05 anm 8
+    }
+    if (k == 6)
+    {
+        return 22.0f;    // game 23: bullet05 anm 8, bullet02 anm 8, bullet04 anm 9
+    }
+    if (k == 7)
+    {
+        return 23.0f;    // game 24: bullet04 anm 9, bullet04 anm 9, bullet01 anm 9
+    }
+    if (k == 8)
+    {
+        return 24.0f;    // game 25: bullet02 anm 8, bullet04 anm 9, bullet04 anm 9
+    }
+    if (k == 9)
+    {
+        return 25.0f;    // game 26: bullet01 anm 9, bullet01 anm 9
+    }
+    if (k == 10)
+    {
+        return 26.0f;    // game 27: bullet02 anm 8
+    }
+    if (k == 11)
+    {
+        return 27.0f;    // game 28: bullet02 anm 8
+    }
+    if (k == 12)
+    {
+        return 30.0f;    // game 31: bullet07 anm 12
+    }
+    return 9999.0f;
+}
+
+float yy_dh_dmg(int k)
+{
+    if (k == 0)
+    {
+        return 2.5f;
+    }
+    if (k == 1)
+    {
+        return 1.5f;
+    }
+    if (k == 2)
+    {
+        return 3.0f;
+    }
+    if (k == 3)
+    {
+        return 3.0f;
+    }
+    if (k == 4)
+    {
+        return 1.5f;
+    }
+    if (k == 5)
+    {
+        return 1.5f;
+    }
+    if (k == 6)
+    {
+        return 2.5f;
+    }
+    if (k == 7)
+    {
+        return 2.5f;
+    }
+    if (k == 8)
+    {
+        return 2.5f;
+    }
+    if (k == 9)
+    {
+        return 1.5f;
+    }
+    if (k == 10)
+    {
+        return 1.0f;
+    }
+    if (k == 11)
+    {
+        return 1.0f;
+    }
+    if (k == 12)
+    {
+        return 1.0f;
+    }
+    return 0.0f;
+}
+
+int yy_dh_angle()
+{
+    return 361;
+}
+
+int yy_dh_kbg()
+{
+    return 105;
+}
+
+int yy_dh_bkb()
+{
+    return 30;
+}
+
+// ME_STAND_DISAPPEARANCE at anm 13 (game 24): the Stand off on this follow-up frame (yy_dh_stand_off)
+float yy_dh_off_frame()
+{
+    return 23.0f;
+}
+// --- generated: end

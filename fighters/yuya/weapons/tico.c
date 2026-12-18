@@ -4783,26 +4783,60 @@ float yy_trav_out(int ym, float yf, float q)
 }
 
 // the GOBACKs: ATK_S_5M 6 at anm 12 (game 14.33), ATK_S_5H 7 at anm 18 (game 26), SPA_S_10 6 at anm 32 (game 51.43),
-// SPA_S_12 6 at anm 22 (game 50.89); SPA_S_15 has none (FOLLOW_ON at its end: back at once)
-float yy_trav(int ym, float yf, float q)
+// SPA_S_12 6 at anm 22 (game 50.89); SPA_S_15 has none (FOLLOW_ON at its end: back at once). yy_gb_move: the move
+// (the air / ground pair as one), 0 none; yy_gb_g0: its GOBACK's start (Yuya's game frame); yy_gb_len: its 2n frames
+int yy_gb_move(int ym)
 {
-    float d;
-    d = yy_trav_out(ym, yf, q);
-    if (ym == 0x255)
+    if (ym == 0x255 || ym == 0x257)
     {
-        return d * yy_goback(yf, 14.333f, 12.0f);
-    }
-    if (ym == 0x257)
-    {
-        return d * yy_goback(yf, 26.0f, 14.0f);
+        return ym;
     }
     if (ym == 0x25f || ym == 0x260)
     {
-        return d * yy_goback(yf, 51.429f, 12.0f);
+        return 0x25f;
     }
     if (ym == 0x263 || ym == 0x264)
     {
-        return d * yy_goback(yf, 50.89f, 12.0f);
+        return 0x263;
+    }
+    return 0;
+}
+
+float yy_gb_g0(int mv)
+{
+    if (mv == 0x255)
+    {
+        return 14.333f;
+    }
+    if (mv == 0x257)
+    {
+        return 26.0f;
+    }
+    if (mv == 0x25f)
+    {
+        return 51.429f;
+    }
+    return 50.89f;
+}
+
+float yy_gb_len(int mv)
+{
+    if (mv == 0x257)
+    {
+        return 14.0f;
+    }
+    return 12.0f;
+}
+
+float yy_trav(int ym, float yf, float q)
+{
+    float d;
+    int mv;
+    d = yy_trav_out(ym, yf, q);
+    mv = yy_gb_move(ym);
+    if (mv)
+    {
+        return d * yy_goback(yf, yy_gb_g0(mv), yy_gb_len(mv));
     }
     return d;
 }
@@ -4830,13 +4864,26 @@ float yy_place_fwd(float ymq, float yf)
     return f + yy_trav(ym, yf, ymq - (float)ym);
 }
 
+// bug 1216 G7: through the dash attack's follow-up (Yuya's StandOnAttackDashHit 0x266) he stays where his lunge took
+// him (ASBR's SPA_S_16: no FOLLOW_ON, no offset until its end; the Stand goes at its anm 13): the dash attack's place
+// on its last frame Yuya played (yy_dh_yf)
+float yy_dh_yf;
+
 float yy_offset_fwd()
 {
+    if ((int)yy_shared(yy_slot, 3) == 0x266)
+    {
+        return yy_place_fwd((float)0x254, yy_dh_yf) * 0.1f * yy_scale();
+    }
     return yy_place_fwd(yy_shared(yy_slot, 3), yy_shared(yy_slot, 4)) * 0.1f * yy_scale();
 }
 
 float yy_offset_up()
 {
+    if ((int)yy_shared(yy_slot, 3) == 0x266)
+    {
+        return yy_live(0x254, yy_dh_yf, 0x1) * 0.1f * yy_scale();
+    }
     return yy_live((int)yy_shared(yy_slot, 3), yy_shared(yy_slot, 4), 0x1) * 0.1f * yy_scale();
 }
 
@@ -4999,10 +5046,109 @@ void yy_vis(int on)
     yy_fx_vis = 0;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Bug 1216 (the user: "ASBR does a glide on all moves that move the stand ... most of them don't glide back. Don't put
+// it on every move"): the moves whose ASBR data sends Highway Star out and brings him back with ME_STAND_GOBACK
+// (yy_gb_move: StandOnAttackS3S, StandOnAttackS4S, StandOnSpecial(Air)S, StandOnSpecial(Air)Lw) glide him back even
+// when the move ends early (a chain, its cancel frame, a hit, a jump), before its GOBACK has started too: from where he
+// is that frame, over the move's own GOBACK length (2n frames), eased as yy_goback ((frames left / 2n) ^ 3.25), to
+// where he belongs now (Yuya + his live offset: a moving target, in world units). Yuya turning mid-glide mirrors its
+// start about Yuya's X. INFERRED: ASBR's data has the GOBACK only at its own frame; what ASBR does when such a move is
+// cut was not read (README). Every other move still snaps. The glide ends at once (a snap) on the Stand toggled, Highway
+// Star hidden, a mode (yy_modes: they keep priority), another owner, Yuya dead / respawning, and Yuya's place jumping
+// more than yy_gb_jump() in a frame (Training's reset). Plain globals, no RNG: deterministic (rollback-safe).
+// ---------------------------------------------------------------------------------------------------------------
+int yy_gb_t;                // frames of the glide left (0: none)
+int yy_gb_n;                // its length
+float yy_gb_x;              // where it started (world)
+float yy_gb_y;
+float yy_gb_lr;             // Yuya's facing (the start's, mirrored with him)
+int yy_gb_pm;               // last frame's Yuya motion (-1: none to compare with)
+float yy_gb_pf;             // ... his frame
+float yy_gb_px;             // ... his place
+float yy_gb_py;
+float yy_gb_on;             // ... his Stand flag
+int yy_gb_slot;             // ... his slot
+
+float yy_gb_jump()
+{
+    return 20.0f;
+}
+
+float yy_gb_abs(float v)
+{
+    if (v < 0)
+    {
+        return -v;
+    }
+    return v;
+}
+
+void yy_gb_reset()
+{
+    yy_gb_t = 0;
+    yy_gb_pm = -1;
+}
+
+// every frame he is placed and shown (yy_pin): the glide's weight this frame (0: at his place; 1: at its start)
+float yy_gb_step(float lr)
+{
+    int ym;
+    int mv;
+    float yf;
+    float yx;
+    float yy;
+    float on;
+    float r;
+    ym = (int)yy_shared(yy_slot, 3);
+    yf = yy_shared(yy_slot, 4);
+    yx = yy_slot_pos(yy_slot, 0);
+    yy = yy_slot_pos(yy_slot, 1);
+    on = yy_shared(yy_slot, 0);
+    if (yy_gb_pm >= 0 && (yy_gb_slot != yy_slot || yy_gb_on != on
+        || yy_gb_abs(yx - yy_gb_px) + yy_gb_abs(yy - yy_gb_py) > yy_gb_jump()))
+    {
+        yy_gb_reset();
+    }
+    if (yy_gb_pm >= 0)
+    {
+        mv = yy_gb_move(yy_gb_pm);
+        if (mv && yy_gb_pf < yy_gb_g0(mv) + yy_gb_len(mv) && (yy_gb_move(ym) != mv || yf < yy_gb_pf - 0.5f))
+        {
+            yy_gb_n = (int)(yy_gb_len(mv) + 0.5f);
+            yy_gb_t = yy_gb_n;
+            yy_gb_x = PostureModuleF(0x1);
+            yy_gb_y = PostureModuleF(0x2);
+            yy_gb_lr = lr;
+        }
+    }
+    yy_gb_pm = ym;
+    yy_gb_pf = yf;
+    yy_gb_px = yx;
+    yy_gb_py = yy;
+    yy_gb_on = on;
+    yy_gb_slot = yy_slot;
+    if (yy_gb_t <= 0)
+    {
+        return 0;
+    }
+    if (lr != yy_gb_lr)
+    {
+        yy_gb_x = yx + yx - yy_gb_x;
+        yy_gb_lr = lr;
+    }
+    yy_gb_t -= 0x1;
+    r = (float)yy_gb_t / (float)yy_gb_n;
+    return r * r * r * MathF(0, MathF(0, r));
+}
+
 void yy_pin()
 {
     int st;
     float lr;
+    float tx;
+    float ty;
+    float f;
     yy_motion = 0x3d;
     if (yy_slot < 0 || yy_slot > 7 || yy_slot_kind(yy_slot) != 0x4a)
     {
@@ -5011,6 +5157,7 @@ void yy_pin()
     HitModule(0x2710, 0x3);
     if (yy_slot < 0)
     {
+        yy_gb_reset();
         yy_vis(0);
         AttackModule(0x2719);
         return;
@@ -5018,6 +5165,7 @@ void yy_pin()
     yy_apply_scale();
     if (yy_modes())
     {
+        yy_gb_reset();
         return;                             // phase 4: a split / the up special's travel holds him (yy_modes)
     }
     st = yy_slot_status(yy_slot);
@@ -5028,13 +5176,27 @@ void yy_pin()
         {
             lr = 1.0f;
         }
-        PostureModule(0x2714, yy_slot_pos(yy_slot, 0) + yy_offset_fwd() * lr, yy_slot_pos(yy_slot, 1) + yy_offset_up(),
-                      yy_slot_pos(yy_slot, 2));
+        tx = yy_slot_pos(yy_slot, 0) + yy_offset_fwd() * lr;
+        ty = yy_slot_pos(yy_slot, 1) + yy_offset_up();
+        f = 0;
+        if (st != 0xb2 && yy_shared(yy_slot, 0) > 0.5f && yy_shared(yy_slot, 1) < 0.5f)
+        {
+            f = yy_gb_step(lr);             // bug 1216: a GOBACK move cut short: the rest of his glide back
+        }
+        else
+        {
+            yy_gb_reset();
+        }
+        PostureModule(0x2714, tx + (yy_gb_x - tx) * f, ty + (yy_gb_y - ty) * f, yy_slot_pos(yy_slot, 2));
         if (PostureModuleF(0) != lr)
         {
             PostureModule(0x1);
             PostureModule(0x2);
         }
+    }
+    else
+    {
+        yy_gb_reset();
     }
     if (yy_shared(yy_slot, 0) > 0.5f && yy_shared(yy_slot, 1) < 0.5f)
     {
@@ -5103,7 +5265,7 @@ void yy_chain_report()
 {
     int k;
     k = (int)(yy_shared(yy_slot, 2) + 0.5f);
-    if (k >= 0x6)
+    if (k % 0x8 >= 0x6)
     {
         WorkModule(0, yy_chain_kb(), 0x0f000303);
     }
@@ -5113,7 +5275,91 @@ void yy_chain_report()
     }
     if ((k == 0x2 || k == 0x6) && AttackModule(0x2726, 0x6))
     {
-        yy_share(yy_slot, 2, (float)k + 1.0f);
+        k += 0x1;
+        yy_share(yy_slot, 2, (float)k);
+    }
+    yy_dh_report(k);
+}
+
+// bug 1216 G7, the dash attack's follow-up (yuya.c yy_dh_*): his lunge (Yuya's StandOnAttackDash, 0x254) hitting a
+// fighter starts it. AttackModule(0x2726, 2): his attack hit a hurtbox this frame; then, for yy_dh_look() frames, the
+// fighter it hit: the nearest one (not Yuya, not on his team) within yy_dh_reach() x Yuya's size of him that is in a
+// damage status (0x45 - 0x4C) or has hitstun / hitstop (an invincible fighter registers the hit too: Lucario's Spirit Bomb v1.2). Its slot
+// goes to Yuya in VAR_26: + 8 x (slot + 1) (the chain's own values stay in VAR_26 % 8)
+int yy_dh_c;                // frames since his lunge hit a hurtbox (0 not yet; past yy_dh_look(): done)
+
+int yy_dh_look()
+{
+    return 8;
+}
+
+float yy_dh_reach()
+{
+    return 40.0f;
+}
+
+int yy_dh_victim()
+{
+    int s;
+    int st;
+    int tm;
+    int best;
+    float bd;
+    float d;
+    float dx;
+    float dy;
+    float r;
+    best = -1;
+    bd = 0;
+    r = yy_dh_reach() * yy_scale();
+    tm = yy_slot_team(yy_slot);
+    s = 0;
+    while (s < 8)
+    {
+        if (s != yy_slot && yy_slot_kind(s) >= 0 && yy_slot_pos(s, 3) != 0 && (tm < 0 || yy_slot_team(s) != tm))
+        {
+            st = yy_slot_status(s);
+            if ((st >= 0x45 && st <= 0x4c) || WorkModuleF(0, 0x0f000058 + 8 * s) > 0.5f
+                || WorkModuleF(0, 0x0f00005b + 8 * s) > 0.5f)
+            {
+                dx = yy_slot_pos(s, 0) - PostureModuleF(0x1);
+                dy = yy_slot_pos(s, 1) - PostureModuleF(0x2);
+                d = dx * dx + dy * dy;
+                if (d < r * r && (best < 0 || d < bd))
+                {
+                    best = s;
+                    bd = d;
+                }
+            }
+        }
+        s += 1;
+    }
+    return best;
+}
+
+void yy_dh_report(int k)
+{
+    int v;
+    if ((int)yy_shared(yy_slot, 3) != 0x254)
+    {
+        yy_dh_c = 0;
+        return;
+    }
+    yy_dh_yf = yy_shared(yy_slot, 4);
+    if (k >= 0x8 || yy_dh_c > yy_dh_look())
+    {
+        return;
+    }
+    if (yy_dh_c == 0 && AttackModule(0x2726, 0x2) == 0)
+    {
+        return;
+    }
+    yy_dh_c += 0x1;
+    v = yy_dh_victim();
+    if (v >= 0)
+    {
+        yy_share(yy_slot, 2, (float)(k + 0x8 * (v + 0x1)));
+        yy_dh_c = 0x100;
     }
 }
 
@@ -5201,7 +5447,7 @@ void yy_follow()
     yy_pre_clamp(cap);
 }
 
-// a Stand-on attack (Yuya's StandOn motions 0x253 - 0x264), shown (phase 2: it set offset 0; phase 4: no longer used for
+// a Stand-on attack (Yuya's StandOn motions 0x253 - 0x264, the follow-ups 0x265 / 0x266: exe step yuya_motions2), shown (phase 2: it set offset 0; phase 4: no longer used for
 // the place, which is ASBR's live offset for every motion)
 int yy_attacking()
 {
@@ -5211,7 +5457,7 @@ int yy_attacking()
         return 0;
     }
     ym = (int)yy_shared(yy_slot, 3);
-    if (ym >= 0x253 && ym <= 0x264)
+    if (ym >= 0x253 && ym <= 0x266)
     {
         return 0x1;
     }
@@ -5219,7 +5465,7 @@ int yy_attacking()
 }
 
 // Yuya's motion -> Highway Star's (fighters/yuya motions' yuya_motions.json "tico": each Highway Star motion and the
-// Yuya motions it goes with; 121 - 147 the motions exe step yuya_motions appended); -1: none (his idle)
+// Yuya motions it goes with; 121 - 147 the motions exe step yuya_motions appended, 148 - 149 yuya_motions2); -1: none (his idle)
 int yy_hs_motion(int m)
 {
     if (m == 0x0)
@@ -5429,6 +5675,14 @@ int yy_hs_motion(int m)
     if (m == 0x264)
     {
         return 0x72;    // D03StandOnSpecialLw -> D03SpecialLw
+    }
+    if (m == 0x265)
+    {
+        return 0x94;    // D00StandOnSpecialNHit -> D00HsSpecialNHit (bug 1216 G1; exe step yuya_motions2)
+    }
+    if (m == 0x266)
+    {
+        return 0x95;    // C00StandOnAttackDashHit -> C00HsAttackDashHit (bug 1216 G7)
     }
     return -1;
 }

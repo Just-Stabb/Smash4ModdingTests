@@ -1126,8 +1126,8 @@ grab.**
   at that frame (-0.88 forward, 10.69 up) + the ATKHIT offset (65 forward, -15 up).
 - A catch on game 28 - 31 (`CatchModule(0x2712)`, or a fighter in the capture status 0x3F within 40 x his size)
   asks CatchPull (**phase 4 fix:** this never caught; the move now changes to Catch on frame 27: "Phase 4 fix"). The game moves only Catch / CatchDash / CatchTurn there by itself. CatchWait then asks the throw
-  at once, and its exit picks ThrowF (0x78: ASBR's atk_6nage_hit) as the stand-in for spa_08_hit's own throw, which
-  has no animation slot. No catch: the move ends.
+  at once, and its exit picks ThrowF's status (0x78: the victim's ThrownF), which plays spa_08_hit
+  (StandOnSpecialNHit, since bug 1216 G1: "Bug 1216: the follow-ups"). No catch: the move ends.
 - In the air there is no grab box (Smash's catch is a ground one; the air script is its own copy without it).
 
 **Up special, SPA_S_11 "It still remembers your scent!" (StandOnSpecialHi 0x262 / Air 0x261), a recovery.**
@@ -1170,7 +1170,7 @@ grab.**
 | command grab's catch frames | game 28 - 31 (box 28 - 29) | `yy_n_catch_first / _last()` |
 | command grab in the air | no grab box | `yuya_specials_acmd.py` |
 | command grab grabs invincible fighters | no (CanGrabInvincible 0) | `yuya_specials_acmd.py` |
-| command grab's throw | ThrowF 0x78 (stand-in for spa_08_hit) | `yy_cmd_throw_pick` |
+| command grab's throw | ThrowF's status 0x78 playing StandOnSpecialNHit 0x265 (spa_08_hit; bug 1216 G1) | `yy_cmd_throw_pick`, `yy_standon_motion` |
 | up special charge / distance | 60 frames; 33 - 139.297 | `yy_hi_charge_max`, `yy_hi_dist_min / _max` (vl group 16 fields 17, 6, 8) |
 | up special travel speed | 1.0 (33 away) - 2.0 (139.297 away) a frame x his size, ASBR's L / H (phase 4 fix; was 4); max 120 frames | tico `yy_tv_speed_l / _h` (vl group 17 fields 35 / 37), `yy_tv_max` |
 | up special neutral stick | up; straight down slides along his facing | `yy_hi_launch`, tico `yy_fly` |
@@ -1180,8 +1180,7 @@ grab.**
 | slow fall | gravity 0.015, fall 0.45, once an airtime | `yy_hi_slow_grav / _fall` |
 
 **Not done / approximated.**
-- spa_08_hit (the command grab's hits: ME_DAMAGE_SET_DIRECT at anm 8, 24, 36, 48, 69) has no Highway Star motion
-  slot. The stand-in is Yuya's forward throw, which needs a new motion step and its conversion.
+- spa_08_hit (the command grab's hits): done in bug 1216 G1 ("Bug 1216: the follow-ups").
 - Highway Star's hurtbox is Luma's.
 - His flight pose is not turned to the aim.
 - The Stand Rush's white tint and sound 0x1043 are not ported.
@@ -1983,7 +1982,8 @@ The user's in-game reports (G1 - G9). Package `yuya_p13/gameplay` (install after
 `tico.mscsb`, body and tico `game.bin` (the chain's knockback test), `fighter_param_vl_yuya.bin` (group 17 fields 35 /
 37). The MSC is built on the vl merge (1df2fbe): the moved values still read the vl file.
 
-**G1 neutral special (Stand on) throws with the forward throw; G7 the dash attack has no follow-up on a hit: not done.**
+**G1 neutral special (Stand on) throws with the forward throw; G7 the dash attack has no follow-up on a hit: not done
+here (done since: "Bug 1216: the follow-ups and the glide back").**
 Both need a motion the game has no slot for: the command grab's spa_08_hit (PL_ANM_SPA_S_14, ME_DAMAGE_SET_DIRECT at
 anm 8, 24, 36, 48, 69; Yuya's and Highway Star's) and the dash attack's spa_09_hit (PL_ANM_SPA_S_16). New motion
 slots are motion-table kinds (extra_kinds.json "motions" + kind_expand: an executable change), or an unused kept slot
@@ -2109,3 +2109,110 @@ mirror); yuya.c `yy_chain_kb` 0.6, `yy_chain_buf` 10. `yy_rush_free()`: value 0 
     python3 tools/yuya_chain_acmd.py body/game.bin body_out.bin tico/game.bin tico_out.bin   (yuya_standoff_specials'
         body, yuya_standoff_asbr's tico)
     python3 tools/fighter_param_vl.py set fighter_param_vl_yuya.bin OUT "m18[0].35=1.5" "m18[0].37=3"
+
+## Bug 1216: the follow-ups and the glide back
+
+Package `yuya_p14/g1g7` (install after `yuya_bugfixes_1216` and `yuya_drain_hud_art`): `cross_f.rpx`, `yuya.mscsb`,
+`tico.mscsb`, body game / effect / sound / expression.bin and motion.mtable, tico game / effect / sound.bin and
+motion.mtable, `fighter_param_vl_yuya.bin`, motion/body and motion/tico main.pac.
+
+**New motion slots** (exe chain step `yuya_motions2`, `tools/yuya_motion_cave.py --stage 2`, docs/kind-expansion.md):
+body 0x265 FitRosettaBodyMainD00StandOnSpecialNHit (anim hash 0x49376303) and 0x266
+FitRosettaBodyMainC00StandOnAttackDashHit (0xDA0B821C); tico 148 FitRosettaTicoMainD00HsSpecialNHit (0x9A463C27)
+and 149 FitRosettaTicoMainC00HsAttackDashHit (0x47A06E64). The executable d0e095e6 (Cemu RPXHash 35aea223). Their
+animations: `tools/yuya_motions.py --follow-ups` (ASBR's 4fgm01 / 4hws01 spa_08_hit and spa_09_hit, appended to the
+shipped body / tico main.pac; every other motion byte for byte the same). Their scripts, motion-table rows and vl
+rows: `tools/yuya_followups_acmd.py` (vl group 1 grown to 0x267: 0x265 ThrowF's row, cancel 161 = its length; 0x266
+AttackDash's row, cancel 28; ASBR's entries set no cancel). Highway Star pairs 0x265 -> 148, 0x266 -> 149
+(`yy_hs_motion`).
+
+**G1, the command grab's throw (ASBR PL_ANM_SPA_S_14, spa_08_hit).** The throw keeps ThrowF's status (status int
+0x11000002 0x78, so the victim's ThrownF link and the throw's BattleObject stay); `yy_standon_motion` sends ThrowF to
+StandOnSpecialNHit while it is the command grab's (`yy_n_cmd`). Its game script (161 frames): Rosalina's ThrowF
+Throw_Specifiers, Kind 0 with the last hit's values; the hits on the held fighter as her pummel's hitbox (catchattack:
+NoGrabRelease 1, 5.75, effect 0x1A) moved onto ThrowN (26), one frame each; Throw_Applier on the last hit's frame.
+
+| Game frame | Damage | Angle / KBG / BKB | From (ASBR) |
+|---|---|---|---|
+| 1 | 8 % | 80 / 100 / 30 (the pummel's) | 4hws01 SPA_S_13 anm 16 ATKHIT THROW_COMMAND dmg 20 (the catch: ASBR deals it on the grab) |
+| 17, 49, 73, 97 | 9.5, 6, 6, 6 % | 80 / 100 / 30 | 4hws01 SPA_S_14 ME_DAMAGE_SET_DIRECT DUMMY_NOREACTION anm 8 / 24 / 36 / 48, dmg 24 / 15 / 15 / 15 |
+| 139 (throw) | 0.5 % | 53 / 95 / 60 | anm 69 DAMAGE_ID_SMASH dmg 1, vector (1.5, 2), level 17 |
+
+Six hits, as the user's clip counts. Frames through the clip's rates (rate 1: anm f -> game 2f + 1); values by
+`yuya_acmd.py`'s conversion rule (0.4 x damage to the nearest 0.5; a launch's angle from its vector, KBG by level, BKB
+40 + 10 x its vertical speed): **36 % in all (tunable in the script; it is a lot for a throw)**. Left out: Yuya's
+ME_FWDVELOCITY_SET -30 at anm 13 (his step back: the held fighter hangs on his ThrowN). The pre-hits' angle / KBG are
+the pummel's (they don't release the fighter); the camera work is not attempted. Highway Star's HsSpecialNHit plays at
+his normal place (ASBR's RESET_POS at 0; he deals no hit of his own: ASBR's hits are through Yuya). The victim's ThrownF
+is Rosalina's (about 50 frames): it ends long before the 161-frame throw and holds its last pose (not seen in game).
+
+**G7, the dash attack's follow-up (PL_ANM_SPA_S_16, spa_09_hit), on hit only.** Highway Star's lunge (StandOnAttackDash
+0x254) hitting a fighter's hurtbox (`AttackModule(0x2726, 2)`, not a shield) starts it: tico.c `yy_dh_report` looks for
+the fighter it hit, for `yy_dh_look()` 8 frames, the nearest one (not Yuya, not on his team) within `yy_dh_reach()` 40 x Yuya's size of
+him in a damage status (0x45 - 0x4C) or with hitstun / hitstop (an invincible one registers the hit but has neither:
+no follow-up), and sends its slot to Yuya in VAR_26 (+ 8 x (slot + 1); the chain's own values stay in VAR_26 % 8).
+Yuya's dash attack loop (`yy_dh_loop`, status 0x27) then plays StandOnAttackDashHit (28 frames) and deals ASBR's
+bullets' hits on that fighter where he is each frame (bone 0 at his offset, a capsule from 4 to 12 above his feet,
+radius 6, all / Yuya's size): ASBR's Yuya spawns 31 footprint bullets (ME_ENTRY_SKILL_ANY 4FGM_SLOT_15 - 22 with their
+ME_ENTRY_SKILL_ANY_COORD_TO_ENEMY3D offsets from the enemy's spine, anm 4 - 12; 4fgm01prm_sklslot names them, slot 18 is
+an effect with no hit), each homing on the spine (bullets 01 - 06: an elevator tick, then 40 cm a tick; 07: 3 ticks, then
+35), so each lands real_frame(its spawn) + 2 x (wait + ceil(distance / speed)) game frames in (a tick is 1/30 s: the skill
+objects' own clock). They land on 7 ticks (game 17 - 31). Each bullet: Amount 2, Strength High, DAMAGE_ID_SMALL_UC,
+HitStop 0 -> 361 / KBG 105 / BKB 30, no hitlag. **Smash 4 deals one hit a frame from one hit log, so each tick's
+bullets are two hits, one on each of its two frames, with their half's damage summed: 13 hits, 25 % (ASBR's 62 x
+0.4 = 24.8, each hit to the nearest 0.5).** The count is not ASBR's: 31 bullets + the lunge = the 32 hits on ASBR's counter in the user's clip (which
+is spa_09_hit: checked against the data: the swarm, the count and the Stand gone at the end). Two hits a frame on two
+hitbox parts (separate hit logs) might keep the count, but whether Smash 4 lets two parts of one attacker land on the
+same frame was not checked. The table (`yy_dh_frame` / `yy_dh_dmg`) is generated: `tools/yuya_followups_acmd.py --c`,
+and `--check fighters/yuya/yuya.c` fails if the source differs.
+- The Stand goes off on ASBR's ME_STAND_DISAPPEARANCE (0, 0) frame (anm 13: follow-up frame 23), as in the clip where
+  Yuya ends alone (`yy_dh_stand_off()` 0 keeps it on). Highway Star stays where his lunge left him until then
+  (`yy_offset_fwd` / `_up` on 0x266: the dash attack's place on its last frame), playing HsAttackDashHit.
+- The last bullet lands on frame 31, after the 28-frame motion: its last frame is held until the last box has been out
+  (frame 32 Wait). In the air (off a ledge) it falls at once.
+- Not ported: SPA_S_15's own ME_STAND_DISAPPEARANCE (1, 0) at anm 22 (the dash attack's end without a hit); the bullets'
+  effects (ASBR's 4hws01_eff_spa09_bullet* footprints) and their sounds: the hits only.
+
+**The glide back (the user: "ASBR does a glide on all moves that move the stand ... most of them don't glide back.
+Don't put it on every move").** Only the moves whose ASBR data sends Highway Star out and brings him back with
+ME_STAND_GOBACK glide (tico.c `yy_gb_*`): StandOnAttackS3S (GOBACK 6 anm frames, at game 14.33), StandOnAttackS4S (7, at
+26), StandOnSpecial(Air)S (6, at 51.43), StandOnSpecial(Air)Lw (6, at 50.89). Played through, their own GOBACK brings
+him back as before (`yy_trav`, now through the same table). **New: cut short** (a chain, the cancel frame, a
+jump, the same move restarted; a hit on Yuya hides Highway Star: a snap), also before its GOBACK has started, he
+glides from where he is that frame over the move's own GOBACK length (2n frames: 12 / 14), eased as the GOBACK ((frames left / 2n) ^ 3.25, ASBR's
+3.32), to where he belongs now (Yuya + his live offset, in world units: a moving target); Yuya turning mid-glide
+mirrors its start about Yuya's X. The air / ground pair (0x25F / 0x260, 0x263 / 0x264) is one move; hitlag (Yuya's
+frame still) is no cut. Every other move snaps as before, the dash attack (no GOBACK) among them. The glide ends at once
+on the Stand toggled, Highway Star hidden, a mode (`yy_modes`: the splits, the up special's travel, the footprints keep
+priority), another owner, Yuya dead or respawning, and Yuya's place jumping more than `yy_gb_jump()` 20 in a frame
+(Training's reset). Plain globals, no RNG: deterministic (rollback-safe); hitboxes unchanged (his own move from the
+glide's place).
+**Inferred:** ASBR's data has the GOBACK only at its own frame; what ASBR does when such a move is cut short was not
+read in its code (the user's clips show the GOBACK as the move plays through, e.g. the side special's).
+
+**Checks.**
+- `tools/yuya_msc_test.py Y T yuya.c tico.c --vl (this vl) --base (the yuya_bugfixes_1216 build)`: 0 failed. New: GB
+  (the glide: each GOBACK move cut before / into its GOBACK, played through, restarted, the air / ground switch,
+  hitlag, every other StandOn motion snapping, the moving target, the turn, the six snaps), FU (G1: the map and the
+  Throw status; G7: the report (hit, invincible, late damage status, too late, hitstun, shield, another move, out of
+  reach, a teammate, Yuya himself), Highway Star's hold and pair, the hit frames / damage / box / Stand off / hold / air). P pairs
+  0x265 / 0x266; P's offset rows and W's follow scenario (it cuts the forward smash short) reset the glide before each
+  frame (GB tests it).
+- `tools/msc_stack_check.py`: 0 problems; globals yuya 111, tico 90 of 128.
+- `tools/yuya_followups_acmd.py --check fighters/yuya/yuya.c`: matches. `acmd.py` load / save round trip of every new
+  script file; Sm4shCommand (`NvTest`): every body game (196), sound (244), expression (250) and effect (186) script
+  decompiles and compiles back to the same bytes.
+- Executable: `yuya_motion_test.py --stage 2` (only the region and the five motion-info words changed, 0x267 / 150, the
+  run-time build), `rpx_reloc_at.py` on the changed words (v288, be400445, d0e095e6: exit 0), `check_gameplay_sites.py`
+  (0 of 3597 differ), `check_loaded_words.py` (0 ERROR); every earlier chain step reproduced.
+- `tools/port_check.py` over the install with this package last: 0 errors, 62 warnings, 20 notes, the same list as
+  without it.
+
+**Build.**
+
+    python3 tools/exe_chain.py keep/exes/c5f30431_incineroar_v5.rpx cross_f.rpx            (-> d0e095e6)
+    python3 -I tools/yuya_motions.py ... --follow-ups --body-pac (shipped body main.pac) --tico-pac (shipped tico) --out MOT
+    python3 -I tools/yuya_followups_acmd.py --asbr P220DEC --spc SPC_TXT --motions MOT/yuya_motions.json \
+        --cur (the install's data folder) --out OUT --table TABLE.txt
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o yuya.mscsb
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb

@@ -2,8 +2,11 @@
 """Tests tools/yuya_motion_cave.py (exe_chain.py step yuya_motions: Yuya's body motion table and Highway Star's grown)
 in the patched RPX against the executable it was built on (unicorn for the game's own code).
 
-  python3 tools/yuya_motion_test.py OUT.rpx IN.rpx [BODY_MTABLE TICO_MTABLE VL_YUYA.bin]
+  python3 tools/yuya_motion_test.py OUT.rpx IN.rpx [BODY_MTABLE TICO_MTABLE VL_YUYA.bin] [--stage 2]
   python3 tools/yuya_motion_cave.py test OUT.rpx IN.rpx ...
+
+--stage 2 tests step yuya_motions2 (region yuya_motions2, "motions_new2": 0x265 -> 0x267 and 148 -> 150, stage 1's
+entries the "as before" ones); the counts below are stage 1's.
 
 - the words: OUT differs from IN only in the region yuya_motions, kind 0x4A's motion info +0 / +4 / +8 and tico
   0x1AB's +0 / +4; the region was free in IN; the text grows to the region's end; the cave on its own output gives the
@@ -79,12 +82,19 @@ def weapon_info(mu, kind):
 
 
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
+    argv = list(sys.argv[1:] if argv is None else argv)
+    stage = 1
+    if '--stage' in argv:
+        i = argv.index('--stage')
+        stage = int(argv[i + 1])
+        del argv[i:i + 2]
     patched, base = argv[0], argv[1]
     data = argv[2:5]
     P, B = K.Image(patched), K.Image(base)
-    body, tico = C.new_motions()
-    n, wn = C.COUNT0 + len(body), C.WCOUNT0 + len(tico)
+    body, tico = C.new_motions(stage)
+    c0, w0 = C.counts(stage)
+    LO, HI = C.L.span(C.STAGES[stage][0])
+    n, wn = c0 + len(body), w0 + len(tico)
     diffs = []
     bmem = dict(B.mem)
     for pb, pd in P.mem:
@@ -93,14 +103,14 @@ def main(argv=None):
             if pd[i:i + 4] != (bd[i:i + 4] or b'\0\0\0\0'):   # past the input's text end: zero
                 diffs.append(pb + i)
     inplace = {C.MINFO, C.MINFO + 4, C.MINFO + 8, C.WMINFO, C.WMINFO + 4}
-    outside = [a for a in diffs if not (C.LO <= a < C.HI or a in inplace)]
+    outside = [a for a in diffs if not (LO <= a < HI or a in inplace)]
     check('the words: only the region 0x%08X-0x%08X and the 5 motion-info words changed (%d words)' % (
-        C.LO, C.HI, len(diffs)), not outside, str([hex(a) for a in outside[:8]]))
+        LO, HI, len(diffs)), not outside, str([hex(a) for a in outside[:8]]))
     check('the in-place words all changed', inplace <= set(diffs), str(sorted(inplace - set(diffs))))
-    check('the text grows to the region\'s end (0x%08X)' % C.HI, P.text_end() >= C.HI, '0x%08X' % P.text_end())
-    end = min(C.HI, B.text_end())
-    check('the region was free in the input', end <= C.LO or not any(B.blob(C.LO, end - C.LO)))
-    again = C.build(patched)
+    check('the text grows to the region\'s end (0x%08X)' % HI, P.text_end() >= HI, '0x%08X' % P.text_end())
+    end = min(HI, B.text_end())
+    check('the region was free in the input', end <= LO or not any(B.blob(LO, end - LO)))
+    again = C.build(patched, stage)
     check('the cave on its own output: the same words (idempotent)', all(P.w(a) == v for a, v in again.items()))
 
     mu, mb = machine(patched), machine(base)
@@ -117,14 +127,14 @@ def main(argv=None):
     dp, (cnt, tbl, parts) = fighter_info(mu, C.KIND)
     db, (cnt0, tbl0, parts0) = fighter_info(mb, C.KIND)
     check('0x4A: the same descriptor 0x%08X, 0x%X motions (was 0x%X)' % (dp, cnt, cnt0),
-          dp == db == C.DESC and cnt == n and cnt0 == C.COUNT0)
-    check('0x4A: his 0x253 entries unchanged', tbl[:8 * C.COUNT0] == tbl0)
+          dp == db == C.DESC and cnt == n and cnt0 == c0)
+    check('0x4A: his 0x%X entries unchanged' % c0, tbl[:8 * c0] == tbl0)
     want = b''.join(struct.pack('>II', C.anim_hash(a), f) for a, f in body)
-    check('0x4A: entries 0x253 - 0x%X = the records\' {hash, flags} (%s ... %s)' % (n - 1, body[0][0], body[-1][0]),
-          tbl[8 * C.COUNT0:] == want)
-    check('0x4A: the same part ids, each part table\'s 0x253 words unchanged, 0 for the new',
+    check('0x4A: entries 0x%X - 0x%X = the records\' {hash, flags} (%s ... %s)' % (c0, n - 1, body[0][0],
+                                                                                 body[-1][0]), tbl[8 * c0:] == want)
+    check('0x4A: the same part ids, each part table\'s 0x%X words unchanged, 0 for the new' % c0,
           [p for p, _t in parts] == [p for p, _t in parts0] and
-          all((t[:4 * C.COUNT0] == t0 and not any(t[4 * C.COUNT0:])) if t0 else not t
+          all((t[:4 * c0] == t0 and not any(t[4 * c0:])) if t0 else not t
               for (_p, t), (_p0, t0) in zip(parts, parts0)))
     same, bad = 0, []
     for k in range(0x1C0):
@@ -138,10 +148,10 @@ def main(argv=None):
     dp, (wc, wt) = weapon_info(mu, C.WKIND)
     db, (wc0, wt0) = weapon_info(mb, C.WKIND)
     check('0x1AB: the same descriptor 0x%08X, %d motions (was %d)' % (dp, wc, wc0),
-          dp == db == C.WDESC and wc == wn and wc0 == C.WCOUNT0)
-    check('0x1AB: its 121 entries unchanged', wt[:8 * C.WCOUNT0] == wt0)
+          dp == db == C.WDESC and wc == wn and wc0 == w0)
+    check('0x1AB: its %d entries unchanged' % w0, wt[:8 * w0] == wt0)
     want = b''.join(struct.pack('>II', C.anim_hash(a), f) for a, f in tico)
-    check('0x1AB: entries 121 - %d = the records\' {hash, flags}' % (wn - 1), wt[8 * C.WCOUNT0:] == want)
+    check('0x1AB: entries %d - %d = the records\' {hash, flags}' % (w0, wn - 1), wt[8 * w0:] == want)
 
     # the run-time build on a fake manager: [mgr + 0x25B0 + 4 * kind] -> vl set, +0xC -> group 1
     mgr, vs, grp, sp = 0x7F001000, 0x7F004000, 0x7F005000, 0x7F00F000
@@ -161,7 +171,7 @@ def main(argv=None):
     got = [rd(mu, t + 8 * i + 4, 1)[0] for i in range(n)] if ran is True else []
     lp = [bool(rd(mu, t + 8 * i + 7, 1)[0] & 0x80) for i in range(n)] if ran is True else []
     check('0x02EA9008(kind 0x4A): descriptor +0x1C = the new table, vl group 1 byte 1 in every one of the 0x%X entries, '
-          'byte 0 -> 0x80' % n, ran is True and t == C.LO and got == [(i * 7 + 3) & 0xFF for i in range(n)] and
+          'byte 0 -> 0x80' % n, ran is True and t == LO and got == [(i * 7 + 3) & 0xFF for i in range(n)] and
           lp == [bool(i & 1) for i in range(n)], str(ran))
     if data:
         import mtable

@@ -68,60 +68,92 @@ def record():
     return r
 
 
-def new_motions():
-    """(body [(anim, flags)], tico [(anim, flags)])"""
+STAGES = {1: ('yuya_motions', 'motions_new', 'weapon_motions_new'),
+          2: ('yuya_motions2', 'motions_new2', 'weapon_motions_new2')}
+
+
+def new_motions(stage=1):
+    """(body [(anim, flags)], tico [(anim, flags)]) of a stage's records"""
     r = record()
-    body = [(m['anim'], num(m.get('flags', 0))) for m in r['motions_new']]
-    tico = [(m['anim'], num(m.get('flags', 0))) for m in r['weapon_motions_new']['0x%X' % WKIND]]
-    assert body[0][0] == FIRST_BODY and tico[0][0] == FIRST_TICO
-    assert len({a for a, _f in body}) == len(body) and len({a for a, _f in tico}) == len(tico)
+    _reg, bk, tk = STAGES[stage]
+    body = [(m['anim'], num(m.get('flags', 0))) for m in r[bk]]
+    tico = [(m['anim'], num(m.get('flags', 0))) for m in r[tk]['0x%X' % WKIND]]
+    if stage == 1:
+        assert body[0][0] == FIRST_BODY and tico[0][0] == FIRST_TICO
+    allb = [a for st in range(1, stage + 1) for a, _f in (body if st == stage else new_motions(st)[0])]
+    allt = [a for st in range(1, stage + 1) for a, _f in (tico if st == stage else new_motions(st)[1])]
+    assert len(set(allb)) == len(allb) and len(set(allt)) == len(allt), 'a name twice across the stages'
     return body, tico
 
 
-def layout(nbody, ntico):
-    """{part: address} in the region (8-aligned)"""
-    at, out = LO, {}
-    n = COUNT0 + nbody
+def counts(stage):
+    """(body count, tico count) before the stage"""
+    n, wn = COUNT0, WCOUNT0
+    for st in range(1, stage):
+        b, t = new_motions(st)
+        n, wn = n + len(b), wn + len(t)
+    return n, wn
+
+
+def layout(nbody, ntico, stage=1):
+    """{part: address} in the stage's region (8-aligned)"""
+    lo, hi = L.span(STAGES[stage][0])
+    c0, w0 = counts(stage)
+    at, out = lo, {}
+    n = c0 + nbody
     for name, size in (('main', 8 * n), ('plist', 8 * NPARTS)) + tuple(('part%d' % p, 4 * n) for p in range(NPARTS)) + (
-            ('tico', 8 * (WCOUNT0 + ntico)),):
+            ('tico', 8 * (w0 + ntico)),):
         out[name] = at
         at = (at + size + 7) & ~7
-    assert at <= HI, 'yuya_motions: 0x%X bytes, the region has 0x%X' % (at - LO, HI - LO)
+    assert at <= hi, '%s: 0x%X bytes, the region has 0x%X' % (STAGES[stage][0], at - lo, hi - lo)
     out['end'] = at
     return out
 
 
-def build(rpx):
+def previous(stage):
+    """the tables the stage's input holds: (main, count, part list, {part: table}, tico entries, tico count)"""
+    if stage == 1:
+        return MAIN0, COUNT0, PARTS0, None, WENTS0, WCOUNT0
+    b, t = new_motions(stage - 1)
+    at = layout(len(b), len(t), stage - 1)
+    n, wn = counts(stage)
+    return at['main'], n, at['plist'], at, at['tico'], wn
+
+
+def build(rpx, stage=1):
     """{address: word}; asserts the words it replaces"""
     import kind_expand as K
     img = K.Image(rpx)
-    body, tico = new_motions()
-    at = layout(len(body), len(tico))
-    n, wn = COUNT0 + len(body), WCOUNT0 + len(tico)
+    lo, hi = L.span(STAGES[stage][0])
+    body, tico = new_motions(stage)
+    at = layout(len(body), len(tico), stage)
+    main0, count0, parts0, _pat, went0, wcount0 = previous(stage)
+    n, wn = count0 + len(body), wcount0 + len(tico)
     assert img.w(DESC) == KIND and img.w(DESC + 4) == MINFO, 'descriptor 0x%08X is not kind 0x4A\'s copy' % DESC
     cur = (img.w(MINFO), img.w(MINFO + 4), img.w(MINFO + 8), img.w(MINFO + 12))
-    fresh = cur == (MAIN0, COUNT0, PARTS0, NPARTS)
+    fresh = cur == (main0, count0, parts0, NPARTS)
     assert fresh or cur == (at['main'], n, at['plist'], NPARTS), \
-        'motion info 0x%08X: %s, not kind_expand\'s copy or this cave\'s' % (MINFO, [hex(x) for x in cur])
+        'motion info 0x%08X: %s, not the stage\'s input (%s) or its own' % (
+            MINFO, [hex(x) for x in cur], 'kind_expand\'s copy' if stage == 1 else 'stage %d\'s' % (stage - 1))
     wcur = (img.w(WMINFO), img.w(WMINFO + 4))
     assert img.w(WDESC + 8) == WMINFO, 'descriptor 0x%08X +8: not 0x1AB\'s motion info' % WDESC
-    assert wcur in ((WENTS0, WCOUNT0), (at['tico'], wn)), \
-        'tico motion info 0x%08X: {0x%08X, %d}, not weapon_expand_append\'s copy or this cave\'s' % ((WMINFO,) + wcur)
-    assert fresh == (wcur == (WENTS0, WCOUNT0)), 'body and tico tables: one patched, the other not'
+    assert wcur in ((went0, wcount0), (at['tico'], wn)), \
+        'tico motion info 0x%08X: {0x%08X, %d}, not the stage\'s input or its own' % ((WMINFO,) + wcur)
+    assert fresh == (wcur == (went0, wcount0)), 'body and tico tables: one patched, the other not'
     if fresh:
-        end = min(HI, img.text_end())   # past the text's end: free (the text grows over it)
-        assert end <= LO or not any(img.blob(LO, end - LO)), 'region 0x%08X-0x%08X not free' % (LO, HI)
+        end = min(hi, img.text_end())   # past the text's end: free (the text grows over it)
+        assert end <= lo or not any(img.blob(lo, end - lo)), 'region 0x%08X-0x%08X not free' % (lo, hi)
     out = {}
-    # body: the main table (his entries from the original copy: on a patched input, the cave's own first 0x253)
-    src_main = MAIN0 if fresh else at['main']
-    for i in range(COUNT0):
+    # body: the main table (the input's entries; on a patched input, the cave's own first ones)
+    src_main = main0 if fresh else at['main']
+    for i in range(count0):
         out[at['main'] + 8 * i] = img.w(src_main + 8 * i)
         out[at['main'] + 8 * i + 4] = img.w(src_main + 8 * i + 4)
     for k, (anim, fl) in enumerate(body):
         assert fl == fl & 0x00FFFF7F, '%s: flags 0x%X (bit 0x80 / the high byte come from vl group 1)' % (anim, fl)
-        out[at['main'] + 8 * (COUNT0 + k)] = anim_hash(anim)
-        out[at['main'] + 8 * (COUNT0 + k) + 4] = fl
-    src_plist = PARTS0 if fresh else at['plist']
+        out[at['main'] + 8 * (count0 + k)] = anim_hash(anim)
+        out[at['main'] + 8 * (count0 + k) + 4] = fl
+    src_plist = parts0 if fresh else at['plist']
     for p in range(NPARTS):
         tbl, pid = img.w(src_plist + 8 * p), img.w(src_plist + 8 * p + 4)
         if tbl:
@@ -129,23 +161,23 @@ def build(rpx):
             if fresh:
                 tbl = at['part%d' % p]
             assert tbl == at['part%d' % p]
-            for i in range(COUNT0):
+            for i in range(count0):
                 out[tbl + 4 * i] = img.w(src + 4 * i)
             for k in range(len(body)):
-                out[tbl + 4 * (COUNT0 + k)] = 0
+                out[tbl + 4 * (count0 + k)] = 0
         out[at['plist'] + 8 * p] = tbl
         out[at['plist'] + 8 * p + 4] = pid
     out[MINFO] = at['main']
     out[MINFO + 4] = n
     out[MINFO + 8] = at['plist']
     # tico
-    src_w = WENTS0 if fresh else at['tico']
-    for i in range(WCOUNT0):
+    src_w = went0 if fresh else at['tico']
+    for i in range(wcount0):
         out[at['tico'] + 8 * i] = img.w(src_w + 8 * i)
         out[at['tico'] + 8 * i + 4] = img.w(src_w + 8 * i + 4)
     for k, (anim, fl) in enumerate(tico):
-        out[at['tico'] + 8 * (WCOUNT0 + k)] = anim_hash(anim)
-        out[at['tico'] + 8 * (WCOUNT0 + k) + 4] = fl
+        out[at['tico'] + 8 * (wcount0 + k)] = anim_hash(anim)
+        out[at['tico'] + 8 * (wcount0 + k) + 4] = fl
     out[WMINFO] = at['tico']
     out[WMINFO + 4] = wn
     return out
@@ -158,21 +190,25 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--rpx', required=True)
     ap.add_argument('--info', action='store_true')
+    ap.add_argument('--stage', type=int, default=1, choices=sorted(STAGES),
+                    help='1: step yuya_motions ("motions_new"); 2: step yuya_motions2 ("motions_new2")')
     a = ap.parse_args()
-    out = build(a.rpx)
+    out = build(a.rpx, a.stage)
     if a.info:
-        body, tico = new_motions()
-        at = layout(len(body), len(tico))
+        body, tico = new_motions(a.stage)
+        at = layout(len(body), len(tico), a.stage)
+        c0, w0 = counts(a.stage)
+        lo, hi = L.span(STAGES[a.stage][0])
         print('kind 0x%X motion info 0x%08X -> {0x%08X, 0x%X, part list 0x%08X}' % (KIND, MINFO, out[MINFO],
                                                                                    out[MINFO + 4], out[MINFO + 8]))
         for k, (anim, fl) in enumerate(body):
-            print('  0x%03X %-44s 0x%08X flags 0x%X' % (COUNT0 + k, anim, anim_hash(anim), fl))
+            print('  0x%03X %-44s 0x%08X flags 0x%X' % (c0 + k, anim, anim_hash(anim), fl))
         print('weapon 0x%X motion info 0x%08X -> {0x%08X, %d}' % (WKIND, WMINFO, out[WMINFO], out[WMINFO + 4]))
         for k, (anim, fl) in enumerate(tico):
-            print('  %3d %-44s 0x%08X flags 0x%X' % (WCOUNT0 + k, anim, anim_hash(anim), fl))
-        print('region 0x%08X - 0x%08X (0x%X bytes used)' % (LO, HI, at['end'] - LO))
+            print('  %3d %-44s 0x%08X flags 0x%X' % (w0 + k, anim, anim_hash(anim), fl))
+        print('region 0x%08X - 0x%08X (0x%X bytes used)' % (lo, hi, at['end'] - lo))
         return
-    print(' '.join(L.grow_args(HI) + ['0x%08X=0x%08X' % kv for kv in sorted(out.items())]))
+    print(' '.join(L.grow_args(L.span(STAGES[a.stage][0])[1]) + ['0x%08X=0x%08X' % kv for kv in sorted(out.items())]))
 
 
 if __name__ == '__main__':

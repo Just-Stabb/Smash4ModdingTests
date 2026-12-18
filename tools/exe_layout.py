@@ -150,6 +150,11 @@ REGIONS = [
      'under Mewtwo\'s hook (yd_panel_hook): ASBR\'s absorb effect as one ribbon from the drained fighter\'s percent to '
      'Yuya\'s, the victim\'s "+0.8%" and Yuya\'s gray health, from his VAR_16 - VAR_19; its atoms and debug tables in .bss '
      '(inside the rollback snapshot\'s range); the text grows to here'),
+    ('yuya_motions2', 0x04C37000, 0x04C3D000, 'tools/yuya_motion_cave.py --stage 2',
+     'Yuya\'s follow-up motion slots (exe_chain.py step yuya_motions2, after yuya_drain_hud; bug 1216 G1 / G7): kind '
+     '0x4A\'s main table again (stage 1\'s 0x265 + StandOnSpecialNHit / StandOnAttackDashHit; written at run time by '
+     '0x02EA9008, inside the snapshot\'s cave range), its part list and part tables, tico 0x1AB\'s entries (148 + '
+     'HsSpecialNHit / HsAttackDashHit; static); stage 1\'s tables stay where they are, unused; the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)

@@ -789,6 +789,10 @@ StandOnSpecialAirHi
 StandOnSpecialHi
 StandOnSpecialAirLw
 StandOnSpecialLw
+// The two follow-ups (bug 1216 G1 / G7; exe step yuya_motions2: slots 0x265 / 0x266; their scripts
+// tools/yuya_followups_acmd.py): the command grab's throw (spa_08_hit) and the dash attack's follow-up on hit (spa_09_hit)
+StandOnSpecialNHit
+StandOnAttackDashHit
 // Highway Star (motion/tico): new animations beside Luma's names (Luma's keep their scripts). Played by
 // the MSC with Yuya's motions (yuya_motions.json "tico"): Hs<name> Stand on, HsOff<name> a Stand-off move
 HsWaitItem -> tico/FitRosettaTicoMainA00HsWaitItem.omo
@@ -818,6 +822,8 @@ HsOffSpecialAirHi -> tico/FitRosettaTicoMainD02HsOffSpecialAirHi.omo
 HsOffSpecialHi -> tico/FitRosettaTicoMainD02HsOffSpecialHi.omo
 HsSpecialAirHi -> tico/FitRosettaTicoMainD02HsSpecialAirHi.omo
 HsSpecialAirLw -> tico/FitRosettaTicoMainD03HsSpecialAirLw.omo
+HsSpecialNHit -> tico/FitRosettaTicoMainD00HsSpecialNHit.omo
+HsAttackDashHit -> tico/FitRosettaTicoMainC00HsAttackDashHit.omo
 // The Stand-off specials (fighters/yuya/README.md "Stand-off specials"): no new names. Repurposed slots, under their own
 // names: body SpecialNChargeStart / SpecialNReturn / SpecialAirNChargeStart are the neutral's up / forward / low
 // releases (ASBR spa_03_01 / 02 / 03; their scripts empty: the hits are Highway Star's); Highway Star's attack12 /
