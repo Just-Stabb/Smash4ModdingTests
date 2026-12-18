@@ -4173,3 +4173,29 @@ The user ran `R228_skip_check.bat` on the 0228 - 0229 build (Cemu.exe 9cc1a2d1; 
   skips from the known re-run noise. A clean per-function ranking would need that noise masked (the camera block, the heaps'
   free lists), and is left until it matters. The time saved isn't measured: the check's turns dilute it. R229's runs measure
   the timing.
+
+### R229 run 1 results (the user's run, 2026-12-18): 0229 on, about 18 ms from a step to its frame on screen
+
+The user ran `R229_looptop_ab.bat`'s run 1 (0229 on, no rollback) on the 0228 - 0229 build (Cemu.exe 9cc1a2d1; Ryzen 7 9700X,
+RTX 3080, 4K preset, Cemu's VSync "match emulated display", FIFO, 2 swapchain images) and sent `R229_ON_logs.zip`. The user:
+"Controls were very snappy. No screen tearing or side effects".
+- **The reorder ran on every match pass.** Its first `[lt]` window (to frame 220) had 216 loop-top passes and 384 passes
+  outside a match. Every later window to frame 8020 had 600 of 600 passes in loop-top order, with 0 re-run passes and 0 drains
+  (the swap thread was never a frame behind). The game's order ran only outside a match, as it should.
+- **Step -> shown swap**, the time from a live step's start to the swap that shows its frame:
+
+  | Passes | Average | Max | Hand-over -> swap |
+  |---|---|---|---|
+  | in a match, loop-top | 17.29 - 18.07 ms | 20.2 - 21.4 ms (50.6 in the first window) | 15.2 - 15.7 ms |
+  | outside a match, the game's order | 48.3 - 50.2 ms | 48.7 - 302 ms (menu loads) | 16.3 - 16.4 ms |
+
+  So in a match a frame reaches the screen about one frame after its step starts. The game's order took about three frames in
+  the menus. The in-match figure with 0229 off comes from run 2 (the A/B); until then the menus are only a stand-in for it.
+- **The main loop's vsync wait**: 14.2 - 14.6 ms avg, 17-18 ms max. It's where the time a step and its render don't use goes.
+- **Frame pacing in the match**: 16.67 ms avg every 60 frames, 18.8 - 21.6 ms max. The 100 - 260 ms frames are all at loads
+  (match start and end, menus).
+- **Gameplay checksums**: 0 mismatches against the reference in every window.
+- The 24 `GX2RSetAttributeBuffer` lines at the match's start are the known stage burst (caller 0x036F3DAC, frame 0, before
+  any rollback; `docs/rollback-netplay.md`).
+- **Still to run**: run 2 (0229 off), for the same in-match step -> swap figure; run 3 (on, with sync rollbacks and the byte
+  check), for restore times under 0229, which decide 0230.
