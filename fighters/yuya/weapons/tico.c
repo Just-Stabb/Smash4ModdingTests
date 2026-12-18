@@ -6495,10 +6495,14 @@ void yy_tv_pose(float md)
 float yy_fp_md;             // the footprint mode he set up (a new value from Yuya: a new one); 1 the neutral carrier
 float yy_fp_x;
 float yy_fp_y;
-float yy_fs_x0;             // side: the walk's start (yy_fs_from) and its place (yy_fp_x / _y at the start)
+float yy_fs_x0;             // side: the walk's start (its place, on the ground under it), its end (yy_fs_walk ahead)
 float yy_fs_y0;
 float yy_fs_x1;
-float yy_fs_y1;
+float yy_fs_gnd;            // ... 1: it started on the ground (held at a floor's end), 0 in the air (on the line)
+int yy_pm_h0;               // the moving prints' handles (EffectModule op 3's; 0 none: yy_pm_*)
+int yy_pm_h1;
+int yy_pm_h2;
+int yy_pm_k;                // ... the neutral: 0 its prints made (-1 not yet); the side: the last stomp printed
 float yy_fp_lr;
 int yy_fd_t;                // the runner: frames
 int yy_fd_air;              // ... 1 in the air (falling or leaping)
@@ -6514,11 +6518,20 @@ float yy_fd_y0;             // ... its start's height (fallen this far under it:
 // field named; or flagged a stand-in). Units: an ASBR skill object steps once per 1/30 s (a "tick": 2 Smash frames;
 // its anm frames are 1/30 s too), its Velocity is cm a tick (README: why not a second), FRAME_ELAPSED n moves on
 // after n + 1 ticks; cm x 0.1 = units, x his size (yy_scale()). So v cm a tick = v / 20 units a frame x his size.
-// neutral: how much farther the footprints kick at full charge (units x his size; yuya.c yy_fn_dist, the same). A
+// neutral: how much farther the footprints travel at full charge (units x his size; yuya.c yy_fn_dist, the same). A
 // stand-in: ASBR's L / M / H (4fgm_skl_spa03_bullet_l / _m / _h) are three buttons, not a charge
 float yy_fn_dist()
 {
     return yy_vl(45);   // vl group 17 field 45 (40)
+}
+
+// neutral (report 2026-12-18): how far the footprints travel uncharged (units x his size), from the first hit to the
+// last (yy_fn_path_from / _to: 16 frames): 12 + charge x yy_fn_dist(), so 0.75 a frame uncharged, 3.25 at full charge
+// (x his size), every release from the same start. A stand-in: ASBR's spa03 bullets stand where they are spawned
+// (actions 1 - 5 have no Velocity; their legs' kick is the effect's own animation, 4hws01_eff_foot03)
+float yy_fn_len()
+{
+    return 12.0f;
 }
 
 // side: the stomps' motion runs this many frames: 4fgm_skl_spa02_bullet action 0 (appear) FRAME_ELAPSED 4 (5 ticks),
@@ -6529,19 +6542,32 @@ float yy_fs_life()
     return 30.0f;
 }
 
-// side (bug 1216 G3: "the footprints don't move"): the stomps walk along the ground from in front of Yuya to their
-// place, a stomp on each step: they start yy_fs_from() ahead of him (x his size: Highway Star's own place in front of
-// him, ASBR's STAND_MODE preset (40, 50) cm = 6.4 units, yy_offset_fwd) and reach their place on the last stomp's
-// frame (attackairb: hits on 9 / 13 / 17 / 21 / 25), on the ground under their way (else on the line between). ASBR's
-// spa02 bullet stands where it is spawned (its stomps are a leg coming straight down): the walk is the user's.
-float yy_fs_from()
+// side (report 2026-12-18: "only side special is supposed to appear further from Yuya when charged"; the footprints
+// must move): the stomps appear at their place (Yuya's yy_fs_dmin() - yy_fs_dmax() ahead by the charge: farther
+// charged) and walk on from it, yy_fs_walk() ahead (x his size), along the ground, from the first stomp
+// (yy_fs_path_from(): attackairb's hits on 9 / 13 / 17 / 21 / 25) to the last (yy_fs_path_end()): 1 a frame (x his
+// size). Bug 1216 G3's walk came from in front of Yuya (6.4) to the place: the charge no longer showed in where they
+// appear. ASBR's spa02 bullet stands where it is spawned (its stomps are a leg coming straight down): the walk and its
+// length are stand-ins (the user's ask)
+float yy_fs_walk()
 {
-    return 6.4f;
+    return 16.0f;
+}
+
+float yy_fs_path_from()
+{
+    return 9.0f;
 }
 
 float yy_fs_path_end()
 {
     return 25.0f;
+}
+
+// the side's stomp k (0 - 4): its frame (attackairb, yuya_specials_acmd.py SPA02_HITS: 5 ticks, then 2 a hit)
+float yy_fs_stomp_f(int k)
+{
+    return 9.0f + 4.0f * (float)k;
 }
 
 // down (4fgm_skl_spa01_bullet): its run, action 0 (SHA_S search) Velocity 30 cm a tick: 30 / 20 = 1.5 units a frame
@@ -6682,6 +6708,108 @@ void yy_fp_print(int id, float x, float y, float z, float lr)
                  0xffffffff);
 }
 
+// ---- the moving prints (report 2026-12-18: "the feet projectiles ... not actually moving"). A print is a one-shot
+// effect: its place is fixed by the request (ACMD Graphic_Effect2 on his bone, MSC op 3 in the world), so it never
+// travelled with him, whatever his MSC did (docs/native-notes.md "EffectModule requests": only a following request,
+// vt +0x64, is put on the bone again every frame, and following effects of his are hidden with him). Now the carriers'
+// prints are world requests (op 3: it returns the handle) moved every frame by handle (op 0x17, the world place:
+// Smash 4's own func_1764, Sephiroth's aim arrow / Shadow Flare / snaketip, in game), up to three at once
+int yy_pm_get(int i)
+{
+    if (i == 0)
+    {
+        return yy_pm_h0;
+    }
+    if (i == 0x1)
+    {
+        return yy_pm_h1;
+    }
+    return yy_pm_h2;
+}
+
+void yy_pm_set(int i, int h)
+{
+    if (i == 0)
+    {
+        yy_pm_h0 = h;
+    }
+    if (i == 0x1)
+    {
+        yy_pm_h1 = h;
+    }
+    if (i == 0x2)
+    {
+        yy_pm_h2 = h;
+    }
+}
+
+// none moved any more (the prints stay where they are and fade by themselves)
+void yy_pm_drop()
+{
+    yy_pm_h0 = 0;
+    yy_pm_h1 = 0;
+    yy_pm_h2 = 0;
+    yy_pm_k = -1;
+}
+
+// print i: a new one at (x, y), flat as yy_fp_print, its toes aim degrees from his way toward up (the up kicks':
+// yy_fp_up_aim), facing lr; the one i was before is left where it is
+void yy_pm_new(int i, int id, float x, float y, float aim, float lr)
+{
+    yy_pm_set(i, EffectModule(0x3, id, x, y, yy_slot_pos(yy_slot, 2), 1.5708f, (90.0f - yy_fp_tilt()) * 0.0174533f * lr,
+                              (90.0f + aim) * 0.0174533f * lr, yy_scale(), 0, 0xffffffff));
+}
+
+// print i to (x, y) this frame; one that is over (its model's animation ended: op 0x1A) is forgotten
+void yy_pm_move(int i, float x, float y)
+{
+    int h;
+    h = yy_pm_get(i);
+    if (h == 0)
+    {
+        return;
+    }
+    if (EffectModule(0x1a, h) == 0)
+    {
+        yy_pm_set(i, 0);
+        return;
+    }
+    EffectModule(0x17, h, x, y, yy_slot_pos(yy_slot, 2));
+}
+
+// the neutral's prints on its kicks' line, from his place (his frame: c 0 forward, 1 up; x his size): the carriers'
+// box centres (yuya_specials_acmd.py from 4fgm01prm SPA_05 / 06 / 07; the hits on his bone 0): up (attack12) boxes 0 /
+// 2 / 4 of its five; forward (attack13) / low (attack100) the capsule's two ends
+int yy_fn_np(int hm)
+{
+    if (hm == 0x9)
+    {
+        return 0x3;
+    }
+    return 0x2;
+}
+
+float yy_fn_pt(int hm, int i, int c)
+{
+    if (hm == 0x9)
+    {
+        if (c == 0)
+        {
+            return 4.0f + 7.0f * (float)i;
+        }
+        return 13.5f + 7.0f * (float)i;
+    }
+    if (c == 0)
+    {
+        return 7.83f + 16.34f * (float)i;
+    }
+    if (hm == 0xa)
+    {
+        return 12.0f;
+    }
+    return 6.0f;
+}
+
 float yy_slot_q(int s, int q)
 {
     return WorkModuleF(0, 0x0f000100 + 0x20 * (s + 0x3) + q);
@@ -6715,10 +6843,11 @@ void yy_fp_follow(int hm, float yf)
     yy_last_yf = yf;
 }
 
-// neutral (bug 1216 G5): the charge's extra distance is covered while the footprints kick, not added at their start:
-// none on the first hit's frame, all of it on the last's (the carriers' game scripts: attack12 / attack100 hits on 20 -
-// 36, attack13 on 28 - 44, one every 4), so a charged release starts where an uncharged one does and its kicks travel
-// farther in the same frames (faster). Phase 4 put the whole distance on from frame 0 ("appears further away").
+// neutral (bug 1216 G5; report 2026-12-18): the footprints travel while they kick, not from a farther start: none of
+// the way on the first hit's frame, all of it (yy_fn_len() + the charge x yy_fn_dist()) on the last's (the carriers'
+// game scripts: attack12 / attack100 hits on 20 - 36, attack13 on 28 - 44, one every 4), so every release, charged or
+// not, starts where an uncharged one does and the charge makes them go faster and farther in the same frames. Phase 4
+// put the charge's distance on from frame 0 ("appears further away"); bug 1216 G5 left an uncharged release still.
 float yy_fn_path_from(int hm)
 {
     if (hm == 0xa)
@@ -6743,11 +6872,17 @@ int yy_fp_neutral()
     float ymq;
     int ym;
     int hm;
+    int i;
     float ux;
     float uy;
     float d;
     float lr;
     float p;
+    float f;
+    float x;
+    float y;
+    float sc;
+    float aim;
     if (yy_shared(yy_slot, 0) > 0.5f || yy_shared(yy_slot, 1) > 0.5f)
     {
         return 0;
@@ -6775,7 +6910,8 @@ int yy_fp_neutral()
     {
         return 0;
     }
-    p = (yy_shared(yy_slot, 4) - yy_fn_path_from(hm)) / (yy_fn_path_to(hm) - yy_fn_path_from(hm));
+    f = yy_shared(yy_slot, 4);
+    p = (f - yy_fn_path_from(hm)) / (yy_fn_path_to(hm) - yy_fn_path_from(hm));
     if (p < 0)
     {
         p = 0;
@@ -6784,19 +6920,49 @@ int yy_fp_neutral()
     {
         p = 1.0f;
     }
-    d = (ymq - (float)ym) * yy_fn_dist() * yy_scale() * p;
+    sc = yy_scale();
+    d = (yy_fn_len() + (ymq - (float)ym) * yy_fn_dist()) * sc * p;
     lr = yy_slot_pos(yy_slot, 3);
     if (lr == 0)
     {
         lr = 1.0f;
     }
     yy_fp_turn(lr);
+    if (MotionModule(0x7) != hm || f < yy_fn_path_from(hm))
+    {
+        yy_pm_drop();                       // a new release (or before its kicks): its prints not made yet
+    }
     yy_fp_md = 1.0f;                        // carrying (yy_modes: the Stand on cleans up after it)
-    PostureModule(0x2714, yy_slot_pos(yy_slot, 0) + lr * ux * d, yy_slot_pos(yy_slot, 1) + uy * d,
-                  yy_slot_pos(yy_slot, 2));
+    x = yy_slot_pos(yy_slot, 0) + lr * ux * d;
+    y = yy_slot_pos(yy_slot, 1) + uy * d;
+    PostureModule(0x2714, x, y, yy_slot_pos(yy_slot, 2));
     yy_vis(0);
     AttackModule(0x2728, 1.0f);
-    yy_fp_follow(hm, yy_shared(yy_slot, 4));
+    yy_fp_follow(hm, f);
+    // the prints on the kicks' line (the hits' boxes), made on the first hit, moved with him until the last
+    aim = 0;
+    if (hm == 0x9)
+    {
+        aim = yy_fp_up_aim();
+    }
+    if (f < yy_fn_path_from(hm))
+    {
+        return 0x1;
+    }
+    i = 0;
+    while (i < yy_fn_np(hm))
+    {
+        if (yy_pm_k < 0)
+        {
+            yy_pm_new(i, 0x34a002e, x + lr * yy_fn_pt(hm, i, 0) * sc, y + yy_fn_pt(hm, i, 1) * sc, aim, lr);
+        }
+        else
+        {
+            yy_pm_move(i, x + lr * yy_fn_pt(hm, i, 0) * sc, y + yy_fn_pt(hm, i, 1) * sc);
+        }
+        i += 0x1;
+    }
+    yy_pm_k = 0;
     return 0x1;
 }
 
@@ -6851,11 +7017,13 @@ void yy_fp_clean()
     EffectModule(0x2723, 0x34a002e, 0x1, 0x1);
     EffectModule(0x2723, 0x34a002f, 0x1, 0x1);
     yy_fp_md = 0;
+    yy_pm_drop();
 }
 
 // hold: hidden, no hits
 void yy_fp_hold()
 {
+    yy_pm_drop();
     yy_vis(0);
     HitModule(0x2710, 0x3);
     AttackModule(0x2719);
@@ -6906,21 +7074,19 @@ void yy_fp(float md)
             PostureModule(0x2);
         }
         yy_fp_turn(yy_fp_lr);
+        yy_pm_drop();
         if (md < 11.5f)
         {
+            yy_fs_gnd = 0;
             if (yy_fp_ground(yy_fp_x, yy_fp_y, 40.0f))
             {
                 yy_fp_y = yy_lt_y;          // the stomps on the ground under it (in the air: there)
+                yy_fs_gnd = 1.0f;
             }
-            yy_fs_x1 = yy_fp_x;
-            yy_fs_y1 = yy_fp_y;
-            yy_fs_x0 = yy_slot_pos(yy_slot, 0) + yy_fp_lr * yy_fs_from() * yy_scale();
-            yy_fs_y0 = yy_slot_pos(yy_slot, 1);
-            if (yy_fp_ground(yy_fs_x0, yy_fs_y0, 6.0f))
-            {
-                yy_fs_y0 = yy_lt_y;
-            }
-            yy_fs_walk(0);
+            yy_fs_x0 = yy_fp_x;             // they appear at their place (farther charged) and walk on from it
+            yy_fs_y0 = yy_fp_y;
+            yy_fs_x1 = yy_fp_x + yy_fp_lr * yy_fs_walk() * yy_scale();
+            yy_fs_walk_to(0);
             MotionModule(0x1, 0x10, 0, 1.0f);
         }
         else
@@ -6933,8 +7099,9 @@ void yy_fp(float md)
     HitModule(0x2710, 0x3);
     if (md < 11.5f)
     {
-        yy_fs_walk(MotionModuleF(0x1));
+        yy_fs_walk_to(MotionModuleF(0x1));
         PostureModule(0x2714, yy_fp_x, yy_fp_y, yy_slot_pos(yy_slot, 2));
+        yy_fs_prints(MotionModuleF(0x1));
         AttackModule(0x2728, 1.0f);
         MotionModule(0x4, 1.0f);
         if (MotionModuleF(0x1) >= yy_fs_life() || MotionModule(0x7) != 0x10)
@@ -6948,13 +7115,15 @@ void yy_fp(float md)
     PostureModule(0x2714, yy_fp_x, yy_fp_y, yy_slot_pos(yy_slot, 2));
 }
 
-// the side's walk on its frame f: along the line from its start to its place, put on the ground under it when there is
-// one within reach (a step down 6 / up 3, so it keeps to the floor it walks on; off the floor's end: on the line)
-void yy_fs_walk(float f)
+// the side's walk on its frame f: from its place yy_fs_walk() on (x his size) between the first and the last stomp,
+// on the ground under its way (a step down 6 / up 3 from where it is: it keeps to the floor it walks on); one that
+// started on the ground is held at a floor's end (a wall's foot too: no floor ahead), one sent in the air goes on along
+// the line
+void yy_fs_walk_to(float f)
 {
     float p;
-    float y;
-    p = f / yy_fs_path_end();
+    float x;
+    p = (f - yy_fs_path_from()) / (yy_fs_path_end() - yy_fs_path_from());
     if (p > 1.0f)
     {
         p = 1.0f;
@@ -6963,13 +7132,47 @@ void yy_fs_walk(float f)
     {
         p = 0;
     }
-    yy_fp_x = yy_fs_x0 + (yy_fs_x1 - yy_fs_x0) * p;
-    y = yy_fs_y0 + (yy_fs_y1 - yy_fs_y0) * p;
-    if (p < 1.0f && yy_fp_ground(yy_fp_x, y, 6.0f))
+    x = yy_fs_x0 + (yy_fs_x1 - yy_fs_x0) * p;
+    if (yy_fs_gnd < 0.5f)
     {
-        y = yy_lt_y;
+        yy_fp_x = x;
+        yy_fp_y = yy_fs_y0;
+        return;
     }
-    yy_fp_y = y;
+    if (yy_fp_ground(x, yy_fp_y, 6.0f))
+    {
+        yy_fp_x = x;
+        yy_fp_y = yy_lt_y;
+    }
+}
+
+// the side's prints on its frame f: on each stomp a sole pair on the ground under its foot (left there: the steps), on
+// the first the footmark at the stomps' top (the foot coming down: attackairb's boxes, hit 1's sphere 14.1 up 5.13
+// back, hits 2 - 5 a capsule to 15.82 up 5.76 back, x his size) moved with them along the walk
+void yy_fs_prints(float f)
+{
+    float sc;
+    float b;
+    sc = yy_scale();
+    while (yy_pm_k < 0x4 && f >= yy_fs_stomp_f(yy_pm_k + 0x1))
+    {
+        yy_pm_k += 0x1;
+        b = 1.08f;
+        if (yy_pm_k == 0)
+        {
+            b = 5.13f;
+            yy_pm_new(0, 0x34a002e, yy_fp_x - yy_fp_lr * 5.13f * sc, yy_fp_y + 14.1f * sc, 0, yy_fp_lr);
+        }
+        yy_fp_print(0x34a002f, yy_fp_x - yy_fp_lr * b * sc, yy_fp_y + 0.5f * sc, yy_slot_pos(yy_slot, 2), yy_fp_lr);
+    }
+    if (yy_pm_k > 0)
+    {
+        yy_pm_move(0, yy_fp_x - yy_fp_lr * 5.76f * sc, yy_fp_y + 15.82f * sc);
+    }
+    else if (yy_pm_k == 0)
+    {
+        yy_pm_move(0, yy_fp_x - yy_fp_lr * 5.13f * sc, yy_fp_y + 14.1f * sc);
+    }
 }
 
 // ---- the down special's runner
@@ -6978,7 +7181,7 @@ void yy_fd_begin()
     yy_fd_t = 0;
     yy_fd_leap = 0;
     yy_fd_lk = 0;
-    yy_fd_tr = 0;
+    yy_fd_tr = yy_fd_trail() - 0x1;         // its first print on its first step (report 2026-12-18: seen from the start)
     yy_fd_dist = 0;
     yy_fd_vx = yy_fp_lr * yy_fd_speed() * yy_scale();
     yy_fd_vy = 0;
@@ -7117,14 +7320,16 @@ void yy_fd_fly()
     yy_fd_trail_step();                     // bug 1216 G3: its prints go on in the air (the leap shows)
 }
 
-// a print every yy_fd_trail() frames of its way, on the ground and (bug 1216 G3) in the air
+// a print every yy_fd_trail() frames of its way, on the ground and (bug 1216 G3) in the air. Report 2026-12-18: the
+// newest runs with it (yy_fd_step: moved every frame, the runner's feet) until the next is made, which leaves it where
+// it was: the trail
 void yy_fd_trail_step()
 {
     yy_fd_tr += 0x1;
     if (yy_fd_tr >= yy_fd_trail())
     {
         yy_fd_tr = 0;
-        yy_fp_print(0x34a002f, yy_fp_x, yy_fp_y + 0.3f, yy_slot_pos(yy_slot, 2), yy_sgn(yy_fd_vx));
+        yy_pm_new(0, 0x34a002f, yy_fp_x, yy_fp_y + 0.3f, 0, yy_sgn(yy_fd_vx));
     }
 }
 
@@ -7264,6 +7469,7 @@ void yy_fd_step()
             PostureModule(0x2);
         }
     }
+    yy_pm_move(0, yy_fp_x, yy_fp_y + 0.3f);  // its newest print runs with it (report 2026-12-18)
     // a catch this frame (after its move)
     if (s >= 0)
     {

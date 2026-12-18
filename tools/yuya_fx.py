@@ -31,12 +31,15 @@ body/effect.bin and weapon/tico/effect.bin changed:
     window, AttackLine (0x100008D) the frame before, along the hit's path, and AttackImpact (0x100008F) at the hit,
     from the hit's centre by forward kinematics of the slot's own animation (the hitbox's bone and offset);
   - Highway Star's footprint carriers (yuya_specials_acmd.py FOOT_N / FOOT_S: hidden, no body to draw a line from)
-    get the footprints instead (foot_effects): EffYuyaFootmark at each footprint hit's centre (a capsule's two ends)
-    when it comes on (not again within FOOT_REDRAW frames at the same place), along the move's aim, and the
-    AttackImpact at the window's strongest; the side special's hits EffYuyaFootSole on the ground, the footmark where
-    the hit starts high (the prints come down from there) and the impact. Every print lies flat, the ground plane
-    turned FOOT_TILT toward the camera: the turn needs his facing, so its YRot / ZRot are his VAR_0 - VAR_2
-    (acmd_vars: a variable in a number field), which tico.c yy_fp_turn writes.
+    get only the AttackImpact at each window's strongest hit (foot_effects). Their prints (EffYuyaFootmark /
+    EffYuyaFootSole) are drawn by tico.c (yy_pm_*: world effects moved every frame by handle, report 2026-12-18): a
+    script's Graphic_Effect2 is placed once and never travels. Every print lies flat, the ground plane turned FOOT_TILT
+    toward the camera (tico.c yy_fp_tilt, the same).
+
+  python3 -I tools/yuya_fx.py msc-feet IN_TICO_EFFECT_BIN OUT_TICO_EFFECT_BIN
+
+msc-feet: the same change on a built tico effect.bin (one with the old ACMD prints): the carriers' prints dropped,
+their impacts kept on their frames (what `scripts` makes now). Run it on the pre-hitfx effect.bin, then hitfx.
 """
 import argparse
 import math
@@ -413,7 +416,7 @@ FOOTSOLE_ALPHA = 0.9
 FOOT_TILT = 25.0         # degrees (tico.c / yuya.c yy_fp_tilt)
 FOOT_UP = 46.0           # the up kicks' prints along their way (tico.c yy_fp_up_aim)
 FOOT_VAR_RY, FOOT_VAR_RZ, FOOT_VAR_RZ_UP = 0x0F000300, 0x0F000301, 0x0F000302    # his VAR_0 / VAR_1 / VAR_2
-SOLE_Y = 0.5  # the sole prints' height over the ground (flat: 0.08 thick, +-0.3 tilted, at size 1)
+SOLE_Y = 0.5  # the sole prints' height over the ground (flat: 0.08 thick, +-0.3 tilted, at size 1; tico.c's side soles)
 SOLE_STEP = (-2.0, 13.0)  # EffYuyaFootSole: the right print this much (units at FOOT_SCALE: side (-X: his right), ahead)
 
 
@@ -1626,13 +1629,6 @@ FOOT_AIM = {'attack12': FOOT_UP,    # up: SPA_05's boxes rise (35, 35) cm a box:
             'attack13': 0.0, 'attack100': 0.0, 'attackairb': 'stomp'}
 
 
-def foot_turn(aim):
-    """(XRot, YRot, ZRot) of a flat print: 90, his VAR_0, his VAR_1 (flat) / VAR_2 (FOOT_UP)"""
-    assert aim in (0.0, FOOT_UP), aim
-    return 90.0, var_word(FOOT_VAR_RY), var_word(FOOT_VAR_RZ_UP if aim else FOOT_VAR_RZ)
-FOOT_REDRAW = 8.0                   # a place's footmark is not drawn again within this many frames
-
-
 def hit_points(h):
     """a hitbox's centre(s) on bone 0: a sphere's, a capsule's two ends"""
     pts = [tuple(float(x) for x in h.params[9:12])]
@@ -1648,33 +1644,45 @@ def is_footprints(cmds):
 
 
 def foot_effects(game_cmds, aim):
-    """[(frame, cmd)] for a footprint carrier: no AttackLine (he is hidden, no body to draw it from)"""
-    out, drawn = [], {}
+    """[(frame, cmd)] for a footprint carrier: the AttackImpact at each hit window's strongest hit (its farthest end), no
+    AttackLine (he is hidden, no body to draw it from). The prints themselves are not here any more (report 2026-12-18,
+    fighters/yuya/README.md "The feet move"): a Graphic_Effect2 is a one-shot effect placed once, on his bone at the
+    request, so a print never travelled with him. tico.c draws them as world effects it moves every frame by handle
+    (yy_pm_*: the neutral's footmarks on the kicks' line, the side's footmark over its walk and its steps' soles, the
+    runner's newest sole). aim: FOOT_AIM's (kept for the carriers' names; the MSC has its own)"""
+    out = []
     for f, hits in hit_windows(game_cmds) or []:
         h = max(hits, key=lambda c: (float(c.params[3]), float(np.hypot(*hit_points(c)[-1][1:]))))   # ties: farthest
-        if aim == 'stomp':
-            rx, ry, rz = foot_turn(0.0)
-            x, y, z = hit_points(h)[0]                  # the hit's foot: the sole print on the ground under it
-            out.append((f, C('Graphic_Effect2', ID_FOOTSOLE, 0, 0.0, SOLE_Y, r2(z), rx, ry, rz, 1.0,
-                             0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)))
-            x, y, z = hit_points(h)[-1]                 # its top: the footmark the prints come down from
-            out.append((f, C('Graphic_Effect2', ID_FOOTMARK, 0, 0.0, r2(y), r2(z), rx, ry, rz, 1.0,
-                             0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)))
-        else:
-            rx, ry, rz = foot_turn(aim)
-            for c in hits:
-                for p in hit_points(c):
-                    key = (round(p[1] * 2), round(p[2] * 2))
-                    if f - drawn.get(key, -99.0) < FOOT_REDRAW:
-                        continue
-                    drawn[key] = f
-                    out.append((f, C('Graphic_Effect2', ID_FOOTMARK, 0, 0.0, r2(p[1]), r2(p[2]), rx, ry, rz, 1.0,
-                                     0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)))
         p = hit_points(h)[-1]
         size = r2(min(1.3, 0.8 + 0.03 * float(h.params[3])))
         out.append((f, C('Graphic_Effect2', IMPACT, 0, 0.0, r2(p[1]), r2(p[2]), 0.0, 0.0, 0.0, size,
                          0.0, 0.0, 0.0, 0.0, 0.0, 360.0, 0)))
     return out
+
+
+def strip_feet(eff, log=print):
+    """eff (Highway Star's effect.bin, an ACMDFile) changed in place: the footprint prints (EffYuyaFootmark /
+    EffYuyaFootSole) dropped from the four carriers' scripts, what foot_effects makes now from a build that had them
+    (each carrier keeps its impacts on their frames). Any other script with a print, or a carrier that can't be read
+    as a timeline: an error. Returns {script name: prints dropped}"""
+    carriers = {acmd.crc(n): n for n in FOOT_AIM}
+    stray = [hex(h) for h, sc in eff.scripts.items() if h not in carriers and
+             any(is_effect(c) and c.params and c.params[0] in (ID_FOOTMARK, ID_FOOTSOLE) for c in sc)]
+    if stray:
+        raise SystemExit('footprints outside the carriers: %s' % stray)
+    done = {}
+    for h, n in carriers.items():
+        sc = eff.scripts.get(h)
+        if sc is None:
+            raise SystemExit('no %s script' % n)
+        tl = timeline(sc)
+        if tl is None:
+            raise SystemExit('%s: not a FRAME / WAIT script' % n)
+        keep = [(f, c) for f, c in tl if not (is_effect(c) and c.params and c.params[0] in (ID_FOOTMARK, ID_FOOTSOLE))]
+        done[n] = len(tl) - len(keep)
+        eff.scripts[h] = from_timeline(keep) + [acmd.Command(acmd.END)]
+        log('  %s: %d prints dropped, %d commands kept' % (n, done[n], len(keep)))
+    return done
 
 
 def rush_call(c, fk, slot, frame):
@@ -2275,8 +2283,15 @@ def main():
     for k in ('base', 'out', 'rpx', 'model', 'motion', 'skeleton', 'tico_skeleton'):
         x.add_argument('--' + k.replace('_', '-'), required=True)
     x.add_argument('--motions', nargs='+', required=True, help="yuya_motions.py's json files (the clips and rates)")
+    m = sub.add_parser('msc-feet', help="Highway Star's effect.bin with the carriers' prints dropped (tico.c draws them)")
+    m.add_argument('in_bin')
+    m.add_argument('out_bin')
     a = ap.parse_args()
-    if a.cmd == 'hitfx':
+    if a.cmd == 'msc-feet':
+        eff = acmd.ACMDFile.load(a.in_bin)
+        strip_feet(eff)
+        eff.save(a.out_bin)
+    elif a.cmd == 'hitfx':
         build_hitfx(a)
     elif a.cmd == 'bank':
         build_bank(a.in_dir, a.xfbin, a.out_dir, foot_xfbin=a.foot_xfbin, body_xfbin=a.body_xfbin, bayo=a.bayonetta,

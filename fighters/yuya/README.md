@@ -2495,3 +2495,107 @@ read the Extra commands too):
   with no ledge, a ceiling or a ledge catch before that clears the hits (`yy_tv_end` / `yy_ledge`), as before.
 - **Not confirmed in game:** angle 367 on an article's hitbox. The native notes read it from the code, and it isn't
   tested yet.
+
+## The feet move (report 2026-12-18)
+
+The user, in game (after `yuya_bugfixes_1216` / g1g7): "fix the feet projectiles (neutral special, down special,
+side special) not actually moving) also only side special is supposed to appear further from Yuya when charged,
+neutral special at all angles when charged should increase speed and length of the feet".
+
+### The cause
+
+**Every print was a one-shot effect, and a one-shot effect never moves.** The carriers' prints were ACMD
+`Graphic_Effect2` (attack12 / attack13 / attack100 / attackairb) and the runner's MSC `EffectModule(0x3, ...)`.
+Both are placed once, at the request (docs/native-notes.md "EffectModule requests": vt `+0x4C` / `+0x54` the bone's
+place at that moment, `+0x44` a world place). Only a following request (vt `+0x64`) is put on its bone again every
+frame (the record's follow target `+0x34` / `+0x38`, `0x0334E4A8`), and a hidden article's following effects are
+hidden with him ("Effects follow the model's visibility"). So bug 1216's G3 / G5 moved the hidden carrier (the MSC
+test saw that), but each print stayed where it was made:
+- **Neutral, uncharged:** the carrier did not move at all (G5's way was the charge x 40: 0 uncharged). The same 2 - 3
+  footmarks flashed five times on the same spots.
+- **Neutral, charged; side:** the carrier moved, so each hit window's prints appeared a little farther. They were
+  still prints left behind every 4 frames, never a footprint that travels.
+- **Down:** the runner moved at 1.5 a frame, but what showed was a static sole pair every 6 frames, the first only
+  after 6 frames. Nothing on screen went along with it.
+
+**Ruled out:**
+- *A hidden article's bone not updated* (prints and hits left at a stale place): G5's own report ("charged appears
+  farther away") shows the one-shot prints on bone 0 followed the hidden carrier's MSC place. Only that place
+  depended on the charge. The model's draw byte (`MI +0x7DB`, `0x03426498`) switches only its draw-list path
+  (`0x03424CB4`: shown -> `[MI +0x7A8]` vt `+0x24`, hidden -> vt `+0x2C`), not the motion's world matrices. This was
+  read in the code but not traced to the matrix update.
+- *Something putting the carrier back every frame*: in a footprint mode `yy_modes` returns before the pin's follow.
+  The neutral's carrier sets its place once a frame, after which only the native Luma follow could move it, and that
+  doesn't move him (In-game results, test 2).
+
+### The fix (tico.c "the moving prints", `yy_pm_*`; tools/yuya_fx.py `foot_effects` / `msc-feet`)
+
+The carriers' prints are drawn by tico.c as world requests (`EffectModule(0x3, ...)`, which returns the handle), up to
+three at once. Each one is moved every frame by handle (`EffectModule(0x17, handle, x, y, z)`) while it is alive
+(`EffectModule(0x1A, handle)`). This is Smash 4's own way (func_1764), and Sephiroth's aim arrow, Shadow Flare and
+snaketip work this way in game. The carriers' effect scripts keep only their impacts (`foot_effects`; `yuya_fx.py
+msc-feet` makes the same change on a built tico effect.bin, before `hitfx`). The prints' turn is the scripts' one
+(flat, tilted `yy_fp_tilt()` 25 toward the camera; the up kicks' toes 46 up).
+
+- **Neutral, every release:** it starts where an uncharged one does. Between the first hit and the last
+  (`yy_fn_path_from` / `_to`: up / low 20 - 36, forward 28 - 44) the carrier and its hits travel `yy_fn_len()` 12 +
+  the charge x `yy_fn_dist()` 40 (vl 17.45), x his size, along the aim. That is 0.75 a frame uncharged and 3.25 at full
+  charge (x 1.15: 0.86 / 3.74), so the charge makes the feet faster and go farther at every angle. On the first hit 3
+  (up: boxes 0 / 2 / 4) or 2 (forward / low: the capsule's two ends) footmarks are made on the kicks' line. They are
+  moved with him to the last hit, then left to fade (their 30 frames).
+- **Side:** it appears at its place, so it is farther charged. Yuya's `yy_fs_dmin()` 13 - `yy_fs_dmax()` 69.6 ahead,
+  unchanged; G3's walk from in front of Yuya hid that. From the first stomp (`yy_fs_path_from()` 9) to the last
+  (`yy_fs_path_end()` 25) it walks `yy_fs_walk()` 16 x his size on (1 a frame) along the ground, its hits with it. One
+  that started on the ground is held at a floor's end; one sent in the air goes on along the line. On each stomp
+  (`yy_fs_stomp_f`: 9 / 13 / 17 / 21 / 25) a sole pair is left on the ground under its foot (the steps). On the first
+  stomp the footmark at the stomps' top is made (hit 1's 14.1 up / 5.13 back, then 15.82 / 5.76) and moved with them
+  to the end of the walk.
+- **Down:** unchanged way and speeds. Its newest sole pair runs with it, moved every frame, from its first step
+  (`yy_fd_tr` starts at `yy_fd_trail() - 1`). A new one every `yy_fd_trail()` 6 frames leaves the one before where it
+  was (the trail, 9 apart). No charge: its start is `yy_fl_spawn()` 14 x his size ahead whatever is held (checked).
+- The Stand on (`yy_fp_clean`), the end of a mode (`yy_fp_hold`), a new mode and a new neutral release forget the
+  handles, so nothing is moved after them. Stand on kills the prints at once as before.
+- Records: at most 3 moving prints at a time, plus the side's 5 static soles and the runner's trail (about 7 alive).
+  That is about the same as the ACMD prints before (13 / 5 / 5 / 10 a move), out of the effect manager's 100.
+  Per frame: one alive test and one place per moving print. New globals `yy_pm_h0 - 2`, `yy_pm_k`; `yy_fs_y1` is now
+  `yy_fs_gnd` (tico 97 of 128). `yy_fs_from()` is gone.
+
+**Stand-ins (no ASBR value):** ASBR's spa03 neutral bullets and its spa02 side bullet have no Velocity: they stand
+where they are spawned, and their legs' kick is the effect's own animation (4hws01_eff_foot03 / foot02: the leg models
+strike from 250 cm in along the axis). So the travel lengths and speeds (neutral 12 + 40 x charge in 16 frames, side
+16 in 16) are ours. The down runner's Velocity 30 is ASBR's.
+
+### Not confirmed without the game
+
+- `EffectModule(0x17)` on an effect **model** (EffYuyaFootmark / EffYuyaFootSole are model entries, one-shot flag
+  0x100). The in-game uses so far moved particle sets. If the prints still stand still, this is the first thing to
+  look at. The fallback is to remake them every frame or two along the way (many more records).
+- That `0x17` keeps the rotation the request gave (the arrow was turned with `0x18` too). The prints are flat, so a
+  lost turn would show them upright.
+- The hits travel with the carrier as before (bone 0 on the hidden article: G5's report).
+
+### Checks
+
+- `tools/yuya_msc_test.py` (yuya 91a0ad5b, tico c3c1fdf9, g1g7's vl): 0 failed, 456 ok. The neutral's carrier at
+  12 + the charge (uncharged moves too), from the same start. Its footmarks are made once on the first hit at the same
+  place whatever the charge, moved every frame (op 0x17), and end 12 + charge x 40 (x 1.15) along the aim, a frame's
+  step 3x larger at full charge, both facings, every release. The side appears at its place (on the ground), walks 16
+  on from frame 9 to 25, is held at a floor's end (60 -> 70), and walks on along the line in the air. It leaves a
+  sole pair on each stomp, each farther, and its footmark is moved to the walk's end, both facings. The runner's
+  newest print is on it every frame, made on its first step and every 6, with the trail left 9 apart. The Stand on
+  stops all moving (no 0x17 after). The down special's start is the same held 0 / 30 / 90 frames. A vl copy with
+  field 45 at 80 gives 12 + 40. The mock now returns op 3's handle, keeps op 0x17's places and ends a print's record
+  after its model's life (30 / 40 frames).
+- `tools/yuya_fx_test.py --scripts (g1g7 animcmd + msc-feet's tico effect.bin) --msc tico.mscsb`: 0 failed. A carrier
+  gets only its impacts; msc-feet drops 13 / 5 / 5 / 10 prints and keeps the impacts on their frames, and refuses a
+  print outside the carriers (78 ok). Run by hand on the effects package's post-`hitfx` file it refuses it too
+  (attack12 is no longer a plain timeline).
+- `tools/msc_stack_check.py`: 0 problems (tico 440 scripts, globals 97; yuya 2459, 111).
+
+### Build
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb
+    python3 -I tools/yuya_fx.py msc-feet G1G7/fighter/yuya/script/animcmd/weapon/tico/effect.bin PRE_HITFX/effect.bin
+    (then `yuya_fx.py hitfx` over the scripts with PRE_HITFX's tico effect.bin: msc-feet needs the pre-hitfx file)
+
+No new script, motion slot or ACMD command, so ModAnimNames.txt and Sm4shCommand are unchanged.
