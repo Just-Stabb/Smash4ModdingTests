@@ -3274,3 +3274,22 @@ Not planned work: the assumption above (PC only) still holds. If a Wii U version
 - On a console the cores run in parallel anyway. Any console rollback has to stop or sync the other cores around its
   saves and restores, and could use a free core's time. So revisit this there, and on Cemu if slower PCs or deeper
   rollbacks need it.
+- **0229 (the loop-top order) may be needed on the console too** (the user, 2026-12-18: "Keep in mind we might need 0229
+  for an eventual Wii U port. We'd need to optimize as much as possible in that case"). A console has far less CPU
+  to spare for re-runs than a PC, so every optimization should be written so it can carry over:
+  - **Prefer guest-side changes.** 0229's reorder is mostly a guest cave already: the kick, render wait, hand-over and
+    vsync wait at the kick site 0x033FA7BC. On a console that cave would be an exe patch. The host-side parts have
+    no console equivalent and need a guest-side version there:
+    - the swap thread's token and early flush (Cemu's GX2 code);
+    - the gate on BattleUiManager::update (a wrapped vtable slot plus a host flag).
+  - **Keep its state outside the snapshot**, as 0229 does: the loop-top flag, gate and token describe real time, not
+    the game. A console port has to keep that rule (state written by a guest cave goes in a region the snapshot
+    leaves out).
+  - **0228's re-run skips port the same way:** a guest flag "in a re-run pass, not the last" checked at the four
+    draw calls' entries. Measure which skips save the most console time (R228's per-function counts show which are
+    safe).
+  - **Cross-play:** 0229's hello key refuses a mix of on and off. The reorder changes host timing, not game state, so
+    for console-to-Cemu play either both sides run the reorder, or the key is relaxed once the state hashes show a
+    mix stays in step.
+  - **Budget:** on a console the step and the render already run on separate cores. Measure whether the reorder's
+    lag gain holds without costing frames there before deciding it is needed.
