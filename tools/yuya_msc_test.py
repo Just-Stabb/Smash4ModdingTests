@@ -140,7 +140,7 @@ STANDON = {0x50: 0x253, 0x56: 0x254, 0x58: 0x255, 0x5D: 0x256, 0x5F: 0x257, 0x65
 # every kind (Luma's own name, a new Hs* motion, a StandOn attack, a special, the Stand-off up special's HsOff)
 PAIRS = {0x0: 0x24, 0x253: 0x8, 0x254: 0xD, 0x255: 0x13, 0x256: 0x15, 0x257: 0x17, 0x258: 0x1C, 0x259: 0xF,
          0x25B: 0x12, 0x25C: 0xE, 0x25D: 0x8D, 0x25E: 0x8E, 0x25F: 0x8F, 0x260: 0x62, 0x261: 0x92, 0x262: 0x6A,
-         0x263: 0x93, 0x264: 0x72, 0x23D: 0x91, 0x23E: 0x91}
+         0x263: 0x93, 0x264: 0x72, 0x23D: 0x91, 0x23E: 0x91, 0x265: 0x94, 0x266: 0x95}
 NO_PAIR = (0x25A, 0x51, 0x72, 0x5C)       # StandOnAttackAirHi (no Stand clip), Attack12, Catch, AttackHi3
 
 
@@ -1244,6 +1244,8 @@ def pair_checks(path, cpath):
     # phase 4: ASBR's live STAND_MODE offset (tico.c yy_live), x 0.1 x Yuya's scale, forward along his facing, up
     def at(ym, f, lr=1.0, scale=None):
         L.slot(1, x=10.0, y=20.0, lr=lr, on=1.0, claim=2.0, motion=ym, frame=f, scale=scale)
+        if 'yy_gb_reset' in L.fn:
+            L.run('yy_gb_reset')            # each row a placement of its own (bug 1216's glide: GB)
         L.frame()
         return tuple(round(v, 3) for v in L.pos)
     P = math.hypot
@@ -1296,6 +1298,8 @@ def pair_checks(path, cpath):
     L.frame()
     check('P released: rate 1 again', L.rate == 1.0, str(L.rate))
     L.slot(1, x=0.0, y=0.0, on=1.0, claim=2.0, motion=0x257, frame=9.0, scale=1.0)
+    if 'yy_gb_reset' in L.fn:
+        L.run('yy_gb_reset')                # (frame 10 -> 9 reads as a restart: bug 1216's glide, GB)
     L.frame()
     xs = []
     for _ in range(3):
@@ -1372,6 +1376,9 @@ class YuyaSp(Yuya):
         if sid == 0x2E and op == 0x2726:                      # AttackModule(0x2726, 6): hit or shielded (G9)
             self.calls.append((sid, tuple(a)))
             return int(self.hit)
+        if sid == 0x12 and op == 0x2712:                      # MotionModule(0x2712): the motion is over
+            self.calls.append((sid, tuple(a)))
+            return int(getattr(self, 'ended', False))
         if sid == 0x24 and op == 0x9:                         # DamageModule(9, %): adds
             self.calls.append((sid, tuple(a)))
             self.damage_added.append(i2f(a[1]))
@@ -1749,6 +1756,8 @@ class LumaSp(Luma):
             self.hurt = a[1]
         if sid == 0x2E and op == 0x2726:
             self.calls.append((sid, tuple(a)))
+            if isinstance(self.hit, dict):                    # {kinds: answer} (G7: 2 a hurtbox, 6 or a shield)
+                return int(self.hit.get(a[1], 0))
             return int(self.hit)
         return Luma.sys(self, sid, a)
 
@@ -2967,6 +2976,304 @@ def chain_checks(path, cpath, tpath, tcpath):
               'no hit', want3, want26), abs(got[0] - want3) < 1e-6 and got[1] == want26, str(got))
 
 
+# ---------------------------------------------------------------------------------------------------------------- bug 1216
+GB_MOVES = {0x255: (14.333, 12), 0x257: (26.0, 14), 0x25F: (51.429, 12), 0x260: (51.429, 12), 0x263: (50.89, 12),
+            0x264: (50.89, 12)}    # tico.c yy_gb_*: the GOBACK moves, (GOBACK start, its 2n frames)
+
+
+def glide_checks(path, cpath):
+    """GB: a GOBACK move cut short: Highway Star's glide back (tico.c yy_gb_*)"""
+    def mk():
+        L = LumaSp(path, cpath)
+        L.run('func_43')
+        return L
+
+    T = mk()
+
+    def target(ym, f, x=10.0, y=20.0, lr=1.0):
+        """his place with no glide (a fresh placement)"""
+        T.slot(1, x=x, y=y, lr=lr, on=1.0, claim=2.0, motion=ym, frame=f, scale=1.0)
+        T.run('yy_gb_reset')
+        T.frame()
+        return T.pos
+
+    def put(L, ym, f, x=10.0, y=20.0, lr=1.0, **k):
+        L.slot(1, x=x, y=y, lr=lr, on=k.pop('on', 1.0), claim=2.0, motion=ym, frame=f, scale=1.0, **k)
+        L.frame()
+        return L.pos
+
+    def blend(t, s, w):
+        return tuple(a + (b - a) * w for a, b in zip(t, s))
+
+    def play(L, ym, a, b):
+        for f in range(a, b + 1):
+            p = put(L, ym, float(f))
+        return p
+
+    # each GOBACK move cut at a frame before its GOBACK (a chain into the jab), then mid-GOBACK (Wait)
+    for ym, (g0, n) in sorted(GB_MOVES.items()):
+        for cut, into in ((int(g0) - 4, 0x253), (int(g0) + 3, 0x0)):
+            L = mk()
+            start = play(L, ym, 0, cut)
+            got, want = [], []
+            for k in range(1, n + 3):
+                got.append(put(L, into, float(k - 1)))
+                w = (max(n - k, 0) / float(n)) ** 3.25
+                want.append(blend(target(into, float(k - 1)), start, w))
+            check('GB 0x%X cut on frame %d (%s its GOBACK at %g) into 0x%X: %d frames back to his place, eased '
+                  '((left / %d) ^ 3.25), then on it' % (ym, cut, 'before' if cut < g0 else 'into', g0, into, n, n),
+                  all(near(u, v) for u, v in zip(got, want)), str([(u, v) for u, v in zip(got, want) if not near(u, v)][:2]))
+    # played to its end: no glide (the motion's own GOBACK brought him back)
+    L = mk()
+    play(L, 0x255, 0, 30)
+    got = put(L, 0x0, 0.0)
+    check('GB forward tilt played past its GOBACK (frame 30) -> Wait: at his place at once', near(got, target(0x0, 0.0)),
+          str(got))
+    # the same move again (a restart: its frame back to 0) glides too; the air / ground switch is the same move
+    L = mk()
+    start = play(L, 0x255, 0, 9)
+    got = put(L, 0x255, 0.0)
+    check('GB forward tilt restarted on frame 9 (its frame back to 0): the glide', near(got, blend(
+        target(0x255, 0.0), start, (11 / 12.0) ** 3.25)), str((got, start)))
+    L = mk()
+    play(L, 0x25F, 20, 30)
+    got = put(L, 0x260, 31.0)
+    check('GB air side special landing (0x25F frame 30 -> 0x260 frame 31): the same move, no glide',
+          near(got, target(0x260, 31.0)), str(got))
+    # hitlag: Yuya's frame still
+    L = mk()
+    play(L, 0x255, 0, 9)
+    got = [put(L, 0x255, 9.0) for _ in range(3)]
+    check('GB hitlag (Yuya\'s frame standing still): no glide', all(near(g, target(0x255, 9.0)) for g in got), str(got))
+    # every other move snaps (the dash attack, which has no GOBACK, among them)
+    bad = []
+    for ym in [m for m in range(0x253, 0x267) if m not in GB_MOVES]:
+        L = mk()
+        play(L, ym, 0, 40 if ym == 0x254 else 12)
+        got = put(L, 0x0, 0.0)
+        if not near(got, target(0x0, 0.0)):
+            bad.append('0x%X %s' % (ym, got))
+    check('GB every other StandOn motion cut short: at his place at once (a snap)', not bad, '; '.join(bad))
+    # the live target: Yuya moving on during the glide
+    L = mk()
+    start = play(L, 0x255, 0, 9)
+    got, want = [], []
+    for k in range(1, 6):
+        got.append(put(L, 0x0, float(k - 1), x=10.0 + 3 * k))
+        want.append(blend(target(0x0, float(k - 1), x=10.0 + 3 * k), start, ((12 - k) / 12.0) ** 3.25))
+    check('GB the glide goes to where he belongs now (Yuya walking on: his place moves with him)',
+          all(near(u, v) for u, v in zip(got, want)), str((got, want)))
+    # Yuya turning mid-glide: the start mirrored about Yuya's X
+    L = mk()
+    start = play(L, 0x255, 0, 9)
+    put(L, 0x0, 0.0)
+    got = put(L, 0x0, 1.0, lr=-1.0)
+    want = blend(target(0x0, 1.0, lr=-1.0), (20.0 - start[0], start[1], start[2]), (10 / 12.0) ** 3.25)
+    check('GB Yuya turns mid-glide: its start mirrored about his X', near(got, want), str((got, want)))
+    # the snaps: Stand off / hidden / a mode / dead / a jump (Training's reset) / another owner
+    def snapped(change, what):
+        L = mk()
+        play(L, 0x255, 0, 9)
+        put(L, 0x0, 0.0)
+        a = change(L)
+        b = put(L, 0x0, 3.0)
+        check('GB %s mid-glide: the glide over (at his place, and no glide after)' % what, near(b, target(0x0, 3.0)) and
+              (a is None or a), str((a, b)))
+    snapped(lambda L: near(put(L, 0x0, 1.0, on=0.0), target(0x0, 1.0)), 'the Stand toggled off and on')
+    snapped(lambda L: near(put(L, 0x0, 1.0, hide=1.0), target(0x0, 1.0)), 'Highway Star hidden (Yuya hit) and back')
+    snapped(lambda L: put(L, 0x0, 1.0, mode=9.0) and None, 'a mode (VAR_31 9: he waits where he is)')
+    snapped(lambda L: put(L, 0x0, 1.0, status=0xB1) and None, 'Yuya dead (and back)')
+    snapped(lambda L: put(L, 0x0, 1.0, status=0xB2) and None, 'Yuya respawning (0xB2)')
+    L = mk()
+    play(L, 0x255, 0, 9)
+    put(L, 0x0, 0.0)
+    got = put(L, 0x0, 1.0, x=90.0)
+    check('GB Yuya\'s place jumping 80 in a frame (Training\'s reset): at his place at once',
+          near(got, target(0x0, 1.0, x=90.0)), str(got))
+    L = mk()
+    play(L, 0x255, 0, 9)
+    put(L, 0x0, 0.0)
+    L.slot(1, kind=0x10)                        # slot 1 no longer Yuya; another (made, unclaimed) in slot 2
+    L.slot(2, x=10.0, y=20.0, on=1.0, claim=1.0, motion=0x0, frame=1.0, scale=1.0)
+    L.frame()
+    check('GB another owner (his Yuya gone, another found): at the new one\'s place at once',
+          L.G('yy_slot') == 2 and near(L.pos, target(0x0, 1.0)), str((L.G('yy_slot'), L.pos)))
+
+
+DH_FRAMES = [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 30]   # tools/yuya_followups_acmd.py --c (0-based)
+DH_DMG = [2.5, 1.5, 3.0, 3.0, 1.5, 1.5, 2.5, 2.5, 2.5, 1.5, 1.0, 1.0, 1.0]
+DH_OFF = 23                                 # its ME_STAND_DISAPPEARANCE (anm 13), 0-based
+
+
+def followup_checks(ypath, ycpath, tpath, tcpath):
+    """FU: bug 1216 G1 (the command grab's throw plays spa_08_hit) and G7 (the dash attack's follow-up)"""
+    # G1: the throw's motion
+    y = spec_yuya(ypath, ycpath)
+    got = []
+    for cmd, on in ((1, 1.0), (0, 1.0), (1, 0.0)):
+        y.gset('yy_n_cmd', cmd)
+        y.floats[VAR] = on
+        got.append(y.run('yy_standon_motion', 0x78))
+    check('FU G1 ThrowF (0x78): the command grab\'s -> StandOnSpecialNHit 0x265 (whatever the Stand flag); a plain one '
+          'stays ThrowF', got == [0x265, 0x78, 0x265], str([hex(g) for g in got]))
+    y = spec_yuya(ypath, ycpath)
+    y.gset('yy_n_cmd', 1)
+    y.ints[0x11000002] = 0x78
+    y.shift(0x3E)
+    y.run('func_1082')
+    check('FU G1 the command grab\'s Throw status: plays 0x265, its throw kind (int 0x11000002) still 0x78 (ThrownF)',
+          y.motion == 0x265 and y.ints[0x11000002] == 0x78, '0x%X' % y.motion)
+    y = spec_yuya(ypath, ycpath)
+    y.ints[0x11000002] = 0x78
+    y.shift(0x3E)
+    y.run('func_1082')
+    check('FU G1 a plain forward throw: ThrowF (0x78)', y.motion == 0x78, '0x%X' % y.motion)
+
+    # G7, Highway Star: his lunge's hit -> the fighter it hit, in VAR_26
+    def hs(victim=None, motion=0x254):
+        L = LumaSp(tpath, tcpath)
+        L.run('func_43')
+        L.slot(1, x=10.0, y=20.0, on=1.0, claim=2.0, motion=motion, frame=20.0, scale=1.0)
+        L.frame()
+        if victim is not None:
+            L.slot(2, kind=0x10, x=L.pos[0] + 3.0, y=20.0, **victim)
+        return L
+
+    def run(L, hits, motion=0x254, between=None):
+        out = []
+        for i, h in enumerate(hits):
+            if between:
+                between(L, i)
+            L.slot(1, x=10.0, y=20.0, on=1.0, claim=L.shared(1, 2), motion=motion, frame=20.0 + i, scale=1.0)
+            L.hit = h
+            L.frame()
+            out.append(L.shared(1, 2))
+        return out
+    HIT, SHIELD = {2: 1, 6: 1}, {2: 0, 6: 1}
+    L = hs(dict(status=0x45))
+    got = run(L, [HIT, {}, {}])
+    check('FU G7 his lunge hits a fighter (slot 2, Damage 0x45): VAR_26 2 -> 3 (the chain) + 8 x 3 = 27, once',
+          got == [27.0, 27.0, 27.0], str(got))
+    L = hs(dict(status=0))
+    got = run(L, [HIT] + [{}] * 9)
+    check('FU G7 the hit fighter in no damage status, no hitstun / hitstop (invincible): no follow-up (9 frames)',
+          got == [3.0] * 10, str(got))
+    L = hs(dict(status=0))
+    got = run(L, [HIT] + [{}] * 5, between=lambda L, i: L.slot(2, kind=0x10, x=L.pos[0] + 3.0, y=20.0,
+                                                               status=0x45 if i == 3 else 0))
+    check('FU G7 ... its damage status a few frames late (hitlag): found then', got[:3] == [3.0] * 3 and got[3] == 27.0,
+          str(got))
+    L = hs(dict(status=0))
+    got = run(L, [HIT] + [{}] * 9, between=lambda L, i: L.slot(2, kind=0x10, x=L.pos[0] + 3.0, y=20.0,
+                                                               status=0x45 if i >= 9 else 0))
+    check('FU G7 ... too late (past yy_dh_look(), 8 frames): no follow-up', got[-1] == 3.0, str(got))
+    L = hs(dict(status=0))
+    L.floats[0x0F000058 + 8 * 2] = 12.0
+    got = run(L, [HIT])
+    check('FU G7 ... hitstun (slot var 0x0F000058 + 8 x slot) counts as hit', got == [27.0], str(got))
+    L = hs(dict(status=0x45))
+    got = run(L, [SHIELD, {}])
+    check('FU G7 his lunge shielded: the chain\'s 3, no follow-up', got == [3.0, 3.0], str(got))
+    L = hs(dict(status=0x45), motion=0x253)
+    got = run(L, [HIT, {}], motion=0x253)
+    check('FU G7 another move\'s hit (the jab): no follow-up', got == [3.0, 3.0], str(got))
+    L = hs()
+    L.slot(2, kind=0x10, x=L.pos[0] + 60.0, y=20.0, status=0x45)
+    got = run(L, [HIT])
+    check('FU G7 the only fighter in damage 60 away (past 40 x his size): no follow-up', got == [3.0], str(got))
+    L = hs(dict(status=0x45))
+    L.teams = {1: 0, 2: 0}
+    got = run(L, [HIT])
+    check('FU G7 the only fighter in damage on Yuya\'s team (TEAM_OF): no follow-up', got == [3.0], str(got))
+    L = hs()
+    L.slot(1, x=10.0, y=20.0, on=1.0, claim=2.0, motion=0x254, frame=20.0, scale=1.0, status=0x45)
+    got = run(L, [HIT])
+    check('FU G7 Yuya himself is never the victim', got == [3.0], str(got))
+    # Highway Star in the follow-up: where his lunge left him, his C00HsAttackDashHit
+    L = LumaSp(tpath, tcpath)
+    L.run('func_43')
+    for f in range(25, 31):
+        L.slot(1, x=10.0, y=20.0, on=1.0, claim=2.0, motion=0x254, frame=float(f), scale=1.0)
+        L.frame()
+    at = L.pos
+    got = []
+    for f in range(0, 12):
+        L.slot(1, x=10.0, y=20.0, on=1.0, claim=2.0, motion=0x266, frame=float(f), scale=1.0)
+        L.frame()
+        got.append(L.pos)
+    check('FU G7 Highway Star through the follow-up: held at his lunge\'s place (dash attack frame 30), playing 0x95',
+          all(near(g, at) for g in got) and L.motion == 0x95, str((at, got[:2], L.motion)))
+
+    # G7, Yuya: the follow-up
+    def dash(k26, on=1.0, sc=1.15):
+        y = spec_yuya(ypath, ycpath, on=on)
+        y.floats[VAR + 5] = sc
+        y.px, y.py = 10.0, 0.0
+        y.shift(0x27)
+        y.run('func_272')
+        y.floats[VAR + 2] = k26
+        y.floats[POS + 4 * 2], y.floats[POS + 4 * 2 + 1], y.floats[POS + 4 * 2 + 3] = 40.0, 5.0, -1.0
+        return y
+    y = dash(27.0)
+    m0 = y.motion
+    y.mframe = 20.0
+    y.run('func_273')
+    check('FU G7 Stand-on dash attack (0x254), VAR_26 27 (his report: slot 2): -> StandOnAttackDashHit 0x266 from 0, '
+          'VAR_26 back to 3', m0 == 0x254 and y.motion == 0x266 and y.mframe == 0.0 and y.var(2) == 3.0 and
+          y.G('yy_dh_s') == 2, str((hex(m0), hex(y.motion), y.mframe, y.var(2))))
+    hits, clears, stand, reqs = [], [], [], []
+    for t in range(1, 36):
+        y.calls, y.requests = [], []
+        y.mframe = float(min(t, 27))
+        y.ended = t >= 27
+        y.run('func_273')
+        for sid, a in y.calls:
+            if sid == 0x2E and a[0] == 0x272C:
+                hits.append((t, a))
+            if sid == 0x2E and a[0] == 0x2719:
+                clears.append(t)
+        stand.append(y.var(0))
+        reqs.append((t, list(y.requests)))
+    ft = [t for t, a in hits]
+    check('FU G7 the bullets\' hits on frames %s (tools/yuya_followups_acmd.py), each box cleared the next frame'
+          % DH_FRAMES, ft == DH_FRAMES and all(t + 1 in clears for t in ft), str((ft, clears)))
+    dm = [round(i2f(a[4]), 3) for t, a in hits]
+    check('FU G7 their damage %s (31 bullets, ASBR 2 each x 0.4, two hits a tick): %g %%' % (DH_DMG, sum(DH_DMG)),
+          dm == DH_DMG, str(dm))
+    sc = 1.15
+    t, a = hits[0]
+    vals = dict(id=a[1], part=a[2], bone=a[3], angle=a[5], kbg=a[6], fkb=a[7], bkb=a[8], size=i2f(a[9]),
+                x=i2f(a[10]), y=i2f(a[11]), z=i2f(a[12]), hitlag=i2f(a[15]), sfx=a[21], type=a[24], facing=a[35],
+                nohitlag=a[38], y2=i2f(a[42]), z2=i2f(a[43]))
+    want = dict(id=0, part=0, bone=0, angle=361, kbg=105, fkb=0, bkb=30, size=6.0 / sc, x=0.0, y=(5.0 + 4.0) / sc,
+                z=30.0 / sc, hitlag=0.0, sfx=2, type=6, facing=0, nohitlag=1, y2=(5.0 + 12.0) / sc, z2=30.0 / sc)
+    check('FU G7 a hit: 361 / KBG 105 / BKB 30, no hitlag, on the fighter where he is (bone 0, Yuya\'s size 1.15: '
+          'z 30 / 1.15, a capsule from 4 to 12 above his feet), %d args' % (len(a) - 1),
+          len(a) == 44 and all(abs(vals[k] - want[k]) < 1e-3 for k in want),
+          str({k: (vals[k], want[k]) for k in want if abs(vals[k] - want[k]) >= 1e-3}))
+    check('FU G7 the Stand off on follow-up frame %d (ASBR\'s ME_STAND_DISAPPEARANCE, anm 13)' % DH_OFF,
+          stand[:DH_OFF - 1] == [1.0] * (DH_OFF - 1) and stand[DH_OFF - 1:] == [0.0] * (len(stand) - DH_OFF + 1),
+          str(stand))
+    first = [t for t, r in reqs if r]
+    check('FU G7 its last frame held until the last bullet (frame %d), then Wait' % DH_FRAMES[-1],
+          first and first[0] == DH_FRAMES[-1] + 1 and reqs[first[0] - 1][1] == [(0, 0)], str(reqs[25:33]))
+    for k26, on, what in ((3.0, 1.0, 'VAR_26 3 (his hit shielded / no fighter found)'),
+                          (27.0, 0.0, 'Stand off (AttackDash 0x56)')):
+        y = dash(k26, on=on)
+        y.mframe = 20.0
+        y.run('func_273')
+        check('FU G7 %s: no follow-up' % what, y.motion in (0x254, 0x56) and y.motion != 0x266, hex(y.motion))
+    y = dash(27.0)
+    y.run('func_273')
+    y.gset('global18', 2)
+    y.sit = 2
+    y.requests = []
+    y.mframe, y.ended = 27.0, True
+    for _ in range(2):
+        y.run('func_273')
+    check('FU G7 the follow-up in the air (off a ledge): no hold, Fall', (0xE, 0) in y.requests, str(y.requests))
+
+
 # W: Stand on unchanged: the previous build and this one run the same Stand-on scenarios; every system call that
 # does something (all but the reads; script addresses by name), status request, motion / frame / rate, VAR_24 - 31
 # and position the same.
@@ -3095,11 +3402,13 @@ def yuya_trace(path, cpath, air, script):
     return out
 
 
-def luma_trace(path, cpath, script):
+def luma_trace(path, cpath, script, no_glide=False):
     L = LumaSp(path, cpath)
     L.run('func_43')
     out = []
     for step in script:
+        if no_glide and step[0] == 'frame' and 'yy_gb_reset' in L.fn:
+            L.run('yy_gb_reset')
         if step[0] == 'slot':
             L.slot(1, **step[1])
             if len(step) > 2:
@@ -3194,6 +3503,7 @@ def standon_same_checks(new_y, new_yc, old_y, old_yc, new_t, new_tc, old_t, old_
         'hidden, Stand off idle': [S(hide=1.0), F, S(on=0.0, motion=0x0), F, S(on=0.0, motion=0x50), F],
     }
     lintended = {'up special travel to a ledge', 'travel, hit'}
+    glide_cut = {'follow (pairs, the smash hold, side charge)'}     # it cuts the forward smash short (0x257 -> 0x25F)
 
     def no_flight_motion(tr):
         """G2: the flight's motion at rate 1, held on its last hit frame (its MotionModule writes, frame and rate)"""
@@ -3206,7 +3516,10 @@ def standon_same_checks(new_y, new_yc, old_y, old_yc, new_t, new_tc, old_t, old_
             else:
                 sc2.append(st)
         a = [([c for c in st[0] if not chain_call(c)],) + st[1:] for st in luma_trace(old_t, old_tc, sc2)]
-        b = [([c for c in st[0] if not chain_call(c)],) + st[1:] for st in luma_trace(new_t, new_tc, sc2)]
+        b = [([c for c in st[0] if not chain_call(c)],) + st[1:] for st in luma_trace(new_t, new_tc, sc2,
+                                                                                     what in glide_cut)]
+        if what in glide_cut:
+            what = '%s (but for bug 1216\'s glide back, reset before each frame: GB tests it)' % what
         if what in lintended:
             a, b = no_flight_motion(a), no_flight_motion(b)
             what = '%s (but for bug 1216 G2\'s flight motion rate / frame)' % what
@@ -3245,6 +3558,9 @@ def main():
     else:
         print('--   X skipped: this tico.c has no yy_vl (a build from before the vl params)')
     chain_checks(a[0], yc, a[1], tc)
+    if 'yy_gb_step' in open(tc).read():
+        glide_checks(a[1], tc)
+        followup_checks(a[0], yc, a[1], tc)
     if base:
         standon_same_checks(a[0], yc, base[0], base[2], a[1], tc, base[1], base[3])
     print('%d failed' % len(FAILS))
