@@ -1871,6 +1871,52 @@ who asked), `rst` the training restart step. `--sizes NUD...` lists the vertex b
 check_gameplay_sites 0 differ (the `made` hook sits past the rollback patches' `0x032F0250`), check_loaded_words 0
 ERROR, rpx_reloc_at 0 on every hook.
 
+### Two more crashes: the Stand off, and the down special latched (report 2026-12-19)
+
+The user, on the release exe (Cemu RPX hash 35aea223, exe chain d0e095e6): Training, **Stand off**, Reset: the same
+`GX2RSetAttributeBuffer(): Offset exceeds buffer size`, five a frame for about 8 frames, then Cemu stops with **Luma's
+moving sound looping**. And: "Down special also seems to cause a crash if attached to an opponent then reset is
+pressed" (Stand-off down special, mode 13: the footprints clinging and draining).
+
+**Read in the executable (static, v288 and the current exe; not run).**
+- The line's only caller is still NU's attribute-buffer setter `0x036F3CE0` (bl at `0x036F3DA4`): a **model draw**.
+  The HUD and the effect library bind their streams with GX2SetAttribBuffer directly, so a 2D layout or an eft
+  particle can't print it; an effect *model* (our prints, the aura's shells) or a fighter / article model can.
+- The reset: the training restart step `0x02FBA350`; the battle sequence's restart virtual `0x02FF5E7C` -> the
+  clear-all `0x02FB3498` -> the effect manager's kill-all `0x032EE7F8` (every live record reset). `0x02FB7960` is the
+  post-entry release, not the reset. Highway Star is still not removed (above), and with the Stand off he is hidden.
+- Luma's sound looping means a SoundModule request of Rosalina's rows (0x4A4 / 0x4A5) still being renewed, or a loop
+  never stopped, after the game stopped drawing frames: it names Highway Star's (Luma's) SoundModule, not the cause.
+- Nothing pins the draw: no path from the reset into our MSC draws a model, and the MSC replays below show nothing bad.
+
+**Replayed** (`tools/yuya_msc_test.py` RS2, Yuya's VARs wiped / kept / no status change at all):
+- Stand-off reset: Highway Star hidden, no effect asked, no move (op 0x17) on a handle the clear-all killed, every
+  slot read in 0 - 7, his slot kept, his hidden place moved with Yuya; the Stand on again brings the flash and the
+  aura.
+- Down special clinging (mode 13) at the reset: the footprints end, the victim's slot is no longer read as live.
+- The drain at the reset, three ways. **A gap found and fixed:** with Yuya's VARs kept, the reset's entry status
+  (0x14F) didn't end the footprint modes, so the drain went on into the new life (ticks on the victim, gray health,
+  HS on the victim). `yuya.c` `yy_specials_shift` now ends the modes on the entry status as on a KO
+  (`yy_mode_reset`). With no status change at all (only the place moved) the drain goes on from 0 %, which is what a
+  reset that doesn't restart Yuya would give; whether the game restarts him is not settled.
+
+**Diagnostic build, second** (`tools/diag_yuya_reset2_cave.py`, test `tools/diag_yuya_reset2_test.py`: 0 failed, 47
+ok; TEMPORARY, not in the chain): the release exe with OSReport lines `S4YR2 <tag> ...` (cave 0x04C3D000 -
+0x04C3F000). Lines: `gx2` / `gxc` (the bad offset, the buffer, ten return addresses: who draws), `req` / `made` /
+`kill` (banks 0x34A / 0x327 / unregistered), `rst` / `rsv` (the reset steps), `yv` / `yw` / `yp` (every fighter's
+Stand / hidden / claim / footprint mode / victim, motion, drain HUD, gray health, status and place at the reset),
+`mot` (Highway Star's motion changes: a 0x3D is a status start), `snd` (Luma's sound requests and who made them),
+`free` (resources released after a reset), `kal` (the kill-all), `fst` (status changes after a reset), and `col`
+(an effect's colour set by handle at `0x0334C938`: for Highway Star's magenta glow, below). Built on cross_f.rpx
+d0e095e6: Cemu hash **0dee0638**, SHA-1 c3ed256c0abfa0cc2c6e0a145079c4f4a5ba6784. rpx_reloc_at 0 on v288,
+be400445 and the release exe; check_gameplay_sites 0 of 3631 differ; check_loaded_words 0 ERROR.
+
+    python3 tools/rpx_patch.py cross_f.rpx OUT.rpx $(python3 tools/diag_yuya_reset2_cave.py --rpx cross_f.rpx)
+    python3 tools/diag_yuya_reset2_test.py OUT.rpx cross_f.rpx
+
+**To do with it:** back up the release cross_f.rpx (hash 35aea223), put the diagnostic one in its place, reproduce
+both crashes (Stand off, then the down special latched), send Cemu's log.txt, then put the release exe back.
+
 ## Visual fixes (the aura, the Stand on / off flashes, the drain HUD ribbon)
 
 The user: "Highway Star's aura is upside down", "The stand summoning/off effect looks nothing like the real thing",
@@ -2836,3 +2882,110 @@ motion frame 46.
 
 A full `yuya_fx.py bank` / `hitfx` build gives the same: the ring is built into `hit_pieces`, and `hitfx` drops
 AttackLine. No new script, motion slot, bank entry or ACMD command.
+
+## Whiffed hit effects, the neutral's victim, the side and down specials (report 2026-12-19, second set)
+
+### Hit effects on whiffs, on Highway Star
+
+The user: "Yuya and Highway Star in general have hit effects even when not hitting an opponent, and the hit effects
+are placed on him or Highway Star rather than where he hit the opponent."
+
+**Cause.** Every hit-effect poll in his scripts (`yuya_fx.py hitfx`) is `Hit_Check(0, 0, 2)`: When 0 is AttackModule
+`+0xC8`, "hit since the start", which `0x02C09C0C` ORs in on each connect and only a new status clears (the
+AttackModule init, vt +0x2C `0x02C07F7C`, and `0x02C0DEE0`, vtable slot +0x4F4) or `Hit_Reset` / MSC 0x2724
+(handler store at `0x02C0BC18`). Highway Star registers the same pinned functions for all 50 statuses, so his status
+never changes: after his first connect the record stayed set for the rest of the match, and every later poll fired on
+a whiff, at the poll's place (his box, on him). Yuya's own records clear on his status changes.
+
+**Fix** (`tico.c`): his per-frame hook (global14) is now `yy_frame`: the pin, then `yy_hit_log_new`, which clears his
+record (AttackModule 0x2724) when his motion changes or its frame goes back (a restart). A real hit still shows: the
+poll runs in the frame of the connect, after it.
+
+**Checks:** `yuya_msc_test.py` HL (a clear after each new move, a restart, back to the wait; none mid-move); F (global14
+is `yy_frame`). `port_check` **W17 article-hit-since-start** (a bug class: an article with pinned statuses whose effect /
+game scripts poll Hit_Check / Hit_Get "since start" and never reset it): fires on the old tico.c with the Dec 19 effect
+file (27 scripts), silent now; catalogue row in docs/ultimate-port-guide.md.
+
+**Placement:** a real hit's effects are drawn at the poll's box centre, not the contact point (Smash gives the MSC /
+ACMD no contact point). Approximated.
+
+### Highway Star's magenta glow (not fixed)
+
+The user: "Highway Star glows magenta after hitting an opponent with a normal attack until hitting them again. It also
+seems to happen randomly on some attacks." In the clips it is his always-on Stand aura (0x34A002D on RotN, gold 252 /
+178 / 23) drawn magenta, attached, until the next hit. Ruled out: the hit sets 0x34A0030 - 36 (all one-shot emitters,
+life 20 at most), colour commands (his effect.bin has none), Rosalina's bank entries (0x00 - 0x29 all PtcYuyaNone).
+Possibly the stuck hit record above (polls firing every frame); recheck in game after this package. The diagnostic
+exe's `col` lines log every colour set by handle with its caller, to match against the aura's `made` handle.
+
+### The pink sphere in the Stand on / off clip
+
+It is Yuya's own shield bubble (player 1's red): the toggle is shield + special, and the sphere shows only when shield
+was held between the Stand going on and off (the second Stand-on in the clip has none). Not a Luma / Rosalina effect:
+left as it is. The flashes themselves ("a visible dial ... a large wave of light") wait for the ASBR particle code.
+
+### Stand-on neutral special: the victim in front of Highway Star
+
+"Stand on neutral special isn't aligned with the opponent when hitting them." The victim hangs on Yuya's ThrowN
+(StandOnSpecialNHit, ThrowF 0x78), which was constant at 6.46 forward / 11.07 up; Highway Star plays HsSpecialNHit
+(motion 148) at 6.403 forward (vl preset), and his fists reach 4.1 (frame 17) and 7.6 (49 / 73 / 97) farther: the
+victim hung inside his body. ASBR's spa_08_hit holds him in front of the fists.
+
+**Fix** (`tools/yuya_nhit_hold.py`, data): ThrowN's forward place in FitRosettaBodyMainD00StandOnSpecialNHit.omo is
+6.403 + the farthest fist + 2.0 on each hit frame (12.507 / 15.990 / 16.009 / 16.008), linear between, held before
+the first and after the last; height and turn kept. Only that entry of the 326 differs.
+
+    python3 -I tools/yuya_nhit_hold.py BODY_MAIN.pac TICO_MAIN.pac BODY.vbn TICO.vbn OUT_BODY_MAIN.pac
+    python3 -I tools/yuya_nhit_hold.py --check OUT_BODY_MAIN.pac TICO_MAIN.pac BODY.vbn TICO.vbn   (gaps 2.00 x 4)
+
+Approximated: each victim's own thrown pose offset (ThrownF) is not known; 2.0 clears the fist. Test NH: Highway Star
+at 6.403 on motion 148 through the move.
+
+### Stand-on side special: no gravity once released
+
+"Please make Stand on side special not have gravity for Highway Star after being released." From the release
+(FOLLOW_OFF, game 1.6) to the glide back (GOBACK, game 51.43, 12 frames) he now holds the height he was released at
+and goes on from where he was, whatever Yuya does (`tico.c` `yy_sr_*`: anchored at the release, blended into the glide
+back). Test SG (0x25F / 0x260, Yuya falling 0.8 a frame and drifting 0.3): height constant from frame 2 to 51, x
+monotone, the glide back descends onto Yuya; the Stand-on up special still follows.
+
+### Side special (Stand off): soles only on a floor
+
+"Please make it so side special only does the flat foot effect if it touches a floor." A landing's sole pair
+(EffYuyaFootSole, MSC only: no tico effect script draws 0x34A002F) is left only where a ground ray from the stomp's
+spot (3 up, down `yy_fs_sole_reach()` 4 x his size, platforms too) finds a floor, at the floor's height; none in the
+air, over a gap or off the stage. Test: 5 on the stage at 0.5, 5 on the platform at 30.5, none off the stage or 60 up.
+
+### Down special (Stand off)
+
+"Please fix down special" (the clips: our prints small and in the air, no hit, nothing on the victim; ASBR's run on
+the ground, a burst on the victim, then a purple glow on his chest).
+- **On the ground.** The runner starts on the floor under its place at once (a ground ray down 80 x his size,
+  platforms too: ASBR's action 0 walks the ground), so sent from the air or over a platform it runs there. Along a
+  leap its prints go on the floor under it (`yy_fd_print_y`, down 40); none over a gap. Speed 1.5 (spa01 Velocity 30)
+  as before; a print every 6 frames (stand-in).
+- **The arrival is a hit.** ASBR's action 1 SkillAttack: Amount 0, HitStop 0, DAMAGE_ID_SMALL_UC (a flinch), Strength
+  Low, GuardImp, hlthId 78 (the drain). By `yuya_acmd.py`'s rule: 0.5 %, 361, KBG 80, BKB 30; unblockable, no
+  hitlag, indirect, kick, no native graphic. One frame's box over the victim's body (`yy_fd_strike`: bone 0 at his
+  offset, capsule 4 - 12 up, radius 6), cleared by the cling's next frame. ASBR's burst (PtcYuyaHitL 0x34A0030) at
+  his spine. The drain then runs as before (2.3.3 values).
+- **The scent mark.** One looping particle set kept on the victim's chest (9 up) for the whole drain (`yuya.c`
+  `yy_dr_mark`): requested with its colour (EffectModule 0x272C), moved by handle every frame (0x17), made again after
+  a clear-all (0x1A), ended by handle at once (0x8) whenever the drain stops (`yy_fp_modes`, `yy_mode_reset`: KO,
+  Yuya hit, the Stand on, a special, the reset's entry). **Stand-ins until the ASBR particle code is read:** the set
+  (Highway Star's Stand aura 0x34A002D), its colour (x (0.47, 0.57, 10): the aura's gold to aura03's violet #7566E0)
+  and size (0.8), the print size (x his size, unchanged).
+- Tests (V / U): on the floor at once from 25 up; on the platform from it and from 50 over it (prints at 30.3); leap
+  prints on the floor, none in the air; the hit box's values, still out at the frame's end, the burst at (40, 8); the
+  mark made once, on the chest, remade after a clear-all, ended when Yuya is hit and when the victim is KO'd.
+
+### Checks and build
+
+- `tools/yuya_msc_test.py`: 0 failed (new: RS2, HL, SG, NH, the side soles, the down special's ground / hit / mark).
+- `tools/msc_stack_check.py`: 0 problems (yuya 2465 scripts, globals 112 of 128; tico 478, 110).
+- `tools/port_check.py` over the full install with this package: 0 errors.
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o yuya.mscsb
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb
+
+No new script, motion slot or ACMD command (ModAnimNames.txt and Sm4shCommand unchanged).
