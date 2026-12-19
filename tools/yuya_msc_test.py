@@ -302,14 +302,19 @@ class Yuya(Base):
         self.ledge, self.trans = False, set()
         self.motion, self.mframe, self.mrate = 0, 0.0, None
         self.fx, self.fx_next, self.fx_last, self.fxpos = {}, 1, 0, {}  # his effects by handle (the scent mark)
+        self.fxop, self.fxsize = {}, {}                         # each record's request op (0x3 world / 0x272C bone)
 
     def sys(self, sid, a):
         self.calls.append((sid, tuple(a)))
         op = a[0] if a else None
-        if sid == 0x1C and op in (0x272C, 0x2730, 0x30, 0x1A, 0x6, 0x8, 0x17):  # EffectModule by handle
-            if op in (0x272C, 0x2730):                        # a request on a bone: a record; returns 1
+        if sid == 0x1C and op in (0x3, 0x272C, 0x2730, 0x30, 0x1A, 0x6, 0x8, 0x17):  # EffectModule by handle
+            if op in (0x3, 0x272C, 0x2730):                   # a request: a record (0x3 in the world: its place)
                 self.fx_last, self.fx_next = self.fx_next, self.fx_next + 1
                 self.fx[self.fx_last] = a[1]
+                self.fxop[self.fx_last] = op
+                if op == 0x3:
+                    self.fxpos[self.fx_last] = tuple(i2f(w) for w in a[2:5])
+                    self.fxsize[self.fx_last] = i2f(a[8])
                 return 1
             if op == 0x30:
                 return self.fx_last
@@ -1544,9 +1549,17 @@ class YuyaSp(Yuya):
         self.own = 0.0                                          # his damage (DamageModuleF(0))
         self.defer, self.pending = False, 0.0                   # bug 1216 G4: DamageModule 9 into a pending sum
         self.hit = 0                                            # AttackModule(0x2726, 6): his move hit / shielded
+        self.hit27 = 0                                          # AttackModule(0x2727): hit since the record's start
 
     def sys(self, sid, a):
         op = a[0] if a else None
+        if sid == 0x2E and op == 0x2727:                      # AttackModule(0x2727): a hit in the record
+            self.calls.append((sid, tuple(a)))
+            return int(self.hit27)
+        if sid == 0x2E and op == 0x2724:                      # AttackModule(0x2724): the record from 0
+            self.calls.append((sid, tuple(a)))
+            self.hit27 = 0
+            return 0
         if sid == 0x25 and op == 0:                           # DamageModuleF(0): his damage
             self.calls.append((sid, tuple(a)))
             return f2i(self.own)
@@ -2225,7 +2238,8 @@ FS_WALK, FS_PATH_FROM, FS_PATH_END = 16.0, 9.0, 25.0   # tico.c yy_fs_walk / _pa
                           # the side's stomps walk on from their place, first to last stomp)
 FN_LEN = 12.0                                      # tico.c yy_fn_len: the neutral's travel uncharged (report 2026-12-18)
 FOOT_LIFE = {0x34A002E: 13, 0x34A003E: 13, 0x34A002F: 40}   # yuya_fx.py VOLLEY_LIFE / FOOTSOLE_LIFE (one-shot models)
-DRAIN_PRINT = 0x34A002F   # yuya.c's drain print (report 2026-12-19: his glowing feet, EffYuyaFootSole; was 0x34A002E)
+DRAIN_PRINT = 0x34A002F   # the down special's prints (EffYuyaFootSole), killed when the Stand comes on
+DRAIN_MARK = 0x34A003F    # 1219l: the drain's mark on the victim (EffYuyaDrainMark), a world request popped each tick
 FN_PATH = {0x215: (20.0, 36.0), 0x21D: (28.0, 44.0), 0x225: (20.0, 36.0)}   # tico.c yy_fn_path_from / _to (G5)
 FV_FLY = 10                                        # tico.c yy_fv_fly / yuya_fx.py VOLLEY_FLY (report 2026-12-19)
 SLOTIN = 0x0F000100                                # slot input / state vars: + 0x20 (slot + 3) + quantity
@@ -2562,7 +2576,7 @@ def standoff_checks(path, cpath):
                 y.floats[KIND + 8 * (s + 3) + 2] = float(0xB1)
             y.calls = []
             y.run('func_82')
-            fx += y.count(0x1C, (0x3, DRAIN_PRINT))
+            fx += y.count(0x1C, (0x3, DRAIN_MARK))
         return y, y.floats[SLOTIN + 0x20 * (s + 3) + 0x17], fx
     def close(a, b):
         return abs(a - b) < 1e-3
@@ -2570,55 +2584,57 @@ def standoff_checks(path, cpath):
     y, dmg, fx = drain(180)
     n = 180 // DR_EVERY
     check('U drain: %.2g%% every %d frames (ASBR 0.2 health a tick x 0.4), %d ticks in 180 frames (50 -> %g), Yuya '
-          'gains %.2g gray a tick (%.2g in all, his %% not lowered yet: the delay runs from the last tick), a print on '
-          'the victim each tick, the mode on' % (DR_TICK, DR_EVERY, n, 50 + n * DR_TICK, DR_HEAL, n * DR_HEAL),
+          'gains %.2g gray a tick (%.2g in all, his %% not lowered yet: the delay runs from the last tick), the mark '
+          'on the victim made on the first frame and again (its pop) each tick, the mode on' % (DR_TICK, DR_EVERY, n, 50 + n * DR_TICK, DR_HEAL, n * DR_HEAL),
           close(dmg, 50 + n * DR_TICK) and y.damage_added == [] and close(i2f_g(y.G('yy_gr')), n * DR_HEAL) and
-          close(y.own, 10.0) and fx == n and y.var(7) == 13.0,
+          close(y.own, 10.0) and fx == n + 1 and y.var(7) == 13.0,
           str((dmg, y.damage_added, i2f_g(y.G('yy_gr')), fx, y.var(7))))
     y, dmg, fx = drain(1200)
     n = 1200 // DR_EVERY
     check('U drain: no time limit (ASBR\'s ailment has none): 1200 frames, %d ticks, still on' % n,
-          close(dmg, 50 + n * DR_TICK) and fx == n and y.var(7) == 13.0, str((dmg, fx, y.var(7))))
+          close(dmg, 50 + n * DR_TICK) and fx == n + 1 and y.var(7) == 13.0, str((dmg, fx, y.var(7))))
+    # 1219l (the user: "down special ... don't attach"): the drain's mark is a WORLD request (EffectModule 0x3) on the
+    # victim's chest moved there by its handle (0x17) every frame. Before, it was a bone request (0x272C) moved by
+    # 0x17, which the game places in the bone's frame (docs/native-notes.md, Sephiroth test 65): it drifted off and the
+    # victim showed nothing; and each tick left a print (0x34A002F) where his feet were, hanging in the air
     y, dmg, fx = drain(DR_EVERY)
-    pr = [tuple(round(i2f(w), 4) for w in c[1][2:9]) for c in y.calls if c[0] == 0x1C and c[1][:2] == (0x3, DRAIN_PRINT)]
-    want = (30.0, 0.0, 0.0, 1.5708, round((90.0 - FP_TILT) * 0.0174533, 4), 1.5708, 1.0)
-    check('U drain: its print flat at the victim\'s feet (30, 0 + 0.3 x his size), turned (90, %g, 90) as the runner\'s'
-          % (90 - FP_TILT), len(pr) == 1 and pr[0][0] == want[0] and abs(pr[0][1] - 0.3 * y.var(5) if y.var(5) > 0.3
-                                                                       else pr[0][1] - 0.3) < 1e-3 and pr[0][3:] ==
-          want[3:], str((pr, y.var(5))))
-    # report 2026-12-19: the purple scent mark on the victim: one looping set (0x272C, its colour with it: the Stand
-    # aura x (0.47, 0.57, 10) -> violet, a stand-in), moved onto his chest every frame by its handle, made again when
-    # gone (a Training reset's clear-all), ended at once by handle when the drain stops (KO'd victim, Yuya hit)
-    y, dmg, fx = drain(1)
-    mk = [c[1] for c in y.calls if c[0] == 0x1C and c[1][:2] == (0x272C, 0x34A002D)]
-    allmk = 0
-    for _ in range(29):
-        y.calls = []
-        y.run('func_82')
-        allmk += y.count(0x1C, (0x272C, 0x34A002D))
-    allmk += len(mk) - 1
+    bone = [c[1] for c in y.calls if c[0] == 0x1C and c[1][:1] in ((0x272C,), (0x2730,))]
+    pr = y.count(0x1C, (0x3, DRAIN_PRINT))
     h = y.G('yy_dm_h')
     sc = y.var(5) if y.var(5) > 0.3 else 1.0
-    col = tuple(round(i2f(w), 1) for w in mk[0][-3:]) if mk else None
-    alive = h in y.fx and y.fx[h] == 0x34A002D
-    at = y.fxpos.get(h)
+    check('U drain (1219l): no print left at the victim\'s feet on a tick (0x34A002F), no bone request; the mark '
+          'popped there instead: a world request (0x3) of 0x34A003F, size %g x Yuya\'s size, on his chest (30, %g, 0)'
+          % (1.0, 9.0 * sc), pr == 0 and not bone and y.fx.get(h) == DRAIN_MARK and y.fxop.get(h) == 0x3 and
+          near(y.fxpos.get(h, (0, 0, 0)), (30.0, 9.0 * sc, 0.0)) and abs(y.fxsize.get(h, 0) - sc) < 1e-4,
+          str((pr, bone, h, y.fx.get(h), y.fxop.get(h), y.fxpos.get(h), y.fxsize.get(h), sc)))
+    y, dmg, fx = drain(1)
+    allmk, moved, bone = 0, [], 0
+    for f in range(DR_EVERY - 2):                     # frames 2 .. DR_EVERY - 1: no tick, the victim walking
+        s = 2
+        y.floats[POS + 4 * s], y.floats[POS + 4 * s + 1] = 30.0 + f, 2.0 * f
+        y.calls = []
+        y.run('func_82')
+        allmk += y.count(0x1C, (0x3, DRAIN_MARK))
+        bone += sum(1 for c in y.calls if c[0] == 0x1C and c[1][:1] in ((0x272C,), (0x2730,)))
+        moved.append(near(y.fxpos.get(y.G('yy_dm_h'), (0, 0, 0)), (30.0 + f, 2.0 * f + 9.0 * sc, 0.0)))
+    h = y.G('yy_dm_h')
+    alive = y.fx.get(h) == DRAIN_MARK
     y.fx.pop(h, None)                                   # the clear-all
     y.calls = []
     y.run('func_82')
-    remade = y.count(0x1C, (0x272C, 0x34A002D))
+    remade = y.count(0x1C, (0x3, DRAIN_MARK))
     h2 = y.G('yy_dm_h')
     y.shift(0x45)                                       # Yuya hit: over
     y.calls = []
     y.run('func_82')
     end_ok = h2 not in y.fx and y.G('yy_dm_h') == 0 and y.count(0x1C, (0x17,)) == 0
     y2, _d, _f = drain(45, ko_at=30)
-    ko_ok = y2.G('yy_dm_h') == 0 and not any(i == 0x34A002D for i in y2.fx.values())
-    check('U drain (report 2026-12-19): the scent mark: one request (0x34A002D, colour (120, 146, 2550)) moved onto the '
-          'victim\'s chest (30, %g) every frame, made again after a clear-all, ended by its handle when Yuya is hit (no '
-          'move after) and when the victim is KO\'d' % (9.0 * sc),
-          allmk == 0 and col == (120.0, 146.0, 2550.0) and alive and at is not None and
-          near(at, (30.0, 9.0 * sc, 0.0)) and remade == 1 and h2 != h and end_ok and ko_ok,
-          str((allmk, col, alive, at, remade, h, h2, end_ok, ko_ok)))
+    ko_ok = y2.G('yy_dm_h') == 0 and not any(i == DRAIN_MARK for i in y2.fx.values())
+    check('U drain (1219l): the mark follows the victim (moved onto his chest by its handle every frame, no new '
+          'request between ticks, never a bone request), made again after a clear-all, ended by its handle when Yuya '
+          'is hit (no move after) and when the victim is KO\'d',
+          allmk == 0 and bone == 0 and all(moved) and alive and remade == 1 and h2 != h and end_ok and ko_ok,
+          str((allmk, bone, moved, alive, remade, h, h2, end_ok, ko_ok)))
     y, dmg, fx = drain(180, own=0.0)
     check('U drain at 0%: nothing to heal (no gray, no negative damage)', y.damage_added == [] and
           i2f_g(y.G('yy_gr')) == 0 and close(dmg, 50 + 9 * DR_TICK), str((y.damage_added, y.G('yy_gr'))))
@@ -2646,7 +2662,7 @@ def standoff_checks(path, cpath):
         for _ in range(3 * DR_EVERY):
             y.calls = []
             y.run('func_82')
-            fx += y.count(0x1C, (0x3, DRAIN_PRINT))
+            fx += y.count(0x1C, (0x3, DRAIN_MARK))
         dmg = y.floats[SLOTIN + 0x20 * (s + 3) + 0x17]
         got.append((way, close(dmg0, 50 + DR_TICK), dmg == dmg0, y.damage_added == heal0, fx, y.var(7)))
     check('U drain: Yuya hit while clinging (mode 13): the drain stops on that frame (the tick due then and every one '
@@ -2680,14 +2696,14 @@ def standoff_checks(path, cpath):
             y.gset('global18', 2)
         y.calls = []
         y.run('func_82')                            # the flip frame's per-frame hook first (a tick due on it)
-        fx = y.count(0x1C, (0x3, DRAIN_PRINT))
+        fx = y.count(0x1C, (0x3, DRAIN_MARK))
         y.run('yy_air_step' if air else 'yy_toggle_step')
         kill = y.count(0x1C, (0x2723, DRAIN_PRINT, 1, 1))
         flip = (y.var(0), y.var(7))
         for _ in range(3 * DR_EVERY):
             y.calls = []
             y.run('func_82')
-            fx += y.count(0x1C, (0x3, DRAIN_PRINT))
+            fx += y.count(0x1C, (0x3, DRAIN_MARK))
         dmg = y.floats.get(SLOTIN + 0x20 * (s + 3) + 0x17, 0.0)
         return flip, kill, dmg == dmg0, y.damage_added == heal0, fx, y.var(7)
     got = [(md, air, tick) + stand_on(md, air, tick) for md, air, tick in (
@@ -3859,9 +3875,14 @@ def glide_checks(path, cpath):
           L.G('yy_slot') == 2 and near(L.pos, target(0x0, 1.0)), str((L.G('yy_slot'), L.pos)))
 
 
-DH_FRAMES = [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 30]   # tools/yuya_followups_acmd.py --c (0-based)
-DH_DMG = [2.5, 1.5, 3.0, 3.0, 1.5, 1.5, 2.5, 2.5, 2.5, 1.5, 1.0, 1.0, 1.0]
-DH_OFF = 23                                 # its ME_STAND_DISAPPEARANCE (anm 13), 0-based
+# 1219l (tools/yuya_followups_acmd.py G7_*, picked): 5 small hits 5 frames apart from ASBR's first landing (16), set
+# knockback, the motion at rate 0.65, the final hit (the game script's Extra_Special_Hitbox) on follow-up frame 41
+DH_FRAMES = [16, 21, 26, 31, 36]
+DH_DMG = [3.5] * 5
+DH_RATE, DH_FINAL = 0.65, 41
+DH_OFF = 23                                 # its ME_STAND_DISAPPEARANCE (anm 13), 0-based at rate 1
+DH_PLACE = (14.0, 6.0)                      # the final hit's place ((forward, up) x Yuya's size)
+HITSTUN, HITSTOP = 0x0F000058, 0x0F00005B   # + 8 x slot: hitstun / hitstop left
 
 
 def followup_checks(ypath, ycpath, tpath, tcpath):
@@ -3980,42 +4001,84 @@ def followup_checks(ypath, ycpath, tpath, tcpath):
     check('FU G7 Stand-on dash attack (0x254), VAR_26 27 (his report: slot 2): -> StandOnAttackDashHit 0x266 from 0, '
           'VAR_26 back to 3', m0 == 0x254 and y.motion == 0x266 and y.mframe == 0.0 and y.var(2) == 3.0 and
           y.G('yy_dh_s') == 2, str((hex(m0), hex(y.motion), y.mframe, y.var(2))))
-    hits, clears, stand, reqs = [], [], [], []
-    for t in range(1, 36):
+    rate = [i2f(c[1][1]) for c in y.calls if c[0] == 0x12 and c[1][:1] == (0x4,)]
+    check('FU G7 (1219l) the follow-up\'s motion at rate %g (the user: "far too fast"), its hit record from 0 (0x2724)'
+          % DH_RATE, rate and abs(rate[-1] - DH_RATE) < 1e-4 and y.count(0x2E, (0x2724,)) >= 1, str(rate))
+    hits, clears, stand, reqs, fxs, path = [], [], [], [], [], []
+    s = 2
+    sc = 1.15
+    y.floats[HITSTUN + 8 * s] = 0.0
+    for t in range(1, 50):
         y.calls, y.requests = [], []
         y.mframe = float(min(t, 27))
         y.ended = t >= 27
+        if t == 17:
+            y.hit27 = 1                                 # the first small box (frame 16) hit him
+            y.floats[HITSTUN + 8 * s] = 30.0            # in hitstun from it (no hitstop: DisableHitlag)
         y.run('func_273')
         for sid, a in y.calls:
             if sid == 0x2E and a[0] == 0x272C:
                 hits.append((t, a))
             if sid == 0x2E and a[0] == 0x2719:
                 clears.append(t)
+            if sid == 0x1C and a[0] == 0x3:
+                fxs.append((t, a[1], tuple(round(i2f(w), 3) for w in a[2:5])))
         stand.append(y.var(0))
         reqs.append((t, list(y.requests)))
+        path.append((round(y.floats[POS + 4 * s], 3), round(y.floats[POS + 4 * s + 1], 3)))
     ft = [t for t, a in hits]
-    check('FU G7 the bullets\' hits on frames %s (tools/yuya_followups_acmd.py), each box cleared the next frame'
-          % DH_FRAMES, ft == DH_FRAMES and all(t + 1 in clears for t in ft), str((ft, clears)))
+    check('FU G7 (1219l) the small hits on frames %s (tools/yuya_followups_acmd.py G7_SMALL / G7_GAP), each box '
+          'cleared the next frame' % DH_FRAMES, ft == DH_FRAMES and all(t + 1 in clears for t in ft), str((ft, clears)))
     dm = [round(i2f(a[4]), 3) for t, a in hits]
-    check('FU G7 their damage %s (31 bullets, ASBR 2 each x 0.4, two hits a tick): %g %%' % (DH_DMG, sum(DH_DMG)),
-          dm == DH_DMG, str(dm))
-    sc = 1.15
+    check('FU G7 (1219l) their damage %s: %g %%' % (DH_DMG, sum(DH_DMG)), dm == DH_DMG, str(dm))
     t, a = hits[0]
     vals = dict(id=a[1], part=a[2], bone=a[3], angle=a[5], kbg=a[6], fkb=a[7], bkb=a[8], size=i2f(a[9]),
                 x=i2f(a[10]), y=i2f(a[11]), z=i2f(a[12]), hitlag=i2f(a[15]), sfx=a[21], type=a[24], facing=a[35],
                 nohitlag=a[38], y2=i2f(a[42]), z2=i2f(a[43]))
-    want = dict(id=0, part=0, bone=0, angle=361, kbg=105, fkb=0, bkb=30, size=6.0 / sc, x=0.0, y=(5.0 + 4.0) / sc,
+    want = dict(id=0, part=0, bone=0, angle=80, kbg=100, fkb=40, bkb=40, size=6.0 / sc, x=0.0, y=(5.0 + 4.0) / sc,
                 z=30.0 / sc, hitlag=0.0, sfx=2, type=6, facing=0, nohitlag=1, y2=(5.0 + 12.0) / sc, z2=30.0 / sc)
-    check('FU G7 a hit: 361 / KBG 105 / BKB 30, no hitlag, on the fighter where he is (bone 0, Yuya\'s size 1.15: '
-          'z 30 / 1.15, a capsule from 4 to 12 above his feet), %d args' % (len(a) - 1),
-          len(a) == 44 and all(abs(vals[k] - want[k]) < 1e-3 for k in want),
+    check('FU G7 (1219l) a small hit: set knockback (angle 80, KBG 100, FKB 40, BKB 40), no hitlag, on the fighter '
+          'where he is (bone 0, Yuya\'s size 1.15: z 30 / 1.15, a capsule from 4 to 12 above his feet), %d args'
+          % (len(a) - 1), len(a) == 44 and all(abs(vals[k] - want[k]) < 1e-3 for k in want),
           str({k: (vals[k], want[k]) for k in want if abs(vals[k] - want[k]) >= 1e-3}))
-    check('FU G7 the Stand off on follow-up frame %d (ASBR\'s ME_STAND_DISAPPEARANCE, anm 13)' % DH_OFF,
-          stand[:DH_OFF - 1] == [1.0] * (DH_OFF - 1) and stand[DH_OFF - 1:] == [0.0] * (len(stand) - DH_OFF + 1),
-          str(stand))
+    # tumble (80) at every weight: the set knockback's ((10 / 10 + 10 x FKB / 20) x 200 / (w + 100) x 1.4 + 18) x KBG / 100
+    # + BKB, w up to 135 (Bowser, reference/fighter_param_attributes.csv)
+    kbs = [((1.0 + 10.0 * 40 / 20.0) * 200.0 / (w + 100.0) * 1.4 + 18.0) * 100 / 100.0 + 40 for w in (60, 100, 122, 135)]
+    check('FU G7 (1219l) the small hits tumble every fighter (knockback 80+ from weight 60 to 135): %s'
+          % [round(k, 1) for k in kbs], all(k >= 80.0 for k in kbs), str(kbs))
+    imp = [f for f in fxs if f[1] in (0x34A0036, 0x34A0032)]
+    chest = (40.0, 5.0 + 9.5 * sc, 0.0)
+    check('FU G7 (1219l) a hit that lands (0x2727): ASBR\'s ink + heavy hit (0x34A0036, 0x34A0032) on the fighter\'s '
+          'chest that frame, the record cleared (once each), and the drain attached to him (yy_da 3: slot 2 + 1, src 3)',
+          sorted(i for t_, i, _p in imp) == [0x34A0032, 0x34A0036] and all(t_ == 17 for t_, i, _p in imp) and
+          near(imp[0][2], chest, 0.05) and y.G('yy_da_s') == 3 and y.G('yy_da_src') == 3,
+          str((imp, y.G('yy_da_s'), y.G('yy_da_src'))))
+    tx, ty = 10.0 + DH_PLACE[0] * sc, 0.0 + DH_PLACE[1] * sc
+    check('FU G7 (1219l) the fighter carried in his hitstun from the first hit to the final hit\'s place (%g, %g) '
+          '(forward %g, up %g x Yuya\'s size), there on frame %d; not moved before it; the air\'s stage collision (+6 '
+          '5.0)' % (tx, ty, DH_PLACE[0], DH_PLACE[1], DH_FINAL),
+          all(p_ == (40.0, 5.0) for p_ in path[:16]) and path[16] != (40.0, 5.0) and
+          near(path[DH_FINAL - 1], (tx, ty), 1e-2) and y.floats.get(KIND + 8 * (s + 3) + 6) == 5.0,
+          str((path[14:18], path[DH_FINAL - 2:DH_FINAL + 1], y.floats.get(KIND + 8 * (s + 3) + 6))))
+    off = DH_OFF / DH_RATE
+    t_off = next(t for t in range(1, 60) if t >= off)
+    check('FU G7 (1219l) the Stand off on follow-up frame %d (ASBR\'s ME_STAND_DISAPPEARANCE, anm 13, at rate %g)'
+          % (t_off, DH_RATE), stand[:t_off - 1] == [1.0] * (t_off - 1) and
+          stand[t_off - 1:] == [0.0] * (len(stand) - t_off + 1), str(stand))
     first = [t for t, r in reqs if r]
-    check('FU G7 its last frame held until the last bullet (frame %d), then Wait' % DH_FRAMES[-1],
-          first and first[0] == DH_FRAMES[-1] + 1 and reqs[first[0] - 1][1] == [(0, 0)], str(reqs[25:33]))
+    check('FU G7 (1219l) its last frame held through the final hit\'s window (frames %d - %d), then Wait'
+          % (DH_FINAL, DH_FINAL + 1), first and first[0] == DH_FINAL + 2 and reqs[first[0] - 1][1] == [(0, 0)],
+          str(reqs[DH_FINAL - 3:DH_FINAL + 4]))
+    # a fighter not in hitstun (shielding, hit but out of it) isn't carried
+    y2 = dash(27.0)
+    y2.mframe = 20.0
+    y2.run('func_273')
+    for t in range(1, 30):
+        y2.mframe = float(min(t, 27))
+        y2.run('func_273')
+    check('FU G7 (1219l) a fighter not in hitstun is not carried, nothing attached without a hit',
+          (y2.floats[POS + 4 * 2], y2.floats[POS + 4 * 2 + 1]) == (40.0, 5.0) and y2.G('yy_da_s') == 0,
+          str((y2.floats[POS + 4 * 2], y2.floats[POS + 4 * 2 + 1], y2.G('yy_da_s'))))
     for k26, on, what in ((3.0, 1.0, 'VAR_26 3 (his hit shielded / no fighter found)'),
                           (27.0, 0.0, 'Stand off (single jab: Attack11 0x50)')):
         y = dash(k26, on=on)
@@ -4031,6 +4094,78 @@ def followup_checks(ypath, ycpath, tpath, tcpath):
     for _ in range(2):
         y.run('func_273')
     check('FU G7 the follow-up in the air (off a ledge): no hold, Fall', (0xE, 0) in y.requests, str(y.requests))
+
+    # 1219l: the drain attached by his forward / back throw and the command grab's throw (the user: "moves that attach
+    # footprints to the opponent (forward throw, back throw) don't attach"; "life steal" on them): in Throw (0x3E) with
+    # ThrowF / ThrowB's kind (status int 0x11000002), the fighter he holds (capture / thrown status, near him) drained
+    def throw(kind, st=0x44, on=0.0, cmd=0, x=12.0, frames=DR_EVERY):
+        y = spec_yuya(ypath, ycpath, on=on)
+        y.own = 10.0
+        y.px, y.py = 10.0, 0.0
+        s = 2
+        y.floats[POS + 4 * s], y.floats[POS + 4 * s + 1], y.floats[POS + 4 * s + 3] = x, 0.0, 1.0
+        y.floats[KIND + 8 * (s + 3) + 2] = float(st)
+        y.floats[SLOTIN + 0x20 * (s + 3) + 0x17] = 50.0
+        y.ints[0x11000002] = kind
+        y.gset('yy_n_cmd', cmd)
+        y.shift(0x3E)
+        marks = 0
+        for _ in range(frames):
+            y.calls = []
+            y.run('func_82')
+            marks += y.count(0x1C, (0x3, DRAIN_MARK))
+        return y, y.floats[SLOTIN + 0x20 * (s + 3) + 0x17], marks
+    got = {}
+    for kind, st, cmd, what in ((0x78, 0x44, 0, 'ThrowF'), (0x79, 0x44, 0, 'ThrowB'), (0x79, 0x3F, 0, 'ThrowB (capture)'),
+                                (0x78, 0x44, 1, 'the command grab\'s throw'), (0x7A, 0x44, 0, 'ThrowHi'),
+                                (0x7B, 0x44, 0, 'ThrowLw')):
+        y, dmg, marks = throw(kind, st, cmd=cmd)
+        got[what] = (y.G('yy_da_s'), y.G('yy_da_src'), round(dmg, 3), marks)
+    w = round(50.0 + DR_TICK, 3)
+    check('FU (1219l) forward / back throw (either status of the held fighter) attach the drain to him (src 1), the '
+          'command grab\'s throw (src 2); a tick %g %% at frame %d and the mark on him; up / down throw none' %
+          (DR_TICK, DR_EVERY),
+          all(got[k][:3] == (3, 1, w) and got[k][3] >= 1 for k in ('ThrowF', 'ThrowB', 'ThrowB (capture)')) and
+          got['the command grab\'s throw'][:3] == (3, 2, w) and
+          all(got[k][0] == 0 and got[k][2] == 50.0 and got[k][3] == 0 for k in ('ThrowHi', 'ThrowLw')), str(got))
+    y, dmg, marks = throw(0x78, x=60.0)
+    check('FU (1219l) a fighter in a capture / thrown status 50 away (past 30 x his size): not the thrown one',
+          y.G('yy_da_s') == 0 and dmg == 50.0, str((y.G('yy_da_s'), dmg)))
+    # the drain goes on after the throw (no time limit), ended by a special, Yuya hit, or the victim KO'd
+    y, dmg, marks = throw(0x79)
+    for st in (0x0, 0x2B, 0x34):
+        y.shift(st)
+    for _ in range(4 * DR_EVERY):
+        y.run('func_82')
+    on_after = (y.G('yy_da_s'), round(y.floats[SLOTIN + 0x20 * 5 + 0x17], 3))
+    ends = []
+    for how in ('special', 'hit', 'ko'):
+        y, dmg, marks = throw(0x79)
+        if how == 'special':
+            y.shift(0x152)
+        elif how == 'hit':
+            y.shift(0x45)
+        else:
+            y.floats[KIND + 8 * 5 + 2] = float(0xB1)
+        y.calls = []
+        for _ in range(2 * DR_EVERY):
+            y.run('func_82')
+        ends.append((how, y.G('yy_da_s'), y.G('yy_dm_h'), any(i == DRAIN_MARK for i in y.fx.values()),
+                     round(y.floats[SLOTIN + 0x20 * 5 + 0x17], 3)))
+    check('FU (1219l) the throw\'s drain goes on through his other moves (4 more ticks), and ends (mark gone, no tick) '
+          'on a special, Yuya hit, the victim KO\'d', on_after == (3, round(50.0 + 5 * DR_TICK, 3)) and
+          all(e[1] == 0 and e[2] == 0 and not e[3] and e[4] == w for e in ends), str((on_after, ends)))
+    # the command grab's steal: half the damage its hits deal on the throw (motion 0x265) healed at once
+    st = []
+    for cmd in (1, 0):
+        y, dmg, marks = throw(0x78, cmd=cmd, frames=2)
+        y.motion = 0x265
+        for d in (5.25, 0.0, 6.25):
+            y.floats[SLOTIN + 0x20 * 5 + 0x17] += d
+            y.run('func_82')
+        st.append([round(x, 3) for x in y.damage_added if x < 0])
+    check('FU (1219l) the command grab\'s throw steals half its hits\' damage at once (5.25 -> 2.625, 6.25 -> 3.125 '
+          'off Yuya\'s %), a forward throw none', st == [[-2.625, -3.125], []], str(st))
 
 
 # W: Stand on unchanged: the previous build and this one run the same Stand-on scenarios; every system call that
@@ -4476,7 +4611,7 @@ def reset2_checks(ypath, ycpath, tpath, tcpath):
         for _ in range(3 * DR_EVERY + DH_LEN):
             y.calls = []
             y.run('func_82')
-            prints += y.count(0x1C, (0x3, DRAIN_PRINT))
+            prints += y.count(0x1C, (0x3, DRAIN_MARK))
             calls += y.calls
             hud.append(tuple(y.floats.get(0x0F000310 + k, 0.0) for k in range(4)))
         return y, before, y.floats[SLOTIN + 0x20 * (s + 3) + 0x17], prints, calls, hud
@@ -4489,9 +4624,9 @@ def reset2_checks(ypath, ycpath, tpath, tcpath):
         if how == 'place':
             n = (3 * DR_EVERY + DH_LEN) // DR_EVERY
             check('RS2 drain at the reset (%s): the reset is not seen (no status, the VARs kept): the drain goes on '
-                  'from the victim\'s 0 %% (%d ticks, a print each), only bank 0x34A\'s prints, no heal past his 0 %%'
+                  'from the victim\'s 0 %% (%d ticks, the mark popped each), only the mark asked, no heal past his 0 %%'
                   % (what, n), abs(before[0] - 50 - 2 * DR_TICK) < 1e-3 and before[1] == 13.0 and abs(dmg - n * DR_TICK) < 1e-3 and prints == n
-                  and ids == [DRAIN_PRINT] and y.own >= 0.0, str((before, dmg, prints, ids, y.own)))
+                  and ids == [DRAIN_MARK] and y.own >= 0.0, str((before, dmg, prints, ids, y.own)))
         else:
             check('RS2 drain at the reset (%s): the drain over (mode 0, VAR_30 0), no tick on the victim after '
                   '(0 %% stays 0), no print, no heal (his %% 0), the HUD\'s absorb effect played out (VAR_16 / 17 0 at the '
@@ -4941,6 +5076,28 @@ def upb_link_checks(path, cpath, base=None, trace_out=None):
                             fh.write(' '.join(str(v) for v in r) + '\n')
 
 
+def bone_mark_checks(yc, tc):
+    """1219l: port_check E20 (msc-bone-effect-moved) finds the drain mark's old form (a 0x272C bone request moved with
+    0x17: it drifted off the victim) and passes the sources as they are"""
+    import port_check as PC
+    old = """void mark(int s)
+{
+    if (yy_dm_h == 0 || EffectModule(0x1a, yy_dm_h) == 0)
+    {
+        EffectModule(0x272c, 0x34a002d, 0, 0.0f, 0.0f, 0.0f, 0, 0, 0, 1.0f, 0, 0, 0, 0, 0, 0, 120, 146, 2550);
+        yy_dm_h = EffectModule(0x30);
+    }
+    EffectModule(0x17, yy_dm_h, x, y, z);
+}
+"""
+    new = old.replace('EffectModule(0x272c, 0x34a002d, 0, 0.0f, 0.0f, 0.0f, 0, 0, 0, 1.0f, 0, 0, 0, 0, 0, 0, 120, 146, '
+                      '2550)', 'EffectModule(0x3, 0x34a003f, x, y, z, 0.0f, 0.0f, 0.0f, 1.0f, 0, 0xffffffff)')
+    got = [PC.bone_effects_moved(t) for t in (old, new, open(yc).read(), open(tc).read())]
+    check('E20 (1219l): port_check finds a bone request (0x272C) moved by its handle (0x17), not a world one (0x3); '
+          'yuya.c / tico.c clean', [len(g) for g in got] == [1, 0, 0, 0] and got[0][0][1:] == ('yy_dm_h', 0x272C),
+          str(got))
+
+
 def main():
     a = sys.argv[1:]
     base, vl = None, None
@@ -4982,6 +5139,7 @@ def main():
     twinkle_checks(a[1], tc)
     cut_checks(a[1], tc)
     sidegrav_checks(a[1], tc)
+    bone_mark_checks(yc, tc)
     nhit_checks(a[1], tc)
     if 'float yy_vl(' in open(tc).read():
         vl_checks(a[0], yc, a[1], tc, vl, base)

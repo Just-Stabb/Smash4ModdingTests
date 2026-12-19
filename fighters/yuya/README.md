@@ -2711,8 +2711,9 @@ slide." The prints did move (op 0x17 works on them in game). What was wrong was 
 
 ### Approximated (from the clips, not the data)
 
-- The kick's soles face the camera with the toes up, and the stomp's feet are tipped 45 degrees toward the camera
-  (`STOMP_TIP`). How ASBR's bullet frame sits in the world for each skill isn't decoded, so the way's direction comes
+- The kick's soles face the camera with the toes up. The stomp's feet were to be tipped 45 degrees toward the camera
+  (`STOMP_TIP`), but the 1219 package shipped them untipped (its model is the 0 build); 1219l sets `STOMP_TIP` to 0,
+  as in game. How ASBR's bullet frame sits in the world for each skill isn't decoded, so the way's direction comes
   from the clips and the hit boxes. The side's 20 degrees matches attackairb's capsule and RotPitch -20.
 - Ring size. ASBR's 0.13 scale of a 50 cm ring would sit inside the foot, so the rings are drawn round each foot as the
   clips show (`GLOW_ACROSS`, `SOLE_GLOW`). The 0.32 / 0.13 stretch is kept.
@@ -3852,3 +3853,167 @@ cancel chain's next moves are switches: the old move's boxes go, the new script'
   covers it. If it asks after his MSC in a frame, the effect can live for that one frame.
 - A move restarted as the same move (Yuya's frame back to 0, the same pair) isn't a switch: its boxes from before are
   only cleared by its own script. Nothing in his chain repeats a move mid-hit.
+
+## Life steal moves, violet footprints, the dash attack follow-up, the up special's cap (requests 2026-12-19; package `yuya_drain_moves_1219l`)
+
+The user (two clips: the Stand-off down special on Donkey Kong, the Stand-on dash attack):
+
+- "Please increase the strength and life steal on Stand on neutral special and make it do more knockback. Remove the
+  hit sound and make it play its ASBR sound effects and add the purple glow around the opponent."
+- "Our footprint moves have a white aura and glow rather than a purple one and down special, as well as other moves
+  that attach footprints to the opponent (forward throw, back throw) don't attach."
+- "Dash attack has its footprint attacks go by far too fast and the small hits do too low knockback. They should be
+  set knockback and send into tumble with the final hit being somewhat weak knockback with a low kb cap but always
+  sends into tumble with a decently high hitstun multiplier." (the Stand-on dash attack's follow-up)
+- "Dash attack, forward/back throw, and stand on neutral special should all have life steal."
+- "Please make up special's knockback cap lower (max kb should send DK to where he'd go at 20% currently) and make the
+  growth reach the new cap at 80%." (the Stand-off up special)
+
+Package `yuya_drain_moves_1219l`, installed after `yuya_hs_fixes_1219i`: yuya.mscsb, body game.bin / effect.bin,
+Highway Star's game.bin, the effect bank's efc and the footprint models. No exe change, no new ACMD command: the
+dash attack's final hit and the up special's cap use the mod's Extra hitbox knockback limits (`Extra_Special_Hitbox`'s
+KBMin / KBMax / HitstunMul, `tools/hitbox_kb_cave.py`), present in the release exe (`hitbox_kb_cave.present()` True on
+the cross_f.rpx in `yuya_borrowed_moves_1219d`). The grab box size and the Stand-on up / side / down specials and
+forward air are another change's.
+
+### Attaching: why the down special showed nothing
+
+The drain itself ran (the victim's % rose by its ticks), but what showed it didn't:
+
+- The scent mark on the victim's chest was a bone request (`EffectModule(0x272C)`, the Stand aura in a colour) moved
+  onto him every frame by its handle (`0x17`). The game places a moved bone request in the bone's frame
+  (docs/native-notes.md, Sephiroth test 65), so it showed somewhere off him and drifted. The victim never showed it.
+- Each tick left a print (0x34A002F) at the victim's feet where he was, so it hung in the air as he moved.
+- The forward / back throws had no attach code at all.
+
+Now (`yuya.c`, "the drain" and "1219l: the drain attached by a hit"):
+
+- The mark is **EffYuyaDrainMark** (0x34A003F, `yuya_fx.py write_drain_mark`). It is ASBR's drained fighter: three bare
+  feet on the chest in a violet glow (asbr_ref de1636f6, Jotaro at 4.6 s, glow median (52, 36, 110)).
+  - It is requested in the world (`EffectModule 0x3`) at the victim's chest, 9 x Yuya's size above his feet, size 1 x
+    Yuya's size, and moved there by its handle every frame (`yy_dr_mark`).
+  - It is made again when it is gone (a Training reset's clear-all) and on each tick, where its 4-frame pop (1.3 -> 1)
+    shows the tick in place of the old floor print. It ends by its handle at once.
+- `yy_drain_on(slot, t)` is the drain's frame for any source: a tick of 0.8 % every 20 frames, Yuya's gray health, the
+  HUD, the mark.
+- The down special's cling (mode 13) uses it as before.
+- **Attached drains** (`yy_da_*`, one at a time, no time limit as ASBR's ailment):
+  - forward / back throw (status Throw with ThrowF / ThrowB's kind): the fighter he holds, the nearest in a capture
+    or thrown status within 30 x his size, found in the throw's first 6 frames;
+  - the Stand-on neutral special's throw (the command grab's ThrowF);
+  - the Stand-on dash attack's follow-up, on its first hit that lands (AttackModule 0x2727).
+  - It ends when the victim is KO'd or gone, Yuya is hit or KO'd, the Stand comes on, a special starts (ASBR: a
+    skill), the down special clings, or another attach replaces it. Up / down throws attach nothing.
+- port_check **E20 msc-bone-effect-moved** (ERROR) now finds a bone request's handle moved with 0x17 in any MSC source
+  (docs/ultimate-port-guide.md bug catalogue).
+
+### The neutral special (the command grab) (`tools/yuya_followups_acmd.py` G1_*)
+
+- Damage x 0.65 of ASBR's (was 0.5), to the nearest 0.25: pre-hits 5.25 / 6.25 / 4 / 4 / 4 (was 4 / 4.75 / 3 / 3 / 3),
+  23.5 %.
+- The throw 3 % / KBG 100 / BKB 70 (was 0.25 / 95 / 60), ASBR's angle 53 kept: 26.5 % in all (was 18).
+- The throw's knockback on DK (his % before the grab): 0 % 79.5 -> 96.4, 50 % 86.3 -> 112.1, 100 % 93.0 -> 127.9,
+  150 % 99.7 -> 143.7.
+- Hit sound: the pre-hits were the pummel's box, SFX type 0x10 (Magic), so Smash's magic hit played on each. Now SFX
+  level / type 0 (type 0 is Nothing), so only the ASBR sounds in its sound script play (`yuya_asbr_sound.py`:
+  std_swing03 and three energy hits).
+- Life steal:
+  - the drain attached on the throw (above);
+  - and `yy_g1_steal()` 0.5 of its hits' damage healed at once while its motion (0x265) plays and 3 frames after.
+    Picked; the ASBR heal of this skill was not decoded.
+- The purple glow: the drain mark on the victim (above). Approximated: ASBR's grab colours the victim, which our MSC
+  can't do to another fighter.
+
+### Violet footprints (`tools/yuya_fx.py`)
+
+- The glow rings were additive with gain 1.5 on a violet texture, which saturated to white over Smash's bright floors
+  (the user's clip).
+- Now every glow is alpha blended (`GLOW_DST` 1) in ASBR's footprints01 record colour (0.294, 0.196, 0.784), alpha 0.86
+  (`GLOW_RGB`, `GLOW_ALPHA`):
+  - the gain is per texture (`violet_gain`: the texture's alpha-weighted mean taken to that colour);
+  - the ring alpha is x 1.6 (`GLOW_RING_ALPHA`, picked to match the clip's density).
+- The same goes for the Footmark / Sole / Stomp rings and the foot flames (EffYuyaFootFlame, `FLAME_DST`).
+- The draw order is glow, skin, streak. The streaks stay additive.
+- Before / after: `previews/footprints_violet_before_after.png` in the package (rendered over a frame of the user's
+  clip, scratch tool).
+- `STOMP_TIP` is 0, as shipped (above).
+
+### The Stand-on dash attack's follow-up (G7, StandOnAttackDashHit 0x266)
+
+Picked (`G7_*`, the generated part of `yuya.c`). ASBR's bullets were 13 flinches a frame apart.
+
+- **Pace.** The motion plays at rate 0.65. 5 small hits 5 frames apart from ASBR's first landing (follow-up frames 16,
+  21, 26, 31, 36), then the final hit on frame 41. Highway Star leaves (Stand off) at ASBR's anm 13 / 0.65 (frame 36).
+  The last frame is held until the final hit's window is over (frame 43).
+- **Small hits** (MSC boxes on the fighter): 3.5 % each, angle 80, KBG 100, set knockback 40, BKB 40, no hitlag. The
+  knockback is 84.5 on DK and 83 to 95 for weights 135 to 60: tumble for all.
+- **The carry.** From the first hit, the fighter is carried while in hitstun (not in hitstop) to the final hit's place,
+  14 forward and 6 up x Yuya's size, reaching it on frame 41 (`yy_dh_carry`, as tico.c's carry: his position, the air's
+  stage collision).
+- **The final hit**: the game script's `Extra_Special_Hitbox` (49 parameters) at FRAME 26.325 (frame 41 at rate 0.65),
+  removed at 27.625.
+  - 7 %, angle 45, KBG 60, BKB 60, size 7 at (0, 12, 14), SFX kick (2 / 2), facing 3.
+  - HitstunMul 1.5, KBMin 81 (always tumble), KBMax 100 (the low cap).
+  - DK (his % before the dash attack): 0 % 81 (KBMin), 50 % 96.2, 100 % and up 100 (KBMax).
+- **Impacts**: ASBR's ink + heavy hit (PtcYuyaInkH 0x34A0036, PtcYuyaHitH 0x34A0032) on the fighter's chest from MSC on
+  each hit that lands (`yy_dh_impact`). The effect script is empty: its per-motion-frame polls (`yuya_fx.py hitfx`)
+  don't line up with the rate.
+- Life steal: the drain attached on the first hit that lands.
+- The Stand-off down special's runner keeps its pace and hits.
+
+### The Stand-off up special's cap (`tools/yuya_upb_cap.py`)
+
+The launcher (third hit, 8 %, already an Extra hitbox) on DK, his % before the move (hits 1 + 2 add 12):
+
+| DK's % | before (KBG 105, BKB 70, KBMax 140) | after (KBG 26, BKB 94, KBMax 115.4) |
+|---|---|---|
+| 0 | 102.1 | 102.0 |
+| 20 | 115.4 | 105.2 |
+| 50 | 135.3 | 110.2 |
+| 80 | 140 (capped) | 115.1 |
+| 150 | 140 (capped) | 115.4 (capped) |
+
+- KBMax is today's knockback at 20 %, 115.4.
+- KBG / BKB are whole numbers that keep 0 % where it was and rise to the cap by 80 %: 115.1 there, the cap at about
+  82 %.
+- "At 20 %" is read as DK's % before the move.
+
+### Checks
+
+- `tools/yuya_msc_test.py` (this yuya.mscsb, `--vl`): 588 ok, 0 failed. New or rewritten:
+  - U drain (1219l): the mark is a world request on the chest, never a bone request; it follows the victim, pops each
+    tick, is made again after a clear-all and ends on a hit or KO.
+  - FU G7 (1219l): the rate, the hits, set knockback / tumble, the impacts and attach, the carry, the Stand-off frame,
+    the hold.
+  - FU (1219l): the throws attach (F / B, not Hi / Lw), the command grab attaches and steals, it ends on a special /
+    hit / KO.
+  - E20: port_check's new check finds the old form.
+  - The old build fails U drain, RS2, FU G7 and E20.
+- `tools/yuya_fx_test.py`: pure 53 ok; `--bank --hitfx --msc` over the install with this package 148 ok, 0 failed. New:
+  the rings and flames alpha blended in ASBR's violet (texture mean x gain), the drain mark entry / model, 0x266 empty.
+- `tools/msc_stack_check.py`: 0 problems (yuya 2492 scripts, globals 119 / 128; tico unchanged).
+- `tools/yuya_borrow_test.py`: 186 checks, 0 failed. `tools/hitbox_plane_test.py --vanilla`: 0 failed. Highway Star's
+  game.bin: 98 boxes, no unresolved joint, max gap 0.83.
+- `tools/yuya_followups_acmd.py --check fighters/yuya/yuya.c` and `tools/yuya_upb_cap.py --check`: match.
+- Sm4shCommand round trip (SALT): body game.bin 198 / 199 byte-identical (the one failure, 0x6F900DBB, fails the
+  same in the shipped file), effect.bin 189 / 189, Highway Star's game.bin 39 / 41 (0xBF7EF5B8 / 0xD61B0C1F, the same
+  in 1219f's). The changed scripts (StandOnSpecialNHit, StandOnAttackDashHit with the 49-parameter Extra hitbox and
+  fractional FRAMEs, HsOffSpecialHi / AirHi) round-trip; every file is rebuilt byte-identical.
+- `tools/port_check.py` over the install through 1219i: 0 errors, 62 warnings, 20 notes; with this package the same.
+- Not checked in game.
+
+### Build
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o OUT/yuya.mscsb
+    python3 -I tools/yuya_followups_acmd.py --asbr P220DEC --spc SPC_TXT --motions yuya_motions.json \
+        --patch INSTALLED/script/animcmd/body --out OUT/body
+    python3 -I tools/yuya_upb_cap.py INSTALLED/weapon/tico/game.bin OUT/tico/game.bin
+    python3 -I tools/yuya_fx.py feet INSTALLED_EFC P220DEC/4fgm01eff1.xfbin OUT/effect
+
+### Unconfirmed / approximated
+
+- In game: the final hit's fractional FRAME at rate 0.65 against MSC's frame count, the carry's pull, and the hit
+  record (0x2727) seeing the ACMD final hit.
+- The throws' and the command grab's drain in ASBR (their damage blocks' hlthId wasn't decoded); the 0.5 steal is
+  picked; the glow around the grabbed fighter is the chest mark.
+- The ring alpha x 1.6 is fitted to the clip.
