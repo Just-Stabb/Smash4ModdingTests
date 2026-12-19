@@ -13,7 +13,8 @@ game.bin
   standonspecialairlw: the Stand Rush cue. Yuya's
   MSC (yuya.c yy_rush_check) sets VAR_30 to -1 when the shield splits them; on every frame of the window the script
   answers: World_Stop(30, 4) (ASBR's Stand Rush start pause: everyone frozen, his effects playing) and VAR_30 = 1.
-  Windows (game frames; yuya.c yy_rush_s_end / yy_rush_lw_end and a frame of slack): side 18 - 47, down 27 - 56.
+  Windows (game frames; yuya.c yy_rush_s_end / yy_rush_lw_end and a frame of slack): side 18 - 47, down 18 - 56
+  (the down window's start 26.5 -> 17.5: request 2026-12-19, README "Stand-on tuning").
 - standonspecialn: Highway Star's command grab box (4hws01 SPA_S_13 = spa_08_str THROW_COMMAND / ATKHIT at anm 16 =
   game 27.83): Grab_Collision2 on Yuya's bone 0 at FRAME(28), removed at FRAME(30); TargetStatus 0x3F (the capture),
   SituationMask 3. Place: Highway Star's at game 28 (STAND_MODE (40, 10) + SPA_S_13's 90 forward, x 0.1: 13 forward,
@@ -61,11 +62,12 @@ import acmd  # noqa: E402
 
 VAR_30 = 0x0F00031E                     # Yuya's VAR_30 (VAR_24 + 6): Highway Star's SLOTn_SHARED_6
 SIDE = (18, 47)                         # FRAME(n) blocks, n in range: yuya.c's window 18 - 44.29 and one frame on
-DOWN = (27, 56)                         # 26.5 - 53.19
+DOWN = (18, 56)                         # 17.5 - 53.19 (was 27: 26.5; README "Stand-on tuning")
 PAUSE, KEEP = 30, 4                     # World_Stop(Frames, Keep): ASBR's 30-frame start pause, his effects playing
 FLASH, FLASH_BONE = 0x1000010, 0xC      # the common smash flash on his spine (joint 12)
 GRAB_ON, GRAB_OFF = 28, 30
 GRAB_R = 4.64                           # (40 x 50 x 50) ** (1/3) x 0.1
+GRAB_R_MUL = 1.5                        # the box made bigger (request 2026-12-19: 5.34 -> 8.0 x 1.15)
 GRAB_Y = round(1.0 + 10.69 - 1.5, 2)    # 10.19
 GRAB_Z = round(13.0 - 0.88 + 6.5, 2)    # 18.62
 
@@ -135,7 +137,7 @@ def frames_before(script, lo):
 def grab_box(scale):
     """the command grab's box, FRAME(28) - FRAME(30)"""
     return [C("FRAME", float(GRAB_ON)),
-           C("Grab_Collision2", 0, 0, round(GRAB_R * scale, 2), 0.0, GRAB_Y, GRAB_Z, 0x3F, 3, 0),
+           C("Grab_Collision2", 0, 0, round(GRAB_R * GRAB_R_MUL * scale, 2), 0.0, GRAB_Y, GRAB_Z, 0x3F, 3, 0),
            C("FRAME", float(GRAB_OFF)), C("Remove_All_Grab_Collisions")]
 
 

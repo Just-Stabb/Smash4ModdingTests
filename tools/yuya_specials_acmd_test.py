@@ -157,7 +157,7 @@ def main():
                                          for f in os.listdir(tb)))
     eff_base = acmd.ACMDFile.load(os.path.join(base, 'body', 'effect.bin'))
     for names, (lo, hi), ylo, yhi in ((('standonspecials', 'standonspecialairs'), Y.SIDE, 18.0, 44.285),
-                                      (('standonspeciallw', 'standonspecialairlw'), Y.DOWN, 26.5, 53.189)):
+                                      (('standonspeciallw', 'standonspecialairlw'), Y.DOWN, 17.5, 53.189)):
         for n in names:
             g = blocks(files['game'].scripts[acmd.crc(n)])
             want = [str(c) for c in Y.when(Y.VAR_30, -1.0, [Y.C('World_Stop', 30, 4), Y.C('SET_FLOAT', 1.0, Y.VAR_30)])]
@@ -185,8 +185,8 @@ def main():
     check('game standonspecialn: one Grab_Collision2 at FRAME(28), removed at FRAME(30)',
           len(grab) == 1 and grab[0] in bn[28.0] and [c.name for c in bn[30.0]] == ['Remove_All_Grab_Collisions'])
     g = grab[0].params if grab else [0] * 9
-    check('the grab box: bone 0, radius 4.64 x 1.15 = 5.34, (0, 10.19, 18.62), capture 0x3F, ground and air mask 3',
-          g[:2] == [0, 0] and all(abs(u - v) < 1e-4 for u, v in zip(g[2:6], (5.34, 0.0, 10.19, 18.62))) and
+    check('the grab box: bone 0, radius 4.64 x 1.5 (GRAB_R_MUL) x 1.15 = 8.0, (0, 10.19, 18.62), capture 0x3F, ground and air mask 3',
+          g[:2] == [0, 0] and all(abs(u - v) < 1e-4 for u, v in zip(g[2:6], (8.0, 0.0, 10.19, 18.62))) and
           g[6:8] == [0x3F, 3], str(g))
     check('game standonspecialn: Rosalina\'s frame flags kept (7, 10)', [c.name for c in bn[7.0]] == ['ON_FLAG'] and
           [c.name for c in bn[10.0]] == ['ON_FLAG'])
