@@ -1388,7 +1388,8 @@ no root motion in ASBR's clips). Two things were missing:
   from where he was (`yy_sp_trav`). Preview: `yuya_hs_placement_before_after.png` (jab, forward tilt, forward / down
   smash, dash attack 20 / 32, forward air, down special; phase 4 left, now right).
 
-**8. Dash attack: Yuya stops, both Stands.** At the status's start and on its first 3 frames (`yy_dash_stop_frames()`)
+**8. Dash attack: Yuya stops, both Stands** (since the single jab: Stand on only; the Stand-off dash attack is jab 1
+and keeps his run's speed, "Single jab" below). At the status's start and on its first 3 frames (`yy_dash_stop_frames()`)
 his stop and dash energies' X go to 0 (`yy_dash_stop`), and its kinetic type is 0x6 (ground stop) instead of 0xF
 (motion), so the root travel phase 3 gave StandOnAttackDash (Rosalina's AttackDash TransN, `yuya_motions.py`
 base_travel) no longer carries him. ASBR's Stand-on dash attack is SPA_S_15: Yuya's own entry (4fgm01prm) has no
@@ -2093,7 +2094,7 @@ docs/yuya-moveset-plan.md "Cancel chain", Stand on and off: **jab > tilt > smash
 
 | From (status) | Into | Not into |
 |---|---|---|
-| jab 0x25 / rapid jab 0x26 | tilt, smash, special | jab |
+| jab 0x25; Stand-off dash attack 0x27 (single jab: the rapid jab 0x26 is gone, "Single jab" below) | tilt, smash, special | jab |
 | tilt 0x28 - 0x2A | smash, special | tilt |
 | smash 0x2B - 0x33 (start, hold, attack) | special | tilt, smash |
 | special 0x152 - 0x155 | nothing | |
@@ -2129,7 +2130,8 @@ press made with the chain open acts on its own frame (no delay). **Direction: th
 the command flag's category, so its direction, is fixed when it is pressed; the stick at fire time is not read again).
 
 **Open.** Whether the Stand toggle or Stand Rush are chain steps; whether the dash attack and grabs take part (now
-they don't: dash attack 0x27 and grabs neither open nor end a chain). The chain bypasses each move's transition terms
+they don't: the Stand-on dash attack 0x27 and grabs neither open nor end a chain; since the single jab the Stand-off
+dash attack, a copy of jab 1, is a jab step). The chain bypasses each move's transition terms
 (it's a cancel), except Stand Rush's specials. Highway Star's `AttackModule(0x2726, 6)` (a weapon's AttackModule) is
 assumed to answer as a fighter's.
 
@@ -3521,3 +3523,73 @@ cancellable attacks."**
   asked 4. It doesn't come out of a special or a Stand Rush; special alone is the special.
 - Z, buffering: buffered from the startup (fires after hitlag); dropped after 10 frames; out of lag into GuardOn (fires,
   the buffer used; not when 10 frames old).
+
+## Single jab (request 2026-12-19)
+
+The user: "remove Yuya's rapid jab, make him only have 1 jab and make his dash attack his jab. Do the same to Highway
+Star", then (scope): the dash attack is jab 1 **with the Stand off only**; the Stand-on dash attack (Highway Star's
+SPA_S_15 lunge, StandOnAttackDash 0x254, and its G7 follow-up 0x266) stays as it was. Package `yuya_single_jab_1219k`
+(`yuya.mscsb` only), after `yuya_rush_toggle_1219j`. All of it is MSC (`yuya.c`); no ACMD, motion or param file
+changes, Highway Star's MSC unchanged.
+
+**One jab, Stand on and off.** Rosalina's jab is a three-jab combo with a rapid jab (fighter_param: jab type 2, 3 jabs,
+a rapid jab after 6 presses). Every way past jab 1 is cut in the jab status (0x25):
+- `func_269` (the jab's start) starts the combo count over (`ComboModule(2)`) before it counts, so it always plays jab
+  1: Attack11 0x50, or with the Stand on StandOnAttack11 0x253 (Highway Star's jab, his attack11, paired as before).
+- `func_268` no longer restarts the jab inside the status (the next jab on flag 0x21000012 within the combo count).
+- `func_270` (the jab's loop) asks neither the rapid jab (0x26, on the jab's hit or the presses) nor the next jab (0x25
+  again on flag 0x2100001A). A new jab comes only from the cancel frame on, through the game's transitions (`func_39`),
+  and it is jab 1 again.
+- `func_47` (the ground attack) no longer asks the rapid jab first for jab type 3 (not Rosalina's type, but no path to
+  0x26 stays). Nothing in `yuya.c` asks 0x26 now. Jab 2 / 3 (Attack12 / 13), the rapid jab (Attack100 start / loop /
+  end) and their statuses are still in the files, unreachable.
+- Highway Star: he only pairs Yuya's motions, and Yuya's jab 2 / 3 / rapid jab were not mapped to Stand-on motions, so
+  his side is the single StandOnAttack11 pair; nothing in `tico.c` changes.
+- The jab's game scripts still turn their jab flags on (Attack11 `ON_FLAG 0x2100000D` on frame 8, StandOnAttack11 on
+  5): nothing reads them into another jab now.
+
+**The Stand-off dash attack is jab 1.** Status 0x27 stays the dash attack (its own status, kinetic, stale-move slot and
+item catch window), but `func_272` plays Attack11 (0x50) when the Stand is off (or on but its moves not his: hidden,
+Stand Rush; `yy_standon_motion(0x56)` isn't 0x254): jab 1's clip, its game script (the hit: Special_Hitbox on bone
+0x12, 8.5 %, angle 361, frames 5 - 8), effect, sound (ASBR's S_swing02 on frame 1) and expression scripts, and its
+cancel frame (vl group 1 row 0x50: 23, the clip's length; the old stand-in, Rosalina's AttackDash, had 48 of 65).
+Stand on it plays AttackDash 0x56 -> StandOnAttackDash 0x254 as before.
+- **Travel (chosen):** Stand off there is no dash stop. Kinetic stays GROUND_STOP (0x6), which keeps the speed he ran
+  with and brakes it by his ground friction (fighter_param's, Rosalina's row); `yy_dash_stop` runs only when the motion
+  isn't Attack11 (the Stand-on lunge and its follow-up, as before). Attack11 has no root (TransN) travel, so the jab
+  clip moves nothing itself.
+- **The up smash term's latch:** the dash attack closes its up smash transition (0x1e00005c) on the jump-squat frame
+  (0x1300000C) once, with flag 0x2100000D as its latch; jab 1's script turns that flag on, so the latch is now the term
+  itself (`WorkModule(0x15, 0x1e00005c)`), the same frame either way.
+- **The chain (chosen):** the Stand-off dash attack is a jab step (1): a hit or a shielded hit opens tilt / smash /
+  special, as jab 1's does (`yy_chain_step`). The Stand-on dash attack keeps no step (its G7 follow-up is its own
+  continuation). Each jab is now its own move: the old rule keeping the hit through 0x25 -> 0x25 (the jab combo) is
+  gone, so a new jab that whiffs leaves the chain shut.
+- The old Stand-off stand-in (Rosalina's AttackDash script and motion) is left in the files, unreachable.
+
+**Approximated / not confirmed in game:**
+- How far he slides: GROUND_STOP with his ground friction (not checked against the game, which may add its own dash
+  attack brake).
+- That the game's cancel frame for the dash attack follows the motion played (vl group 1 by motion, as every status
+  that plays another motion: assumed, not traced in the executable for 0x27).
+- Hitbox preview: `previews/dash_attack_standoff_before_after.png` in the package (side view, root travel left out,
+  `tools/hitbox_plane.py` placement): the old stand-in's two hits against jab 1's.
+
+**Checks.**
+- `tools/yuya_msc_test.py` (new SJ, `--acmd BODY_GAME_BIN`): the jab, Stand on and off, jab types 0 - 2, combo count 0
+  - 2 before, every jab flag on, attack pressed and held, hits, 29 frames: only jab 1, no 0x25 / 0x26 asked, then
+  Wait; past the cancel frame a new jab, jab 1 again; the ground attack never asks 0x26 (types 0 - 3); `yuya.c` asks
+  0x26 nowhere; the dash attack Stand off plays Attack11 only, kinetic 0x6, no speed set, nothing asked before the
+  cancel frame, `func_39` from it; Stand on StandOnAttackDash with its stop as before; hidden: Attack11; the up smash
+  term's latch with flag 0x2100000D off and on; Attack11's script has its hit. Changed: Q (dash attack: Stand off no
+  stop), Z (no rapid-jab row; the Stand-off dash attack chains into a tilt / special; a new jab after a hit doesn't keep
+  it), FU G7 (Stand off: Attack11). 566 ok, 0 failed.
+- `tools/msc_stack_check.py`: 0 problems (yuya 2471 scripts, globals 113 of 128; tico 483, 112).
+- `tools/yuya_fx_test.py` (plain and `--hitfx` over the installed scripts, `--msc` tico): 0 failed;
+  `tools/yuya_borrow_test.py`: 186 checks, 0 failed; `tools/hitbox_plane_test.py --vanilla --yuya --fixed
+  --fixed-effect`: 28 ok, 0 failed.
+- `tools/port_check.py` over the full install (phase 1 ... 1219d, 1219f, 1219g, 1219j, this package): 0 errors, 62
+  warnings, 20 notes, the same list as without it.
+- `yuya.mscsb` decompiled against 1219j's: only the functions above differ.
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o yuya.mscsb

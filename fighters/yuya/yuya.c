@@ -957,14 +957,7 @@ int func_47()
             func_16(0x98, 0x1);
             return 0x1;
         }
-        if (WorkModule(0x15, 0x1e000053))
-        {
-            if (WorkModule(0x6, 0x13000106) == 0x3)
-            {
-                func_16(0x26, 0x1);
-                return 0x1;
-            }
-        }
+        // single jab (fighters/yuya/README.md "Single jab"): no rapid jab first (jab type 3), so no way into 0x26
         if (WorkModule(0x15, 0x1e000052))
         {
             func_16(0x25, 0x1);
@@ -6268,7 +6261,9 @@ int func_245()
 {
     // phase 4 fix: kinetic 0x6 (GROUND_STOP), not Rosalina's 0xf (MOTION): the dash attack motions carry her AttackDash's
     // root travel (Stand off her own; Stand on yuya_motions.py's base travel), which only a MOTION type takes. ASBR's
-    // dash attack doesn't move Yuya (SPA_S_15: no ME_FWDVELOCITY_SET for him, his trall still): he stops (the user)
+    // dash attack doesn't move Yuya (SPA_S_15: no ME_FWDVELOCITY_SET for him, his trall still): he stops (the user).
+    // Single jab (README "Single jab"): Stand off the dash attack is jab 1 (Attack11, no root travel): GROUND_STOP keeps
+    // the speed he ran with and brakes it with his ground friction (no stop: yy_dash_stop is Stand on only)
     StatusModule(0x5, 0, 0x6, 0x2, 0, 0x1, 0, 0, 0, 0);
     StatusModule(0x2713, 0, 0x1, 0, 0, 0, 0x52, 0, 0x4, 0x80);
     return 0;
@@ -6545,11 +6540,7 @@ void func_268()
 {
     if (StatusModule(0x6))
     {
-        func_269();
-    }
-    else if (ComboModule(0) < WorkModule(0x6, 0x13000107) && WorkModule(0x10, 0x21000012) == 0x1)
-    {
-        func_269();
+        func_269();                         // single jab: only the status's start plays it (no in-status jab 2 / 3)
     }
 }
 
@@ -6573,6 +6564,7 @@ void func_269()
     WorkModule(0x2711, 0x21000019);
     WorkModule(0x2711, 0x2100001a);
     WorkModule(0x2711, 0x21000011);
+    ComboModule(0x2);                       // single jab: the count starts over every time, so it is always jab 1
     ComboModule(0x1, 0);
     var1 = ComboModule(0);
     var2 = WorkModule(0x6, 0x13000106);
@@ -6630,71 +6622,17 @@ void func_269()
 
 void func_270()
 {
-    int var0;
     func_264();
     if (CancelModule(0x2713) == 0x1 && func_39() != 0)
     {
         return;
     }
-    if (WorkModule(0x6, 0x13000108) != 0)
-    {
-        if (AttackModule(0x2727))
-        {
-            if (WorkModule(0x10, 0x21000011))
-            {
-                if (ControlModule(0x2712, 0))
-                {
-                    if (ComboModule(0) >= WorkModule(0x6, 0x13000107))
-                    {
-                        if (WorkModule(0x10, 0x2100000d))
-                        {
-                            if (global18 == 0)
-                            {
-                                func_16(0x26, 0x1);
-                                return 0x1;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if (WorkModule(0x15, 0x1e000053))
-        {
-            if (WorkModule(0x10, 0x21000011))
-            {
-                if (WorkModule(0x6, 0x11000003) >= WorkModule(0x6, 0x13000056))
-                {
-                    if (global18 == 0)
-                    {
-                        printf("ATTACK 100 2 100_COUNT: %d, ENABLE_CNT: %d", WorkModule(0x6, 0x11000003), WorkModule(0x6, 0x13000056));
-                        func_16(0x26, 0);
-                        return 0x1;
-                    }
-                }
-            }
-        }
-    }
+    // single jab (fighters/yuya/README.md "Single jab"): Rosalina's rapid jab (0x26 on the jab flag / the presses) and
+    // her next jab (0x25 again on 0x2100001A) are gone; a new jab only from the cancel frame on (func_39), as jab 1
     if (global18 == 0x2)
     {
         func_16(0xe, 0);
         return;
-    }
-    var0 = WorkModule(0x6, 0x13000106);
-    if (var0 == 0)
-    {
-        if (WorkModule(0x10, 0x2100001a) == 0x1)
-        {
-            func_16(0x25, 0);
-            return;
-        }
-    }
-    else if (var0 == 0x1)
-    {
-        if (WorkModule(0x10, 0x2100001a) == 0x1)
-        {
-            func_16(0x25, 0);
-            return;
-        }
     }
     if (MotionModule(0x2712) == 0x1)
     {
@@ -6705,10 +6643,10 @@ void func_270()
 
 void func_271()
 {
-    if (MotionModuleF(0x1) < yy_dash_stop_frames())
+    if (MotionModuleF(0x1) < yy_dash_stop_frames() && MotionModule(0x7) != 0x50)
     {
-        yy_dash_stop();                     // phase 4 fix: (the speed can come in after the main, as a roll's)
-    }
+        yy_dash_stop();                     // phase 4 fix: (the speed can come in after the main, as a roll's); single
+    }                                       // jab: Stand on only (the Stand-off jab copy, Attack11, keeps his speed)
     if (WorkModule(0x6, 0x11000002) >= 0)
     {
         WorkModule(0xa, 0x11000002);
@@ -6723,7 +6661,9 @@ void func_271()
     {
         func_103();
     }
-    if (WorkModule(0x6, 0x11000003) >= WorkModule(0x6, 0x1300000c) && WorkModule(0x10, 0x2100000d) == 0)
+    // single jab: the up smash term's latch is the term itself, not flag 0x2100000D, which jab 1's game script
+    // (now the dash attack's) turns on (ON_FLAG: its jab-combo window)
+    if (WorkModule(0x6, 0x11000003) >= WorkModule(0x6, 0x1300000c) && WorkModule(0x15, 0x1e00005c))
     {
         WorkModule(0x17, 0x1e00005c);
         WorkModule(0x2710, 0x2100000d);
@@ -6733,8 +6673,15 @@ void func_271()
 void func_272()
 {
     yy_dh_t = -1;                           // bug 1216 G7: not in the follow-up
-    func_22(0x56, 0, 1.0f);
-    yy_dash_stop();                         // phase 4 fix: no slide from the dash / run
+    if (yy_standon_motion(0x56) == 0x254)
+    {
+        func_22(0x56, 0, 1.0f);             // Stand on: StandOnAttackDash (Highway Star's SPA_S_15 lunge), as it was
+        yy_dash_stop();                     // phase 4 fix: no slide from the dash / run
+    }
+    else
+    {
+        func_22(0x50, 0, 1.0f);             // single jab: Stand off the dash attack is jab 1 (Attack11: its hits, cancel
+    }                                       // frame, effects, sounds), his run's speed kept (GROUND_STOP brakes it)
     WorkModule(0x16, 0x1e00006f);
     WorkModule(0x16, 0x1e00006e);
     WorkModule(0x16, 0x1e00005c);
@@ -37855,12 +37802,13 @@ int yy_chain_buf()
     return 10;
 }
 
-// the chain step of status s: 1 jab, 2 tilt, 3 smash attack (start, charge, attack), 4 special, 5 aerial (into a
-// special only); 0 none
+// the chain step of status s: 1 jab (and the Stand-off dash attack: single jab), 2 tilt, 3 smash attack (start,
+// charge, attack), 4 special, 5 aerial (into a special only); 0 none
 int yy_chain_step(int s)
 {
-    if (s == 0x25 || s == 0x26)
-    {
+    if (s == 0x25 || (s == 0x27 && yy_standon_motion(0x56) != 0x254))
+    {                                   // single jab: jab 1, and the Stand-off dash attack (jab 1 while running; the
+                                        // Stand-on one, Highway Star's lunge, no step as before); no rapid jab
         return 0x1;
     }
     if (s >= 0x28 && s <= 0x2a)
@@ -37911,10 +37859,10 @@ void yy_chain_shift(int s)
     {
         ch = 0x1;                           // the chain's own request
     }
-    else if (ns == step && ns == 0x3 && step == 0x3 || ns == 0x1 && step == 0x1)
+    else if (ns == step && ns == 0x3 && step == 0x3)
     {
-        hit = st / 0x8 % 0x2;               // the same move going on (a smash's start / charge / attack, the jabs)
-    }
+        hit = st / 0x8 % 0x2;               // the same move going on (a smash's start / charge / attack; single jab:
+    }                                       // each jab is its own move, its hit not kept)
     else
     {
         ch = 0;
@@ -38116,7 +38064,8 @@ void yy_smash_hold(float f)
 
 // phase 4 fix: the dash attack stops him where it starts, both Stands (the user): the stop energy (3) and a dash's
 // energy (2) X to 0, in its main and on its first yy_dash_stop_frames() frames (rolloff_update's clear). ASBR's own
-// dash attack (Stand on: SPA_S_15) has no movement for Yuya; Stand off ASBR has none (phase 2's stand-in, kept)
+// dash attack (Stand on: SPA_S_15) has no movement for Yuya. Single jab: Stand on only; Stand off the dash attack is
+// jab 1 (Attack11) and keeps his run's speed (func_245, func_271)
 float yy_dash_stop_frames()
 {
     return 3.0f;
