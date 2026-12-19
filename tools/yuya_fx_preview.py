@@ -286,14 +286,16 @@ def asbr_emitters(ptcl_path, set_name, pieces, tex):
         parts = FX.slices(pc)
         em = ems[k]
         k += len(parts)
-        em.start, em.life = 0, pc['life']
-        sk = pc['scale']
-        if pc['kind'] not in (FX.LINES, FX.STREAK):
-            r0 = float(FX.curve3(sk, 0.0))
-            em.size = (pc['base'] * r0, pc['base'] * r0)
-            em.size_curve = lambda t, sk=sk, r0=r0: (float(FX.curve3(sk, t)) / r0,) * 2
-        em.alpha_curve = lambda t, a=pc['alpha']: float(FX.curve3(a, t))
-        em.colour_curve = lambda t, c=pc['colour']: np.asarray(FX.curve3(c, t), float)
+        em.start, em.life = pc.get('delay', 0), pc['life']
+        # report 2026-12-19: (x, y) half sizes, the records' middle times (scale / colour / alpha)
+        sk = [np.broadcast_to(np.asarray(k, float), (2,)) for k in pc['scale']]
+        sm, cm_, (a1, a2) = pc.get('smid', 0.5), pc.get('cmid', 0.5), pc.get('asec', (0.5, 0.5))
+        if pc['kind'] != FX.STREAK:
+            r0 = np.asarray(FX.curve3(sk, 0.0, sm, sm), float)
+            em.size = (pc['base'] * r0[0], pc['base'] * r0[1])
+            em.size_curve = lambda t, sk=sk, r0=r0, sm=sm: tuple(np.asarray(FX.curve3(sk, t, sm, sm), float) / r0)
+        em.alpha_curve = lambda t, a=pc['alpha'], a1=a1, a2=a2: float(FX.curve3(a, t, a1, max(a1, a2)))
+        em.colour_curve = lambda t, c=pc['colour'], m=cm_: np.asarray(FX.curve3(c, t, m, m), float)
         em.colour1_curve = lambda t, c=pc['colour']: np.asarray(c[0], float)
         if pc.get('uv'):
             scrolled[len(out)] = pc

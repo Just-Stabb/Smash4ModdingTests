@@ -87,15 +87,33 @@ def pure():
     # the flashes' scrolled billboards: SLICES emitters one after another
     ring = FX.STAND_ON[0]
     parts = FX.slices(ring)
-    check('flash: the start ring in %d parts covering its life' % FX.SLICES,
-          len(parts) == FX.SLICES and parts[0][0] == 0.0 and parts[-1][1] == 1.0 and
+    n = ring.get('slices', FX.SLICES)
+    check('flash: the start ring in %d parts covering its life' % n,
+          len(parts) == n and parts[0][0] == 0.0 and parts[-1][1] == 1.0 and
           all(a[1] == b[0] for a, b in zip(parts, parts[1:])))
-    check('flash: the start ring\'s V offset 0 -> -0.45 over its 24 frames (ring20f, a sample every 4 frames)',
-          abs(FX.uv_at(ring, 0.0)[0]) < 1e-9 and abs(FX.uv_at(ring, 1.0)[0] + 0.45) < 1e-9, str(FX.uv_at(ring, 1.0)))
-    check('flash: every billboard 10 units x standAuraScale 0.8 (ASBR\'s 1 m quad)', FX.BILL == 8.0 and
+    # docs/asbr-particle-code.md section 7: a UV sample every 2 Smash frames, the start ring's V offset -0.075 a sample
+    # to -0.75 at frame 20, held after
+    check('flash: the start ring\'s V offset 0 -> -0.75 at frame 20 (a sample every 2 frames), held to its end',
+          abs(FX.uv_at(ring, 0.0)[0]) < 1e-9 and abs(FX.uv_at(ring, 20.0 / 24)[0] + 0.75) < 1e-9 and
+          abs(FX.uv_at(ring, 1.0)[0] + 0.75) < 1e-9 and abs(FX.uv_at(ring, 10.0 / 24)[0] + 0.375) < 1e-9,
+          str((FX.uv_at(ring, 10.0 / 24), FX.uv_at(ring, 1.0))))
+    check('flash: every billboard\'s keys are half sizes in units (base 2 / the call\'s 1.15: eft\'s +-0.5 quad)',
+          abs(FX.BILL - 2.0 / FX.FLASH_CALL) < 1e-9 and
           all(pc['base'] in (FX.BILL, (FX.BILL, FX.BILL)) for pc in FX.STAND_ON + FX.STAND_OFF))
+    check('flash: the start ring\'s radius 12.86 -> 14.14 @0.477 -> 15.43 units (its texture\'s outer edge at RING_OUT)',
+          np.allclose([k * FX.RING_OUT for k in ring['scale']], (12.86, 14.14, 15.43)) and ring['smid'] == 0.477 and
+          ring['delay'] == 2 and ring['life'] == 24, str(ring['scale']))
     a = FX.alpha_ramp(ring)
-    check('flash: a held alpha fades from FADE_TAIL', a == (1.0, 1.0, 0.0, 0.5, FX.FADE_TAIL), str(a))
+    check('flash: the ring cut at its life\'s end with alpha 1 (no FADE_TAIL)', a == (1.0, 1.0, 1.0, 0.5, 1.0), str(a))
+    a = FX.alpha_ramp(FX.STAND_ON[1])
+    check('flash: the start glow 0.518 -> 0, faded over its last 30 %', a == (0.518, 0.155, 0.0, 0.7, 0.7), str(a))
+    off = FX.STAND_OFF
+    check('flash: the end shock spawns at frame 14, the end ring at 3',
+          [pc['delay'] for pc in off if pc['kind'] in (FX.SHOCK, FX.RING)] == [3, 14] or
+          sorted(pc['delay'] for pc in off if pc['kind'] in (FX.SHOCK, FX.RING)) == [3, 14])
+    lines = [pc for pc in FX.STAND_ON if pc['kind'] == FX.LINES][0]
+    check('flash: 7 - 8 black lines (40 a second over 11 frames), 8 frames each',
+          7 <= lines['count'] <= 8 and lines['emit'] == 11 and lines['life'] == 8, str((lines['count'], lines['emit'])))
 
     # clean: flat
     old = [ge2(0x34A0004), C('LAST_EFFECT_SET_COLOR', 1.0, 0.5, 0.5), C('FRAME', 3.0), ge2(0x100008F),
@@ -534,6 +552,12 @@ def hitfx(d):
     import mtable
     table = mtable.read(os.path.join(d, 'body', 'motion.mtable'))
     b = body.scripts[table[FX.BULLET_SLOT]]
+    # Highway Star's own hit (4hws01_eff_hit01) never emits its splash / ink records (docs/asbr-particle-code.md
+    # section 6): yuya_fx.py drop-ink takes PtcYuyaInk* out of his scripts; Yuya's own keep theirs
+    ink = lambda f: sum(1 for sc in f.scripts.values() for c in sc if FX.is_effect(c) and c.params and
+                        c.params[0] in FX.INK_IDS)
+    check('hitfx: Highway Star\'s hits carry no ink (PtcYuyaInk*), Yuya\'s do (%d)' % ink(body),
+          ink(tico) == 0 and ink(body) > 0, str(ink(tico)))
     tl = FX.timeline([c for c in b if c.name in ('FRAME', 'WAIT', 'Hit_Check', 'Position_Offset_Get')]) or []
     frames = sorted({f for f, c in tl if c.name == 'Hit_Check'})
     check('hitfx body 0x266 (the dash attack\'s follow-up): a heavy poll each frame 17 - 32 at the victim',

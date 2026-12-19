@@ -2989,3 +2989,74 @@ the ground, a burst on the victim, then a purple glow on his chest).
     python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb
 
 No new script, motion slot or ACMD command (ModAnimNames.txt and Sm4shCommand unchanged).
+
+## The flashes, the hits and the down special from ASBR's particle code (report 2026-12-19, second set)
+
+`docs/asbr-particle-code.md` (the particle code and records read; its section 7 is the change list) applied with
+`tools/yuya_fx.py fx-redo` (the hit sets and the Stand flashes made again in a built bank's .ptcl), `drop-ink`
+(Highway Star's scripts) and `write_soles` (EffYuyaFootSole). Sizes are the records' keys x the billboards' own
+meshes (cm / 10), read with `tools/asbr_eff_info.py --group-scale`.
+
+### Stand on / off flash (PtcYuyaStandOn / Off, 0x34A002A / 2B)
+
+- Keys are half sizes in units at scale 1.0 (the doc: the flashes measure at 0.95 - 1.0, not standAuraScale 0.8); eft
+  quads are +-0.5, so `BILL` = 2 / `FLASH_CALL` (tico.c calls them at Highway Star's 1.15). The first build's `BILL`
+  10 x 0.8 read the header's 50 (a time step) as a size.
+- Ring: a line (inner 0.9918 of the outer: `ring_line`, rows v 0.958 - 1.0 of hitring00, binarised: no blend, cut by
+  alpha), radius 12.86 -> 14.14 @0.477 -> 15.43 over 24 frames from frame 2; white -> (0.918, 0.875, 0.705) @0.545 ->
+  (0.749, 0.728, 0.162); V offset -0.075 a sample (one every 2 frames) to -0.75 at frame 20, held. Off: 16.07 -> 9.64
+  @0.408 -> 3.21 over 20 frames from frame 3, V -0.75 -> -0.267 by frame 10. 6 emitters each (the scroll in steps).
+- Glow: half 9 -> 12 -> 15 (on; off 15 -> 12 -> 1.5), (0.851, 0.911, 1), alpha 0.518 -> 0 faded over the last 30 %,
+  additive. This was the "large wave of light": the first build's 48 -> 80 were full widths, so 2.7x (the doc's
+  5.3x reads them as half sizes).
+- Shock: alpha blend, on x 10.6 / y 12.3 -> 14.9 / 17.2; off 4.25 -> 6.38 from frame 14; V 0 -> 0.8, scale 1 -> 4 by
+  frame 12. Black lines: 8 over 11 frames (off 12, from frame 5), 8 frames each, on a 5.6-unit circle (eft has no
+  sphere volume for billboards here: a circle). Flames: 4 (on) / 5 (off) fans (`flame_fan`: aura02's mask x aura04's
+  strands, from the centre up), the size factor (1 + rand) as its mean 1.5, ASBR's alpha keys.
+- `FADE_TAIL` is gone: each piece fades only as its record does (`asec`).
+- Previews (`tools/yuya_fx_preview.py flash`): the first build, this build and the records drawn the same way, and
+  the ASBR clip (flash_asbr.mp4). The rebuild matches the records but for the stepped scroll.
+
+### Hits (PtcYuyaHit* / PtcYuyaInk*, 0x34A0030 - 36)
+
+- Half sizes in units at the call's `HIT_CALL` 1.1 (measured; the doc's section 4): `HIT_BILL` = 2 x 1.1 / `HIT_SIZE`
+  0.5 (the scripts' call size, unchanged). The first build drew 5 units x the key wide: 1.5x ASBR's, not the doc's
+  3x (eft's quad is +-0.5: its 10 x 0.5 was a full width).
+- Each piece's middle times, fades and spawn times from its record: the 66 / 100 ms pieces (star05, sparks, smoke,
+  shock; splash / ink) 2 / 4 frames after the 33 ms glow (on the hit frame); the heavy ring a line as the flash's
+  (`ring40`); the spikes (bd_hitsimble06, dst 177) alpha blended.
+- **Highway Star's hits draw no ink**: his own hit, 4hws01eff1's `4hws01_eff_hit01`, is hit00 with its splash / ink
+  records never emitted (their only key a stop). `yuya_fx.py drop-ink` takes PtcYuyaInk* out of his effect.bin (251
+  calls), and `hitfx` no longer writes them for him (`hit_effect_cmds(..., ink=False)`); Yuya's own hits keep theirs.
+- Kept as fitted to the clips (their sizes are the models', open in the doc): the spike star (hitsimble13 baked,
+  `base` 27), the sparks, line01, the smoke. The data would make the star about 2x what clip e3 shows (its mesh
+  reaches 135 cm x 0.7 - 1.4 x 1.1), so it was not forced.
+
+### Down special (Stand off)
+
+- `4hws01_eff_hit01` in 4fgm01eff1 (the arrival burst) is the same records as above: PtcYuyaHitL with no ink, as
+  tico.c already calls it. Unchanged.
+- The prints (`write_soles`, EffYuyaFootSole 0x34A002F): footmark00's feet (26.4 cm) at cm / 10 (`SOLE_SCALE` =
+  0.1 / `FOOT_SCALE`: 2/3 of before; the volleys keep `FOOT_SCALE`), each in aura03's rings scaled so their outer
+  edge is footprints01's glow (record 1, ecmn_bd_particle01: a +-15 cm disc at keys 0.05 -> 2 @0.169 -> 3, so a half
+  size of 3 -> 4.5 units; `SOLE_GLOW_HALF` 3.75). Approximated: a ring round each foot rather than ASBR's soft disc
+  emitted along the trail (a model effect has no emitter), aura03's violet rather than the record's (0.294, 0.196,
+  0.784), the spacing (`SOLE_STEP`; footprints01's trail positions are in its model, not decoded).
+- The runner (`4hws01_eff_spa_bullet00_lp`) is a walking leg model (4hws01leg1_l / _r) in aura02 glows, not drawn
+  here (the prints and EffYuyaFootFlame stand for it). The scent mark stays a stand-in: hlthId 78's effect is not in
+  4fgm01eff1.
+
+### Where the doc and the clips disagree
+
+- The flames: at their mean size factor the fans are 9 - 18 units tall at key 1; the clip's are about 5 - 6 units over
+  Highway Star's head. Built from the data; check in game.
+- The hit star (above) and the heavy smoke (half 17.7 -> 20.1 units by the data; the clip's white puff about 8 - 10)
+  are about 2x the clips: not changed.
+- The glow's "5.3x" and the hits' "3x" in the doc are 2.7x and 1.5x (eft's quad is +-0.5).
+
+### Checks
+
+- `tools/yuya_fx_test.py` (pure, `--bank`, `--hitfx`): 0 failed. Its flash checks now test the doc's reading (6 ring
+  parts, V -0.75 at frame 20, `BILL` 2 / 1.15, the ring's radii and spawn, no `FADE_TAIL`, the end shock at frame 14,
+  8 black lines) and that Highway Star's hits carry no ink.
+- `tools/port_check.py` over the full install with this package: 0 errors (62 warnings, 20 notes).
