@@ -37960,7 +37960,10 @@ int yy_hit_kinds()
 //   A pressed input that the chain takes (yy_chain_pick: any new press, the Stand toggle) goes first and ends it.
 // - Its tilt and smash: motion x yy_ac_rate() (the hitboxes with it: their frames are the motion's), knockback x
 //   yy_ac_kb() (VAR_20, the chain's REACTION_MUL prologue), damage x yy_ac_dmg() (POWER_MUL_5TH: the knockback figured
-//   from the full damage, then x yy_ac_kb()); Highway Star's through VAR_26 + 128. Jab 1 and the special: as they are.
+//   from the full damage, then x yy_ac_kb()); Highway Star's through VAR_26 + 128 (his knockback x tico.c yy_ac_kb()
+//   0.75). Yuya's own tilt / smash scripts also give x 2.4 hitstun when VAR_20 is yy_ac_kb() (LASTHIT_HITSTUN_MUL,
+//   tools/yuya_autocombo_acmd.py): half the knockback, 1.2 x the hitstun, so the next step (the neutral special's
+//   first hit 24 frames on) still connects. Jab 1 and the special: as they are.
 // - VAR_23 (yy_chain_shift / frame): + 256 the move hit a hurtbox, + 512 a shield, + 1024 the autocombo is live (attack
 //   held since the jab), + 2048 the move is an autocombo tilt / smash, + 4096 the step asked is the autocombo's.
 float yy_ac_dmg()

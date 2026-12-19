@@ -3767,6 +3767,7 @@ def chain_checks(path, cpath, tpath, tcpath):
 
 
 AC_DMG, AC_KB, AC_RATE = 0.4, 0.5, 1.5                  # yuya.c / tico.c yy_ac_dmg / yy_ac_kb / yy_ac_rate
+AC_KB_HS = 0.75                                          # tico.c yy_ac_kb (Highway Star's: no hitstun x for him)
 AC_OFF = (0x25, 0x28, 0x2B, 0x152)                      # the autocombos: Stand off jab 1 -> forward tilt -> side smash
 AC_ON = (0x25, 0x2A, 0x2B, 0x153)                       # -> neutral special; Stand on ... down tilt ... side special
 
@@ -3804,9 +3805,11 @@ def autocombo_checks(path, cpath, tpath, tcpath):
         out = [fr(y, cmd, stop=1, hit=hit, held=held)] + [fr(y, stop=1, held=held) for _ in range(n - 1)]
         return out, fr(y, held=held)
 
-    check('AC yy_ac_dmg %g, yy_ac_kb %g, yy_ac_rate %g (yuya.c); Highway Star\'s (tico.c) the same' % (AC_DMG, AC_KB,
-          AC_RATE), all(abs(i2f(mk().run(n)) - v) < 1e-6 and abs(i2f(LumaSp(tpath, tcpath).run(n)) - v) < 1e-6
-                        for n, v in (('yy_ac_dmg', AC_DMG), ('yy_ac_kb', AC_KB), ('yy_ac_rate', AC_RATE))))
+    check('AC yy_ac_dmg %g, yy_ac_kb %g, yy_ac_rate %g (yuya.c); Highway Star\'s (tico.c) %g / %g / %g' % (
+          AC_DMG, AC_KB, AC_RATE, AC_DMG, AC_KB_HS, AC_RATE),
+          all(abs(i2f(mk().run(n)) - v) < 1e-6 and abs(i2f(LumaSp(tpath, tcpath).run(n)) - w) < 1e-6
+              for n, v, w in (('yy_ac_dmg', AC_DMG, AC_DMG), ('yy_ac_kb', AC_KB, AC_KB_HS),
+                              ('yy_ac_rate', AC_RATE, AC_RATE))))
     # the whole autocombo, each step on the first frame after hitlag, attack held throughout, every step a hurtbox
     for on, seq, what in ((0.0, AC_OFF, 'Stand off'), (1.0, AC_ON, 'Stand on')):
         y = mk(on)
@@ -4050,7 +4053,7 @@ def autocombo_checks(path, cpath, tpath, tcpath):
     check('SH Highway Star: a hurtbox, then a shield next frame: + 1 once, both kinds (VAR_26 3 + 768)',
           L.shared(1, 2) == 3.0 + HURT26 + SHIELD26, str(L.shared(1, 2)))
     # Highway Star in an autocombo step (VAR_26 + 128): his knockback, damage and rate; else as before
-    for claim, k3, pm, rate, what in ((134.0, AC_KB, AC_DMG, AC_RATE, 'an autocombo step (2 + 4 + 128)'),
+    for claim, k3, pm, rate, what in ((134.0, AC_KB_HS, AC_DMG, AC_RATE, 'an autocombo step (2 + 4 + 128)'),
                                       (6.0, CH_KB, 1.0, 1.0, 'a chained normal (6)'), (2.0, 0.0, 1.0, 1.0, 'a move (2)')):
         L = LumaSp(tpath, tcpath)
         L.run('func_43')

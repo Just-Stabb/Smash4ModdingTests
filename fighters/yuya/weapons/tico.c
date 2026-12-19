@@ -5612,7 +5612,10 @@ float yy_chain_kb()
 
 // The autocombo (yuya.c yy_ac_*, README "Autocombo"): Yuya's VAR_26 + 128 while his move is an autocombo tilt / smash:
 // his VAR_3 = yy_ac_kb(), his damage x yy_ac_dmg() (POWER_MUL_5TH, power_mul), his paired motion at yy_ac_rate()
-// (Yuya's own rate then). yuya.c's values (the test checks they are the same)
+// (Yuya's own rate then). Damage and rate yuya.c's (the test checks they are the same); his knockback cut smaller
+// than Yuya's 0.5: Yuya's own steps also get x 2.4 hitstun (LASTHIT_HITSTUN_MUL, tools/yuya_autocombo_acmd.py), which
+// counts fighters' hits only, so Highway Star's keep enough hitstun from the knockback itself (0.75: his down tilt
+// 24+ frames of hitstun before the smash's 7, his forward smash 19+ before the side special's first hit on 16)
 float yy_ac_dmg()
 {
     return 0.4f;
@@ -5620,7 +5623,7 @@ float yy_ac_dmg()
 
 float yy_ac_kb()
 {
-    return 0.5f;
+    return 0.75f;
 }
 
 float yy_ac_rate()
