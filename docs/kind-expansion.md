@@ -186,8 +186,11 @@ HsAttackDashHit 149, from extra_kinds.json "motions_new2" / "weapon_motions_new2
 kind 0x4A 0x265 -> 0x267 and tico 148 -> 150, the same five words in kind_expand's / weapon_expand_append's copies
 (0x04BAC3A8 / AC / B0, 0x04C2C008 / 0C) pointed at the new tables; no relocation at any of them, its test
 `yuya_motion_test.py --stage 2`) -> d0e095e6 (Cemu RPXHash 35aea223), region `yuya_motions2` 0x04C37000 - 0x04C3D000, the
-text grown to it (the game builds the main table from vl group 1 at run time, which the package grows to 0x267); the step
-list is
+text grown to it (the game builds the main table from vl group 1 at run time, which the package grows to 0x267); then
+`yuya_motions3` (`--stage 3`, fighters/yuya/README.md "Borrowed moves": StandOnAttackHi3 / StandOnAttackHi4 /
+StandOnAttackAirB 0x267 - 0x269, extra_kinds.json "motions_new3", and the move flag 0x4 ORed into the copies of AttackS3
+0x58 / AttackHi3 0x5C; tico's 150 entries copied, none new, so his count word stays; the same five words) -> a9ff5d8f
+(Cemu RPXHash 3aac1749), region `yuya_motions3` 0x04C3D000 - 0x04C43000, vl group 1 grown to 0x26A; the step list is
 exe_chain.py's docstring), each
 in its own `tools/exe_layout.py` region (the series steps in the series cave 0x04B8B000 - 0x04B8C000), each run through `rpx_patch.py` and its test, so a later step (another
 fix) is stacked on the same base and the final executable rebuilt byte for byte.

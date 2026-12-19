@@ -155,6 +155,12 @@ REGIONS = [
      '0x4A\'s main table again (stage 1\'s 0x265 + StandOnSpecialNHit / StandOnAttackDashHit; written at run time by '
      '0x02EA9008, inside the snapshot\'s cave range), its part list and part tables, tico 0x1AB\'s entries (148 + '
      'HsSpecialNHit / HsAttackDashHit; static); stage 1\'s tables stay where they are, unused; the text grows to here'),
+    ('yuya_motions3', 0x04C3D000, 0x04C43000, 'tools/yuya_motion_cave.py --stage 3',
+     'Yuya\'s borrowed moves\' motion slots (exe_chain.py step yuya_motions3, after yuya_motions2; fighters/yuya/README.md '
+     '"Borrowed moves"): kind 0x4A\'s main table again (stage 2\'s 0x267 + StandOnAttackHi3 / StandOnAttackHi4 / '
+     'StandOnAttackAirB, the move flag 0x4 on AttackS3 / AttackHi3; written at run time by 0x02EA9008, inside the '
+     'snapshot\'s cave range), its part list and part tables, tico 0x1AB\'s 150 entries (copied, none new; static); stage '
+     '2\'s tables stay where they are, unused; the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)

@@ -143,13 +143,15 @@ IDLE = 0x3D
 # the Stand-on map (fighters/yuya/yuya.c yy_standon_motion): base slot -> StandOn motion
 STANDON = {0x50: 0x253, 0x56: 0x254, 0x58: 0x255, 0x5D: 0x256, 0x5F: 0x257, 0x65: 0x258, 0x69: 0x259, 0x6B: 0x25A,
            0x6C: 0x25B, 0x68: 0x25C, 0x221: 0x25D, 0x211: 0x25E, 0x235: 0x25F, 0x231: 0x260, 0x23D: 0x262,
-           0x24D: 0x263, 0x249: 0x264}
+           0x24D: 0x263, 0x249: 0x264,
+           0x5C: 0x267, 0x63: 0x268, 0x64: 0x268, 0x6A: 0x269}   # borrowed moves (exe step yuya_motions3)
 # Yuya's motion -> Highway Star's (yuya_motions.json "tico" with the exe's tables; tico.c yy_hs_motion): a sample of
 # every kind (Luma's own name, a new Hs* motion, a StandOn attack, a special, the Stand-off up special's HsOff)
 PAIRS = {0x0: 0x24, 0x253: 0x8, 0x254: 0xD, 0x255: 0x13, 0x256: 0x15, 0x257: 0x17, 0x258: 0x1C, 0x259: 0xF,
          0x25B: 0x12, 0x25C: 0xE, 0x25D: 0x8D, 0x25E: 0x8E, 0x25F: 0x8F, 0x260: 0x62, 0x261: 0x92, 0x262: 0x6A,
-         0x263: 0x93, 0x264: 0x72, 0x23D: 0x91, 0x23E: 0x91, 0x265: 0x94, 0x266: 0x95}
-NO_PAIR = (0x25A, 0x51, 0x72, 0x5C)       # StandOnAttackAirHi (no Stand clip), Attack12, Catch, AttackHi3
+         0x263: 0x93, 0x264: 0x72, 0x23D: 0x91, 0x23E: 0x91, 0x265: 0x94, 0x266: 0x95,
+         0x25A: 0x11, 0x267: 0x14, 0x268: 0x1A, 0x269: 0x16}    # borrowed moves (tools/yuya_borrow.py)
+NO_PAIR = (0x51, 0x72, 0x5C)              # Attack12, Catch, AttackHi3 (Stand off: Yuya's own)
 
 
 def check(what, good, detail=''):
@@ -1122,9 +1124,9 @@ def luma_checks(path, cpath):
         L.frame()
         check('G Yuya 0x%X: not moved, hidden' % st, L.pos == p and L.vis == 0)
     check('J hidden: the idle', L.motion == IDLE)
-    L.slot(2, x=40.0, y=10.0, lr=1.0, on=1.0, claim=2.0, motion=0x25A)
+    L.slot(2, x=40.0, y=10.0, lr=1.0, on=1.0, claim=2.0, motion=0x51)
     L.frame()
-    check('J shown, a Yuya motion with no pair (StandOnAttackAirHi): the idle', L.motion == IDLE)
+    check('J shown, a Yuya motion with no pair (Attack12): the idle', L.motion == IDLE)
     L.ended = True
     L.frame()
     check('J the idle replayed when it ended', L.motion == IDLE and not L.ended)
@@ -1183,10 +1185,10 @@ def motion_checks(path, cpath):
     ya = yuya(1.0, situation=2)
     ya.run('func_22', 0x23D, f2i(0.0), f2i(1.0))
     check('M Stand on, SpecialHi in the air: StandOnSpecialAirHi (0x261)', ya.motion == 0x261, '0x%X' % ya.motion)
-    other = [m for m in (0x0, 0x51, 0x52, 0x5C, 0x63, 0x6A, 0x72, 0x78, 0x79, 0x239, 0x245, 0x251) if
+    other = [m for m in (0x0, 0x51, 0x52, 0x72, 0x78, 0x79, 0x239, 0x245, 0x251) if
              (y.run('func_22', m, f2i(0.0), f2i(1.0)), y.motion)[1] != m]
-    check('M Stand on: other slots untouched (jab 2 / 3, up tilt, up smash, back air, grab, throws, up special '
-          'start, Final Smash, idle)', not other, str([hex(m) for m in other]))
+    check('M Stand on: other slots untouched (jab 2 / 3, grab, throws, up special start, Final Smash, idle)',
+          not other, str([hex(m) for m in other]))
     for on, hide, why in ((0.0, 0.0, 'Stand off'), (1.0, 1.0, 'Stand on but hidden')):
         y2 = yuya(on, hide)
         bad = [b for b in STANDON if (y2.run('func_22', b, f2i(0.0), f2i(1.0)), y2.motion)[1] != b]
@@ -1229,28 +1231,31 @@ def motion_checks(path, cpath):
           y5.var(4) == 77.0 and abs(y5.var(5) - 1.3) < 1e-6, str((y5.var(4), y5.var(5))))
     y5.floats[VAR + 7] = 0.0
     # phase 4: the Stand-on smash flow: start -> hold (Yuya held in his StandOn pose at the hold frame) -> release
-    for start, hold, holdfn, atk, atkfn, so, what in ((0x5F, 0x62, 'func_288', None, 'func_292', 0x257, 'forward'),
-                                                       (0x65, 0x67, 'func_305', None, 'func_308', 0x258, 'down')):
+    # (borrowed moves: the up smash's too, StandOnAttackHi4 0x268; its hold / release take the motion as an argument)
+    for start, hold, holdfn, hargs, atkfn, aargs, so, what in (
+            (0x5F, 0x62, 'func_288', (), 'func_292', (), 0x257, 'forward'),
+            (0x65, 0x67, 'func_305', (), 'func_308', (), 0x258, 'down'),
+            (0x63, 0x64, 'func_297', (0x64,), 'func_300', (0x63,), 0x268, 'up')):
         y6 = yuya(1.0)
         check('S %s smash start -> StandOn 0x%X' % (what, so), y6.run('func_107', start) == so)
         check('S %s smash hold motion 0x%X -> StandOn 0x%X' % (what, hold, so), y6.run('func_107', hold) == so)
         y6.motion, y6.mframe, y6.mrate = so, 9.0, 1.0
-        y6.ints[0x1300005b] = y6.ints[0x1300005d] = 60
+        y6.ints[0x1300005b] = y6.ints[0x1300005c] = y6.ints[0x1300005d] = 60
         y6.floats[0x30000e1] = 1.0
-        y6.run(holdfn)
+        y6.run(holdfn, *hargs)
         check('S %s smash hold: Yuya stays in 0x%X at the hold frame 9, rate 0' % (what, so),
               (y6.motion, y6.mframe, y6.mrate) == (so, 9.0, 0.0), str((hex(y6.motion), y6.mframe, y6.mrate)))
         y6.ints[0x11000002] = start
         y6.floats[0x1000006] = 9.0
         y6.mrate = None
-        y6.run(atkfn)
+        y6.run(atkfn, *aargs)
         check('S %s smash release: 0x%X goes on from the hold frame (MotionModule 0x26)' % (what, so),
               y6.motion == so and y6.mframe == 9.0, str((hex(y6.motion), y6.mframe)))
         y7 = yuya(0.0)
         y7.motion, y7.mframe = start, 9.0
-        y7.ints[0x1300005b] = y7.ints[0x1300005d] = 60
+        y7.ints[0x1300005b] = y7.ints[0x1300005c] = y7.ints[0x1300005d] = 60
         y7.floats[0x30000e1] = 1.0
-        y7.run(holdfn)
+        y7.run(holdfn, *hargs)
         check('S Stand off: the %s smash hold plays its own hold motion 0x%X (unchanged)' % (what, hold),
               y7.motion == hold, hex(y7.motion))
         want = [0.9, 0.7, -1.0, 0.8, 0.8, -1.0] if what == 'down' else [-1.0] * 6
@@ -1262,6 +1267,28 @@ def motion_checks(path, cpath):
     y8 = yuya(1.0)
     check('S Stand on: the angled forward smashes (0x5E / 0x61) are the straight StandOn one',
           [y8.run('func_107', m) for m in (0x5E, 0x61)] == [0x257, 0x257])
+    # borrowed moves (README "Borrowed moves"): the back / up air's landing lag is the source's, Stand on / off
+    for on, want in ((1.0, (22.0, 9.0)), (0.0, (18.0, 11.0))):
+        yl = yuya(on)
+        for i in range(5):
+            yl.floats[0x300001C + i] = 30.0 + i
+        got = tuple(i2f(yl.run('yy_land_lag', 0x300001C + i)) for i in range(5))
+        check('BM landing lag, Stand %s: N / F the params (30, 31), B %g, Hi %g, Lw the param (34)'
+              % ('on' if on else 'off', want[0], want[1]), got == (30.0, 31.0) + want + (34.0,), str(got))
+        yl.ints[0x11000004] = int(want[0]) - 2              # func_589 counts this frame first (+1)
+        yl.run('func_589', 0x300001E)
+        early = yl.count(0x16, (0x11, 0x2100000D))
+        yl.run('func_589', 0x300001E)
+        at = yl.count(0x16, (0x11, 0x2100000D))
+        check('BM landing (func_589), Stand %s: the back air\'s lag is over on frame %g, not before'
+              % ('on' if on else 'off', want[0]), (early, at) == (0, 1), str((early, at)))
+    yc = yuya(1.0)
+    yc.floats[0x0300002C] = 1.15
+    yc.motion, yc.mframe = 0x268, 10.0
+    yc.gset('yy_charge', f2i(1.25))
+    yc.run('func_82')
+    check('BM Stand-on up smash: VAR_27 = 0x268 + 0.25 (his charge: Highway Star\'s hits take it)',
+          abs(yc.var(3) - (0x268 + 0.25)) < 1e-3, str(yc.var(3)))
     y5.floats[0x300002C] = 1.15                       # his fighter_param 44 (the posture scale mocked 1)
     y5.run('func_82')
     check('S func_82 publishes VAR_29 = fighter_param 44 x the posture scale', abs(y5.var(5) - 1.15) < 1e-6, str(y5.var(5)))
@@ -1332,7 +1359,16 @@ def pair_checks(path, cpath):
              'side special 51, half charge (VAR_27 + 0.5): v 20 (M)'),
             (0x259, 5.0, 1.0, (10 + P(45, 50) / 10, 18.5, 0.0), 'forward air frame 5: half-way to 8M\'s (50, 50, -40)'),
             (0x262, 30.0, 1.0, (15.0, 22.0, 0.0), 'up special 16.81 - 52.73: SPA_S_11\'s (50, 0, 20)'),
-            (0x262, 70.0, 1.0, (10 + P(40, 50) / 10, 21.0, 0.0), 'up special after its RESET: the preset')]
+            (0x262, 70.0, 1.0, (10 + P(40, 50) / 10, 21.0, 0.0), 'up special after its RESET: the preset'),
+            # borrowed moves: Highway Star's back air (0x269) goes round behind Yuya and back (tico.c yy_bair_side)
+            (0x269, 0.0, 1.0, (10 + P(40, 50) / 10, 21.0, 0.0), 'back air frame 0: in front (the preset)'),
+            (0x269, 2.5, 1.0, (10.0, 21.0, 0.0), 'back air frame 2.5: half-way round (on Yuya)'),
+            (0x269, 20.0, 1.0, (10 - P(40, 50) / 10, 21.0, 0.0), 'back air frame 20: behind Yuya'),
+            (0x269, 20.0, -1.0, (10 + P(40, 50) / 10, 21.0, 0.0), 'back air frame 20 facing left: behind (mirrored)'),
+            (0x269, 50.0, 1.0, (10.0, 21.0, 0.0), 'back air frame 50: half-way back'),
+            (0x269, 60.0, 1.0, (10 + P(40, 50) / 10, 21.0, 0.0), 'back air frame 60: in front again'),
+            (0x267, 9.0, 1.0, (10 + P(40, 50) / 10, 21.0, 0.0), 'up tilt: the preset'),
+            (0x268, 21.0, 1.0, (10 + P(40, 50) / 10, 21.0, 0.0), 'up smash: the preset')]
     for ym, f, lr, want, what in rows:
         got = at(ym, f, lr)
         check('P offset: 0x%X frame %g: %s' % (int(ym), f, what), near(got, want), str((got, want)))
@@ -1355,6 +1391,20 @@ def pair_checks(path, cpath):
     L.slot(1, on=1.0, claim=2.0, motion=0x257, frame=10.0)
     L.frame()
     check('P released: rate 1 again', L.rate == 1.0, str(L.rate))
+    # borrowed moves: the up smash's hold (StandOnAttackHi4 0x268) the same: his AttackHi4 (0x1A) held, shaken
+    L.motion = None
+    L.slot(1, on=1.0, claim=2.0, motion=0x268, frame=10.0)
+    L.frame()
+    L.slot(1, on=1.0, claim=2.0, motion=0x268 + 0.4, frame=10.0)
+    L.mframe = 11.0
+    L.calls = []
+    L.frame()
+    shook = L.count(0x14, (0x2714,))
+    check('BM up smash hold (Yuya\'s frame still): his AttackHi4 (0x1A) held on Yuya\'s frame, rate 0, shaken (placed '
+          'twice: the pin, then yy_charge_shake), his hits x Yuya\'s charge (AttackModule 0x2728 1.4)',
+          L.motion == 0x1A and L.rate == 0.0 and L.mframe == 10.0 and shook == 2
+          and any(c[0] == 0x2E and c[1][0] == 0x2728 and abs(i2f(c[1][1]) - 1.4) < 1e-4 for c in L.calls),
+          str((hex(L.motion), L.rate, L.mframe, shook)))
     L.slot(1, x=0.0, y=0.0, on=1.0, claim=2.0, motion=0x257, frame=9.0, scale=1.0)
     if 'yy_gb_reset' in L.fn:
         L.run('yy_gb_reset')                # (frame 10 -> 9 reads as a restart: bug 1216's glide, GB)

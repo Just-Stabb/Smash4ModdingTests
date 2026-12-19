@@ -793,6 +793,15 @@ StandOnSpecialLw
 // tools/yuya_followups_acmd.py): the command grab's throw (spa_08_hit) and the dash attack's follow-up on hit (spa_09_hit)
 StandOnSpecialNHit
 StandOnAttackDashHit
+// The borrowed moves (fighters/yuya/README.md "Borrowed moves"; exe step yuya_motions3: slots 0x267 - 0x269; their
+// scripts tools/yuya_borrow.py): Yuya's body in Highway Star's up tilt (Peach's), up smash (Ganondorf's, held: the
+// charge plays 0x268 too) and back air (Ganondorf's forward air turned round). Highway Star plays them on Luma's
+// attackhi3 / attackhi4 / attacks4hi (and Zero Suit Samus's up air on attackairhi for StandOnAttackAirHi 0x25A), whose
+// animations in motion/tico are replaced, so no new tico name. Yuya's own Stand-off up tilt / forward tilt / up smash /
+// back air / up air (Bayonetta's / Little Mac's / Fox's / Donkey Kong's / Captain Falcon's) are on his vanilla slots
+StandOnAttackHi3
+StandOnAttackHi4
+StandOnAttackAirB
 // Highway Star (motion/tico): new animations beside Luma's names (Luma's keep their scripts). Played by
 // the MSC with Yuya's motions (yuya_motions.json "tico"): Hs<name> Stand on, HsOff<name> a Stand-off move
 HsWaitItem -> tico/FitRosettaTicoMainA00HsWaitItem.omo

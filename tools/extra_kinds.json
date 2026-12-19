@@ -474,6 +474,15 @@
           {"anim": "FitRosettaTicoMainD00HsSpecialNHit", "flags": "0x0"},
           {"anim": "FitRosettaTicoMainC00HsAttackDashHit", "flags": "0x0"}
         ]
+      },
+      "_comment_motions_new3": "exe_chain.py step yuya_motions3 (tools/yuya_motion_cave.py --stage 3, after yuya_motions2): body 0x267 - 0x269, Yuya's StandOn bodies for Highway Star's borrowed up tilt / up smash / back air (fighters/yuya/README.md \"Borrowed moves\"); no new tico motion (his are Luma's slots); the move flag 0x4 on AttackS3 0x58 / AttackHi3 0x5C (yuya_motion_cave.FLAG_SET)",
+      "motions_new3": [
+        {"anim": "FitRosettaBodyMainC02StandOnAttackHi3", "flags": "0x0"},
+        {"anim": "FitRosettaBodyMainC04StandOnAttackHi4", "flags": "0x0"},
+        {"anim": "FitRosettaBodyMainC05StandOnAttackAirB", "flags": "0x0"}
+      ],
+      "weapon_motions_new3": {
+        "0x1AB": []
       }
     }
   ],

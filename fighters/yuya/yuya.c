@@ -7221,7 +7221,9 @@ void func_297(int arg0)
     var1 = var2 / (float)var3;
     WorkModule(0x7, var3, 0x11000005);
     WorkModule(0x7, var3, 0x11000009);
+    var4 = MotionModuleF(0x1);              // borrowed moves: the start's frame (Highway Star's up smash hold frame)
     func_22(arg0, 0, var1);
+    yy_smash_hold(var4);
     func_78(func_299);
 }
 
@@ -7253,7 +7255,7 @@ void func_300(int arg0)
     float var1;
     WorkModule(0x2710, 0x2100001c);
     var1 = WorkModuleF(0, 0x1000006);
-    MotionModule(0x26, arg0, var1, 1.0f);
+    MotionModule(0x26, yy_standon_motion(arg0), var1, 1.0f);   // borrowed moves: Stand on, his StandOnAttackHi4
     func_78(func_302);
 }
 
@@ -11827,7 +11829,7 @@ void func_587(int arg0, int arg1)
     float var3;
     int var4;
     float var5;
-    var2 = WorkModuleF(0, arg1);
+    var2 = yy_land_lag(arg1);              // borrowed moves: the back / up air's are their sources'
     var3 = 1.0f;
     if (var2 != (float)0)
     {
@@ -11868,7 +11870,7 @@ void func_589(int arg0)
     float var2;
     WorkModule(0x9, 0x11000004);
     var1 = WorkModule(0x6, 0x11000004);
-    var2 = WorkModuleF(0, arg0);
+    var2 = yy_land_lag(arg0);              // borrowed moves: the back / up air's are their sources'
     if ((float)var1 >= var2)
     {
         WorkModule(0x11, 0x2100000d);
@@ -37634,6 +37636,10 @@ int yy_standon_motion(int m)
     {
         return 0x255;               // AttackS3 -> StandOnAttackS3S (Stand 5M)
     }
+    if (m == 0x5c)
+    {
+        return 0x267;               // AttackHi3 -> StandOnAttackHi3 (borrowed: Peach's up tilt; exe step yuya_motions3)
+    }
     if (m == 0x5d)
     {
         return 0x256;               // AttackLw3 -> StandOnAttackLw3 (Stand 2M)
@@ -37641,6 +37647,10 @@ int yy_standon_motion(int m)
     if (m == 0x5f || m == 0x5e || m == 0x61 || m == 0x62)
     {
         return 0x257;               // AttackS4 -> StandOnAttackS4S (Stand 5H)
+    }
+    if (m == 0x63 || m == 0x64)
+    {
+        return 0x268;               // AttackHi4 -> StandOnAttackHi4 (borrowed: Ganondorf's up smash; yuya_motions3)
     }
     if (m == 0x65 || m == 0x67)
     {
@@ -37650,9 +37660,13 @@ int yy_standon_motion(int m)
     {
         return 0x259;               // AttackAirF -> StandOnAttackAirF (Stand JM)
     }
+    if (m == 0x6a)
+    {
+        return 0x269;               // AttackAirB -> StandOnAttackAirB (borrowed: Ganondorf's forward air turned round)
+    }
     if (m == 0x6b)
     {
-        return 0x25a;               // AttackAirHi -> StandOnAttackAirHi (Stand JL held)
+        return 0x25a;               // AttackAirHi -> StandOnAttackAirHi (borrowed: Zero Suit Samus's up air)
     }
     if (m == 0x6c)
     {
@@ -37711,7 +37725,7 @@ void yy_publish()
     float c;
     m = MotionModule(0x7);
     c = 0;
-    if (m == 0x257 || m == 0x258)
+    if (m == 0x257 || m == 0x258 || m == 0x268)
     {
         c = yy_charge - 1.0f;
         if (c < 0)
@@ -37984,14 +37998,42 @@ void yy_chain_frame()
     WorkModule(0, (float)(t + 0x40 * cur), 0x0f000316);
 }
 
+// Borrowed moves (fighters/yuya/README.md "Borrowed moves"): an aerial's landing lag (the LandingAttackAir status,
+// func_587 / func_589: param id 0x300001C + the aerial, fighter_param 74 - 78). The back and up airs are their
+// sources', in MSC rather than params: Stand on, Highway Star's (Ganondorf's forward air 22, Zero Suit Samus's up air
+// 9); Stand off, Yuya's own (Donkey Kong's back air 18, Captain Falcon's down air 11). Which Stand is read on landing.
+float yy_land_lag(int id)
+{
+    int on;
+    on = yy_standon_motion(0x6a) == 0x269;
+    if (id == 0x300001e)
+    {
+        if (on)
+        {
+            return 22.0f;
+        }
+        return 18.0f;
+    }
+    if (id == 0x300001f)
+    {
+        if (on)
+        {
+            return 9.0f;
+        }
+        return 11.0f;
+    }
+    return WorkModuleF(0, id);
+}
+
 // phase 4: a smash attack's charge hold (Stand on): Yuya holds his StandOn pose at the start's hold frame (the hold
 // motion AttackS4Hold 0x62 / AttackLw4Hold 0x67 maps to the StandOn attack; its frame and rate are put back here),
-// Highway Star holds his paired attack at the same frame (tico.c yy_follow: Yuya's frame stands still)
+// Highway Star holds his paired attack at the same frame (tico.c yy_follow: Yuya's frame stands still). Borrowed
+// moves: the up smash's too (AttackHi4Hold 0x64 -> StandOnAttackHi4 0x268, hold frame 10: Ganondorf's)
 void yy_smash_hold(float f)
 {
     int m;
     m = MotionModule(0x7);
-    if (m == 0x257 || m == 0x258)
+    if (m == 0x257 || m == 0x258 || m == 0x268)
     {
         MotionModule(0x2713, f);
         MotionModule(0x4, 0);

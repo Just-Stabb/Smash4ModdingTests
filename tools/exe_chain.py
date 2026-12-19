@@ -62,6 +62,13 @@ The chain (docs/kind-expansion.md "The series symbol"):
   tables copied with the new entries appended into region yuya_motions2 0x04C37000 - 0x04C3D000, the text grown to it,
   the same 5 motion-info words rewritten (asserted: stage 1's values or its own); every earlier step's output unchanged;
   test tools/yuya_motion_test.py OUT IN --stage 2)
+- yuya_motions3: tools/yuya_motion_cave.py --stage 3 (the borrowed moves, fighters/yuya/README.md "Borrowed moves":
+  kind 0x4A's motion table 0x267 -> 0x26A (StandOnAttackHi3, StandOnAttackHi4, StandOnAttackAirB: Yuya's StandOn
+  bodies beside Highway Star's up tilt / up smash / back air) from extra_kinds.json's yuya "motions_new3", the move
+  flag 0x4 ORed into AttackS3 0x58 / AttackHi3 0x5C (yuya_motion_cave.FLAG_SET: Little Mac's jab 2 and Bayonetta's
+  forward tilt 2 move him); tico 0x1AB's 150 entries copied, none new; region yuya_motions3 0x04C3D000 - 0x04C43000,
+  the text grown to it, the same 5 motion-info words rewritten (asserted: stage 2's values or its own); every earlier
+  step's output unchanged; test tools/yuya_motion_test.py OUT IN --stage 3)
 - (next steps go here, each in its own region: tools/exe_layout.py)
 """
 import argparse
@@ -92,6 +99,8 @@ STEPS = [
     ('yuya_drain_hud', ['yuya_drain_hud_cave.py', '--rpx', '{rpx}'], ['yuya_drain_hud_cave_test.py', '{out}', '{rpx}']),
     ('yuya_motions2', ['yuya_motion_cave.py', '--rpx', '{rpx}', '--stage', '2'],
      ['yuya_motion_test.py', '{out}', '{rpx}', '--stage', '2']),
+    ('yuya_motions3', ['yuya_motion_cave.py', '--rpx', '{rpx}', '--stage', '3'],
+     ['yuya_motion_test.py', '{out}', '{rpx}', '--stage', '3']),
 ]
 
 
