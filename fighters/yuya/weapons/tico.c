@@ -5422,11 +5422,71 @@ void yy_snd_guard()
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Report 2026-12-19 ("Highway Star glows magenta after hitting an opponent with a normal attack until hitting them
+// again"; README "Highway Star's magenta glow"): Luma's native per-frame code (vtable +0x7C 0x031E5EA0 -> 0x031E5C80)
+// keeps one twinkle effect on joint 0x7D2: TwinkleFree 0x3270016, TwinkleAttack 0x3270003 (the magenta flare, one
+// every 8 frames), Warp 0x3270015, from Rosalina's own bank, which base_effects loads with Yuya. Each ON_FLAG
+// 0x20000011 in an effect script flips it between free and attack, so a move cut between its pair of flags leaves the
+// magenta on until another one is cut. His effect.bin no longer sets the flag (tools/yuya_hs_twinkle.py); this kills
+// whatever the native code still asks for (its first state, a status change), on his own EffectModule only (a real
+// Rosalina's Luma is another object). Presentation only, no RNG.
+// ---------------------------------------------------------------------------------------------------------------
+void yy_twinkle_off()
+{
+    EffectModule(0x2723, 0x3270016, 0x1, 0x1);
+    EffectModule(0x2723, 0x3270003, 0x1, 0x1);
+    EffectModule(0x2723, 0x3270015, 0x1, 0x1);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Report 2026-12-19 ("if an attack is cancelled in some way (ex. landing during an aerial) the hitbox doesn't go
+// away"): he plays every move in one status, so nothing ends a move's hitboxes but its own script; when Yuya's move
+// ends early (a landing, a hit, a grab, a ledge, a chain, a jump, shield, any status change) his motion changes and
+// the old script's live hitboxes stayed out. One rule: whenever his motion is switched to follow Yuya's, the outgoing
+// move's hitboxes go first (AttackModule 0x2719, before the new script runs, so its own first-frame boxes stay; the
+// hit records start again with them, and yy_hit_log_new's 0x2724 after the change). Kept on purpose: an air / ground
+// switch of one special (yy_same_move: the move goes on), and the moves he finishes alone (yy_modes: Stand Rush's
+// split, the up special's flight, the footprints, which never come here).
+// ---------------------------------------------------------------------------------------------------------------
+int yy_same_move(int a, int b)
+{
+    if ((a == 0x8d && b == 0x8e) || (a == 0x8e && b == 0x8d))
+    {
+        return 0x1;                         // StandOnSpecial(Air)N: HsSpecialAirN / HsSpecialN
+    }
+    if ((a == 0x8f && b == 0x62) || (a == 0x62 && b == 0x8f))
+    {
+        return 0x1;                         // StandOnSpecial(Air)S: HsSpecialAirS / SpecialS
+    }
+    if ((a == 0x92 && b == 0x6a) || (a == 0x6a && b == 0x92))
+    {
+        return 0x1;                         // StandOnSpecial(Air)Hi: HsSpecialAirHi / SpecialHi
+    }
+    if ((a == 0x93 && b == 0x72) || (a == 0x72 && b == 0x93))
+    {
+        return 0x1;                         // StandOnSpecial(Air)Lw: HsSpecialAirLw / SpecialLw
+    }
+    return 0;
+}
+
+void yy_cut(int hm)
+{
+    int m;
+    m = MotionModule(0x7);
+    if (m == hm || yy_same_move(m, hm))
+    {
+        return;
+    }
+    AttackModule(0x2719);
+}
+
 void yy_frame()
 {
     yy_pin();
     yy_hit_log_new();
     yy_snd_guard();
+    yy_twinkle_off();
 }
 
 void yy_pin()
@@ -5697,6 +5757,7 @@ void yy_follow()
         yy_last_yf = -1.0f;
         if (MotionModule(0x7) != yy_motion || MotionModule(0x2712))
         {
+            yy_cut(yy_motion);              // the move cut short: its hitboxes with it
             func_24(yy_motion, 0, 1.0f);
         }
         return;
@@ -5708,6 +5769,7 @@ void yy_follow()
     }
     if (MotionModule(0x7) != hm)
     {
+        yy_cut(hm);                         // the move cut short (or another started): its hitboxes with it
         AttackModule(0x272e, 1.0f);         // REACTION_MUL back to 1: a chained normal's script sets its own (G9)
         MotionModule(0x1, hm, yf, 1.0f);
         yy_last_yf = yf;
@@ -7350,6 +7412,7 @@ void yy_fp_follow(int hm, float yf)
 {
     if (MotionModule(0x7) != hm)
     {
+        yy_cut(hm);                         // as yy_follow: the outgoing motion's hitboxes go first
         MotionModule(0x1, hm, yf, 1.0f);
         yy_last_yf = yf;
         return;
@@ -7770,7 +7833,7 @@ void yy_fd_begin()
     yy_fd_snd = 0;                          // its first step sound on its first frame on the ground
     if (MotionModule(0x7) != yy_motion)
     {
-        func_24(yy_motion, 0, 1.0f);        // no hits of his own: the catch is MSC's
+        func_24(yy_motion, 0, 1.0f);        // no hits of his own: the catch is MSC's (cut-ok: hidden, cleared)
     }
 }
 

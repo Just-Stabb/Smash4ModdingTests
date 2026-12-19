@@ -648,7 +648,8 @@ def msc(path):
     L.run('func_43')
 
     def fx():                                       # the effect calls but the reads (0x30 the handle, 0x1A is_exist)
-        return [c[1] for c in L.calls if c[0] == 0x1C and c[1][0] not in (0x1A, 0x30)]
+        return [c[1] for c in L.calls if c[0] == 0x1C and c[1][0] not in (0x1A, 0x30) and
+                not (c[1][0] == 0x2723 and c[1][1] in T.TWINKLE)]   # and yy_twinkle_off's kills (yuya_msc_test TW)
     L.slot(2, x=30.0, y=10.0, on=1.0, claim=1.0)
     L.frame()
     f = fx()

@@ -1911,7 +1911,8 @@ ok; TEMPORARY, not in the chain): the release exe with OSReport lines `S4YR2 <ta
 Stand / hidden / claim / footprint mode / victim, motion, drain HUD, gray health, status and place at the reset),
 `mot` (Highway Star's motion changes: a 0x3D is a status start), `snd` (Luma's sound requests and who made them),
 `free` (resources released after a reset), `kal` (the kill-all), `fst` (status changes after a reset), and `col`
-(an effect's colour set by handle at `0x0334C938`: for Highway Star's magenta glow, below). Built on cross_f.rpx
+(an effect's colour set by handle at `0x0334C938`: for Highway Star's magenta glow, below; it turned out not to be a
+colour change: "Highway Star's magenta glow and cut-short hitboxes"). Built on cross_f.rpx
 d0e095e6: Cemu hash **0dee0638**, SHA-1 c3ed256c0abfa0cc2c6e0a145079c4f4a5ba6784. rpx_reloc_at 0 on v288,
 be400445 and the release exe; check_gameplay_sites 0 of 3631 differ; check_loaded_words 0 ERROR.
 
@@ -2914,14 +2915,12 @@ file (27 scripts), silent now; catalogue row in docs/ultimate-port-guide.md.
 **Placement:** a real hit's effects are drawn at the poll's box centre, not the contact point (Smash gives the MSC /
 ACMD no contact point). Approximated.
 
-### Highway Star's magenta glow (not fixed)
+### Highway Star's magenta glow (fixed in 1219i)
 
 The user: "Highway Star glows magenta after hitting an opponent with a normal attack until hitting them again. It also
-seems to happen randomly on some attacks." In the clips it is his always-on Stand aura (0x34A002D on RotN, gold 252 /
-178 / 23) drawn magenta, attached, until the next hit. Ruled out: the hit sets 0x34A0030 - 36 (all one-shot emitters,
-life 20 at most), colour commands (his effect.bin has none), Rosalina's bank entries (0x00 - 0x29 all PtcYuyaNone).
-Possibly the stuck hit record above (polls firing every frame); recheck in game after this package. The diagnostic
-exe's `col` lines log every colour set by handle with its caller, to match against the aura's `made` handle.
+seems to happen randomly on some attacks." First read here as his aura recoloured (with Rosalina's bank read as
+PtcYuyaNone): wrong, that was his own bank 0x34A. It is Luma's native twinkle, Rosalina's TwinkleAttack, from her bank
+0x327: see "Highway Star's magenta glow and cut-short hitboxes" below.
 
 ### The pink sphere in the Stand on / off clip
 
@@ -3741,3 +3740,115 @@ Stand on it plays AttackDash 0x56 -> StandOnAttackDash 0x254 as before.
 - `yuya.mscsb` decompiled against 1219j's: only the functions above differ.
 
     python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o yuya.mscsb
+
+## Highway Star's magenta glow and cut-short hitboxes (reports 2026-12-19; package `yuya_hs_fixes_1219i`)
+
+The user: "Can you also fix the Luma magenta effect on Highway Star's normal attacks?" (earlier: "Highway Star glows
+magenta after hitting an opponent with a normal attack until hitting them again. It also seems to happen randomly on
+some attacks"), and "There's also a bug with Highway Star's attacks where if an attack is cancelled in some way (ex.
+landing during an aerial) the hitbox doesn't go away". Package `yuya_hs_fixes_1219i` (Highway Star's tico.mscsb and
+effect.bin), installed after `yuya_asbr_sounds_1219g`. No exe change.
+
+### The magenta: Luma's twinkle
+
+**What it is.** Rosalina's `PtcRosettaTicoTwinkleAttack` (her ptcl set 28; her bank 0x327 entry 0x03 = effect
+`0x3270003`): emitter flare1, colour (1.0, 0.0, 0.52), additive, one every 8 frames (+ random 1); flare1_alpha (0.66,
+0.13, 0.51) every 3; flash1 / particle1 sparkles. `base_effects_cave.py` loads the base fighter's banks with a new kind
+(Rosalina's for kind 0x4A: extra_kinds.json has no `"effects_base": false` for yuya), so effect requests on 0x327xxxx
+draw her vanilla effects.
+
+**Who asks for it.** Luma's native code, which Highway Star runs as Rosalina's weapon (docs/native-notes.md "Luma's
+twinkle"): the per-frame function (vtable `0x101833C0` +0x7C, `0x031E5EA0`) calls the twinkle machine `0x031E5C80`
+whenever WorkModule flag `0x20000011` is on (`0x031E6254` / `0x031E6270`), and the machine clears it. With the flag, a
+twinkle state other than 1 (TwinkleFree `0x3270016`) goes to 1, and state 1 goes to the status table's state (most
+statuses: 2, TwinkleAttack `0x3270003`; 3 is Warp `0x3270015`), the old effect killed, the new one on joint 0x7D2.
+Luma's effect scripts set the flag at each attack's start and end (ON_FLAG, in vanilla as in ours): a toggle. Our
+effect.bin kept 30 of them in 14 scripts (Highway Star's moves are Luma's scripts reworked), e.g. AttackS3S (motion
+0x13) on frames 4 and 14; 0x5A has one (an odd count: it flips for good), 0x5C one before a loop.
+
+**Why after a hit, until the next one.** Any move cut between its two flags leaves the twinkle on attack; the next cut
+one flips it back. A hit cuts his script: his hitlag freezes his ACMD and motion while Yuya runs on, and tico.c's
+follow re-syncs his frame (`MotionModule 0x2713`) past the second flag, or Yuya's next move switches his motion first.
+That is the "randomly": landings, chains and the Stand going off cut moves too. Inferred, not seen frame by frame in game.
+
+**Evidence.**
+- The 1219b clip (glow_after_hit.mp4, 60 fps): the magenta starts at the forward tilt's frame 4 (clip 1.18 s), before the
+  hit spark; it stays through wait and walking, pulsing; it ends at the next attack's start (6.1 s). The per-frame
+  count of magenta pixels has its autocorrelation peaks at 9 and 18 frames (flare1's 8 + random 1); a sample (239, 130,
+  192) is flare1's (1, 0, 0.52) added over the background. The gold aura stayed gold.
+- `tools/yuya_twinkle_test.py` runs `0x031E5C80` in unicorn (WorkModule / EffectModule stubbed): the toggle, and every
+  paired script of the installed effect.bin cut between its flags leaves TwinkleAttack alive 30 frames later, off again
+  after the next cut move. The machine, the per-frame gate and the tables are the same words in v288 and the release exe.
+- Diag logs 1 / 3 have no 0x327 request: those sessions had no Stand-on normals (no flags), so they agree.
+
+**The fix.**
+- `tools/yuya_hs_twinkle.py`: every ON_FLAG(0x20000011) in his effect.bin becomes OFF_FLAG(0x20000011) (same size,
+  nothing else changed; 120 bytes of 58024): the per-frame gate never opens. His game.bin's flags are 0x21000002 only.
+- `tico.c` yy_twinkle_off (from the per-frame hook yy_frame): `EffectModule(0x2723, id, 1, 1)` on TwinkleFree, Attack
+  and Warp every frame, for what the native code may still ask (its status-change handler, mode 1). 0x2723 ends the
+  effects of this id **owned by this object** (docs/native-notes.md, EffectModule 0x2723), so a real Rosalina's Luma in
+  the match keeps hers. Presentation only, no RNG.
+- His gold aura (0x34A002D) and his own effects are untouched.
+
+### Cut-short hitboxes
+
+**The cause.** Highway Star plays every move in one status (his statuses are pinned to tico.c's functions), and his
+motion follows Yuya's (yy_follow: MotionModule 1 / func_24). A fighter's hitboxes end at a status change. His only ended
+at the outgoing script's own Remove_All_Hitboxes, so a move cut before it (a landing during an aerial, a hit, a grab, a
+ledge, a chain cancel, a jump) left its live boxes out where he was. Greninja's clone articles had the same bug
+(docs/native-notes.md). It isn't the magenta's cause: both come from a script cut short in a status that never ends.
+
+**The fix: one rule** (`tico.c` yy_cut, from yy_follow's two switches and yy_fp_follow's). Whenever his motion is
+switched to follow Yuya's, `AttackModule(0x2719)` (clear-all) runs first, before the new motion, so the new script's
+own first-frame boxes stay. His per-Part hit logs start again when the next move sets a box (an ID not out), and his
+"hit since the move started" record after the switch (yy_hit_log_new, 0x2724). His motion is Yuya's move's pair (or his
+idle) as before.
+
+Kept on purpose:
+- an air / ground switch of one special (yy_same_move: StandOnSpecial(Air)N 0x8D / 0x8E, S 0x8F / 0x62, Hi 0x92 / 0x6A,
+  Lw 0x93 / 0x72): the move goes on;
+- the moves he finishes alone never reach the follow: the splits / Stand Rush (yy_modes, mode 1), the up special's
+  travel and launch (yy_travel, yy_launch), the footprints / runner (yy_fp, yy_fd: their own clears). The side
+  special's release only moves him while Yuya stays in the move;
+- the glide back after a GOBACK cut short (yy_gb_step) is placement only: unchanged.
+
+Follow-ups (the command grab's throw 0x265 -> HsSpecialNHit, the dash attack's 0x266 -> HsAttackDashHit) and the
+cancel chain's next moves are switches: the old move's boxes go, the new script's come out on its own frames.
+
+### Checks
+
+- `tools/yuya_twinkle_test.py RPX OLD_EFFECT NEW_EFFECT MTABLE V288_RPX`: 16 ok, 0 failed (T1 the code and tables, both
+  exes; T2 the toggle; T3 the installed file: whole moves clean, cut moves stuck on attack, the next cut one off, 0x5A /
+  0x5C flip for good; T4 this file: never asked; T5 port_check W19 / W20). With the installed file as NEW: 3 FAIL.
+- `tools/yuya_msc_test.py` (this tico.mscsb, `--vl`): 542 ok, 0 failed. New TW (the twinkle ids killed at once every
+  frame, shown / idle / hidden / split / no Yuya; no other 0x327 effect) and HC (an aerial cut by a landing, a tilt cut
+  by a hit, a chain jab -> forward tilt -> down tilt, the dash attack's follow-up: one clear on the switch frame, before
+  the new motion, his hit record started again after it; never mid-move, in hitlag or on a re-sync; the four specials'
+  air / ground switches and the splits keep theirs). The previous tico.mscsb (7d17697a): 5 FAIL, TW and the four cut
+  cases; the keep checks pass on both. G, V and RS now leave yy_cut's clear and yy_twinkle_off's kills out of what
+  they count.
+- `tools/msc_stack_check.py`: 0 problems (tico 486 scripts, globals 112 / 128, no new global; yuya 2471).
+- `tools/yuya_fx_test.py --hitfx (the install with this package) --msc`: 98 ok, 0 failed (its effect lists leave the
+  twinkle kills out). `tools/yuya_borrow_test.py`: 186 checks, 0 failed. `tools/hitbox_plane_test.py --vanilla`: 0
+  failed (game.bin unchanged).
+- Sm4shCommand round trip (SALT): the new effect.bin 56 of 56 scripts byte-identical, the file rebuilt byte-identical.
+- `tools/port_check.py` over the install through 1219g: 0 errors, 63 warnings (the new W19 WARN: the old effect.bin's
+  flags with tico.c's kill), 20 notes; with this package: 0 errors, 62 warnings, 20 notes. New checks: **W19
+  article-native-twinkle** (a pinned tico article whose effect.bin keeps ON_FLAG(0x20000011) with the base's bank
+  loaded: ERROR, WARN with the MSC kill), **W20 article-cut-hitboxes** (a pinned article switching motion to follow
+  its owner with no AttackModule(0x2719) first: ERROR; "cut-ok" for a switch that can't have boxes out, yy_fd_begin's).
+- Not checked in game.
+
+### Build
+
+    python3 -I tools/yuya_hs_twinkle.py INSTALLED/weapon/tico/effect.bin OUT/effect.bin --report
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o OUT/tico.mscsb
+
+### Unconfirmed
+
+- Why a hit skips the second flag (hitlag, the re-sync, or the next move's switch): inferred from the code; the fix
+  doesn't depend on it.
+- Whether the native status-change path (mode 1) ever asks a twinkle for him: the logs show none; the per-frame kill
+  covers it. If it asks after his MSC in a frame, the effect can live for that one frame.
+- A move restarted as the same move (Yuya's frame back to 0, the same pair) isn't a switch: its boxes from before are
+  only cleared by its own script. Nothing in his chain repeats a move mid-hit.

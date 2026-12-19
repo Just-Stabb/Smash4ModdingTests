@@ -110,6 +110,16 @@ The Stand-off specials (README "Stand-off specials"):
      place; VARs forgotten: hidden, the off flash, the aura killed, and the on flash and a new aura when the Stand
      comes on again; VARs kept: still shown, the aura (killed by the game's clear-all) made again the frame after the
      reset (its handle no longer live: EffectModule 0x1A), then only by its 0x190-frame renewal
+  HL his "hit since the move started" record started again on each motion change / restart (hitlog_checks)
+  TW (report 2026-12-19, "Highway Star glows magenta"): Luma's native twinkle effects (TwinkleFree 0x3270016,
+     TwinkleAttack 0x3270003, Warp 0x3270015: Rosalina's bank, asked by the native code on flag 0x20000011,
+     tools/yuya_twinkle_test.py) killed at once (EffectModule 0x2723, particles too) on every frame, shown or hidden,
+     in every mode; no other effect of that bank killed or asked
+  HC (report 2026-12-19, "if an attack is cancelled ... the hitbox doesn't go away"): whenever his motion is switched
+     to follow Yuya's (a landing cutting an aerial, a hit cutting a tilt, a chain cancel, a follow-up, the Stand-off
+     neutral's carrier) his attacks are cleared (AttackModule 0x2719) before the switch, once; never mid-move, never on
+     a special's air / ground switch (StandOnSpecial(Air)N / S / Hi / Lw), never through a split or the travel (the
+     moves he finishes alone keep their hitboxes); his hit record starts again after the switch (0x2724)
 Each check prints ok / FAIL; exit 1 on a failure.
 """
 import csv
@@ -144,6 +154,7 @@ def near(a, b, eps=1e-3):
     """two positions (tuples) within eps"""
     return len(a) == len(b) and all(abs(x - y) <= eps for x, y in zip(a, b))
 IDLE = 0x3D
+TWINKLE = (0x3270016, 0x3270003, 0x3270015)     # Luma's native twinkle: free, attack (the magenta flare), warp
 
 
 # the Stand-on map (fighters/yuya/yuya.c yy_standon_motion): base slot -> StandOn motion
@@ -1175,7 +1186,8 @@ def luma_checks(path, cpath):
     check('I the claimed Yuya (claim 1) over a nearer one; claim set 2', L.G('yy_slot') == 2 and L.shared(2, 2) == 2.0,
           'slot %s, claim %s' % (L.G('yy_slot'), L.shared(2, 2)))
     check('G pinned: his position + (%.3f x facing, %.0f)' % (FWD, UP), near(L.pos, (30.0 + FWD, 10.0 + UP, 0.0)), str(L.pos))
-    check('G hurtbox off; shown: attacks not cleared', L.count(0x2D, (0x2710, 3)) == 1 and L.count(0x2E, (0x2719,)) == 0)
+    check('G hurtbox off; shown: attacks not cleared (but by the switch to his first motion: HC)',
+          L.count(0x2D, (0x2710, 3)) == 1 and other_clears(L) == 0, str(clear_kinds(L)))
     check('H Stand on, not hidden: shown', L.vis == 1)
     check('P Yuya\'s Wait1 (0): his A00Wait1 (0x24)', L.motion == 0x24, '0x%X' % (L.motion or 0))
     trail = []
@@ -2751,7 +2763,7 @@ def standoff_hs_checks(path, cpath):
                                                      1.0)
             want = (10.0 + lr * ux * d, 20.0 + uy * d, 0.0)
             got.append((hex(m), q, near(L.pos, want), L.vis, L.motion == hm, L.mframe, L.rate,
-                        L.count(0x2E, (0x2719,)), L.hurt))
+                        other_clears(L), L.hurt))
     check('V neutral: hidden, attack12 / 13 / 100 (motions 9 / 10 / 11) on Yuya\'s frame at rate 1, at Yuya + (%g + '
           'the charge x %g) x his size along the aim (up (0.695, 0.719), forward, low) x its way so far (bug 1216 G5, '
           'report 2026-12-18), facing his way, hits live, no hurtbox' % (FN_LEN, FN_DIST), all(g[2] and g[3] == 0 and g[4] and g[5] == 21.0 and g[6] == 1.0 and g[7] == 0 and g[8] == 3
@@ -3196,7 +3208,8 @@ def standoff_hs_checks(path, cpath):
         for _ in range(20):
             L.slot(1, x=-60.0, y=0.0, on=1.0, claim=2.0, motion=0x0, frame=0.0, scale=1.0, mode=0.0)
             L.frame()
-            later += (L.count(0x1C, (0x2723,)) + L.count(0x1C, (0x3, 0x34A002F)) + L.count(0x1C, (0x17,)) +
+            later += (sum(1 for c in L.calls if c[0] == 0x1C and c[1][:1] == (0x2723,) and c[1][1] not in TWINKLE) +
+                      L.count(0x1C, (0x3, 0x34A002F)) + L.count(0x1C, (0x17,)) +
                       (L.motion in (0x9, 0xA, 0xB, 0x10)) + (L.vis != 1))
         return first, later
     got = []
@@ -4082,7 +4095,8 @@ def reset_checks(ypath, ycpath, tpath, tcpath):
         check('RS reset (%s): Highway Star keeps his Yuya (slot 2) and reads only slots 0 - 7' % what,
               L.G('yy_slot') == 2 and reads and not bad, 'slot %s, %d reads, out of range %s' % (L.G('yy_slot'), len(reads),
                                                                                          bad))
-        ids = sorted({c[1][1] for c in calls if c[0] == 0x1C and c[1][0] in (0x3, 0x2712, 0x2723)})
+        ids = sorted({c[1][1] for c in calls if c[0] == 0x1C and c[1][0] in (0x3, 0x2712, 0x2723) and
+                      not (c[1][0] == 0x2723 and c[1][1] in TWINKLE)})    # TW's kills of Luma's twinkle: no request
         check('RS reset (%s): effects only from his bank (0x34A00xx, the .efc\'s 0x00 - 0x2F)' % what,
               all(0x34A0000 <= i <= 0x34A002F for i in ids), ' '.join('0x%X' % i for i in ids))
         check('RS reset (%s): placed at Yuya\'s new place' % what, abs(L.pos[0] - (-60.0 + FWD)) < 1e-3, str(L.pos))
@@ -4143,6 +4157,132 @@ def hitlog_checks(tpath, tcpath):
     check('HL the same move over again (Yuya\'s frame back to 0): started again', len(restart[0]) == 1, str(restart))
     check('HL back to his wait (Yuya\'s 0): started again once, then not while he waits', len(idle[0]) == 1
           and idle[2] != other[2] and all(not r for r in held), str((idle, held)))
+
+
+def clear_kinds(L):
+    """each AttackModule(0x2719) of the frame: 'cut' when it is yy_cut's (right after its MotionModule(7) read, a motion
+    switch in the next calls), else 'other' (the hidden / mode clears)"""
+    out = []
+    for i, c in enumerate(L.calls):
+        if c[0] == 0x2E and c[1][:1] == (0x2719,):
+            cut = (i > 0 and L.calls[i - 1] == (0x12, (0x7,)) and
+                   any(d[0] == 0x12 and d[1][:1] in ((0x1,), (0x26,)) for d in L.calls[i + 1:i + 8]))
+            out.append('cut' if cut else 'other')
+    return out
+
+
+def other_clears(L):
+    return sum(1 for k in clear_kinds(L) if k == 'other')
+
+
+def twinkle_checks(tpath, tcpath):
+    """TW, report 2026-12-19 ("Highway Star glows magenta after hitting an opponent with a normal attack until hitting
+    them again"): Luma's native per-frame code keeps a twinkle on joint 0x7D2 from Rosalina's bank (base_effects loads
+    it with Yuya): TwinkleAttack 0x3270003 is the magenta flare (tools/yuya_twinkle_test.py). Whatever it asks for,
+    the per-frame hook ends at once (EffectModule 0x2723, id, 1, 1), on his own EffectModule: every frame, every mode"""
+    L = LumaSp(tpath, tcpath)
+    L.run('func_43')
+    rows = []
+    for name, kw in (('shown', dict(on=1.0, motion=0x255, frame=6.0)), ('idle', dict(on=1.0, motion=0x0)),
+                     ('hidden', dict(on=0.0)), ('split', dict(on=1.0, motion=0x25E, frame=20.0, mode=2.0)),
+                     ('no Yuya', None)):
+        for _ in range(3):
+            if kw is None:
+                L.slot(1, kind=0x05, x=0.0, y=0.0)
+            else:
+                L.slot(1, x=0.0, y=0.0, claim=2.0, scale=1.0, **kw)
+            L.fx[999] = 0x3270003                 # the native code's TwinkleAttack, asked since the last frame
+            L.frame()
+            kills = [c[1] for c in L.calls if c[0] == 0x1C and c[1][:1] == (0x2723,) and c[1][1] in TWINKLE]
+            rows.append((name, sorted(k[1] for k in kills) == sorted(TWINKLE) and all(k[2:] == (1, 1) for k in kills),
+                         999 in L.fx))
+    check('TW every frame (shown in a move, idle, hidden, a split, his Yuya gone): TwinkleFree / Attack / Warp each '
+          'ended at once (0x2723, id, 1, 1), the magenta flare gone the frame it was asked',
+          all(k and not live for _, k, live in rows), str(rows))
+    other = sorted({c[1][1] for c in L.calls if c[0] == 0x1C and 0x3270000 <= (c[1][1] if len(c[1]) > 1 else 0) <
+                    0x3280000 and c[1][1] not in TWINKLE})
+    check('TW no other effect of Rosalina\'s bank (0x327xxxx) asked or ended by his MSC', not other, str(other))
+
+
+def cut_checks(tpath, tcpath):
+    """HC, report 2026-12-19 ("There's also a bug with Highway Star's attacks where if an attack is cancelled in some
+    way (ex. landing during an aerial) the hitbox doesn't go away"): he plays every move in one status (his statuses
+    are pinned), so only the outgoing script's own Remove_All_Hitboxes ended its hitboxes; a move cut before it left
+    them out. tico.c yy_cut: when his motion is switched to follow Yuya's, AttackModule(0x2719) first (before the new
+    motion, whose script sets its own), except for an air / ground switch of one special; the modes he plays alone
+    (split, travel) never come here"""
+    def run(seq, mode=0.0):
+        """seq: (Yuya's motion, its frame) per frame; out: per frame (clears, cut clears, the order ok, his motion,
+        hit-record restarts after the switch)"""
+        L = LumaSp(tpath, tcpath)
+        L.run('func_43')
+        out = []
+        for m, f in seq:
+            L.slot(1, x=0.0, y=0.0, on=1.0, claim=2.0, motion=m, frame=float(f), scale=1.0, mode=mode)
+            L.frame()
+            kinds = clear_kinds(L)
+            ci = [i for i, c in enumerate(L.calls) if c[0] == 0x2E and c[1][:1] == (0x2719,)]
+            mi = [i for i, c in enumerate(L.calls) if c[0] == 0x12 and c[1][:1] in ((0x1,), (0x26,))]
+            ri = [i for i, c in enumerate(L.calls) if c[0] == 0x2E and c[1][:1] == (0x2724,)]
+            order = not ci or (mi and ci[-1] < mi[0] and (not ri or ri[0] > mi[-1]))
+            out.append((len(ci), kinds.count('cut'), bool(order), L.motion, len(ri)))
+        return out
+
+    def summary(tr, at):
+        return [(i, tr[i][0], tr[i][3]) for i in at]
+    # an aerial (forward air 0x259 -> his AttackAirF 0xF) cut by a landing (A05LandingLight 0x3A -> 0x32) on frame 8
+    tr = run([(0x259, f) for f in range(9)] + [(0x3A, f) for f in range(6)])
+    check('HC an aerial (Yuya\'s 0x259, his AttackAirF) cut by a landing on its frame 9: his hitboxes cleared that '
+          'frame, before the landing motion, once; none through the aerial (frames 1 - 8) or the landing after',
+          tr[9][:3] == (1, 1, True) and tr[9][3] == 0x32 and all(t[0] == 0 for t in tr[1:9] + tr[10:]),
+          str(summary(tr, range(len(tr)))))
+    check('HC ... and his hit record started again after the switch (0x2724)', tr[9][4] == 1, str(tr[9]))
+    # a tilt (forward tilt 0x255 -> AttackS3S 0x13) cut by a hit: Yuya in a damage motion (no pair: his idle)
+    tr = run([(0x255, f) for f in range(7)] + [(0x80, f) for f in range(5)])
+    check('HC a tilt (0x255, his AttackS3S) cut by a hit on its frame 7 (Yuya\'s damage motion: no pair, his idle '
+          '0x%X): cleared once that frame, before the idle; not again' % IDLE,
+          tr[7][:3] == (1, 1, True) and tr[7][3] == IDLE and all(t[0] == 0 for t in tr[1:7] + tr[8:]),
+          str(summary(tr, range(len(tr)))))
+    # a chain cancel: jab (0x253 -> Attack11 0x8) into forward tilt (0x255) on frame 5, then into down tilt (0x256)
+    tr = run([(0x253, f) for f in range(6)] + [(0x255, f) for f in range(5)] + [(0x256, f) for f in range(4)])
+    check('HC a chain (jab 0x253 -> forward tilt 0x255 on frame 6 -> down tilt 0x256 on frame 11): cleared at each '
+          'link, before the next move\'s motion (so its own first boxes stay), once; never mid-move',
+          [i for i, t in enumerate(tr) if t[0]] == [0, 6, 11] and all(tr[i][1:3] == (1, True) for i in (6, 11)) and
+          (tr[5][3], tr[6][3], tr[11][3]) == (0x8, 0x13, 0x15), str(summary(tr, range(len(tr)))))
+    # a follow-up: the dash attack (0x254) into its hit follow-up (0x266, HsAttackDashHit 0x95)
+    tr = run([(0x254, f) for f in range(6)] + [(0x266, f) for f in range(4)])
+    check('HC the dash attack\'s follow-up (0x254 -> 0x266 on frame 6): the dash attack\'s boxes cleared, the follow-up '
+          'plays (its script sets its own)', [i for i, t in enumerate(tr) if t[0]] == [0, 6] and tr[6][3] == 0x95,
+          str(summary(tr, range(len(tr)))))
+    # an air / ground switch of one special: the same move goes on
+    rows = []
+    for a, b, ha, hb in ((0x25D, 0x25E, 0x8D, 0x8E), (0x25F, 0x260, 0x8F, 0x62), (0x261, 0x262, 0x92, 0x6A),
+                         (0x263, 0x264, 0x93, 0x72)):
+        for x, y, hx, hy in ((a, b, ha, hb), (b, a, hb, ha)):
+            tr = run([(x, f) for f in range(5)] + [(y, f) for f in range(5, 10)])
+            rows.append(('0x%X->0x%X' % (x, y), [i for i, t in enumerate(tr) if t[0] and i], tr[4][3] == hx,
+                         tr[5][3] == hy))
+    check('HC a Stand-on special\'s air / ground switch (N, S, Hi, Lw, both ways): his motion switches, his hitboxes '
+          'stay (the move goes on): no clear after his first frame',
+          all(r[1] == [] and r[2] and r[3] for r in rows), str(rows))
+    # the same motion held (hitlag: Yuya's frame standing still) and a frame re-sync: no clear
+    tr = run([(0x255, f) for f in range(5)] + [(0x255, 4)] * 6 + [(0x255, f) for f in range(8, 12)])
+    check('HC Yuya\'s frame standing still (hitlag) or jumping ahead (the re-sync): never cleared',
+          not [i for i, t in enumerate(tr) if t[0] and i], str(summary(tr, range(len(tr)))))
+    # the moves he finishes alone: a split (mode 1: the side special's / Stand Rush's, he goes on alone) holds him
+    split = []
+    for sm, hm in ((0x260, 0x62), (0x25E, 0x8E)):
+        L = LumaSp(tpath, tcpath)
+        L.run('func_43')
+        for f in range(5):
+            L.slot(1, x=0.0, y=0.0, on=1.0, claim=2.0, motion=sm, frame=float(f), scale=1.0)
+            L.frame()
+        for m in (sm, 0x3A, 0x0, 0x80):
+            L.slot(1, x=0.0, y=0.0, on=1.0, claim=2.0, motion=m, frame=6.0, scale=1.0, mode=1.0)
+            L.frame()
+            split.append((hex(sm), hex(m), L.count(0x2E, (0x2719,)), L.motion == hm))
+    check('HC a split (mode 1: he goes on alone): Yuya landing, idling or hit doesn\'t switch his motion or clear his '
+          'hitboxes (yy_modes holds him before the follow)', all(c == 0 and same for _, _, c, same in split), str(split))
 
 
 def nhit_checks(tpath, tcpath):
@@ -4839,6 +4979,8 @@ def main():
     reset_checks(a[0], yc, a[1], tc)
     reset2_checks(a[0], yc, a[1], tc)
     hitlog_checks(a[1], tc)
+    twinkle_checks(a[1], tc)
+    cut_checks(a[1], tc)
     sidegrav_checks(a[1], tc)
     nhit_checks(a[1], tc)
     if 'float yy_vl(' in open(tc).read():

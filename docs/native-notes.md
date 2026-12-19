@@ -4169,6 +4169,17 @@ MSC on a bunshin-based kind, the 4-shape group.
   motions) keeps a script's hitboxes until that script's own Remove_All_Hitboxes, so a motion switched early (or a script
   whose Remove is past its motion's last frame: his counter kick's FRAME 20 in a 20-frame motion) leaves them on. Clear
   them on every motion change (MSC `AttackModule(0x2719)`, hit records kept).
+- **Luma's twinkle (Yuya's Highway Star magenta glow, 2026-12-19)**: Luma's per-frame function (vtable `0x101833C0`
+  +0x7C, `0x031E5EA0`) tests WorkModule flag `0x20000011` (`rlwinm.` of bit 0x20000 at `0x031E6254`) and then calls
+  the twinkle machine `0x031E5C80(_, weapon, mode 0, status)` (`0x031E6270`); the status-change handler (vt +0x104,
+  `0x031E6370`: `0x031E6554` / `0x031E6648`) calls it with mode 1. Its state is byte +0x9C of WorkModule vt +0x84
+  (`0x1000000B`), the effect handle +0xA0. Mode 0: a state other than 1 goes to 1; state 1 goes to the status table's
+  byte (`0x101830B8`, 12 bytes a status; 4 -> 2, or 3 with flag `0x20000004`); mode 1: the table's byte. On a change it
+  kills the old handle (EffectModule vt +0xBC (h, 1)) and asks `0x1018334C[state]` (1 TwinkleFree `0x3270016`, 2
+  TwinkleAttack `0x3270003`, 3 Warp `0x3270015`, Rosalina's bank) on joint 0x7D2 (vt +0x64); it always ends with
+  off_flag(`0x20000011`) (vt +0xFC). Luma's effect scripts set the flag at each attack's start and end: a toggle, which
+  a script cut between the two leaves on attack. Same bytes and tables in v288 and the release exe
+  (`tools/yuya_twinkle_test.py` runs it in unicorn).
 - **A fighter MSC's spare storage: its New_Var slots (Greninja aligned kick v1)**: `WorkModuleF(0, 0x0F000380 + i)` /
   `WorkModule(0, v, 0x0F000380 + i)`, i 0 - 63, are the object's own 64 New_Var variables (docs/acmd-extra-commands.md):
   floats, whole numbers exact under 2^24, 0 until written, cleared at a KO. Greninja's MSC (127 of 128 globals) keeps its
