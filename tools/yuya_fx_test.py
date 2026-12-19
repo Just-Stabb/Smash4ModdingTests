@@ -462,6 +462,14 @@ def bank_full(d, p, e):
               p.emitter_name(em) == 'distortion' and sh == p.shader_count() - 1 and
               p.field(em, 'ptcl_life') == FX.DIST_LIFE and p.field(em, 'one_time') == 1 and
               p.field(em, 'primitive_index') >= 0, str((p.emitter_name(em), sh, p.field(em, 'ptcl_life'))))
+    si = p.find_set('PtcYuyaHitH')
+    names = [p.emitter_name(p.emitter_bytes(si, k)) for k in range(len(p.sets[si]['emitters']))]
+    rings = [k for k, n in enumerate(names) if n.startswith('ring40_')]
+    sizes = [p.texres(p.emitter_bytes(si, k), 0)['size'] for k in rings]
+    check('bank (report 2026-12-19): the heavy hit\'s ring (no "yellow dial") %d slices of a %d px thin band, the set '
+          '%d emitters (eft\'s most 16)' % (FX.RING_SLICES, FX.RING_TEX, len(names)),
+          len(rings) == FX.RING_SLICES and all(list(z) == [FX.RING_TEX, FX.RING_TEX] for z in sizes) and len(names) <= 16,
+          str((names, sizes)))
     users = [(si, k) for si in range(len(p.sets)) for k in range(len(p.sets[si]['emitters']))
              if p.field(p.emitter_bytes(si, k), 'shader_index') == p.shader_count() - 1]
     check('bank: the refraction shader only on the two distortion emitters', len(users) == 2, str(users))
@@ -476,6 +484,10 @@ def hitfx(d):
         imp = [h for h, sc in eff.scripts.items() for c in sc if FX.is_effect(c) and c.params and
                c.params[0] == FX.IMPACT]
         check('hitfx %s: no AttackImpact left (the hit effects replace it)' % kind, not imp, str(imp[:5]))
+        line = [h for h, sc in eff.scripts.items() for c in sc if FX.is_effect(c) and c.params and
+                c.params[0] == FX.LINE]
+        check('hitfx %s: no AttackLine left (Smash\'s swing line; ASBR draws none: report 2026-12-19)' % kind, not line,
+              str(line[:5]))
         bad, polls, quake, lone_q, glow = [], 0, 0, [], []
         for h, sc in eff.scripts.items():
             errs = PC.acmd_block_errors(sc)

@@ -2493,6 +2493,8 @@ read the Extra commands too):
 - **Unchanged:** damage, hit frames, effects, sounds and hitlag.
 - **The flight still has to reach hit 3:** an uncharged flight lasts 23.5 frames from motion frame 34, to 57.5. A wall
   with no ledge, a ceiling or a ledge catch before that clears the hits (`yy_tv_end` / `yy_ledge`), as before.
+  (Wrong: at Yuya's size 1.15 it lasts 20.4 frames, and the hitlag ate more of it. Fixed in "Up special (Stand off):
+  hitlag and the carry" below.)
 - **Not confirmed in game:** angle 367 on an article's hitbox. The native notes read it from the code, and it isn't
   tested yet.
 
@@ -2698,3 +2700,139 @@ slide." The prints did move (op 0x17 works on them in game). What was wrong was 
 
 A full `yuya_fx.py bank` build adds 0x34A003E after the onomatopoeia (`add_stomp`). No new script, motion slot or ACMD
 command.
+
+## Hit effects and the up special's link (report 2026-12-19)
+
+The user, after installing `yuya_followups_1218`: "Yuya's effects other than Stand on/Off still display the odd
+yellow dial effect and don't have correct effects. This includes his aerials and tilts, as well as specials." and "Up
+special doesn't connect into its other hits".
+
+### The yellow dial
+
+**What it was.** The heavy hit's ring: set PtcYuyaHitH (bank entry 0x34A0032, ptcl set 45), emitters `ring40_0` /
+`ring40_1`. It comes from ASBR's `bd_hitsimblering40f_00` (ecmn.xfbin, ecmn_common_hit02), whose texture
+`ecmn_hitring00` is a strip of spikes over white. The first build wrapped that strip round a thick band (0.55 to 0.98
+of the half size), coloured white, then gold, then orange, held for 40 frames, at about half ASBR's size. The result
+was a thick gold ring of teeth: a dial.
+
+**Where it showed.** The heavy set is the most used one: 198 hit polls in 19 Highway Star scripts and 97 in Yuya's.
+That covers Highway Star's tilts, aerials, dash attack and specials (AttackHi3, AttackHi4, AttackDash, AttackAirLw, the
+up / down / side specials, attacks4), Yuya's AttackAirF / AttackAirHi / AttackHi4 / AttackS4, and the neutral's
+carriers (attack12 / 13 / 100). Only the Stand on / off flashes don't use it, which is what the user saw.
+
+**What ASBR draws** (clip 4744c405, the heavy hit at 2.85 - 3.24 s). A thin line, white, then yellow, then orange.
+It is about 27 units across at the start and 33 at the end (1.5 - 1.8 x the fighter's height), and breaks into arcs
+over its last third.
+
+**Now** (`tools/yuya_fx.py` RING_BAND / RING_BASE / RING_TEX / RING_SLICES, `hits-redo`):
+- a thin band, 0.94 - 0.985 of the half size;
+- a 256 px texture;
+- three V-scroll slices (ASBR's track: -0.756 over its life). The heavy set is now 16 emitters, eft's most;
+- base 27, so 27 -> 33 units across at the call's 0.5 size.
+
+Only the seven hit sets were rebuilt, in place. The set indices, the efc and the shaders are unchanged, and the
+textures nobody uses any more were dropped (217088 bytes). Preview next to ASBR's frames:
+`heavy_before_vs_asbr.jpg` / `heavy_after_vs_asbr.jpg` (yuya_p15/preview).
+
+### The swing lines
+
+Smash's common AttackLine (0x100008D) was still in 26 of Yuya's effect scripts and 24 of Highway Star's. The first
+effects pass put it there, and `hitfx` only replaced AttackImpact. ASBR draws no line on a swing that has no trail of
+its own, so it is gone (`yuya_fx.py drop-lines`, and `hitfx` now drops it too). port_check's E3 now counts one Smash
+common effect fewer.
+
+### Each move against ASBR
+
+- **Every hit** (tilts, smashes, aerials, specials, Highway Star's moves) draws ASBR's common hit for its strength, as
+  before. Only the heavy one's ring changed.
+- **The light / medium flashes** are unchanged. Their orange glow (bd_add_particle00: life 16, scale up to 4) stays
+  a few frames longer and larger than it looks in clip e3, but it is ASBR's own record, so it is kept.
+- **Swings** draw no Smash line. The smears, after-images and onomatopoeia from the earlier passes are kept.
+- **The footprint specials** (de1636f6 / a2b16a47 / 5936a200) are another change's work (`yuya_feet_fix_1219`); this
+  one doesn't touch them.
+
+### Up special (Stand off): hitlag and the carry
+
+**The causes** (the Stand-off up special, HsOffSpecialHi: three hits on motion frames 34 / 44 / 54; the Stand-on one
+has a single hit):
+1. **He flew through his hitlag.** `tico.c` yy_travel runs every frame from the pin, hitlag included. After hit 1
+   (6%: 7 frames of hitlag) his ACMD, his motion and the victim were frozen while he flew on at 1.15 - 2.3 units a
+   frame, so he was 8 - 16 units ahead before the victim could move.
+2. **The flight ended before hit 3.** The uncharged flight is 23.5 units at 1 x 1.15 a frame, 20.4 frames, so it
+   ended on motion frame 54. The hitlag frames used up its distance too, so it ended about frame 46 and hit 3 never
+   came out.
+3. **Angle 367 couldn't make up for it.** It gives the victim the hitbox's movement over the frame it hits, eased in
+   (docs/native-notes.md "Special angles 365 - 367", read from the code, unconfirmed). On a hitbox's first frame that
+   movement is 0.
+
+**The fix** (`tico.c`):
+- **In his hitlag he stands still.** `StopModule(0x1)`: no step, no distance used, no frame counted, as Rosalina's
+  own Luma and `weapons/flash.c` do.
+- **The flight waits at its end until hit 3's window is over** (motion frame 56, `yy_hc_wait`). The 120-frame safety
+  still applies.
+- **The hits carry their victims** (`yy_hc_mark` / `yy_hc_carry`, `tools/vec_target.py`'s method, the same as
+  Sephiroth's up tilt in test 151, which the user confirmed works):
+  - A fighter in hitstop or hitstun within a box round hit 1's or hit 2's place, on that hit's frames, is marked. Yuya
+    and his teammates are never marked.
+  - Each frame neither of them is in hitlag and it is still in hitstun, it is moved a 1 / (frames left) part of the
+    way to the next hit's place: forward along his facing, up minus 8 for the body's middle, x his size. It gets the
+    air's stage collision for this.
+  - So it is there on that hit's first frame.
+- The Stand-on up special is unchanged (`yuya_msc_test.py` W).
+
+**The simulation** (`yuya_msc_test.py` UL, `--upb-trace OUT` for the frame-by-frame table; yuya_p15/sim). It runs the
+built tico MSC and models the victim:
+- a medium body;
+- Smash 4 hitlag for both fighters;
+- set knockback 50's 20 frames of hitstun;
+- Mario's gravity and Smash 4's knockback decay;
+- angle 367 three ways: his motion, nothing, or a push away.
+
+The cases are 0% and 100% (the hits before the last are set knockback, so the path is the same), ground and air,
+tapped and full charge, up / diagonal / forward, with and without hitlag on him: 144 runs. All three hits land in every
+run, on game frames 0 / 18 / 36. With the previous build's tico.mscsb, 24 of 24 flights land hit 1 only: at hit 2
+its place is 20 - 46 units from the victim's body (straight up; the reach is about 11), and the tapped flight ends at
+motion frame 46.
+
+### Approximated
+
+- **The ring's width and size** are fitted to clip e3. ASBR's call scale and the ring's band width aren't in the data
+  read.
+- **The carry's place** uses a body middle 8 over the feet, `vec_target.py`'s default, for every fighter.
+- **The simulation's victim** is a capsule from 3 to 13 over its feet, radius 4, with Mario's gravity.
+
+### Not confirmed in game
+
+- The ring's look, size and colour.
+- That nothing else draws a line on a swing now.
+- The up special linking (all three hits) at every percent and charge.
+- That he holds still in his hitlag.
+- How a carried victim looks.
+- That an article's hitlag lasts as long as its victim's, which the carry assumes.
+- That the position variables' writes from an article move the victim (the slot reads work from it already).
+- A ledge or wall before hit 3 still ends the move early, as before.
+
+### Checks
+
+- `tools/yuya_msc_test.py` (this yuya.mscsb / tico.mscsb): 0 failed, 467 ok. New UL group: the hitlag hold, the
+  end's wait, the mark (box, team, hitstop / hitstun, window), the carry (fraction, all the way on the hit, none in
+  hitlag or hitstop or out of hitstun), the 144-run simulation, and the previous build's misses. The V flight check
+  now plays the motion.
+- `tools/yuya_fx_test.py --bank --hitfx --msc`: 0 failed, 134 ok. New checks: the ring's slices and texture, and no
+  AttackLine in either effect.bin.
+- `tools/msc_stack_check.py`: 0 problems (tico 463 scripts, globals 102; yuya 2459, 111).
+- `tools/yuya_specials_acmd_test.py PHASE2/animcmd P220DEC yuya_motions.json`: 0 failed, 46 ok.
+- Sm4shCommand round trip: body effect.bin 186 / 186, Highway Star 56 / 56.
+- `tools/port_check.py` over phase 1 ... yuya_followups_1218, yuya_feet_fix_1219 and this package: 0 errors, 62
+  warnings, 20 notes. That is yuya_feet_fix_1219's own totals; E3 now finds 22 common effects (was 23). New check: W11
+  article-travel-hitlag (WARN), which finds the previous tico.c's yy_travel and nothing else in the repo.
+
+### Build
+
+    python3 -I tools/yuya_fx.py hits-redo INSTALLED_EFFECT_DIR ecmn.xfbin OUT        # the .ptcl only
+    python3 -I tools/yuya_fx.py drop-lines body/effect.bin OUT/body/effect.bin
+    python3 -I tools/yuya_fx.py drop-lines weapon/tico/effect.bin OUT/tico/effect.bin
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb
+
+A full `yuya_fx.py bank` / `hitfx` build gives the same: the ring is built into `hit_pieces`, and `hitfx` drops
+AttackLine. No new script, motion slot, bank entry or ACMD command.

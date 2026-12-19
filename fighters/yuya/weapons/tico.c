@@ -6127,6 +6127,7 @@ void yy_launch()
     yy_tv_slide = 0;
     yy_tv_t = 0;
     yy_tv_on = 0x1;
+    yy_hc_mask = 0;
     if ((yy_tv_dx > 0.05f || yy_tv_dx < -0.05f) && PostureModuleF(0) != yy_sgn(yy_tv_dx))
     {
         PostureModule(0x1);
@@ -6394,6 +6395,224 @@ void yy_slide(float sp)
     yy_tv_end();
 }
 
+// ---- up special, Stand off: the three hits link (report 2026-12-19; README "Up special (Stand off): hitlag and the
+// carry")
+// The user, after yuya_followups_1218: "Up special doesn't connect into its other hits". The causes: (1) his flight
+// (yy_travel, run every frame from the pin, hitlag included) went on through his hitlag while his ACMD, his motion and
+// the victim stood still: hit 1's ~7 frames of hitlag put him 8 - 16 units ahead of the frozen victim, and ate 8 - 16
+// of the flight's distance, so (2) the uncharged flight (23.5 at 1 x 1.15 a frame: 20.4 frames) ended before motion
+// frame 54 and hit 3 never came out; (3) angle 367 only gives the victim the hitbox's movement over the frame it hits
+// (0 on a hitbox's first frame) and eases it in (docs/native-notes.md "Special angles 365 - 367", read from the code,
+// unconfirmed), so it never matched him. Now: in his hitlag he stands still (yy_travel: StopModule(0x1), as Rosalina's
+// own Luma and weapons/flash.c), the flight hovers at its end until hit 3's window is over (yy_hc_wait), and the hits
+// carry their victims (yy_hc_carry: tools/vec_target.py's method, Sephiroth's up tilt, test 151, which the user
+// confirmed): a fighter in hitstop / hitstun near hit 1's or hit 2's place is marked, and each frame out of hitlag it is
+// moved a 1 / (frames left) part of the way to the next hit's place, so it is there on that hit's first frame.
+int yy_hc_mask;             // the fighters the hits carry (a bit a player slot)
+
+// HsOffSpecialHi's hits (tico game.bin after tools/yuya_upb_link_acmd.py; bone 0x7D1 = TransN, his feet): their first
+// motion frame (each live 2 frames), their place (forward along his facing, up; x his size) and the end of hit 3's window
+float yy_hc_hit_f(int n)
+{
+    if (n == 0)
+    {
+        return 34.0f;
+    }
+    if (n == 0x1)
+    {
+        return 44.0f;
+    }
+    return 54.0f;
+}
+
+float yy_hc_fwd(int n)
+{
+    if (n == 0)
+    {
+        return 7.5f;
+    }
+    if (n == 0x1)
+    {
+        return 7.0f;
+    }
+    return 5.5f;
+}
+
+float yy_hc_up(int n)
+{
+    if (n == 0)
+    {
+        return 12.0f;
+    }
+    if (n == 0x1)
+    {
+        return 12.0f;
+    }
+    return 15.5f;
+}
+
+float yy_hc_end_f()
+{
+    return 56.0f;
+}
+
+// a fighter's middle over its feet: the carried one's feet go this much under the hit's place (vec_target.py CENTRE)
+float yy_hc_centre()
+{
+    return 8.0f;
+}
+
+// the marking box around the hit's place (x his size): half its width, from under his feet to over them
+float yy_hc_box_x()
+{
+    return 15.0f;
+}
+
+float yy_hc_box_lo()
+{
+    return -10.0f;
+}
+
+float yy_hc_box_hi()
+{
+    return 26.0f;
+}
+
+float yy_hc_abs(float v)
+{
+    if (v < 0)
+    {
+        return -v;
+    }
+    return v;
+}
+
+// the Stand-off up special's flight (HsOffSpecialHi), before the end of hit 3's window
+int yy_hc_on()
+{
+    if (MotionModule(0x7) == 0x91 && MotionModuleF(0x1) < yy_hc_end_f())
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+// 1: the flight waits at its end for hit 3 (its distance used up before motion frame 56)
+int yy_hc_wait()
+{
+    return yy_hc_on();
+}
+
+int yy_hc_struck(int s)
+{
+    if (WorkModuleF(0, 0x0f00005b + 0x8 * s) > 0.5f || WorkModuleF(0, 0x0f000058 + 0x8 * s) > 0.5f)
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+// on hit 1's and hit 2's frames (and the one after: a hit on a window's last frame): mark each fighter (not Yuya, not
+// on his team) in hitstop or hitstun in the box around that hit's place
+void yy_hc_mark()
+{
+    float f;
+    float sc;
+    float dx;
+    float dy;
+    int n;
+    int s;
+    int bit;
+    int tm;
+    f = MotionModuleF(0x1);
+    n = -1;
+    if (f >= yy_hc_hit_f(0) && f < yy_hc_hit_f(0) + 3.0f)
+    {
+        n = 0;
+    }
+    if (f >= yy_hc_hit_f(0x1) && f < yy_hc_hit_f(0x1) + 3.0f)
+    {
+        n = 0x1;
+    }
+    if (n < 0)
+    {
+        return;
+    }
+    sc = yy_scale();
+    tm = yy_slot_team(yy_slot);
+    s = 0;
+    bit = 0x1;
+    while (s < 0x8)
+    {
+        if (s != yy_slot && yy_slot_kind(s) >= 0 && yy_slot_pos(s, 3) != 0 && (tm < 0 || yy_slot_team(s) != tm)
+            && yy_hc_struck(s) && (yy_hc_mask / bit) % 0x2 == 0)
+        {
+            dx = yy_slot_pos(s, 0) - (PostureModuleF(0x1) + PostureModuleF(0) * yy_hc_fwd(n) * sc);
+            dy = yy_slot_pos(s, 1) - PostureModuleF(0x2);
+            if (yy_hc_abs(dx) < yy_hc_box_x() * sc && dy > yy_hc_box_lo() * sc && dy < yy_hc_box_hi() * sc)
+            {
+                yy_hc_mask = yy_hc_mask + bit;
+            }
+        }
+        s += 1;
+        bit = bit * 0x2;
+    }
+}
+
+// out of his hitlag: each marked fighter still in hitstun (not in its own hitstop) a 1 / (frames left) part of the way
+// to the next hit's place (on that hit's window: all the way), its stage collision the air's so a floor doesn't hold it
+void yy_hc_carry()
+{
+    float f;
+    float sc;
+    float lr;
+    float x;
+    float y;
+    float tx;
+    float ty;
+    float k;
+    float fh;
+    int n;
+    int s;
+    int bit;
+    if (yy_hc_mask == 0)
+    {
+        return;
+    }
+    f = MotionModuleF(0x1);
+    n = 0x2;
+    if (f < yy_hc_hit_f(0x1) + 2.0f)
+    {
+        n = 0x1;
+    }
+    fh = yy_hc_hit_f(n);
+    k = 1.0f;
+    if (fh - f > 1.0f)
+    {
+        k = 1.0f / (fh - f);
+    }
+    sc = yy_scale();
+    lr = PostureModuleF(0);
+    tx = PostureModuleF(0x1) + lr * yy_hc_fwd(n) * sc;
+    ty = PostureModuleF(0x2) + (yy_hc_up(n) - yy_hc_centre()) * sc;
+    s = 0;
+    bit = 0x1;
+    while (s < 0x8)
+    {
+        if ((yy_hc_mask / bit) % 0x2 == 0x1 && WorkModuleF(0, 0x0f00005b + 0x8 * s) < 0.5f
+            && WorkModuleF(0, 0x0f000058 + 0x8 * s) > 0.5f)
+        {
+            x = yy_slot_pos(s, 0);
+            y = yy_slot_pos(s, 1);
+            WorkModule(0, x + (tx - x) * k, 0x0f000020 + 0x4 * s);
+            WorkModule(0, y + (ty - y) * k, 0x0f000021 + 0x4 * s);
+            WorkModule(0, 5.0f, 0x0f0000a0 + 0x8 * (s + 0x3) + 0x6);
+        }
+        s += 1;
+        bit = bit * 0x2;
+    }
+}
+
 void yy_travel(float md)
 {
     float sp;
@@ -6420,22 +6639,38 @@ void yy_travel(float md)
         return;
     }
     HitModule(0x2710, 0);
+    if (yy_hc_on())
+    {
+        yy_hc_mark();
+        if (StopModule(0x1))
+        {
+            return;                         // Stand off, his hitlag: he stands still with his hits and the victim
+        }
+    }
     yy_tv_t += 0x1;
     sp = yy_tv_speed();
     if (sp > yy_tv_left)
     {
         sp = yy_tv_left;
     }
-    if (yy_tv_slide)
+    if (yy_tv_left > 0.001f)
     {
-        yy_slide(sp);
-    }
-    else
-    {
-        yy_fly(sp);
+        if (yy_tv_slide)
+        {
+            yy_slide(sp);
+        }
+        else
+        {
+            yy_fly(sp);
+        }
     }
     PostureModule(0x2714, yy_tv_x, yy_tv_y, yy_tv_z);
-    if (yy_shared(yy_slot, 7) > 3.5f && yy_shared(yy_slot, 7) < 4.5f && (yy_tv_left < 0.01f || yy_tv_t >= yy_tv_max()))
+    if (yy_shared(yy_slot, 7) > 3.5f && yy_shared(yy_slot, 7) < 4.5f && yy_hc_on())
+    {
+        yy_hc_carry();
+    }
+    if (yy_shared(yy_slot, 7) > 3.5f && yy_shared(yy_slot, 7) < 4.5f && (yy_tv_left < 0.01f || yy_tv_t >= yy_tv_max())
+        && (yy_hc_wait() == 0 || yy_tv_t >= yy_tv_max()))
     {
         yy_tv_end();
     }
