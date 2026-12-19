@@ -48,7 +48,7 @@
 
 WUPS_PLUGIN_NAME("rb_probe");
 WUPS_PLUGIN_DESCRIPTION("Smash 4 rollback measurements: frame times, copy speed, gameplay checksums (offline, SD card only)");
-WUPS_PLUGIN_VERSION("v0.2");
+WUPS_PLUGIN_VERSION("v0.3");
 WUPS_PLUGIN_AUTHOR("Smash4ModdingTests");
 WUPS_PLUGIN_LICENSE("MIT");
 
@@ -80,7 +80,8 @@ static const struct {
 static struct {
     int g_every;        /* a G line every N battle frames (1) */
     int v_every;        /* V fighter lines every N (60; the V world line goes with every G line) */
-    int bench;          /* 1: the copy tests once (1) */
+    int bench;          /* 1: the copy tests once (1); "bench=dma" (v0.3): the DMA engine's tests only */
+    int dma_only;
     int bench_delay_s;  /* (20) */
     int dmae;           /* the DMA engine's copies (1 since v0.2) */
     int lc;             /* the locked cache's DMA copies (1) */
@@ -176,6 +177,7 @@ static void read_cfg(void) {
     sCfg.g_every = 1;
     sCfg.v_every = 60;
     sCfg.bench = 1;
+    sCfg.dma_only = 0;
     sCfg.bench_delay_s = 20;
     sCfg.dmae = 1;
     sCfg.lc = 1;
@@ -196,7 +198,10 @@ static void read_cfg(void) {
         int n = atoi(v);
         if (!strcmp(k, "g_every") && n > 0) sCfg.g_every = n;
         else if (!strcmp(k, "v_every") && n >= 0) sCfg.v_every = n;
-        else if (!strcmp(k, "bench")) sCfg.bench = n;
+        else if (!strcmp(k, "bench")) {
+            sCfg.dma_only = !strncmp(v, "dma", 3);
+            sCfg.bench = sCfg.dma_only ? 1 : n;
+        }
         else if (!strcmp(k, "bench_delay_s") && n >= 0) sCfg.bench_delay_s = n;
         else if (!strcmp(k, "dmae")) sCfg.dmae = n;
         else if (!strcmp(k, "lc")) sCfg.lc = n;
@@ -626,8 +631,9 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
                         (unsigned) sImgLo, (unsigned) sImgHi, (unsigned) sMem2Lo, (unsigned) sMem2Hi);
                 rbp_memory_report("found the game");
                 /* the core-time calibration always; the copy tests if bench=1 */
-                rbp_bench_cfg b = {sImgHi ? DATA_START + sDataDelta : 0, 4u * 1024u * 1024u, sCfg.bench, sCfg.dmae, sCfg.lc,
-                                   sCfg.bench_delay_s, calm_menus};
+                rbp_bench_cfg b = {.game_src = sImgHi ? DATA_START + sDataDelta : 0, .game_src_size = 4u * 1024u * 1024u,
+                                   .bench = sCfg.bench, .dma_only = sCfg.dma_only, .dmae = sCfg.dmae, .lc = sCfg.lc,
+                                   .delay_s = sCfg.bench_delay_s, .calm = calm_menus};
                 rbp_bench_start(&b);
             } else {
                 sFailed = 1;
@@ -753,10 +759,10 @@ ON_APPLICATION_START() {
         return;
     }
     rbp_log_set_gate(io_gate);
-    rbp_log(RBP_LOG_PROBE, "[rb_probe] v0.2, title %016llX; g_every %d, v_every %d, bench %d (after %d s, DMA engine %d, locked "
+    rbp_log(RBP_LOG_PROBE, "[rb_probe] v0.3, title %016llX; g_every %d, v_every %d, bench %s (after %d s, DMA engine %d, locked "
             "cache %d), threads_every %d, stall_ms %d, tape %d, rng_frame %d", (unsigned long long) OSGetTitleID(), sCfg.g_every,
-            sCfg.v_every, sCfg.bench, sCfg.bench_delay_s, sCfg.dmae, sCfg.lc, sCfg.threads_every, sCfg.stall_ms, sCfg.tape,
-            sCfg.rng_frame);
+            sCfg.v_every, sCfg.dma_only ? "dma" : sCfg.bench ? "1" : "0", sCfg.bench_delay_s, sCfg.dmae, sCfg.lc,
+            sCfg.threads_every, sCfg.stall_ms, sCfg.tape, sCfg.rng_frame);
     rbp_log(RBP_LOG_FRAMES_CSV, "session,battle_frames,pass_us,wait_us,busy_us,render_wait_us,core_us,gline_us,fighters,core");
     rbp_log(RBP_LOG_SUMS, "# rb_probe (Wii U console): G / V lines as the Cemu probe's; frames are the battle's own counter "
             "(tools/wiiu_rb_probe/align_frames.py moves them onto a Cemu log's)");
