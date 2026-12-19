@@ -11990,6 +11990,25 @@ judged from R229's restore timings first.
   (R230_present_ab.bat among them). Sent as `cemu-smash4-0230.zip` (the main artifact).
 - Not yet run in the game: Sudden Death's effects with rollbacks (a tied timed match, `[rb] 0230:` at its start), the R230 A/B.
 
+### Build record: 0233 (steady pacing on any refresh rate)
+
+- 0233: Smash 4's emulated vsync from 0186's clock in every run (not only netplay): the display's refresh measured (120 vblanks), a
+  multiple of 60 locked to every Nth vblank, anything else (75 / 100 / 144 / 160 / 165 Hz, a variable refresh, no vblanks) a steady
+  60.000 Hz timer with absolute deadlines; the present mode mailbox, else fifo with one frame in flight; `CEMU_SMASH4_PACE`
+  auto / timer / display; `[pace]` lines in normal play; `phase3/R233_pacing_check.bat` (1 auto, 2 auto + R229 run 3's rollbacks,
+  3 `PACE=display` + the same rollbacks).
+- Agent commit d1148e3 (merged 25dc762). Mine, on a clean 29f2f1f checkout: 0101 - 0233 (129) apply; pace_test 1252117 checks, 0
+  failed; the store test (built with -pipe for the disk) all passed run alone; 310 bats 0 ERROR. Smash4Net and no game word touched,
+  so no net / iroh / rpx checks. Read: LatteTiming's timed vsync and the host-vblank path defer to the probe's clock only while it owns
+  the vsync; VsyncDriver's thread starts once (its own guard); the vblank measure is Windows / Vulkan only.
+- Actions run 50417337606 (25dc762): attempt 1 failed at checkout (a submodule fetch, sanitizers-cmake under cubeb, timed out after
+  300 s; nothing built); attempt 2 success. Main artifact 17281054973 (sha256 ac92cc2e...), kit artifact 17282720774 (sha256
+  65ce324d...). Cemu.exe sha1 131154fc... in both; built-from-commit 25dc762; patches-applied ends with 0233; the 0233 strings in
+  Cemu.exe; the main artifact's 310 bats match the repo (R233 among them). Sent as `cemu-smash4-0233.zip` and
+  `cemu-smash4-friend-kit-0233.zip`.
+- Not yet run in the game: the measure at the user's 160 Hz (it should pick the timer), whether the driver offers mailbox in a window,
+  the timer's wake precision under load, how smooth it feels against run 3 (Cemu's own pacing), a variable refresh display.
+
 ### Build record: 0231 - 0232 (the match edges' stutter and a slow-pass diagnostic; a player who leaves never hangs the other PC)
 
 - 0231: 0142's quarantine eviction by one sort a save (the 1.6 - 1.9 s freeze at the results' load with rollbacks), the rollback
