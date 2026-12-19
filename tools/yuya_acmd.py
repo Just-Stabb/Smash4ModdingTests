@@ -225,9 +225,11 @@ class Rig:
 
 def acmd_joint(entry):
     """a sidecar joint (model.jtb entry: table 0 = 0 .., a weapon's 2000 + entry, table 1 = 1000 + k) -> the ACMD
-    bone id: table 0's id n is entry n - 1 (docs/ultimate-fighter-port.md; Luma's scripts' 0x7D1 = his TransN),
-    table 1's 1000 + k as is"""
-    return entry if 1000 <= entry < 2000 else entry + 1
+    bone id: a fighter body's table 0 id n is entry n - 1 (docs/ultimate-fighter-port.md), its table 1's 1000 + k
+    as is, and a weapon's 2000 + entry as is: the exe's weapon joint converter 0x030B63A0 is table[joint - 0x7D0]
+    (Luma's vanilla scripts use 2000 = his TransN). Up to 1219e this gave a weapon 2000 + entry + 1, which put every
+    bone-attached Highway Star hitbox on the next bone of his jtb (tools/yuya_tico_joints.py; README "Hitbox plane")"""
+    return entry if entry >= 1000 else entry + 1
 
 
 def to_local(W, p):

@@ -4127,8 +4127,9 @@ def standon_same_checks(new_y, new_yc, old_y, old_yc, new_t, new_tc, old_t, old_
 
 
 # ---- UL: the Stand-off up special's three hits (report 2026-12-19, README "Up special (Stand off): hitlag and the carry")
-# HsOffSpecialHi's hits (tico game.bin after tools/yuya_upb_link_acmd.py; bone 0x7D1 = TransN, his feet; offsets and radii
-# x his size): (first motion frame, forward, up, radius, damage); each live 2 frames
+# HsOffSpecialHi's hits (tico game.bin after tools/yuya_upb_link_acmd.py; bone 0x7D0 = TransN, his feet: up to 1219e
+# 0x7D1, which the game reads as RotN, tools/yuya_tico_joints.py; offsets and radii x his size): (first motion frame,
+# forward, up, radius, damage); each live 2 frames
 UPB_HITS = [(34.0, 7.5, 12.0, 4.63, 6.0), (44.0, 7.0, 12.0, 6.0, 6.0), (54.0, 5.5, 15.5, 6.0, 8.0)]
 UPB_STUN = 20                     # set knockback 50: 50 x 0.4 frames of hitstun (README "Up special (Stand off)")
 UPB_BODY = (3.0, 13.0, 4.0)       # the victim's body: a capsule from 3 to 13 over its feet, radius 4 (a medium fighter)

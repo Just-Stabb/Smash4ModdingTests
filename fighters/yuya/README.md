@@ -780,7 +780,8 @@ hitboxes land where the paired ASBR clip puts them; hidden and idle when the Sta
   geometric mean; a capsule when the forward (or up) half is >= 1.6 x the others.
 - Position: FK of the slot's own OMO on phase 2's vbn at the first live frame: the PRM bone's world position +
   (0, up, forward) x 0.1 (model space, +Z forward), written bone-local (rotation only) on the nearest ancestor with a
-  joint id (ACMD bone = jtb entry + 1 for table 0 and the weapon (2000 + entry + 1), table 1's 1000 + k as is).
+  joint id (ACMD bone = jtb entry + 1 for table 0, table 1's 1000 + k as is; the weapon was written 2000 + entry + 1
+  here, which the game reads one bone down his jtb: fixed in 1219f, "Hitbox plane", the weapon's is 2000 + entry).
 - Grabs: ASBR's two boxes (trall, forward 35 / 80, halves 20 / 60 / 60) -> one Extended_Grab_Collision on bone 0,
   radius 3, Y 3, Z 4.5 -> 7: the part of the boxes above the floor (the boxes are centred on the root, so ASBR's grab
   reaches from the floor to about his waist).
@@ -1925,7 +1926,7 @@ The user: "Highway Star's aura is upside down", "The stand summoning/off effect 
 
 **The aura (upside down).** The cause: `tico.c` yy_fx_aura asked joint 0x7D2. A weapon's MSC joint id is 0x7D0 + its
 jtb entry, and Highway Star's jtb is the identity (u16 14, entries 0 - 13), so 0x7D2 is bone 2, **HipN**, not RotN
-(0x7D1; ACMD's hitbox numbering, 2000 + entry + 1, is a different convention). HipN's +Y in Wait1 is (-0.67, -0.74,
+(0x7D1; ACMD's hitboxes use the same numbering: the "2000 + entry + 1" they were written with was the 1219f bug). HipN's +Y in Wait1 is (-0.67, -0.74,
 0.06): down and back, so the shell hung upside down and its flames ran down; RotN's is (-0.64, 0.75, -0.17), within
 about 12 degrees of the torso. ASBR's aura follows the Stand's t0, whose Smash bone is RotN (source 4hws01t0, frame
 change C = q(0.5, 0.5, 0.5, 0.5): a t0 point p is 0.1 C^T p in RotN's frame, C^T (x, y, z) -> (y, z, x)). The first
@@ -3275,3 +3276,87 @@ sits on its mflr); check_loaded_words 0 ERROR; `tools/diag_yuya_reset4_test.py` 
 **A / B builds** (`tools/yuya_ab_variants.py`, TEST ONLY tico.mscsb): `nomodel` never shows Highway Star (every
 VisibilityModule show made 0), the effects as released; `nofx` shows him, no Stand effects (yy_fx_flash / gion / aura
 empty). `--check` replays the Stand on / off on each. Which one stops the hang says model or effects.
+
+## Hitbox plane: Highway Star's joints (report 2026-12-19: "hitboxes being in the camera's back axis")
+
+The user: "Can you fix Yuya's hitboxes being in the camera's back axis (and not hitting opponents)". Package
+`yuya_hitbox_plane_1219f` (Highway Star's game.bin only), installed after `yuya_borrowed_moves_1219d`.
+
+**The cause.** A weapon's (article's) joint id is **0x7D0 + its model.jtb entry**, in ACMD as in MSC: the exe's weapon
+joint converter `0x030B63A0` (stored for the weapon's MotionModule at `0x02BCBB2C` / `0x02BCBBC4`, called from
+`0x02C645DC`) is `joint == 0 ? root : table[joint - 0x7D0]`, with no count check; AttackModule `0x02C0EAFC` takes the
+hitbox joint's matrix through ModelModule vt+0xDC -> MotionModule `0x02C64588`, so hitboxes use it too. Luma's vanilla
+scripts use 2000 (TransN); the aura fix ("Visual fixes") already used 0x7D1 = RotN. A fighter body is numbered
+differently (id n = table 0 entry n - 1), and phase 2's builder (`tools/yuya_acmd.py` acmd_joint) and the borrowed
+moves (`tools/yuya_borrow.py` TICO_ID0 2001) gave Highway Star the body's rule: **2000 + entry + 1**. Every
+bone-attached Highway Star hitbox sat one bone down his jtb (TransN, RotN, HipN, LLegJ, LFootJ, RLegJ, RFootJ, WaistN,
+EyeN, HeadN, LArmJ, LHandN, RArmJ, RHandN):
+
+- TransN's boxes on **RotN**, whose axes are ASBR t0's (turned: forward / up offsets come out in depth): the angled-down
+  forward smash's box 11.5 units into the screen (its sphere 7.5 off the fighters' plane), the forward smash, forward
+  tilt and the Stand-off up special's three flight hits moved 12 - 14 units;
+- RHandN's (the down smash's two boxes) at **2014**, past his 14 entries: the exe reads the bone index from whatever
+  follows the table;
+- WaistN's on EyeN (jab, dash attack, forward / neutral air, side special's 11 hits, down special: 2.5 - 2.8 units),
+  LHandN's on RArmJ (up special, down tilt), the borrowed moves' limbs on the next bone (up air 10.6, down air 9.4, up
+  smash 9.2, back air 5.5).
+
+Body hitboxes were right (vanilla Rosalina's under the same evaluation: all 62 spheres cross the plane; Yuya's 63 placed
+ones too, the farthest 0.25 off).
+
+| script (Highway Star) | boxes | joint was -> now | moved | depth before -> after |
+|---|---|---|---|---|
+| AttackLw4 (down smash) | 2 | 2014 (no bone) -> RHandN | - | no bone -> 1.8 |
+| AttackS4Lw (forward smash, down) | 1 | RotN -> TransN | 14.2 | 11.5 -> 0.0 |
+| AttackS3 (forward tilt) | 1 | RotN -> TransN | 13.1 | 1.1 -> 0.0 |
+| AttackLw3 (down tilt) | 2 | EyeN -> WaistN, RArmJ -> LHandN | 12.2 | 1.6 -> 3.6 |
+| AttackS4 (forward smash) | 1 | RotN -> TransN | 12.1 | 2.0 -> 0.0 |
+| HsOffSpecialHi / AirHi (Stand-off up special) | 3 + 3 | RotN -> TransN | 11.7 | 3.2 -> 0.0 |
+| AttackAirHi (up air, borrowed) | 3 | RFootJ -> RLegJ, WaistN -> RFootJ | 10.6 | 4.4 -> 1.8 |
+| AttackAirLw (down air) | 2 | RLegJ -> LFootJ | 9.4 | 5.1 -> 3.4 |
+| AttackHi4 (up smash, borrowed) | 2 | LFootJ -> LLegJ | 9.2 | 1.9 -> 2.1 |
+| AttackS4Hi (back air, borrowed) | 2 | RHandN -> RArmJ | 5.5 | 3.8 -> 1.9 |
+| SpecialHi / HsSpecialAirHi (up special) | 1 + 1 | RArmJ -> LHandN | 4.3 | 2.4 -> 0.7 |
+| SpecialLw / HsSpecialAirLw (down special) | 1 + 1 | EyeN -> WaistN | 2.8 | 4.9 -> 3.3 |
+| Attack11, AttackAirN, AttackDash, AttackAirF | 1, 1, 1, 2 | EyeN -> WaistN | 2.5 - 2.7 | up to 5.9 -> 3.9 |
+| SpecialS / HsSpecialAirS (side special) | 11 + 11 | EyeN -> WaistN | 2.6 | 3.1 -> 2.7 |
+
+(model units at the live frames, FK of each script's own animation; "moved": the farthest a centre moved; depth: the
+farthest a centre is from the plane. Bone-0 boxes kept, and Luma's own vanilla commands: two hitboxes (Attack100End's
+on 2002, script 95397715's on 2007) and two Set_Bone_Intangibility on 2002, already in the game's numbering.)
+
+**The fix.** `tools/yuya_acmd.py` acmd_joint gives a weapon 2000 + entry as is, `tools/yuya_borrow.py` TICO_ID0 is
+2000; `tools/yuya_tico_joints.py` moved the shipped game.bin's 52 joint ids one down (2001 - 2014 -> 2000 - 2013),
+leaving commands that are Luma's own (same script, command and parameters as Rosalina's vanilla tico game.bin); damage,
+angles, knockback, frames, sizes and offsets unchanged. Every box now sits where its generator meant it (the old file
+read with entry + 1 and the new one with the game's rule: 0.000000 apart over 404 centres); `yuya_borrow.py scripts`
+rebuilt with TICO_ID0 2000 on the remapped 1219c state gives the shipped game.bin byte for byte.
+
+**Not in this package (effects).** Highway Star's effect.bin was written with the same `acmd_joint` and uses the old
+numbering: 105 joint ids (Graphic_Effect2 73, Sword_Glow 32: 2005 x1, 2011 x1, 2012 x49, 2013 x3, 2014 x51), so his
+hand glows / smears and the hit effects placed on a joint follow the next bone, and the 51 on 2014 a garbage one.
+`tools/yuya_tico_joints.py --all-commands EFFECT_BIN VANILLA_EFFECT_BIN OUT` moves them the same way (Luma's own 2000s
+kept), and `tools/yuya_fx.py` now writes the new numbering; `tools/yuya_fx_test.py --hitfx` still expects the side
+special's after-images on 0x7DC / 0x7DE (the old ids) until then.
+
+**Checks.**
+- `tools/hitbox_plane.py` (new): places every hitbox / grab as the game does (the joint's bone by the exe's
+  numbering, FK of the script's own animation with the bind pose for bones it lacks, the offset through the joint's
+  matrix); `tools/hitbox_plane_test.py` (new): the numbering, the jtb layouts, live windows, the plane gap, the remap
+  (Luma's commands kept, a second run refused), vanilla Rosalina / Luma on the plane, the installed file's two
+  unresolved joints and 7.5-off box, the fixed file's none, every fixed box where its generator meant it, port_check
+  S42 2 ERROR / 0: 23 checks, 0 failed.
+- `tools/port_check.py` S42 hitbox-plane (new): ERROR for a joint the converter can't resolve or a box more than 6
+  units off the plane on every live frame (WARN 4 - 6: vanilla DK / ZSS moves reach 5.6). Over the install as it was:
+  2 errors (AttackLw4's 2014, AttackS4Lw 7.5 off), 62 warnings, 20 notes; with this package: 0 errors, 62 warnings,
+  20 notes.
+- `tools/yuya_borrow_test.py`: new check, every borrowed hit on the joint id the game reads for its bone: 1219d's
+  output fails it (Highway Star's three borrowed moves), with this game.bin 186 checks, 0 failed.
+- `tools/yuya_msc_test.py` 0 failed; `tools/msc_stack_check.py` 0 problems (MSC unchanged); `tools/yuya_fx_test.py`
+  and `--hitfx` 0 failed; `tools/yuya_upb_link_acmd.py` on the new file: the same bytes.
+- Sm4shCommand round trip (SALT, the Dec 18 build): 39 of 41 scripts, the same two as before (bf7ef5b8 up smash and
+  d61b0c1f back air: the borrowed boxes' -0.0 offsets come back +0.0; values equal).
+- Not checked in game.
+
+    python3 -I tools/yuya_tico_joints.py OLD/tico/game.bin VANILLA/rosetta/.../tico/game.bin OUT/game.bin --report
+    python3 -I tools/hitbox_plane.py MODEL/tico/c00 MOTION/tico/main.pac OUT/game.bin --weapon

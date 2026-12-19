@@ -643,14 +643,16 @@ def build_motions(a, log=print):
 
 
 # ---------------------------------------------------------------- the scripts
-# ACMD joint ids: id n = model.jtb table 0 entry n - 1 (docs/ultimate-fighter-port.md). The eight sources' jtb and
-# Yuya's body's are the standard 26 (read and checked by `scripts`); Highway Star's are his skeleton's 14 (2001 + i)
+# ACMD joint ids: a body's id n = model.jtb table 0 entry n - 1 (docs/ultimate-fighter-port.md). The eight sources'
+# jtb and Yuya's body's are the standard 26 (read and checked by `scripts`); Highway Star's are his skeleton's 14 at
+# 2000 + i (a weapon's joint is 0x7D0 + its jtb entry: the exe's converter 0x030B63A0; 2001 + i up to 1219e put each
+# hitbox on the next bone, tools/yuya_tico_joints.py)
 STD_JTB = ('TransN', 'RotN', 'HipN', 'LLegJ', 'LKneeJ', 'LFootJ', 'LToeN', 'RLegJ', 'RKneeJ', 'RFootJ', 'RToeN',
            'WaistN', 'BustN', 'LShoulderN', 'LShoulderJ', 'LArmJ', 'LHandN', 'NeckN', 'HeadN', 'RShoulderN',
            'RShoulderJ', 'RArmJ', 'RHandN', 'LHaveN', 'RHaveN', 'ThrowN')
 TICO_JOINTS = ('TransN', 'RotN', 'HipN', 'LLegJ', 'LFootJ', 'RLegJ', 'RFootJ', 'WaistN', 'EyeN', 'HeadN', 'LArmJ',
                'LHandN', 'RArmJ', 'RHandN')
-TICO_ID0 = 2001
+TICO_ID0 = 2000
 # a source bone -> Highway Star's bone of the same part (TICO_MAP read backwards; held items on the hand)
 SRC2TICO = both_chain({'TransN': 'TransN', 'RotN': 'RotN', 'HipN': 'HipN', 'LLegJ': 'LLegJ', 'LKneeJ': 'l_calf',
                        'LFootJ': 'LFootJ', 'LToeN': 'l_toe0', 'WaistN': 'WaistN', 'BustN': 'spine2', 'NeckN': 'neck',

@@ -1278,6 +1278,11 @@ joint is named as ACMD names it:
   and did nothing), from 1000 table 1 (test 79's 1005+ were taken, 15 entries, and overran the list). His
   EdgeBladeL (bone 26) is table 1's 4th entry: 1003. 0x7EA (test 85) did nothing either.
 - a weapon: 0x7D0 + its jtb entry (Mario's pump `ModelModule(1, 0x7D2, ...)`: entry 2, bone 4 ControlN).
+  The weapon's joint converter (MotionModule `[motion+0x20]`, called from `0x02C645DC`) is `0x030B63A0`, stored at
+  `0x02BCBB2C` / `0x02BCBBC4`: `joint == 0` -> the root, else `bone = table[joint - 0x7D0]` (lhzx, **no count check**:
+  a joint past the table reads whatever follows it). ACMD hitboxes go through it too (AttackModule `0x02C0EAFC` ->
+  ModelModule vt+0xDC -> MotionModule `0x02C64588`): a weapon's hitbox joint is 2000 + its jtb entry, not entry + 1
+  as a body's (Yuya 1219f, `tools/hitbox_plane.py`, `port_check` S42).
 - `ModelModule(2, joint)` does not undo an override (Sephiroth test 86: the blade stayed hidden in every move);
   setting it back (scale 1) does.
 
