@@ -195,16 +195,18 @@ TUNABLE = {
                'frames: Yuya can act again from this frame of the toggle (its lag). Default 16',
                'yuya.c yy_toggle_total()', '16'),
     (15, 6): (ST_YU, 'Up special', 'Up special: shortest travel',
-              'units (x his size): Highway Star\'s up special travel uncharged (Stand on); also where both up '
-              'specials\' flight speed is slowest (fields 35 / 37 of group 17). Default 33',
-              'yuya.c yy_hi_dist_min(), tico.c yy_tv_dmin()', '33'),
+              'units (x his size): Highway Star\'s up special travel uncharged (Stand on); also where its flight '
+              'speed is slowest (fields 35 / 37 of group 17). Default 40 (README "Stand-on tuning"; was 33)',
+              'yuya.c yy_hi_dist_min(), tico.c yy_tv_dmin()', '40'),
     (15, 8): (ST_YU, 'Up special', 'Up special: longest travel',
-              'units (x his size): Highway Star\'s up special travel at full charge, both Stands. Default 139.297 '
-              '(about Smashville\'s width)', 'yuya.c yy_hi_dist_max(), tico.c yy_tv_dmax()', '139.297'),
+              'units (x his size): Highway Star\'s up special travel at full charge, Stand on (charged over 40 '
+              'frames: yuya.c yy_hi_on_charge_max). Default 110 (README "Stand-on tuning"; was 139.297 for both '
+              'Stands: the Stand off keeps 139.297, the MSC constant yy_hio_dist_max / tico.c yy_tvo_dmax)',
+              'yuya.c yy_hi_dist_max(), tico.c yy_tv_dmax()', '110'),
     (15, 9): (ST_OFF, 'Up special (Stand off)', 'Stand off: up special shortest travel',
               'units (x his size): the Stand-off up special\'s travel uncharged (ASBR SPA_04\'s M travel); its flight '
-              'speed goes from 1 (here) to 2 a frame (the longest travel, field 8; bug 1216: was 0.5 - 1.5; tico.c '
-              'yy_tvo_speed_l / _h). Default 23.5',
+              'speed goes from 1 (here) to 2 a frame (the longest travel, 139.297: yuya.c yy_hio_dist_max; bug 1216: '
+              'was 0.5 - 1.5; tico.c yy_tvo_speed_l / _h). Default 23.5',
               'yuya.c yy_hio_dist_min(), tico.c yy_tvo_speed_of()', '23.5'),
     (15, 10): (ST_OFF, 'Side special (Stand off)', 'Stand off: side stomps, nearest',
                'units (x his size) ahead of Yuya where the footprints stomp uncharged. Default 13',
@@ -225,8 +227,9 @@ TUNABLE = {
                'frames after the last drain tick before the gray health starts coming back (whole frames). '
                'Default 180', 'yuya.c yy_gr_delay()', '180'),
     (15, 17): (ST_YU, 'Specials', 'Specials: max charge frames',
-               'frames special can be held to charge: Stand-on side and up specials, Stand-off neutral and side '
-               '(whole frames). Default 60',
+               'frames special can be held to charge: Stand-on side special, Stand-off neutral, side and up '
+               'specials (whole frames; the Stand-on up special\'s is 40, yuya.c yy_hi_on_charge_max: README '
+               '"Stand-on tuning"). Default 60',
                'yuya.c yy_s_charge_max(), yy_hi_charge_max(), yy_fn_charge_max(), yy_fs_charge_max()', '60'),
 }
 for _f, _c, _mv, _v, _w in ((0, 'forward', 'preset', 40, 'every motion without its own (the STAND_MODE preset); with '

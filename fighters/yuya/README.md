@@ -335,8 +335,8 @@ Smash units, x his size); ASBR speeds are cm per 1/30 s (Smash units a frame = s
 | Group [13] > Entries [0]-[3] > 15 | `0x1500000F` (u32) | Stand off: drain tick interval | 20 | frames | `yuya.c yy_dr_every()` |
 | Group [16] > Entries [0]-[3] > 5 | `0x18000005` (u32) | Stand toggle: switch frame | 6 | frames | `yy_toggle_startup()` |
 | Group [16] > Entries [0]-[3] > 11 | `0x1800000B` (u32) | Stand toggle: total frames | 16 | frames | `yy_toggle_total()` |
-| Group [16] > Entries [0]-[3] > 6 | `0x08000006` | Up special: shortest travel (both Stands' flight speed is slowest here) | 33 | units x size | `yy_hi_dist_min()`, `tico.c yy_tv_dmin()` |
-| Group [16] > Entries [0]-[3] > 8 | `0x08000008` | Up special: longest travel (full charge, both Stands) | 139.297 | units x size | `yy_hi_dist_max()`, `tico.c yy_tv_dmax()` |
+| Group [16] > Entries [0]-[3] > 6 | `0x08000006` | Up special: shortest travel (Stand on; its flight speed is slowest here) | 40 (was 33: "Stand-on tuning") | units x size | `yy_hi_dist_min()`, `tico.c yy_tv_dmin()` |
+| Group [16] > Entries [0]-[3] > 8 | `0x08000008` | Up special: longest travel (full charge, Stand on; the Stand off keeps 139.297, the constant `yy_hio_dist_max` / `tico.c yy_tvo_dmax`) | 110 (was 139.297 for both: "Stand-on tuning") | units x size | `yy_hi_dist_max()`, `tico.c yy_tv_dmax()` |
 | Group [16] > Entries [0]-[3] > 9 | `0x08000009` | Stand off: up special shortest travel | 23.5 | units x size | `yy_hio_dist_min()`, `tico.c yy_tvo_speed_of()` |
 | Group [16] > Entries [0]-[3] > 10 | `0x0800000A` | Stand off: side stomps, nearest (uncharged) | 13 | units x size ahead | `yy_fs_dmin()` |
 | Group [16] > Entries [0]-[3] > 12 | `0x0800000C` | Stand off: side stomps, farthest (full charge) | 69.6 | units x size ahead | `yy_fs_dmax()` |
@@ -1176,8 +1176,8 @@ grab.**
 | command grab in the air | no grab box | `yuya_specials_acmd.py` |
 | command grab grabs invincible fighters | no (CanGrabInvincible 0) | `yuya_specials_acmd.py` |
 | command grab's throw | ThrowF's status 0x78 playing StandOnSpecialNHit 0x265 (spa_08_hit; bug 1216 G1) | `yy_cmd_throw_pick`, `yy_standon_motion` |
-| up special charge / distance | 60 frames; 33 - 139.297 | `yy_hi_charge_max`, `yy_hi_dist_min / _max` (vl group 16 fields 17, 6, 8) |
-| up special travel speed | 1.0 (33 away) - 2.0 (139.297 away) a frame x his size, ASBR's L / H (phase 4 fix; was 4); max 120 frames | tico `yy_tv_speed_l / _h` (vl group 17 fields 35 / 37), `yy_tv_max` |
+| up special charge / distance | 40 frames; 40 - 110 ("Stand-on tuning"; were 60, 33 - 139.297) | `yy_hi_on_charge_max`, `yy_hi_dist_min / _max` (vl group 16 fields 6, 8) |
+| up special travel speed | 1.5 (40 away) - 3.0 (110 away) a frame x his size (bug 1216 G2; "Stand-on tuning" distances); max 120 frames; back to Yuya at 4 a frame ("Stand-on tuning") | tico `yy_tv_speed_l / _h` (vl group 17 fields 35 / 37), `yy_tv_max`, `yy_ur_speed` |
 | up special neutral stick | up; straight down slides along his facing | `yy_hi_launch`, tico `yy_fly` |
 | ledge pull from a ground start | no | `yy_hi_ledge_ground()` |
 | ledge box (phase 4 fix; was a point and 25 over a wall) | 15 in front, 9 behind, 4 under to 23 over his feet, a probe every 2.5, x his size | tico `yy_tv_box_front / _back / _low / _high / _step` (front / back / high: vl group 17 fields 41 / 42 / 43) |
@@ -4102,3 +4102,98 @@ below each box, both facings.
 - TransN (joint 0) is taken as the posture position (moved at a hit frame in one body window, Rosalina's AttackHi3).
 - The same axis mistake (forward offset in Z with Terminate 0) is likely in the onomatopoeia (`gion_items`) and the
   Stand Rush flash at spine1 (`rush_rework`); not changed here.
+
+## Stand-on tuning (request 2026-12-19; package `yuya_standon_tuning_1219m`)
+
+The user asked: "give the first hit of Stand on forward air autolink, make Stand on up special weaker and have to
+return to Yuya rather than teleporting back immediately. Make the uncharged distance slightly further and the fully
+charged distance somewhat shorter with less charge time. Also make the pose Highway Star holds during Stand on up special
+earlier in the animation before the slide begins"; "reduce the knockback growth and damage by a decent amount on stand on
+side special. Also the final hit only connects if it is Stand rushed, please make the multihits connect into the attack
+better as it sometimes misses at higher charges"; "make the Stand Rush window in Stand on down special earlier and make
+the move do 2/5 shield and have high shieldstun"; "Make stand on neutral special's grab hitbox bigger."
+
+The script changes are made by `tools/yuya_standon_tuning_acmd.py` on the shipped files (every other script byte for
+byte; it can be run again: a script it already changed is left alone; `--check` says whether files are its output).
+
+| Move (Stand on) | Before | After | Where |
+| --- | --- | --- | --- |
+| Forward air hit 1 (5 %, motion frames 10 - 11) | angle 361, KBG 95, BKB 30, SDI 1 | angle 367 (autolink), set knockback FKB 40 / KBG 100 / BKB 0 (47.4 at weight 100: 18 frames of hitstun at any %), SDI 0.5; the victim carried into hit 2 | tico `attackairf`; tico.c `yy_lk_*` |
+| Up special hit | 26 %, KBG 105, BKB 71, LHandN (slide pose), size 3.78, FRAME 26 | 18 %, KBG 90, BKB 60, TransN (0, 6, 0), size 4.5, FRAME 19 | tico `specialhi` / `hsspecialairhi` |
+| Up special held pose | frame 43 (the slide along the floor, 22 - 44) | frame 20 (crouched, before the slide) from the launch, through the flight and the way back; from 44 at a ledge / once back | tico.c `yy_tv_hold_f`, `yy_tv_rest_f`; `yy_hi_pre_last` 25 -> 18 |
+| Up special distance | 33 - 139.297 | 40 - 110 (Stand off unchanged: 23.5 - 139.297) | vl group 16 fields 6 / 8; `yy_hio_dist_max`, tico `yy_tvo_dmax` |
+| Up special charge | 60 frames | 40 frames (Stand off still field 17, 60) | yuya.c `yy_hi_on_charge_max` |
+| Up special end | Highway Star back at Yuya at once (mode 6) | he flies back (mode 8: 4 a frame x Yuya's size to Yuya + his base offset, facing his way, a hurtbox, no hits); Yuya waits in his end pose; on arrival mode 6 ends it | tico.c `yy_ur_step`; yuya.c `yy_hi_loop`; `yy_hi_travel_max` 120 -> 180 |
+| Up special hit effect | the effect script's polls (frames 27 - 45; 1219o: victim-placed) | MSC: 0x34A0032 once, on the flight's first hit on a hurtbox, on the fighter hit (its body point nearest the hitbox, as 1219o's polls; a held motion's script waits, so the polls never ran past frame 20) | tico.c `yy_tv_hit_fx`, `yy_tv_fx_victim`; tico effect `specialhi` / `hsspecialairhi` |
+| Side special rapid hits (10) | 1.5 % each, hitlag | 1 % each, DisableHitlag 1; the victim carried with him | tico `specials` / `hsspecialairs`; tico.c `yy_lk_*` |
+| Side special finisher | 15 %, KBG 105 | 10 %, KBG 85 (BKB 30) | the same |
+| Down special Stand Rush window | from game 26.5 (anm 11) | from 17.5 (anm 7); the cue / flash blocks from FRAME 18 | yuya.c `yy_rush_lw_start`; body `standonspeciallw` / `airlw` |
+| Down special shield damage | ShieldDamage 0: (16 + 0) x 1.19 = 19.0 of 50 | ShieldDamage 1: 20.2 of 50 (2/5) | tico `speciallw` / `hsspecialairlw` |
+| Down special shield stun | 11 frames (int(16 x 0.58 x 1.19 + 4) - 2) | 25 | tico.c `yy_lw_guard_*` (`yy_lw_stun`) |
+| Neutral special grab box | radius 5.34 | 8.0 (x 1.5, `GRAB_R_MUL` in `tools/yuya_specials_acmd.py`), its place kept | body `standonspecialn` |
+
+### Why the side special's finisher only landed in a Stand Rush
+
+Highway Star follows Yuya's motion frame (`yy_follow`). A rapid hit's hitlag froze Highway Star's script while Yuya's
+frame ran on, so his travel (`yy_trav`: longer with the charge) and the finisher's single frame (motion frame 38) went
+past the frozen victim. In a Stand Rush he plays on his own frame and stops in his own hitlag, so it landed. Now the
+rapid hits have no hitlag, and `yy_lk_frame` (every frame, after `yy_pin`) marks a fighter they hit (this frame's
+AttackModule 0x2726 2; the fighter in hitstun inside the box around the boxes' place; not Yuya or his team) and moves it
+0.6 of the way a frame to the boxes' place: his model's forward 7.0 / up 11.2 x his size, its feet 8 under (FK of
+D01SpecialS's boxes on WaistN, motion frames 16 - 37: forward 6.3 - 8.1, up 10.9 - 13.5). A grounded victim is moved
+along x only (361 at set knockback 37 keeps it grounded), an airborne one in y too, with the air's collision. None in its
+own hitstop is moved. The marks end at the finisher's frame. The forward air uses the same code: hit 1's victim is
+moved a 1 / (frames left) part of the way to hit 2's place (forward 7.1, up 11.2, frame 18), as `yy_hc_carry` does.
+
+### The down special's shield stun
+
+A fighter's position variable q 7 (`0x0F0000A0 + 8 (slot + 3) + 7`; 1000 + n = n frames of shield stun left,
+WorkModule int 0x11000009; read in exe a9ff5d8f's code, docs/position-variables.md) is written to 1025 on every frame of
+a shielding victim's hitstop after the down special hit its shield (this frame's AttackModule 0x2726 4; the fighter in
+GuardDamage 0x1E within 25 units x his size), and on its first two frames out of it (1025, 1024: the game may set its
+own on either), then left to run. A mark ends when the fighter leaves GuardDamage or after 40 frames.
+
+### Checks
+
+- `tools/yuya_msc_test.py` (this build, `--vl` the new vl file): 613 ok, 0 failed. Updated: Q (the down special's window
+  from 17.5; the distances 40 / 110, the charge 40; started on the ground: mode 8, Yuya waits, ends at mode 6, the
+  safety at 180; the Stand off still ends at once), R (the pre-launch cap 18; the flight ends in mode 8; the pose 20 /
+  44; 27 / 37 frames uncharged / full), X (the vl reads 40 / 110; the charges 40 / 60; the Stand-off 139.297), U / V /
+  UL (the Stand-off longest travel `HIO_MAX`). New: R's way back (4 a frame to Yuya + offset, x his size, to where Yuya
+  is now, facing his way, a hurtbox, mode 6 on arrival); ST: the side special links into its finisher in all 132 runs
+  (charges 0 - 0.9 and 0.999, ground / air, the victim at the first box's centre / far edge, weights 70 / 100 / 120;
+  `ss_sim`: the build's MSC placing Highway Star and carrying, set knockback, Smash 4 decay / gravity, the FK boxes;
+  without the carry 83 of the 132 miss it), the marking rules, the forward air's hit 1 into hit 2 (18 runs), the down
+  special's shield stun, the up special's hit effect (on the victim; nobody: the box) and constants.
+- `tools/msc_stack_check.py`: 0 problems (yuya 2496 scripts, globals 119 / 128; tico 503, 119 / 128).
+- `tools/yuya_specials_acmd_test.py`: 0 failed. `tools/yuya_fx_test.py`: plain 0 failed; `--bank --hitfx --msc` over the
+  install with this package 156 ok, 0 failed. `tools/yuya_hs_twinkle.py --check`: no flag left. `tools/yuya_upb_cap.py
+  --check` and `tools/yuya_followups_acmd.py --check fighters/yuya/yuya.c`: match.
+- `tools/yuya_borrow_test.py` (over the install's scripts): 186 checks, 0 failed. `tools/hitbox_plane_test.py --vanilla`:
+  0 failed; with `--yuya --fixed --fixed-effect` the two "where the generators meant it" checks fail by design (the up
+  special's box moved to TransN, its effect polls dropped: against 1219l's evaluated boxes those are the only changed
+  ones); no unresolved joint, max gap 0.83.
+- Sm4shCommand round trip: body game.bin 198 / 199, effect.bin 190 / 190, tico game.bin 39 / 41, effect.bin 57 / 57
+  byte-identical; the same failures as the shipped files (0x6F900DBB, 0xBF7EF5B8, 0xD61B0C1F: none of these scripts).
+- `tools/port_check.py` over the install through 1219o: 0 errors, 62 warnings, 20 notes; with this package the same list.
+- Not checked in game.
+
+### Build
+
+    python3 -I tools/yuya_standon_tuning_acmd.py INSTALLED/weapon/tico/game.bin INSTALLED/weapon/tico/effect.bin \
+        INSTALLED/body/game.bin INSTALLED/body/effect.bin OUT
+    python3 -I tools/fighter_param_vl.py set fighter_param_vl_yuya.bin OUT/fighter_param_vl_yuya.bin \
+        'm15[0].6=40' 'm15[1].6=40' 'm15[2].6=40' 'm15[3].6=40' 'm15[0].8=110' 'm15[1].8=110' 'm15[2].8=110' 'm15[3].8=110'
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o OUT/yuya.mscsb
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o OUT/tico.mscsb
+
+### Unconfirmed / approximated
+
+- Nothing checked in game. The shield damage assumes Smash 4 adds ShieldDamage before the 1.19 multiplier; the shield
+  stun write assumes q 7 is the counter GuardDamage runs on (the order against the victim's own update is not traced,
+  hence the two frames out).
+- AttackModule 0x2726 is assumed to report the last collision step's hit when Highway Star's MSC runs (the sims take it
+  a frame late). The side special sim keeps Yuya in place (his own motion's movement not modelled).
+- The up special's QUAKE(3) from the dropped polls is not played (no MSC call found for it). The victim's body box for
+  its hit effect is 1219o's one size (3.5 wide, 2 - 13 up).
+- The way back flies straight through the stage (a Stand), at a picked 4 a frame.

@@ -5484,6 +5484,8 @@ void yy_cut(int hm)
 void yy_frame()
 {
     yy_pin();
+    yy_lk_frame();                          // the Stand-on side special's / forward air's link (README "Stand-on tuning")
+    yy_lw_guard_frame();                    // the Stand-on down special's shield stun
     yy_hit_log_new();
     yy_snd_guard();
     yy_twinkle_off();
@@ -5594,10 +5596,12 @@ void yy_charge_shake(int ym)
 
 // up special, Stand on (bug 1216 G6): before the launch Highway Star's pair (D02SpecialHi / HsSpecialAirHi) never goes
 // past this frame: its hit is on FRAME 26 (tico game specialhi / hsspecialairhi), Yuya's pose holds on 25 while he
-// charges (yuya.c yy_hi_hold_f), and the rate-1 follow, a frame ahead of Yuya's, ran into the hit during the hold
+// charges (yuya.c yy_hi_hold_f), and the rate-1 follow, a frame ahead of Yuya's, ran into the hit during the hold.
+// Request 2026-12-19 (README "Stand-on tuning"): the hit is on FRAME 19 now (the held pose's frame 20, before the
+// slide: yy_tv_hold_f), so the pair stands on 18 (25 before)
 float yy_hi_pre_last()
 {
-    return 25.0f;
+    return 18.0f;
 }
 
 // bug 1216 G9, the cancel chain (yuya.c yy_chain_*): his side. Yuya's VAR_26 (SLOTn_SHARED_2: 2 claimed) + 4 while
@@ -6120,7 +6124,9 @@ float yy_sp_x;              // where he stays
 float yy_sp_y;
 float yy_sp_z;
 float yy_sp_dmg;            // his damage at its start
-int yy_tv_on;               // the up special's travel running (mode 4 - 7)
+int yy_tv_on;               // the up special's travel running (mode 4 - 8)
+int yy_tv_off;              // ... the Stand-off up special's (no flight back: mode 6 at its end)
+int yy_tv_fx;               // its hit effect played (yy_tv_hit_fx)
 int yy_tv_st;
 int yy_tv_slide;            // 1: sliding along a floor
 int yy_tv_t;                // its frames
@@ -6147,17 +6153,25 @@ float yy_n_travel()
 // yuya.c's yy_hi_dist_min() and yy_hi_dist_max() (the same values here) picks it from yy_tv_speed_l() (uncharged) to
 // yy_tv_speed_h() (full). Phase 4 had 4 (open then): too fast (the user); the phase 4 fix 1 (L) - 2 (H): "extremely
 // slow" (bug 1216 G2). Now 1.5 - 3: the uncharged flight is ASBR's M one (M's 33 units at M's 1.5: 22 frames, SPA_S_11's
-// anm 13 - 24), the full charge's 139.3 in 46 frames (a stand-in: ASBR has no charge).
+// anm 13 - 24), the full charge's 139.3 in 46 frames (a stand-in: ASBR has no charge). Request 2026-12-19 (README
+// "Stand-on tuning"): Stand on 40 (27 frames at 1.5) - 110 (37 frames at 3), charged over 40 frames (was 33 - 139.3
+// over 60); Stand off unchanged (yy_tvo_dmax).
 float yy_tv_sp;             // this travel's speed (yy_launch)
 
 float yy_tv_dmin()
 {
-    return WorkModuleF(0, 0x8000006);   // Yuya's vl group 16 field 6 (yuya.c yy_hi_dist_min, 33)
+    return WorkModuleF(0, 0x8000006);   // Yuya's vl group 16 field 6 (yuya.c yy_hi_dist_min, 40; was 33)
 }
 
 float yy_tv_dmax()
 {
-    return WorkModuleF(0, 0x8000008);   // Yuya's vl group 16 field 8 (yy_hi_dist_max, 139.297)
+    return WorkModuleF(0, 0x8000008);   // Yuya's vl group 16 field 8 (yy_hi_dist_max: Stand on, 110; was 139.297)
+}
+
+// Stand off: the longest travel (yuya.c yy_hio_dist_max; field 8's old value, now the Stand-on one's)
+float yy_tvo_dmax()
+{
+    return 139.297f;
 }
 
 float yy_tv_speed_l()
@@ -6400,6 +6414,8 @@ void yy_launch()
     yy_tv_slide = 0;
     yy_tv_t = 0;
     yy_tv_on = 0x1;
+    yy_tv_off = yy_off_hi((int)yy_shared(yy_slot, 3));
+    yy_tv_fx = 0;
     yy_hc_mask = 0;
     if ((yy_tv_dx > 0.05f || yy_tv_dx < -0.05f) && PostureModuleF(0) != yy_sgn(yy_tv_dx))
     {
@@ -6418,7 +6434,7 @@ void yy_launch()
         }
         else
         {
-            MotionModule(0x1, hm, 27.0f, 1.0f);    // SPA_S_11's hit (game 27 - 44)
+            MotionModule(0x1, hm, yy_tv_hold_f(), 0);  // SPA_S_11's held pose (frame 20) and its hit (FRAME 19)
         }
     }
     AttackModule(0x2728, 1.0f);
@@ -6444,6 +6460,10 @@ void yy_ledge(float x, float y, float sd)
 void yy_tv_end()
 {
     yy_share(yy_slot, 7, 6.0f);
+    if (yy_tv_off == 0)
+    {
+        yy_share(yy_slot, 7, 8.0f);         // Stand on: he flies back to Yuya first (yy_ur_step), then mode 6
+    }
     AttackModule(0x2719);
 }
 
@@ -6901,6 +6921,18 @@ void yy_travel(float md)
         yy_launch();
     }
     PostureModule(0x2714, yy_tv_x, yy_tv_y, yy_tv_z);
+    if (md > 7.5f)
+    {
+        if (yy_hit(yy_tv_st, yy_tv_dmg))
+        {
+            return;
+        }
+        HitModule(0x2710, 0);
+        AttackModule(0x2719);
+        yy_ur_step();                       // Stand on: his way back to Yuya (a hurtbox, no hits)
+        yy_tv_pose(yy_shared(yy_slot, 7));  // (back: mode 6's pose at once)
+        return;
+    }
     if (md > 4.5f)
     {
         HitModule(0x2710, 0x3);             // at his end / ledge: he waits for Yuya
@@ -6938,6 +6970,7 @@ void yy_travel(float md)
         }
     }
     PostureModule(0x2714, yy_tv_x, yy_tv_y, yy_tv_z);
+    yy_tv_hit_fx();
     if (yy_shared(yy_slot, 7) > 3.5f && yy_shared(yy_slot, 7) < 4.5f && yy_hc_on())
     {
         yy_hc_carry();
@@ -6952,10 +6985,20 @@ void yy_travel(float md)
 
 // bug 1216 G2: the flight's pose. While he flies (mode 4) his motion stands on its last hit frame (Stand on: game 43,
 // its 26% hit live until 44's Remove_All_Hitboxes; Stand off: 57, after SPA_04's third hit); at his end / ledge it
-// plays on at rate 1 (the hit is cleared there: yy_tv_end / yy_ledge)
+// plays on at rate 1 (the hit is cleared there: yy_tv_end / yy_ledge).
+// Request 2026-12-19 ("make the pose Highway Star holds during Stand on up special earlier in the animation before the
+// slide begins", README "Stand-on tuning"): Stand on, D02SpecialHi's dive along the floor (head 3.6 up, the left hand
+// 11.3 ahead) runs from frame 22 to 44; he now holds frame 20 (crouched, head 7.8 up, before it) from the launch
+// (hit FRAME 19), through the flight and his way back (mode 8); at a ledge (5 / 7) it plays on from yy_tv_rest_f() 44
+// (the dive skipped)
 float yy_tv_hold_f()
 {
-    return 43.0f;
+    return 20.0f;
+}
+
+float yy_tv_rest_f()
+{
+    return 44.0f;
 }
 
 float yy_tvo_hold_f()
@@ -6966,8 +7009,12 @@ float yy_tvo_hold_f()
 void yy_tv_pose(float md)
 {
     float last;
-    if (md > 4.5f)
+    if (md > 4.5f && (md < 7.5f || yy_tv_off))
     {
+        if (yy_tv_off == 0 && MotionModuleF(0x1) < yy_tv_rest_f())
+        {
+            MotionModule(0x2713, yy_tv_rest_f());
+        }
         MotionModule(0x4, 1.0f);
         return;
     }
@@ -6980,6 +7027,409 @@ void yy_tv_pose(float md)
     {
         MotionModule(0x2713, last);
         MotionModule(0x4, 0);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Request 2026-12-19 (README "Stand-on tuning"): the Stand-on up special "ha[s] to return to Yuya rather than
+// teleporting back immediately". At the flight's end (yy_tv_end) or at a ledge Yuya can't be pulled to from the ground
+// (yuya.c yy_hi_loop) he goes to mode 8: he flies back to Yuya's place (Yuya + his base STAND_MODE offset, vl group
+// 17 fields 0 - 2: where yy_pin puts him once Yuya's next motion starts; Yuya's VAR_28 is the travel then, not his
+// frame) at yy_ur_speed() a frame (x Yuya's size), facing his way, his hurtbox on (a hit there is a hit on Yuya:
+// yy_hit), no hitboxes, his pose held (yy_tv_pose); there -> mode 6 (yuya.c ends the up special, he follows again).
+// Yuya waits in the up special's end pose meanwhile (yy_hi_loop phase 2; yy_hi_travel_max() the safety). The Stand off
+// is unchanged (his footprint flight is hidden: mode 6 at once).
+// ---------------------------------------------------------------------------------------------------------------
+float yy_ur_speed()
+{
+    return 4.0f;            // units a frame x Yuya's size (the flight's: 1.5 uncharged - 3 full)
+}
+
+void yy_ur_step()
+{
+    float lr;
+    float tx;
+    float ty;
+    float dx;
+    float dy;
+    float l;
+    float sp;
+    lr = yy_slot_pos(yy_slot, 3);
+    if (lr == 0)
+    {
+        lr = 1.0f;
+    }
+    tx = yy_slot_pos(yy_slot, 0) + yy_place_fwd(0, 0) * 0.1f * yy_scale() * lr;
+    ty = yy_slot_pos(yy_slot, 1) + yy_live(0, 0, 0x1) * 0.1f * yy_scale();
+    dx = tx - yy_tv_x;
+    dy = ty - yy_tv_y;
+    l = MathF(0, dx * dx + dy * dy);
+    sp = yy_ur_speed() * yy_scale();
+    yy_tv_z = yy_slot_pos(yy_slot, 2);
+    if (l <= sp)
+    {
+        yy_tv_x = tx;
+        yy_tv_y = ty;
+        PostureModule(0x2714, yy_tv_x, yy_tv_y, yy_tv_z);
+        if (PostureModuleF(0) != lr)
+        {
+            PostureModule(0x1);
+            PostureModule(0x2);
+        }
+        yy_share(yy_slot, 7, 6.0f);         // back at Yuya: yuya.c ends the up special
+        return;
+    }
+    yy_tv_x = yy_tv_x + dx / l * sp;
+    yy_tv_y = yy_tv_y + dy / l * sp;
+    PostureModule(0x2714, yy_tv_x, yy_tv_y, yy_tv_z);
+    if ((dx > 0.5f || dx < -0.5f) && PostureModuleF(0) != yy_sgn(dx))
+    {
+        PostureModule(0x1);
+        PostureModule(0x2);
+    }
+}
+
+// the Stand-on up special's hit effect (0x34A0032, the effect script's polls of frames 27 - 45 before: his motion is
+// now held on frame 20, where a script waits): once, on the flight's first hit on a hurtbox (AttackModule 0x2726 2,
+// this frame's), size 0.5 x his size, drawn on the fighter hit (README "Hit effects on the victim", 1219o: the victim's
+// body point nearest his hitbox, TransN + 6 up x his size: forward within 3.5 of the victim's place, 2 - 13 over its
+// feet; the victim yy_tv_fx_victim: the nearest fighter in hitstop / hitstun, not Yuya or his team, within 30 x his
+// size; nobody: the hitbox's centre). The polls' QUAKE(3) is not played (no MSC call for it found: open).
+float yy_tv_clamp(float v, float lo, float hi)
+{
+    if (v < lo)
+    {
+        return lo;
+    }
+    if (v > hi)
+    {
+        return hi;
+    }
+    return v;
+}
+
+int yy_tv_fx_victim(float bx, float by)
+{
+    int s;
+    int best;
+    int tm;
+    float d;
+    float bd;
+    float dx;
+    float dy;
+    best = -1;
+    bd = 30.0f * yy_scale();
+    tm = yy_slot_team(yy_slot);
+    s = 0;
+    while (s < 0x8)
+    {
+        if (s != yy_slot && yy_slot_kind(s) >= 0 && yy_slot_pos(s, 3) != 0 && (tm < 0 || yy_slot_team(s) != tm)
+            && yy_hc_struck(s))
+        {
+            dx = yy_slot_pos(s, 0) - bx;
+            dy = yy_slot_pos(s, 1) + 7.5f - by;
+            d = MathF(0, dx * dx + dy * dy);
+            if (d < bd)
+            {
+                bd = d;
+                best = s;
+            }
+        }
+        s += 1;
+    }
+    return best;
+}
+
+void yy_tv_hit_fx()
+{
+    float bx;
+    float by;
+    float vx;
+    float vy;
+    int s;
+    if (yy_tv_off || yy_tv_fx || yy_shared(yy_slot, 7) < 3.5f || yy_shared(yy_slot, 7) > 4.5f)
+    {
+        return;
+    }
+    if (AttackModule(0x2726, 0x2))
+    {
+        yy_tv_fx = 0x1;
+        bx = PostureModuleF(0x1);
+        by = PostureModuleF(0x2) + 6.0f * yy_scale();
+        s = yy_tv_fx_victim(bx, by);
+        if (s >= 0)
+        {
+            vx = yy_slot_pos(s, 0);
+            vy = yy_slot_pos(s, 1);
+            bx = vx + yy_tv_clamp(bx - vx, -3.5f, 3.5f);
+            by = vy + yy_tv_clamp(by - vy, 2.0f, 13.0f);
+        }
+        EffectModule(0x3, 0x34a0032, bx, by, PostureModuleF(0x3), 0, 0, 0, 0.5f * yy_scale(), 0, 0xffffffff);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Request 2026-12-19 (README "Stand-on tuning"): the links into a Stand-on move's last hit, as yy_hc_* (the Stand-off
+// up special: tools/vec_target.py's method).
+// - side special (D01SpecialS 0x62 / D01HsSpecialAirS 0x8f): "the final hit only connects if it is Stand rushed,
+//   please make the multihits connect into the attack better as it sometimes misses at higher charges". Highway Star
+//   follows Yuya's frame (yy_follow); the rapid hits' hitlag froze his script while Yuya's frame ran on, so his travel
+//   (yy_trav: farther with the charge) and the finisher's single frame (38) passed the frozen victim. The rapid hits
+//   now have no hitlag (DisableHitlag, tools/yuya_standon_tuning_acmd.py), and a fighter they hit (in hitstun, in
+//   the marking box) is moved each frame a yy_lk_k() part of the way to the boxes' place (his model's forward 7.0 /
+//   up 11.2, x his size: FK of D01SpecialS's boxes on bone 0x7D7, motion frames 16 - 37: forward 6.3 - 8.1), its feet
+//   yy_hc_centre() under it; on the ground only along x (the rapid hits are 361 at set knockback 37: a grounded victim
+//   stays grounded). Till the finisher (frame 38).
+// - forward air (C05AttackAirF 0xf): its first hit an autolink (367, set knockback): the victim carried to the second
+//   hit's place (forward 7.1 / up 11.2, frame 18) as yy_hc_carry does (a 1 / (frames left) part a frame), in the air.
+// The hit's victims only (marked on a frame his attack hit a hurtbox: AttackModule 0x2726 2), not Yuya or his team,
+// none in its own hitstop.
+// ---------------------------------------------------------------------------------------------------------------
+int yy_lk_mask;             // the fighters carried (a bit a player slot)
+int yy_lk_m;                // the motion they were marked in
+
+// 1 side special, 2 forward air, 0 none
+int yy_lk_kind(int m)
+{
+    if (m == 0x62 || m == 0x8f)
+    {
+        return 0x1;
+    }
+    if (m == 0xf)
+    {
+        return 0x2;
+    }
+    return 0;
+}
+
+// the hits' frames: the marking window's start, the next hit's (the finisher / hit 2) frame
+float yy_lk_from(int k)
+{
+    if (k == 0x1)
+    {
+        return 16.0f;
+    }
+    return 10.0f;
+}
+
+float yy_lk_to(int k)
+{
+    if (k == 0x1)
+    {
+        return 38.0f;
+    }
+    return 18.0f;
+}
+
+// the place carried to: forward, up (the boxes' centre over his feet, his model's units: x his size, yy_scale)
+float yy_lk_fwd(int k)
+{
+    if (k == 0x1)
+    {
+        return 7.0f;
+    }
+    return 7.1f;
+}
+
+float yy_lk_up(int k)
+{
+    return 11.2f;
+}
+
+// the side special's part of the way a frame (the boxes move with him: a pull, not a path)
+float yy_lk_k()
+{
+    return 0.6f;
+}
+
+void yy_lk_frame()
+{
+    int m;
+    int k;
+    float f;
+    float sc;
+    float lr;
+    float tx;
+    float ty;
+    float x;
+    float y;
+    float dx;
+    float dy;
+    float c;
+    int s;
+    int bit;
+    int tm;
+    int air;
+    if (yy_slot < 0)
+    {
+        yy_lk_mask = 0;
+        return;
+    }
+    m = MotionModule(0x7);
+    k = yy_lk_kind(m);
+    f = MotionModuleF(0x1);
+    if (k == 0 || f < yy_lk_from(k) - 0.5f || f > yy_lk_to(k) - 0.001f)
+    {
+        yy_lk_mask = 0;                     // out of the window (the next hit's frame on): no carry
+        yy_lk_m = m;
+        return;
+    }
+    if (m != yy_lk_m)
+    {
+        yy_lk_mask = 0;                     // another move
+        yy_lk_m = m;
+    }
+    sc = yy_scale();
+    lr = PostureModuleF(0);
+    tx = PostureModuleF(0x1) + lr * yy_lk_fwd(k) * sc;
+    ty = PostureModuleF(0x2) + (yy_lk_up(k) - yy_hc_centre()) * sc;
+    c = yy_lk_k();
+    if (k == 0x2)
+    {
+        c = 1.0f;
+        if (yy_lk_to(k) - f > 1.0f)
+        {
+            c = 1.0f / (yy_lk_to(k) - f);
+        }
+    }
+    tm = yy_slot_team(yy_slot);
+    s = 0;
+    bit = 0x1;
+    while (s < 0x8)
+    {
+        if ((yy_lk_mask / bit) % 0x2 == 0 && AttackModule(0x2726, 0x2) && s != yy_slot && yy_slot_kind(s) >= 0
+            && yy_slot_pos(s, 3) != 0 && (tm < 0 || yy_slot_team(s) != tm) && yy_hc_struck(s))
+        {
+            dx = yy_slot_pos(s, 0) - tx;
+            dy = yy_slot_pos(s, 1) - PostureModuleF(0x2);
+            if (yy_hc_abs(dx) < yy_hc_box_x() * sc && dy > yy_hc_box_lo() * sc && dy < yy_hc_box_hi() * sc)
+            {
+                yy_lk_mask = yy_lk_mask + bit;
+            }
+        }
+        if ((yy_lk_mask / bit) % 0x2 == 0x1 && WorkModuleF(0, 0x0f00005b + 0x8 * s) < 0.5f
+            && WorkModuleF(0, 0x0f000058 + 0x8 * s) > 0.5f)
+        {
+            x = yy_slot_pos(s, 0);
+            y = yy_slot_pos(s, 1);
+            air = 0x1;
+            if (k == 0x1 && WorkModuleF(0, 0x0f0000a0 + 0x8 * (s + 0x3) + 0x6) < 4.5f)
+            {
+                air = 0;                    // side special, a grounded victim: along the floor only
+            }
+            WorkModule(0, x + (tx - x) * c, 0x0f000020 + 0x4 * s);
+            if (air)
+            {
+                WorkModule(0, y + (ty - y) * c, 0x0f000021 + 0x4 * s);
+                WorkModule(0, 5.0f, 0x0f0000a0 + 0x8 * (s + 0x3) + 0x6);
+            }
+        }
+        s += 1;
+        bit = bit * 0x2;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Request 2026-12-19 (README "Stand-on tuning"): the Stand-on down special (D03SpecialLw 0x72 / D03HsSpecialAirLw
+// 0x93) "do[es] 2/5 shield and ha[s] high shieldstun". The shield damage is its script's (ShieldDamage 1: 20.2 of 50).
+// Its shieldstun: a fighter it hit on the shield (AttackModule 0x2726 4 this frame; the fighter in GuardDamage 0x1E,
+// in the marking box) gets yy_lw_stun() frames of shield stun instead of the common formula's 11 (16 %: int(16 x 0.58
+// x 1.19 + 4) - 2): the position variables' q 7 (docs/position-variables.md: 1000 + n = n frames of shield stun left,
+// WorkModule int 0x11000009, exe a9ff5d8f), written each frame of its hitstop and its first two frames out of it (the
+// game may set its own on either), then let run. A mark ends when it leaves GuardDamage or after yy_lw_life() frames.
+// ---------------------------------------------------------------------------------------------------------------
+int yy_lw_mask;             // the fighters marked (a bit a player slot)
+int yy_lw_out;              // frames since the (last) marked one's hitstop ended
+int yy_lw_t;                // frames since the last mark
+
+int yy_lw_stun()
+{
+    return 25;
+}
+
+int yy_lw_life()
+{
+    return 40;
+}
+
+void yy_lw_guard_frame()
+{
+    int m;
+    int s;
+    int bit;
+    int tm;
+    int hit;
+    float sc;
+    float dx;
+    float dy;
+    int outf;
+    outf = 0;
+    if (yy_slot < 0)
+    {
+        yy_lw_mask = 0;
+        return;
+    }
+    m = MotionModule(0x7);
+    hit = 0;
+    if ((m == 0x72 || m == 0x93) && AttackModule(0x2726, 0x4))
+    {
+        hit = 0x1;
+    }
+    if (yy_lw_mask == 0 && hit == 0)
+    {
+        return;
+    }
+    yy_lw_t += 1;
+    if (yy_lw_t > yy_lw_life())
+    {
+        yy_lw_mask = 0;
+        return;
+    }
+    sc = yy_scale();
+    tm = yy_slot_team(yy_slot);
+    s = 0;
+    bit = 0x1;
+    while (s < 0x8)
+    {
+        if (hit && (yy_lw_mask / bit) % 0x2 == 0 && s != yy_slot && yy_slot_kind(s) >= 0 && yy_slot_pos(s, 3) != 0
+            && (tm < 0 || yy_slot_team(s) != tm) && yy_slot_status(s) == 0x1e)
+        {
+            dx = yy_slot_pos(s, 0) - PostureModuleF(0x1);
+            dy = yy_slot_pos(s, 1) - PostureModuleF(0x2);
+            if (yy_hc_abs(dx) < 25.0f * sc && dy > yy_hc_box_lo() * sc && dy < yy_hc_box_hi() * sc)
+            {
+                yy_lw_mask = yy_lw_mask + bit;
+                yy_lw_out = 0;
+                yy_lw_t = 0;
+            }
+        }
+        if ((yy_lw_mask / bit) % 0x2 == 0x1)
+        {
+            if (yy_slot_status(s) != 0x1e)
+            {
+                yy_lw_mask = yy_lw_mask - bit;      // out of its shield stun (or the shield broke)
+            }
+            else if (WorkModuleF(0, 0x0f00005b + 0x8 * s) > 0.5f)
+            {
+                WorkModule(0, 1000.0f + (float)yy_lw_stun(), 0x0f0000a0 + 0x8 * (s + 0x3) + 0x7);
+                yy_lw_out = 0;                      // its hitstop: topped up, the count from its end
+            }
+            else
+            {
+                WorkModule(0, 1000.0f + (float)(yy_lw_stun() - yy_lw_out), 0x0f0000a0 + 0x8 * (s + 0x3) + 0x7);
+                outf = 0x1;
+                if (yy_lw_out >= 1)
+                {
+                    yy_lw_mask = yy_lw_mask - bit;  // its second frame out: it runs from here
+                }
+            }
+        }
+        s += 1;
+        bit = bit * 0x2;
+    }
+    if (outf)
+    {
+        yy_lw_out += 1;
     }
 }
 
@@ -7614,7 +8064,7 @@ float yy_tvo_speed_of(float l)
 {
     float d0;
     d0 = WorkModuleF(0, 0x8000009);         // Yuya's vl group 16 field 9 (yuya.c yy_hio_dist_min, 23.5)
-    return yy_lerp(yy_tvo_speed_l(), yy_tvo_speed_h(), (l - d0) / (yy_tv_dmax() - d0)) * yy_scale();
+    return yy_lerp(yy_tvo_speed_l(), yy_tvo_speed_h(), (l - d0) / (yy_tvo_dmax() - d0)) * yy_scale();
 }
 
 // the Stand turned on with footprints out (any mode, the neutral's carrier: yy_fp_md not 0): their hits and every

@@ -38229,7 +38229,15 @@ float yy_rush_s_end()
     return 42.857f;
 }
 
-// SPA_S_12 "Sniff sniff sniff!" anm 11 - 22: game 26.5 - 53.19 (anm 23's start; 50.89 = anm 22's start)
+// SPA_S_12 "Sniff sniff sniff!" anm 11 - 22: game 26.5 - 53.19 (anm 23's start; 50.89 = anm 22's start). Request
+// 2026-12-19 ("make the Stand Rush window in Stand on down special earlier", README "Stand-on tuning"): it opens on anm
+// 7, game 17.5 (anm 0 - 8 at rate 0.8: 2.5 game frames each), 9 frames earlier, before Highway Star's hit (28 - 31),
+// as the side special's opens on its first rapid hit; tools/yuya_specials_acmd.py DOWN's cue blocks from FRAME(18)
+float yy_rush_lw_start()
+{
+    return 17.5f;
+}
+
 float yy_rush_lw_end()
 {
     if (yy_rush_last_in())
@@ -38283,20 +38291,38 @@ float yy_hi_hold_f()
 
 // up special: the longest charge (frames; the special button held), and the distance it gives: uncharged ASBR's own
 // travel (SPA_S_11's ME_FWDVELOCITY_SET 30 cm a frame over anm 13 - 24: 33 units), full charge about Smashville's
-// width (its collision's main floor, README)
+// width (its collision's main floor, README). Request 2026-12-19 (README "Stand-on tuning"): Stand on, uncharged
+// slightly further (33 -> 40), full charge somewhat shorter (139.297 -> 110), less charge time (60 -> 40 frames: its
+// own constant, the other specials keep vl group 16 field 17); Stand off unchanged (23.5 - 139.297 over 60 frames)
+int yy_hi_on_charge_max()
+{
+    return 40;
+}
+
 int yy_hi_charge_max()
 {
-    return (int)WorkModuleF(0, 0x8000011);   // vl group 16 field 17 (60): every charging special's
+    if (yy_hi_off)
+    {
+        return (int)WorkModuleF(0, 0x8000011);   // vl group 16 field 17 (60): every charging special's
+    }
+    return yy_hi_on_charge_max();
 }
 
 float yy_hi_dist_min()
 {
-    return WorkModuleF(0, 0x8000006);   // vl group 16 field 6 (33); Highway Star reads it too (tico.c yy_tv_dmin)
+    return WorkModuleF(0, 0x8000006);   // vl group 16 field 6 (40; was 33); Highway Star reads it too (tico.c yy_tv_dmin)
 }
 
 float yy_hi_dist_max()
 {
-    return WorkModuleF(0, 0x8000008);   // vl group 16 field 8 (139.297); Highway Star too (yy_tv_dmax)
+    return WorkModuleF(0, 0x8000008);   // vl group 16 field 8, Stand on (110; was 139.297); Highway Star too (yy_tv_dmax)
+}
+
+// Stand off: the longest travel (field 8's old value, now a constant: field 8 is the Stand-on one's); tico.c
+// yy_tvo_dmax the same
+float yy_hio_dist_max()
+{
+    return 139.297f;
 }
 
 // up special: the slow fall (once per airtime): its gravity and fall speed (his own: 0.062 / 1.2)
@@ -38334,7 +38360,7 @@ int yy_hi_pull_grace()
 
 int yy_hi_travel_max()
 {
-    return 120;
+    return 180;             // (120 before the return flight: request 2026-12-19, README "Stand-on tuning")
 }
 
 // up special: 1 Highway Star's ledge pulls him also when it started on the ground (0: only in the air: a recovery)
@@ -38397,7 +38423,7 @@ int yy_rush_check()
     }
     else if (m == 0x263 || m == 0x264)
     {
-        a = 26.5f;
+        a = yy_rush_lw_start();
         b = yy_rush_lw_end();
     }
     else
@@ -38720,7 +38746,7 @@ void yy_hi_launch()
     {
         func_33();                          // he turns to his aim
     }
-    d = yy_hi_dmin() + (yy_hi_dist_max() - yy_hi_dmin()) * (float)yy_hi_c / (float)yy_hi_charge_max();
+    d = yy_hi_dmin() + (yy_hi_dmax() - yy_hi_dmin()) * (float)yy_hi_c / (float)yy_hi_charge_max();
     yy_set(4, x * d);                       // VAR_28 / VAR_30: the travel vector (VAR_29 stays his size)
     yy_set(6, y * d);
     yy_set(7, 3.0f);
@@ -38862,12 +38888,17 @@ void yy_hi_loop()
         {
             if (yy_hi_air == 0 && yy_hi_ledge_ground() == 0)
             {
+                if (yy_hi_off == 0)
+                {
+                    yy_set(7, 8.0f);        // Stand on, no pull from the ground: Highway Star flies back first
+                    return 0;
+                }
                 yy_hi_end();
                 return 0x1;
             }
             yy_hi_pull_begin(md);
         }
-        return 0;
+        return 0;                           // (mode 8: Highway Star flying back to him, tico.c yy_ur_*: he waits)
     }
     if (func_56())
     {
@@ -39040,7 +39071,7 @@ void yy_specials_shift(int s)
 //       limit), healing himself if yy_dr_heal().
 //   up (0x154) "I figured out what kind of trap it is!": the Stand-on up special's code (yy_hi_*, yy_hi_off 1):
 //       SpecialHi (spa_04) held on yy_hio_hold_f(), Highway Star shown with his rising chop (HsOffSpecialHi), then
-//       sent the stick's way (yy_hio_dist_min() - yy_hi_dist_max()) with the same ledge box and pull.
+//       sent the stick's way (yy_hio_dist_min() - yy_hio_dist_max()) with the same ledge box and pull.
 // The footprint modes (VAR_31): 11 stomps, 12 run, 13 cling (Highway Star sets it), 19 done (Highway Star: Yuya then
 // puts 0). Yuya alternates 11 / 11.25 and 12 / 12.25 so each new one is new to Highway Star. A footprint mode ends
 // when any Stand-off special starts, the Stand is turned on, Yuya is KO'd or (yy_fp_end_on_hit) hit; the drain also
@@ -39516,6 +39547,15 @@ float yy_hi_dmin()
         return yy_hio_dist_min();
     }
     return yy_hi_dist_min();
+}
+
+float yy_hi_dmax()
+{
+    if (yy_hi_off)
+    {
+        return yy_hio_dist_max();
+    }
+    return yy_hi_dist_max();
 }
 
 // ---- the drain (every frame, yy_specials_frame): mode 13, VAR_30 the slot the footprints cling to
