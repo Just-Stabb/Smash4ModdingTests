@@ -1,0 +1,18 @@
+# rb_probe settings: copy to sd:/wiiu/rb_probe/rb_probe.ini (optional; without it the defaults below apply).
+# A G line (the gameplay checksum) every N battle frames
+g_every=1
+# V lines of the fighters every N battle frames (0: none)
+v_every=60
+# the copy tests, once, this many seconds after the game starts (stay in the menus until rb_probe.log says "[bench] done")
+bench=1
+bench_delay_s=20
+# the DMA engine's copies too (off by default; turn on for a second run once a first run has gone through cleanly)
+dmae=0
+# every thread's core time every N battle ticks (0: never)
+threads_every=600
+# the GamePad's reads in a battle: off / record (sd:/wiiu/rb_probe/rb_tape.bin, the last battle) / replay
+tape=off
+# write these 64 bytes over the game's 4 RNG states at this battle frame (both runs of a replay test must use the same);
+# -1: never. Example: rng_frame=1 and rng=<128 hex digits>
+rng_frame=-1
+#rng=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
