@@ -1,5 +1,5 @@
-"""summarize.py on small synthetic runs: v0.1's format (its "first" column bug, no waits), v0.2's and v0.3's (the DMA
-engine's [dmae] lines, written here with the format strings of src/bench.c itself)."""
+"""summarize.py on small synthetic runs: v0.1's format (its "first" column bug, no waits), v0.2's, v0.3's and v0.4's (the DMA
+engine's [dmae] lines, written here with the format strings of src/bench.c and src/main.c themselves)."""
 import io
 import os
 import re
@@ -130,13 +130,16 @@ class V2Test(unittest.TestCase):
 # ---- v0.3: the [dmae] lines, made with bench.c's own format strings (so a change there that summarize.py doesn't follow
 # fails here)
 BENCH_C = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "bench.c")
+MAIN_C = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "main.c")
 
 
 def c_format(start):
     """the C string literal (adjacent literals joined) of the rbp_log call whose format starts with `start`, as a Python
     format"""
-    with open(BENCH_C) as f:
-        src = f.read()
+    src = ""
+    for path in (BENCH_C, MAIN_C):
+        with open(path) as f:
+            src += f.read() + "\n"
     i = src.index('"' + start)
     lits = []
     while i < len(src) and src[i] == '"':
@@ -226,6 +229,83 @@ class V3Test(unittest.TestCase):
         self.assertIn("a restore (the save -> a buffer standing in for the game's memory): 4096 KiB in 1.33 ms (3150 MB/s", v)
         self.assertIn("DMAEWaitDone returned FALSE 1 times in 70 runs", v)
         self.assertIn("[dmae] verdict core 2: plugin heap", v)
+
+
+def detail(reread=None):
+    """the [dmae] detail line after a result (bench.c's format), with v0.4's re-read (later, on another core) when given"""
+    fmt = c_format("[dmae]   the first run:")
+    rr = ""
+    if reread:
+        rr = c_format("; re-read 2 ms later") % reread
+    return fmt % (0x105, 0x105, 0x105, 0x104, 0x105, "dst+0x0 c3c3c3c3 c3c3c3c3 c3c3c3c3 c3c3c3c3", 2048, 0, 2048, 0, 0, 0, 0, "",
+                  rr)
+
+
+class V4Test(unittest.TestCase):
+    """v0.4: the system heap's block (the app's own range), the wrong results read again, the engine's time on wrong DMAs"""
+    NW = "WRONG: not written (the poison in every word)"
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        log = [
+            "[rb_probe] v0.4, title 0005000010144F00; g_every 1, v_every 60, bench dma (after 20 s, DMA engine 1, locked cache 1)",
+            c_format("[rb_probe] %s/rb_probe.ini: %d setting") % ("fs:/vol/external01/wiiu/rb_probe", 1, "",
+                                                                  "; not taken (an unknown key or a value out of range): ",
+                                                                  "bnech"),
+            c_format("[dmae] the app's memory, physically") % (0x50000000, 982656, 0xf4000000, 0, "", 0xe0000000, 65536,
+                                                                0x2a000000, 0xe0000000, 40960, 0x2a000000, 0x107f9c00,
+                                                                0x507f9c00),
+            dline(2, "fill", "system heap", 8, "1 request", "OK", 900, 9, 2, 7),
+            detail(),
+            dline(2, "copy", "GPU-visible -> system heap", 8, "1 request", "OK", 800, 10, 2, 8),
+            detail(),
+            dline(2, "fill", "GPU-visible", 64, "1 request", self.NW, 0, 32, 2, 30),
+            detail((self.NW, 0, self.NW)),
+            dline(2, "fill", "plugin heap", 64, "1 request", self.NW, 0, 32, 2, 30),
+            detail(("OK", 0, "OK")),
+            dline(2, "copy", "GPU-visible -> GPU-visible", 4096, "1 request", self.NW, 0, 1340, 16, 1320),
+            detail((self.NW, 0, self.NW)),
+            dline(2, "copy", "plugin heap -> plugin heap", 1024, "1 request", self.NW, 0, 346, 12, 335),
+            detail((self.NW, 0, self.NW)),
+            c_format("[dmae] core %d: the system heap's %u KiB") % (2, 16, 64, 2100),
+            c_format("[dmae] the answer, core %d") % (2, 0x5100a000, "YES", "NO"),
+        ]
+        write(self.d, "rb_probe.log", "\n".join(log) + "\n")
+
+    def test_parse(self):
+        with open(os.path.join(self.d, "rb_probe.log")) as f:
+            dm = sm.parse_dmae(f.read().splitlines())
+        self.assertEqual(len(dm), 6)
+        self.assertEqual((dm[0]["dst"], dm[0]["kib"], dm[0]["ok"], dm[0]["reread_later"]), ("system heap", 8, True, None))
+        self.assertEqual((dm[2]["reread_later"], dm[2]["reread_other"]), (self.NW, self.NW))
+        self.assertEqual((dm[3]["reread_later"], dm[3]["reread_other"]), ("OK", "OK"))
+
+    def test_report(self):
+        rc, out = run(self.d)
+        self.assertEqual(rc, 0)
+        self.assertIn("(v0.4)", out)
+        self.assertIn("rb_probe.ini: 1 setting taken; not taken (an unknown key or a value out of range): bnech", out)
+        v = out.split("The DMA engine (v0.3 / v0.4")[1]
+        self.assertIn("system heap:\n    the engine writes it: YES (2 of 2 DMAs into it right)", v)
+        self.assertIn("GPU-visible:\n    the engine writes it: NO (all 2 DMAs into it wrong: WRONG: not written x2)", v)
+        self.assertIn("the wrong results read again (2 ms later after a second invalidate, and on another core): 3 of 4 the "
+                      "same\n", v)
+        self.assertIn("changed: core 2 fill plugin heap, 64 KiB: first %s; later OK; another core OK" % self.NW, v)
+        self.assertIn("the engine's wait on wrong DMAs of one request, 1 MiB or more: median 335 us a MiB (3130 MB/s as if it "
+                      "moved the data; 2 results, 330 - 335 us a MiB)", v)
+        self.assertIn("[dmae] the answer, core 2: the engine writes the app's own range (the system heap, physical 0x5100a000): "
+                      "YES; outside it (GPU-visible, plugin heap, .bss): NO", v)
+        self.assertIn("[dmae] core 2: the system heap's 16 KiB (its biggest free block 64 KiB or more) held 2100 us", v)
+        self.assertIn("[dmae] the app's memory, physically (read only): the data range 0x50000000 + 982656 KiB", v)
+
+    def test_no_right_dma(self):
+        # no DMA right anywhere (run 3): reading a buffer can't be told
+        with open(os.path.join(self.d, "rb_probe.log")) as f:
+            lines = [ln for ln in f.read().splitlines() if "system heap |" not in ln]
+        write(self.d, "rb_probe.log", "\n".join(lines) + "\n")
+        rc, out = run(self.d)
+        self.assertIn("the engine reads it:  can't tell (1 copies out of it, all wrong, and no DMA into any buffer was right)",
+                      out)
 
 
 if __name__ == "__main__":

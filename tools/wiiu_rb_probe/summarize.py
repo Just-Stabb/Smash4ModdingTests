@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The key numbers of an rb_probe run (v0.1, v0.2 or v0.3), from the folder the user sends (sd:/wiiu/rb_probe/).
+"""The key numbers of an rb_probe run (v0.1 to v0.4), from the folder the user sends (sd:/wiiu/rb_probe/).
 
   python3 -I tools/wiiu_rb_probe/summarize.py FOLDER [--mid FIRST LAST]
 
@@ -21,7 +21,8 @@ Prints:
   meanwhile change a few hundred words of 4 MiB, not all of them (run 2's DMA engine copies);
 - the DMA engine: v0.3's [dmae] lines (fills, copies, a restore; 64 KiB requests or one), merged into the table above, and a
   verdict per buffer kind (does the engine write it, read it, how fast when right, the per-request cost); v0.2's DMA lines'
-  verdict (all wrong in run 2);
+  verdict (all wrong in run 2); v0.4's: the app's own range (a system heap block) against the rest, the wrong results read
+  again (later, on another core: the cache?), and the engine's time on DMAs that wrote nothing readable;
 - memory ([mem]), the core-time calibration ([coretime]), the waits ([waits]), threads, stalls and the SD card ([log]).
 """
 import csv
@@ -191,13 +192,20 @@ DMAE = re.compile(r"^\[dmae\] core (\d) \| (.+?) \| (.+?) \| (\d+) KiB in (.+?) 
                   r"(?:; a run's cache work apart: flush (\d+) us, invalidate (\d+) us)?")
 
 
+REREAD = re.compile(r"; re-read 2 ms later after a second invalidate: (.+?); on core (\d) after its own invalidate: (.+)$")
+
+
 def parse_dmae(lines):
-    """v0.3's DMA engine results: one dict a [dmae] result line (fills have src None)"""
+    """v0.3's DMA engine results: one dict a [dmae] result line (fills have src None); v0.4's re-reads of a wrong result
+    (reread_later / reread_other: "OK" or the verdict; None when not re-read) from the detail line after it"""
     out = []
-    for ln in lines:
+    for i, ln in enumerate(lines):
         m = DMAE.match(ln)
         if not m:
             continue
+        rr = None
+        if i + 1 < len(lines) and lines[i + 1].startswith("[dmae]   the first run:"):
+            rr = REREAD.search(lines[i + 1])
         (core, op, what, kib, reqs, verdict, mbps, med, sub, wait, mn, first, done, reps, flush, inval) = m.groups()
         src, dst = (what.split(" -> ", 1) if " -> " in what else (None, what))
         rm = re.match(r"(\d+) x (\d+) KiB", reqs)
@@ -205,7 +213,8 @@ def parse_dmae(lines):
                         nreq=int(rm.group(1)) if rm else 1, req_kib=int(rm.group(2)) if rm else int(kib),
                         ok=verdict.startswith("OK"), verdict=verdict, mbps=int(mbps) if mbps else 0, median=int(med),
                         submit=int(sub), wait=int(wait), min=int(mn), first=int(first), done=int(done), reps=int(reps),
-                        flush=int(flush or 0), inval=int(inval or 0)))
+                        flush=int(flush or 0), inval=int(inval or 0),
+                        reread_later=rr.group(1) if rr else None, reread_other=rr.group(3) if rr else None))
     return out
 
 
@@ -261,7 +270,8 @@ def dma_report(lines, bench_rows, dm):
         for k in (r["src"], r["dst"]):
             if k and k not in kinds:
                 kinds.append(k)
-    out.append("The DMA engine (v0.3's [dmae] lines; a buffer kind the engine writes correctly is where a DMA save can go):")
+    out.append("The DMA engine (v0.3 / v0.4's [dmae] lines; a buffer kind the engine writes correctly is where a DMA save can go):")
+    anyok = any(r["ok"] for r in dm)
     for k in kinds:
         into = [r for r in dm if r["dst"] == k]
         outof = [r for r in dm if r["src"] == k]
@@ -281,7 +291,11 @@ def dma_report(lines, bench_rows, dm):
         out.append("  %s%s:" % (k, (" (physical " + " / ".join("0x%08x" % x for x in ph) + ")") if ph else ""))
         if k != "game .data":
             out.append("    the engine writes it: %s" % say(into, "DMAs into it"))
-        out.append("    the engine reads it:  %s" % say([r for r in outof], "copies out of it"))
+        if anyok or not outof:
+            out.append("    the engine reads it:  %s" % say([r for r in outof], "copies out of it"))
+        else:
+            out.append("    the engine reads it:  can't tell (%d copies out of it, all wrong, and no DMA into any buffer was right)"
+                       % len(outof))
         good = [r for r in into if r["ok"] and r["kib"] >= 1024 and r["op"] in ("copy", "restore")]
         if good:
             g = max(good, key=lambda r: (r["kib"], r["mbps"]))
@@ -321,6 +335,28 @@ def dma_report(lines, bench_rows, dm):
                    "%s, core %d)" % (g["kib"], g["median"] / 1000.0, g["mbps"], g["src"], g["dst"], g["reqs"], g["core"]))
     elif not any(r["op"] == "restore" for r in dm):
         out.append("  a restore: not measured (no buffer pair the engine copies correctly)")
+    # v0.4: the wrong results read again (is it the CPU's cache?)
+    rr = [r for r in dm if not r["ok"] and r["reread_later"] is not None]
+    if rr:
+        changed = [r for r in rr if r["reread_later"] != r["verdict"] or r["reread_other"] != r["verdict"]]
+        out.append("  the wrong results read again (2 ms later after a second invalidate, and on another core): %d of %d the "
+                   "same%s" % (len(rr) - len(changed), len(rr), "" if changed else " (not the CPU's cache)"))
+        for r in changed[:6]:
+            out.append("    changed: core %d %s %s%s, %d KiB: first %s; later %s; another core %s" % (
+                r["core"], r["op"], (r["src"] + " -> ") if r["src"] else "", r["dst"], r["kib"], r["verdict"],
+                r["reread_later"], r["reread_other"]))
+    # the engine's time on DMAs that wrote nothing readable (one request of 1 MiB or more): does it move data anyway?
+    wr = [r for r in dm if not r["ok"] and r["nreq"] == 1 and r["kib"] >= 1024]
+    if wr:
+        per = sorted(r["wait"] * 1024.0 / r["kib"] for r in wr)
+        med = per[len(per) // 2]
+        out.append("  the engine's wait on wrong DMAs of one request, 1 MiB or more: median %.0f us a MiB (%d MB/s as if it "
+                   "moved the data; %d results, %.0f - %.0f us a MiB)" % (med, int(1048576 / med) if med else 0, len(per),
+                                                                         per[0], per[-1]))
+    for ln in lines:
+        if (ln.startswith("[dmae] the app's memory") or ln.startswith("[dmae] the answer") or
+                re.match(r"^\[dmae\] core \d: the system heap", ln)):
+            out.append("  " + ln[:330])
     nf = sum(r["reps"] - r["done"] for r in dm)
     out.append("  DMAEWaitDone returned FALSE %d times in %d runs" % (nf, sum(r["reps"] for r in dm)))
     for ln in lines:
