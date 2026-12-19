@@ -3248,3 +3248,30 @@ Frame = the game frame it starts on.
     python3 -I tools/yuya_borrow.py vl fighter_param_vl_yuya.bin OUT_VL
     python3 -I tools/yuya_borrow.py preview SOURCES MODEL MOT PREVIEWS --animcmd OUT
     python3 tools/exe_chain.py BASE cross_f.rpx      (step yuya_motions3)
+
+## Diag 4 and the A / B builds (report 2026-12-19: the Reset freeze, test A)
+
+**Diag 3's log** (Cemu hash 3000004d: diag 3 rebuilt on the borrowed moves' exe a9ff5d8f; test A, the user pressing
+Training's Reset): the Stand on / off three times (on flash 34A002A, onomatopoeia 34A003D, aura 34A002D made, every
+`efr` returned, Highway Star's motions 3D -> 24 -> 8A -> 3D, the off flash 34A002B; the late dumps sane: VAR_24 1 / 0),
+the Stand off from the third. Then Reset: `hbo` (the objects phase) stops (its frame function runs with its skip flag
+set in a reset's frames), `hba` / `hbc` go on for nine frames, the kill-all twice and `rst` (as in diag 2's reset),
+the re-entry (Highway Star's motion 3D twice, the four fighters' statuses -1 -> 0), two more `hba` / `hbc` frames, and
+the log ends: no Cemu error, no GX2 warning (Cemu's own bad-offset lines only at the match start), no efr (no MSC
+EffectModule call after the reset). The main loop stopped between a frame's eft calc end and the next one's start: the
+draw, the GPU's sync, the next frame's start. With diag 2's log (a reset with the Stand never shown went through, the
+first Stand-on after it hung in its frame) the pattern is: **Highway Star shown at some time, and a Training reset, in
+either order**. Highway Star's MSC after a reset does what it does in a fresh match (yuya_msc_test RS / RS2), so what is
+left is native: his model's draw or the Stand effects across the reset. Not pinned.
+
+**Diag 4** (`tools/diag_yuya_reset4_cave.py`, `S4YR4`, on a9ff5d8f; cave 0x04C43000 - 0x04C47000): diag 3 with higher caps
+(MAX_LINES 20000, HB_MAX 9000) plus `fra` (the battle frame function's start 0x02FF4E00 and its skip flag) and `drw`
+(each polygon part NU's command thread draws, NU::CommandDrawModel's execute 0x037173EC: the command, its vertex
+declaration, its mesh name object, instances, sub-draws, LR) for 8 frames after each reset and 3 after each Stand flash
+request (two caps, so the toggles can't use up the reset's lines). Checks: rpx_reloc_at exit 0 on v288, be400445,
+d0e095e6 and a9ff5d8f; check_gameplay_sites 0 of 3631 differ (0x02FF4DF8 itself is a rollback cave's entry, so `fra`
+sits on its mflr); check_loaded_words 0 ERROR; `tools/diag_yuya_reset4_test.py` 0 failed (unicorn). Cemu hash 6b43af8b.
+
+**A / B builds** (`tools/yuya_ab_variants.py`, TEST ONLY tico.mscsb): `nomodel` never shows Highway Star (every
+VisibilityModule show made 0), the effects as released; `nofx` shows him, no Stand effects (yy_fx_flash / gion / aura
+empty). `--check` replays the Stand on / off on each. Which one stops the hang says model or effects.
