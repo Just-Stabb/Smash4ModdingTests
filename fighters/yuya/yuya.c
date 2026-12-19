@@ -37504,13 +37504,51 @@ void yy_snd_stand(int on)
     }
 }
 
+// The Stand toggle is a special move (the user, 2026-12-19: "make it so turning Stand on is counted as a special move
+// and can be buffered into and cancelled from special cancellable attacks"). Its press (special pressed with shield
+// held) goes in the chain's press buffer (yy_chain_frame: bit 0x10000 of VAR_21, its yy_chain_buf() = 10 frames, as
+// Smash's own buffer) like a special's: a toggle pressed in a move's lag comes out once he can shield / air dodge (the
+// GuardOn / Guard / air dodge checks read the buffer too), and the chain cancels into it as into a special
+// (yy_chain_toggle).
+int yy_tog_buffered()
+{
+    return (int)WorkModuleF(0, 0x0f000315) / 0x10000 % 0x2;
+}
+
+void yy_tog_used()
+{
+    int b;
+    b = (int)WorkModuleF(0, 0x0f000315);
+    if (b / 0x10000 % 0x2)
+    {
+        WorkModule(0, (float)(b - 0x10000), 0x0f000315);
+    }
+}
+
+// the chain's cancel into the toggle (step 4, a special: the chain ends there): the ground toggle's GuardOff, or in the
+// air the air switch's held Fall, on frame 1 of the toggle's clock
+void yy_chain_toggle()
+{
+    yy_tog_t = 0x1;
+    if (global18 == 0)
+    {
+        func_16(0x1d, 0x1);
+    }
+    else
+    {
+        yy_tog_air = 0x1;
+        func_16(0xe, 0);
+    }
+}
+
 // shield + special on the ground (GuardOn / Guard's loops): the toggle, through GuardOff
 int yy_toggle_check()
 {
     if (global18 == 0)
     {
-        if (ControlModule(0x2710, 0x1))
+        if (ControlModule(0x2710, 0x1) || yy_tog_buffered())
         {
+            yy_tog_used();
             yy_tog_t = 0x1;
             func_16(0x1d, 0x1);
             return 0x1;
@@ -37572,8 +37610,9 @@ int yy_air_check()
     {
         if (WorkModule(0x6, 0x11000002) <= yy_air_window())
         {
-            if (ControlModule(0x2710, 0x1))
+            if (ControlModule(0x2710, 0x1) || yy_tog_buffered())
             {
+                yy_tog_used();
                 yy_tog_t = 0x1;
                 yy_tog_air = 0x1;
                 HitModule(0x2710, 0);       // the air dodge's intangibility ends with it
@@ -37964,14 +38003,20 @@ void yy_chain_frame()
     int t;
     int k;
     int tgt;
+    int nw;
     cur = global24 & 0xf07e;
     buf = (int)WorkModuleF(0, 0x0f000315);
     k = (int)WorkModuleF(0, 0x0f000316);
     t = k % 0x40;
     last = k / 0x40;
-    if (cur & ~last)
+    nw = cur & ~last;
+    if (ControlModule(0x2710, 0x1) && ControlModule(0x2710, 0x3))
     {
-        buf = cur & ~last;                  // a new press: kept yy_chain_buf() frames of his status
+        nw = nw | 0x10000;                  // the Stand toggle's press (special with shield held): a special's step
+    }
+    if (nw)
+    {
+        buf = nw;                           // a new press: kept yy_chain_buf() frames of his status
         t = yy_chain_buf();
     }
     st = (int)WorkModuleF(0, 0x0f000317);
@@ -37993,6 +38038,14 @@ void yy_chain_frame()
         }
         else if (step > 0 && st / 0x8 % 0x2)
         {
+            if (buf / 0x10000 % 0x2 && (step < 0x4 || step == 0x5) && yy_rush_on == 0)
+            {
+                WorkModule(0, (float)(st % 0x20 + 0x20 * 0x4), 0x0f000317);
+                WorkModule(0, 0.0f, 0x0f000315);
+                WorkModule(0, (float)(0x40 * cur), 0x0f000316);
+                yy_chain_toggle();          // the toggle, as a special: before the specials (its press is one)
+                return;
+            }
             tgt = yy_chain_pick(cur | buf, step);
             if (tgt > 0)
             {
@@ -38105,6 +38158,7 @@ void yy_charge_shake(int m)
 // ---------------------------------------------------------------------------------------------------------------
 
 int yy_rush_on;             // 1: a Stand Rush asked / running (VAR_31 1 or 2)
+int yy_rush_ad;             // no air dodge from the Stand Rush's shield press: 1 still held, 2 let go (yy_rush_ad_frame)
 int yy_rush_t;              // frames since the ask (the pause's answer is waited for)
 int yy_n_cmd;               // 1: the Stand-on command grab caught (CatchPull -> CatchWait -> its throw)
 int yy_n_grab;              // 1: the command grab's Catch (0x35) is the special's (yy_n_grab_main)
@@ -38338,6 +38392,7 @@ int yy_rush_check()
     }
     yy_rush_on = 0x1;
     yy_rush_t = 0;
+    yy_rush_ad = 0x1;                       // its shield press is not an air dodge (yy_rush_ad_frame)
     yy_set(6, -1.0f);                       // the scripts' cue (tools/yuya_specials_acmd.py)
     yy_set(7, 1.0f);                        // Highway Star goes on alone from here
     return 0x1;
@@ -38809,10 +38864,41 @@ void yy_hi_loop()
 
 // every frame (yy_publish): the modes' ends Yuya acts on, "move only" during a Stand Rush, the slow fall's reset, the
 // command grab's throw
+// the user (2026-12-19): "Make it so Stand Rush disables airdodge during activation". The shield press that starts a
+// Stand Rush would otherwise come out as an air dodge once he is free in the air (Fall). The air dodge (transition
+// group 0x1f00000d, Airdodge 0x1e00003d) is off from that press while the button stays held, and after it is let go
+// until the next press (a press that is held again is a new one: it dodges). The buffered old press can't fire after the
+// pause that way. Nothing else is touched: a grounded Stand Rush, the other air moves, the dodge on a fresh press.
+void yy_rush_ad_frame()
+{
+    int m;
+    int held;
+    if (yy_rush_ad == 0)
+    {
+        return;
+    }
+    held = ControlModule(0x2710, 0x3);
+    m = MotionModule(0x7);
+    if (m != 0x25f && m != 0x260 && m != 0x263 && m != 0x264)
+    {
+        if (yy_rush_ad == 0x1 && held == 0)
+        {
+            yy_rush_ad = 0x2;               // free and let go: the next press is a new one
+        }
+        else if (yy_rush_ad == 0x2 && held)
+        {
+            yy_rush_ad = 0;                 // pressed again: the dodge is his
+            return;
+        }
+    }
+    WorkModule(0x1a, 0x1f00000d);
+}
+
 void yy_specials_frame()
 {
     float md;
     int st;
+    yy_rush_ad_frame();                     // the Stand Rush's shield press is no air dodge
     md = yy_var(7);
     if (md > 8.5f && md < 9.5f)
     {
@@ -38869,6 +38955,7 @@ void yy_specials_shift(int s)
     if (s == 0xb1 || s == 0x14f)
     {
         yy_mode_reset();                    // KO, or the entry (a new life, Training's reset): nothing runs on
+        yy_rush_ad = 0;
     }
     else if (yy_rush_on && yy_hide_status(s))
     {

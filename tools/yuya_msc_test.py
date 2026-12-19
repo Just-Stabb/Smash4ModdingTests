@@ -1652,7 +1652,35 @@ def special_checks(path, cpath):
           (y.var(0), y.var(7), y.G('yy_rush_on')) == (0.0, 0.0, 0), str((y.var(0), y.var(7))))
     y.calls = []
     y.run('func_82')
-    check('Q after it: no group switched off', y.count(0x16, (0x1A,)) == 0)
+    check('Q after it: only the air dodge (1F00000D) off while the Stand Rush\'s shield press is held (the user, '
+          '2026-12-19)', [c[1] for c in y.calls if c[0] == 0x16 and c[1][0] == 0x1A] == [(0x1A, 0x1F00000D)],
+          str([c[1] for c in y.calls if c[0] == 0x16]))
+    y.pressed = set()
+    y.calls = []
+    y.run('func_82')
+    let_go = (y.count(0x16, (0x1A, 0x1F00000D)), y.G('yy_rush_ad'))
+    y.calls = []
+    y.run('func_82')
+    still = y.count(0x16, (0x1A, 0x1F00000D))
+    y.pressed = {3}
+    y.calls = []
+    y.run('func_82')
+    again = (y.count(0x16, (0x1A,)), y.G('yy_rush_ad'))
+    check('Q Stand Rush air dodge: let go still off (the buffered press can\'t dodge), a new press dodges, then no '
+          'group off', let_go == (1, 2) and still == 1 and again == (0, 0), str((let_go, still, again)))
+    y.pressed = {3}
+    y.run('func_2277')
+    y.motion, y.mframe = 0x25F, 20.0
+    y.run('yy_s_loop')
+    y.calls = []
+    y.run('func_82')
+    in_move = y.count(0x16, (0x1A, 0x1F00000D))
+    y.shift(0xB1)
+    y.calls = []
+    y.run('func_82')
+    check('Q Stand Rush air dodge: off from the split on, cleared by a KO',
+          in_move == 1 and y.G('yy_rush_ad') == 0 and y.count(0x16, (0x1A, 0x1F00000D)) == 0,
+          str((in_move, y.G('yy_rush_ad'))))
     # Q: a hit during the split: Stand off; a hit on Highway Star: his damage is Yuya's, Stand off
     for how in ('Yuya hit', 'Highway Star hit'):
         y = spec_yuya(path, cpath)
@@ -3267,6 +3295,62 @@ def chain_checks(path, cpath, tpath, tcpath):
     y = mk(on=0.0)
     fr(y, hit=1)
     check('Z Stand off: jab hit, up smash pressed -> up smash', fr(y, HI4) == [(0x31, 1)])
+    # the Stand toggle is a special (the user, 2026-12-19): its press (special with shield held) is buffered like a
+    # special's and the chain cancels into it (ground: GuardOff 0x1D; air: the air switch's held Fall), ending the chain
+    def tog(y, cmd=0, stop=0, hit=0):
+        y.pressed = {1, 3}
+        r = fr(y, cmd, stop, hit)
+        y.pressed = set()
+        return r
+    for what, st, air, want, tair in (('jab', 0x25, False, (0x1D, 1), 0), ('forward tilt', 0x28, False, (0x1D, 1), 0),
+                                      ('side smash', 0x2D, False, (0x1D, 1), 0), ('aerial', 0x34, True, (0xE, 0), 1)):
+        y = mk(air, st)
+        fr(y, hit=1)
+        got = tog(y, SS)
+        check('Z Stand toggle: %s (0x%X) hit, special pressed with shield held -> the toggle %s, before the special'
+              % (what, st, 'GuardOff' if not air else 'held Fall'),
+              got == [want] and y.G('yy_tog_t') == 1 and y.G('yy_tog_air') == tair and
+              int(var(y, 0x0F000317)) // 32 == 4 and var(y, 0x0F000315) == 0.0,
+              str((got, y.G('yy_tog_t'), y.G('yy_tog_air'), var(y, 0x0F000317))))
+    y = mk(s=0x153)
+    fr(y, hit=1)
+    check('Z Stand toggle: from a special -> nothing (forward only)', tog(y, SH) == [] and y.G('yy_tog_t') == 0)
+    y = mk()
+    y.gset('yy_rush_on', 1)
+    y.floats[VAR + 7] = 1.0
+    fr(y, hit=1)
+    check('Z Stand toggle: Stand Rush on (no specials) -> nothing', tog(y, SS) == [] and y.G('yy_tog_t') == 0)
+    y = mk()
+    seq = [tog(y), fr(y), fr(y, hit=1, stop=1), fr(y, stop=1), fr(y)]
+    check('Z Stand toggle buffered: pressed in the startup, the hit 2 frames later -> the toggle on the first open frame',
+          seq[:-1] == [[]] * 4 and seq[-1] == [(0x1D, 1)], str(seq))
+    y = mk()
+    seq = [tog(y)] + [fr(y) for _ in range(CH_BUF - 1)] + [fr(y, hit=1)]
+    check('Z Stand toggle buffered: older than %d frames -> nothing' % CH_BUF, all(g == [] for g in seq), str(seq))
+    y = mk()
+    fr(y, hit=1)
+    y.pressed = {1}
+    got = fr(y, SS)
+    y.pressed = set()
+    check('Z Stand toggle: special alone (no shield) -> the special, not the toggle', got == [(0x153, 1)], str(got))
+    # out of a move's lag (no chain): the press buffered, then the shield (GuardOn) toggles without a new press
+    y = mk(s=0x2A)
+    tog(y)
+    fr(y)
+    y.shift(0x1B)
+    y.requests = []
+    y.run('func_400')
+    check('Z Stand toggle buffered out of lag: pressed 2 frames before GuardOn -> GuardOn toggles (no new press), the '
+          'buffer used', y.requests == [(0x1D, 1)] and y.G('yy_tog_t') == 1 and var(y, 0x0F000315) == 0.0,
+          str((y.requests, var(y, 0x0F000315))))
+    y = mk(s=0x2A)
+    tog(y)
+    for _ in range(CH_BUF):
+        fr(y)
+    y.shift(0x1B)
+    y.requests = []
+    y.run('func_400')
+    check('Z Stand toggle buffered out of lag: %d frames old -> no toggle' % CH_BUF, y.requests == [], str(y.requests))
     # the hit: shielded counts the same (AttackModule 0x2726 is hurtbox or shield); a whiff never opens it
     y = mk()
     got = [fr(y, S3 if k % 3 == 0 else 0) for k in range(40)]

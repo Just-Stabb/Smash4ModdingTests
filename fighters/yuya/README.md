@@ -3487,3 +3487,37 @@ expression.bin.
     python3 -I tools/yuya_tico_joints.py OLD/tico/game.bin VANILLA/rosetta/.../tico/game.bin OUT/game.bin --report
     python3 -I tools/yuya_tico_joints.py --all-commands OLD/tico/effect.bin VANILLA/.../tico/effect.bin OUT/effect.bin
     python3 -I tools/hitbox_plane.py MODEL/tico/c00 MOTION/tico/main.pac OUT/game.bin --weapon
+
+## Stand Rush air dodge, the Stand toggle as a special (requests 2026-12-19)
+
+**"Make it so Stand Rush disables airdodge during activation."** The shield press that splits a side / down special
+into a Stand Rush (`yy_rush_check`) would come out as an air dodge as soon as Yuya is free in the air (Fall), held or
+buffered. `yy_rush_ad_frame()` (from `yy_specials_frame`, every frame) turns the Airdodge transition group
+(`0x1f00000d`, Airdodge `0x1e00003d`; reference/msc-note-sheet/STransGroup_ID.csv) off from that press on, while the
+button stays held, and after it is let go until the next press. A held button pressed again is a new press, and the dodge
+is his again. The buffered old press can't fire after the pause. A KO / entry clears it. Nothing else changes: the
+G8 rule (no specials while Highway Star finishes alone), the ground (his shield there is untouched) and the other air
+moves stay as they were.
+
+**"Make it so turning Stand on is counted as a special move and can be buffered into and cancelled from special
+cancellable attacks."**
+- **A chain step.** The toggle's press (special pressed with shield held) is a special in the cancel chain (G9): from a
+  jab, tilt, smash or aerial that hit or was shielded, it cancels into the toggle. On the ground that is the toggle's
+  GuardOff (`func_16(0x1D)`). In the air it is the air switch's held Fall (`func_16(0xE)`, `yy_tog_air`). It is taken
+  before the special the same press would give.
+- **Counted as a special.** It is step 4, so the chain ends there. It doesn't come out of a special (forward only), or
+  during a Stand Rush (G8's no-specials rule). Special without shield is still the special.
+- **Buffered** like the chain's presses. The press is kept in VAR_21 (bit `0x10000`, besides the command flags) for
+  `yy_chain_buf()` = 10 frames of his status (hitlag doesn't age it). It fires on the chain's first open frame. Out of a
+  move's lag with no chain, the GuardOn / Guard toggle check (`yy_toggle_check`) and the air dodge's switch
+  (`yy_air_check`) read the buffer as well as the press. Shield + special pressed in lag toggles when he can shield,
+  with no new press. A press older than the buffer is dropped. A toggle uses up the buffered press (`yy_tog_used`).
+- The toggle's own clock, sounds and footprint end are unchanged (`yy_toggle_step` / `yy_air_step`).
+
+**Checks** (`tools/yuya_msc_test.py`):
+- Q: only 0x1f00000d is off while the press is held; it stays off after the button is let go; a new press dodges; it is
+  off from the split; a KO clears it.
+- Z: the toggle cancels from jab / tilt / smash (GuardOff) and an aerial (held Fall), before the special, VAR_23 step
+  asked 4. It doesn't come out of a special or a Stand Rush; special alone is the special.
+- Z, buffering: buffered from the startup (fires after hitlag); dropped after 10 frames; out of lag into GuardOn (fires,
+  the buffer used; not when 10 frames old).
