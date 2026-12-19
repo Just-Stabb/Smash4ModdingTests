@@ -48,6 +48,7 @@ msc-feet: the same change on a built tico effect.bin (one with the old ACMD prin
 their impacts kept on their frames (what `scripts` makes now). Run it on the pre-hitfx effect.bin, then hitfx.
 
   python3 -I tools/yuya_fx.py hits-redo IN_EFFECT_DIR ECMN_XFBIN OUT_EFFECT_DIR
+  python3 -I tools/yuya_fx.py fx-redo IN_EFFECT_DIR ECMN_XFBIN OUT_EFFECT_DIR   (the hits and the Stand flashes)
   python3 -I tools/yuya_fx.py drop-lines IN_EFFECT_BIN OUT_EFFECT_BIN
 
 hits-redo (report 2026-12-19): a built bank's seven hit sets (PtcYuyaHit* / PtcYuyaInk*) made again in place from
@@ -102,36 +103,60 @@ FOREVER = 0x7FFFFFFF
 # - the keys' times: scale's middle key at its +0x6C (0.5); colour's at 50 % (not found in the record: approximated).
 # Left out: the distortion (record 5, ecmn_ptcl_hitsimble07: a refraction disc; the bank has no refraction shader).
 RING, GLOW, SHOCK, FLAME, LINES, STREAK, WAVE = 'ring', 'glow', 'shock', 'flame', 'lines', 'streak', 'wave'
-STAND_AURA = 0.8         # 4hws01_constParam standAuraScale (Highway Star's: the common Stand effects' size)
-BILL = 10.0 * STAND_AURA  # a billboard's base (units): ASBR's 1 m quad at 0.1
+# Report 2026-12-19 (docs/asbr-particle-code.md, the records read from ASBR's code): the old reading's sizes, times and
+# fades were wrong. Now, per piece: `scale` = its HALF size in Smash units at ASBR's scale 1 (cm / 10; the flashes
+# measure at 0.95 - 1.0 in the clips, not standAuraScale's 0.8), drawn at FLASH_CALL (tico.c calls them at his size
+# 1.15: divided out, so they keep ASBR's size against Yuya); eft's quad is +-0.5 (cross_f 0x04A66B9C), so its scale is
+# the full width: 2 x the half size. `smid` / `cmid` / `asec`: the scale / colour / alpha keys' middle times (curves
+# piecewise linear through them); `delay`: the spawn frame (ASBR's 33 ms = 2 frames); alpha keys are the records' with
+# their own fades folded in, ring / shock / lines cut at the life's end at alpha 1 (no FADE_TAIL); `blend` 1 additive,
+# 0 alpha blend, 'cut' no blend cut by the texture's alpha (eft: alpha blend over a 0 / 1 texture)
+STAND_AURA = 0.8         # 4hws01_constParam standAuraScale: NOT applied (the clips measure 0.95 - 1.0: doc section 4)
+FLASH_CALL = 1.15        # the size tico.c / yuya.c call the flashes at (his size)
+BILL = 2.0 / FLASH_CALL  # full width per unit of half size, at that call
+RING_OUT = 0.98          # the ring's outer radius in its texture (of the half size)
+RING_LINE = 0.9918       # its inner radius, of the outer (doc section 5: a line about 1 cm wide, not a band)
+RING_TEX_FLASH = 512     # a line that thin needs the texels
 SLICES = 3
-# a billboard's UV track: (V offset, V scale) at its samples, a sample every 2 ASBR frames (4 game frames)
+# a billboard's UV track: (V offset, V scale) at its samples, one every 2 game frames (the doc: one an ASBR frame;
+# the first build took 4), held at the last
 UV_RING20 = [(-0.075 * i, 1.0) for i in range(11)]                                 # ecmn_bd_hitsimblering20f_00
 UV_RING10 = [(-0.75 + 0.0966 * i, 1.0) for i in range(6)]                          # ecmn_bd_hitsimblering10f_00
 UV_SHOCK = [(0.0, 1.0), (0.133, 2.17), (0.267, 2.92), (0.4, 3.36), (0.533, 3.58), (0.667, 3.75), (0.8, 4.0)]  # shock00
+FLAME_FAN = 9.13 * 1.5   # the flame fan's reach (mesh y 0.26 - 9.13 units) x its size factor's mean (1 + rand[0, 1))
+LINE_K = 1.5             # the black lines' size factor's mean (1 + rand[0, 1))
 STAND_ON = [
-    dict(kind=RING, life=24, base=BILL, scale=(2.0, 2.2, 2.4), uv=UV_RING20,
-         colour=((1, 1, 1), (0.918, 0.875, 0.705), (0.749, 0.728, 0.162)), alpha=(1.0, 1.0, 1.0)),
-    dict(kind=GLOW, life=12, base=BILL, scale=(6.0, 8.0, 10.0),
-         colour=((1, 1, 1), (0.851, 0.911, 1.0), (0.839, 0.902, 1.0)), alpha=(1.0, 0.518, 0.0)),
-    dict(kind=SHOCK, life=16, base=BILL, scale=(2.0, 2.4, 2.8), uv=UV_SHOCK,
-         colour=((0.792,) * 3, (0.8,) * 3, (0.8,) * 3), alpha=(1.0, 1.0, 1.0)),
-    dict(kind=FLAME, life=10, base=BILL, scale=(0.5, 1.0, 1.5), count=4,
-         colour=((0.988, 0.702, 0.09),) * 3, alpha=(0.432, 0.423, 0.0)),
-    dict(kind=LINES, life=8, base=(BILL, BILL), scale=((0.2, 1.0), (0.25, 1.5), (0.3, 2.0)), count=50,
-         colour=((0, 0, 0),) * 3, alpha=(1.0, 1.0, 1.0)),
+    dict(kind=RING, life=24, delay=2, base=BILL, scale=tuple(r / RING_OUT for r in (12.86, 14.14, 15.43)), smid=0.477,
+         uv=UV_RING20, slices=6, colour=((1, 1, 1), (0.918, 0.875, 0.705), (0.749, 0.728, 0.162)), cmid=0.545,
+         alpha=(1.0, 1.0, 1.0), asec=(0.5, 1.0), blend='cut'),
+    dict(kind=GLOW, life=12, delay=2, base=BILL, scale=(9.0, 12.0, 15.0), smid=0.477,
+         colour=((0.851, 0.911, 1.0), (0.851, 0.911, 1.0), (0.839, 0.902, 1.0)), cmid=0.5,
+         alpha=(0.518, 0.155, 0.0), asec=(0.7, 0.7), blend=1),     # 0.518 -> 0 x the fade over the last 30 %
+    dict(kind=SHOCK, life=16, delay=2, base=BILL, scale=((10.6, 12.3), (12.8, 14.8), (14.9, 17.2)), smid=0.477,
+         uv=UV_SHOCK, colour=((0.792,) * 3, (0.8,) * 3, (0.8,) * 3), cmid=0.545, alpha=(1.0, 1.0, 1.0), asec=(0.5, 1.0),
+         blend=0),
+    dict(kind=FLAME, life=15, delay=2, base=BILL, scale=tuple(FLAME_FAN * k for k in (0.5, 1.0, 1.5)), smid=0.456,
+         count=4, colour=((0.988, 0.702, 0.09),) * 3, cmid=0.6, alpha=(0.432, 0.423, 0.0), asec=(0.6, 0.6), blend=1),
+    dict(kind=LINES, life=8, delay=2, emit=11, base=BILL,
+         scale=tuple((x * LINE_K, y * LINE_K) for x, y in ((0.71, 3.82), (0.89, 5.73), (1.07, 7.65))), smid=0.477,
+         count=8, colour=((0, 0, 0),) * 3, cmid=0.5, alpha=(1.0, 1.0, 1.0), asec=(0.5, 1.0), blend=0, radius=5.6),
 ]
 STAND_OFF = [
-    dict(kind=RING, life=20, base=BILL, scale=(2.5, 1.5, 0.5), uv=UV_RING10,
-         colour=((1, 1, 1), (0.918,) * 3, (1, 1, 1)), alpha=(1.0, 1.0, 1.0)),
-    dict(kind=GLOW, life=16, base=BILL, scale=(10.0, 8.0, 1.0),
-         colour=((1.0, 0.949, 0.369), (0.949, 1.0, 0.404), (0.973, 1.0, 0.847)), alpha=(0.06, 0.261, 0.074)),
-    dict(kind=SHOCK, life=16, base=BILL, scale=(0.8, 1.0, 1.2), uv=UV_SHOCK,
-         colour=((0.792,) * 3, (0.8,) * 3, (0.8,) * 3), alpha=(1.0, 1.0, 1.0)),
-    dict(kind=FLAME, life=10, base=BILL, scale=(1.0, 0.6, 0.2), count=5,
-         colour=((0.988, 0.702, 0.09),) * 3, alpha=(0.494, 0.486, 0.0)),
-    dict(kind=LINES, life=8, base=(BILL, BILL), scale=((0.2, 1.0), (0.25, 1.5), (0.3, 2.0)), count=50,
-         colour=((0, 0, 0),) * 3, alpha=(1.0, 1.0, 1.0)),
+    dict(kind=RING, life=20, delay=3, base=BILL, scale=tuple(r / RING_OUT for r in (16.07, 9.64, 3.21)), smid=0.408,
+         uv=UV_RING10, slices=6, colour=((1, 1, 1), (0.918,) * 3, (1, 1, 1)), cmid=0.545, alpha=(1.0, 1.0, 1.0),
+         asec=(0.5, 1.0), blend='cut'),
+    dict(kind=GLOW, life=16, delay=2, base=BILL, scale=(15.0, 12.0, 1.5), smid=0.477,
+         colour=((1.0, 0.949, 0.369), (0.949, 1.0, 0.404), (0.973, 1.0, 0.847)), cmid=0.755,
+         alpha=(0.06, 0.261, 0.0), asec=(0.755, 0.755), blend=1),
+    dict(kind=SHOCK, life=16, delay=14, base=BILL, scale=((4.25, 4.92), (5.31, 6.15), (6.38, 7.38)), smid=0.477,
+         uv=UV_SHOCK, colour=((0.792,) * 3, (0.8,) * 3, (0.8,) * 3), cmid=0.545, alpha=(1.0, 1.0, 1.0), asec=(0.5, 1.0),
+         blend=0),
+    dict(kind=FLAME, life=15, delay=2, base=BILL, scale=tuple(FLAME_FAN * k for k in (1.0, 0.6, 0.2)), smid=0.459,
+         count=5, colour=((0.988, 0.702, 0.09),) * 3, cmid=0.218, alpha=(0.494, 0.486, 0.0), asec=(0.218, 0.218),
+         blend=1),
+    dict(kind=LINES, life=8, delay=5, emit=12, base=BILL,
+         scale=tuple((x * LINE_K, y * LINE_K) for x, y in ((0.71, 3.82), (0.89, 5.73), (1.07, 7.65))), smid=0.477,
+         count=8, colour=((0, 0, 0),) * 3, cmid=0.5, alpha=(1.0, 1.0, 1.0), asec=(0.5, 1.0), blend=0, radius=5.6),
 ]
 # ecmn_stand_rush00 (spawned on the player, trall / spine1, without standAuraScale: base 10). Its billboards' UV
 # tracks (11 samples, one every 2 ASBR frames): bd_shock00 the shock's (UV_SHOCK); bd_hitsimble08 wave01 at U scale 3,
@@ -141,15 +166,15 @@ UV_RUSH_RING = [(-0.075 * i, 1.0) for i in range(11)]
 STAND_RUSH = [
     dict(kind=STREAK, life=20, base=(20.0, 30.0), scale=((0.1, 1.0), (0.1, 0.5), (0.1, 0.1)), count=8,
          colour=((0.961,) * 3, (1, 1, 1), (1, 1, 1)), alpha=(1.0, 1.0, 0.0)),
-    dict(kind=SHOCK, life=20, base=10.0, scale=(1.5, 2.0, 2.5), uv=UV_SHOCK,
-         colour=((1, 1, 1),) * 3, alpha=(1.0, 1.0, 0.0)),
-    dict(kind=WAVE, life=20, base=10.0, scale=(2.0, 2.5, 3.0), uv=UV_RUSH_WAVE,
-         colour=((1, 1, 1),) * 3, alpha=(0.821, 0.8, 0.0)),
-    dict(kind=RING, life=20, base=10.0, scale=(2.0, 2.2, 2.4), uv=UV_RUSH_RING,
-         colour=((1, 1, 1), (0.918,) * 3, (0.749,) * 3), alpha=(1.0, 1.0, 1.0)),
+    # doc section 5 (report 2026-12-19): half sizes at scale 1, life 20 - 30 (25), alpha 1 -> 0 from 0.625
+    dict(kind=SHOCK, life=25, base=2.0, scale=((8.0, 9.2), (10.6, 12.3), (13.3, 15.4)), smid=0.407, uv=UV_SHOCK,
+         colour=((1, 1, 1),) * 3, alpha=(1.0, 1.0, 0.0), asec=(0.625, 0.625), blend=0),
+    dict(kind=WAVE, life=25, base=2.0, scale=(11.9, 14.8, 17.8), smid=0.407, uv=UV_RUSH_WAVE,
+         colour=((1, 1, 1),) * 3, alpha=(0.821, 0.8, 0.0), asec=(0.625, 0.625), blend=0),
+    dict(kind=RING, life=20, base=2.0, scale=tuple(r / RING_OUT for r in (12.86, 14.14, 15.43)), smid=0.477,
+         uv=UV_RUSH_RING, colour=((1, 1, 1), (0.918,) * 3, (0.749,) * 3), cmid=0.545, alpha=(1.0, 1.0, 1.0),
+         asec=(0.5, 1.0), blend=1),
 ]
-FADE_TAIL = 0.7          # alpha held at its last key to 70 % of the life, then to 0 (ASBR's pieces cut at their life
-                         # end; an added fade, approximated)
 
 # ---------------------------------------------------------------- the hit effects (ecmn_common_hit00 - 03)
 # ASBR's hit effect by the attack's damage block (4fgm01prm / 4hws01prm, +0x5C: 6 hit00 light, 7 hit01 medium, 8
@@ -164,10 +189,17 @@ FADE_TAIL = 0.7          # alpha held at its last key to 70 % of the life, then 
 # slices (emitters one after another, each with its cell baked). The model pieces (ptcl_hitsimble12: the 3D spike
 # star hitsimble13 with spark05 sliding along it; ptcl_line01: the line fan) are baked to front-view textures.
 HIT_L, HIT_M, HIT_H, HIT_RUSH = 'L', 'M', 'H', 'R'
-HIT_BILL = 10.0          # a billboard: ASBR's 1 m quad at 0.1 (as the flashes; no standAuraScale on a victim)
-HIT_SIZE = 0.5           # the call's size: hit00's star (3 -> 0.8 -> 0.9 of the quad) at 40 - 45 cm, as clip e3 shows it
-#                          (ASBR's own call scale is not in the data: fitted to the clip, approximated)
+HIT_SIZE = 0.5           # the scripts' call size (Graphic_Effect2 Size), kept so no script changes
+HIT_CALL = 1.1           # ASBR's hit call scale as measured (doc section 4: about 1.1 - 1.2 in 4744c405; not in the data)
+HIT_BILL = 2.0 * HIT_CALL / HIT_SIZE  # report 2026-12-19: a default piece's scale keys are its HALF sizes in units at
+#                          ASBR's scale 1 (doc section 6: the +-15 cm pieces 1.5 x the key); eft's quad is +-0.5, so the
+#                          full width is 2 x that, x HIT_CALL, / the call's HIT_SIZE. (The first build's 10 x 0.5 drew
+#                          5 x the key wide: 1.5 x too big.) Pieces with their own base (the models baked to textures:
+#                          star13, the sparks, line01) keep it: their sizes are open (doc "Still open")
 HIT_SLICES = 3           # a flipbook drawn as this many cells
+HIT_STAR_BASE = 40.0     # the spike star (hitsimble13 baked: its texture's half is 135 cm): 27 fitted to clip e3 before;
+#                          1.5x that for the clips' bigger yellow stars (the data's 135 cm x key x 1.1 would be ~59)
+HIT_YELLOW = (1.0, 0.85, 0.3)   # the sparks / line fan (spark05: orange as its mean; the clips' streaks yellow)
 TEX_TINT = {'ecmn_spark05': (0.914, 0.533, 0.165), 'ecmn_spark06': (0.882, 0.412, 0.043),
             'ecmn_smoke_line00': (0.855, 0.855, 0.855)}         # alpha-weighted means (textures: #E9882A etc.)
 STAR05_CELLS = 4         # bd_hitsimble05: hit_effect00's 2 x 2 cells, one a sample (4 samples over the life)
@@ -176,10 +208,10 @@ STAR05_CELLS = 4         # bd_hitsimble05: hit_effect00's 2 x 2 cells, one a sam
 # (clip e3 2.87 - 3.24 s). The first build wrapped hitring00 (a strip of spikes over white) round a band from 0.55 to
 # 0.98 of the half size: a thick ring of teeth, at about half that size, held 40 frames (the "yellow dial" of the
 # report). The band and the base are fitted to the clip (ASBR's ring width and call scale are not in the data read):
-RING_BAND = (0.94, 0.985)  # the ring's inner / outer radius (of the half size): the texture's V across it
-RING_BASE = 27.0           # its billboard base at a call of 1 (x the call's HIT_SIZE 0.5: 27 -> 33 units across at
-#                            scale 2 -> 2.5, as clip e3 measures it against Yuya's 18.6 units)
-RING_TEX = 256             # its texture (a thin band needs more than the 128 of the others)
+# Report 2026-12-19 (doc sections 5 / 6): the record's radius is 6.43 x the key (12.86 -> 16.07 @0.47 -> 19.29 at keys
+# 2 -> 2.5 -> 3) x HIT_CALL; a line (RING_LINE of RING_OUT), cut by the texture's alpha (no blend)
+RING_BASE = 6.43 * HIT_CALL * 2.0 / RING_OUT / HIT_SIZE   # full width per key at the call
+RING_TEX = 512             # its texture (the line is under 1 % of the radius)
 RING_SLICES = 3            # its V scroll in three steps (the heavy flash set is then 16 emitters, eft's most)
 RING_V = -0.756            # the billboard's V offset at its life's end (21 samples of -0.0378: ecmn.xfbin's track)
 
@@ -194,37 +226,49 @@ def hit_pieces(level):
     life (game frames), scale keys ((x, y) x 3), colour (rgb x 3), alpha (x 3), blend (1 add, 0 alpha), count,
     radius (an emission circle, units), speed (units a frame, outward), spin (a random turn)"""
     g = {HIT_L: 1, HIT_M: 2, HIT_H: 3, HIT_RUSH: 1}[level]
-    s05, s06 = TEX_TINT['ecmn_spark05'], TEX_TINT['ecmn_spark06']
-    glow_s = {1: _k(1, 2.5, 4), 2: _k(2, 4, 6), 3: _k(3, 5, 7)}[g]
+    # report 2026-12-19 (the coordinator's review of the compare): ASBR's hits read as bright yellow / white stars with
+    # long yellow streaks (clips e3, 4744c405), brighter and bigger than the records drawn as eft draws them (ASBR adds
+    # glare / bloom; its spark textures' orange means came out orange here). The clips win: the glow's colour keys
+    # whitened toward its core, the star, sparks, spikes and line fan yellow (HIT_YELLOW) and additive (the spikes'
+    # material is dst 177, alpha blend: drawn additive as the clips show), the star 1.5x, the long spikes half
+    y_star = ((1.0, 0.95, 0.55), (1.0, 0.8, 0.2), (1.0, 0.6, 0.08))
+    # report 2026-12-19: half sizes in units (doc section 6), middle times from the records
+    glow_s = {1: _k(1.5, 3.75, 6), 2: _k(3, 6, 9), 3: _k(4.5, 7.5, 10.5)}[g]
     glow_a = {HIT_L: 0.66, HIT_M: 0.562, HIT_H: 0.546, HIT_RUSH: 0.66}[level]
+    glow_t = {HIT_L: 0.27, HIT_M: 0.34, HIT_H: 0.26, HIT_RUSH: 0.27}[level]
     flash = [
-        # bd_add_particle00: particle01's falloff (UV scale 2, mirrored), the orange glow
-        dict(kind='bb', tex='glow', life=16, scale=[(v, v) for v in glow_s],
-             colour=((1, .559, .235), (1, .749, .216), (1, .898, .22)), alpha=(1.0, glow_a, 0.0), blend=1),
+        # bd_add_particle00: particle01's falloff (UV scale 2, mirrored), the orange glow; its fade-out over the last 30 %
+        # folded into the last key's ramp
+        dict(kind='bb', tex='glow', life=16, scale=[(v, v) for v in glow_s], smid=0.48,
+             colour=((1, .9, .55), (1, .75, .25), (1, .8, .15)), cmid=glow_t, alpha=(1.0, glow_a, 0.0),
+             asec=(glow_t, glow_t), blend=1),
         # ptcl_hitsimble12: hitsimble13's spikes, spark05 sliding out along them (7 frames: 14), x 0.7 (L / R) or 1
-        dict(kind='bb', tex=['star13_%d' % k for k in range(HIT_SLICES)], life=14, base=27.0,
-             scale=[(0.7 if level in (HIT_L, HIT_RUSH) else 1.0,) * 2] * 3, colour=(s05,) * 3,
+        dict(kind='bb', tex=['star13_%d' % k for k in range(HIT_SLICES)], life=14, base=HIT_STAR_BASE,
+             scale=[(0.7 if level in (HIT_L, HIT_RUSH) else 1.0,) * 2] * 3, colour=y_star,
              alpha=(1.0, 1.0, 1.0), blend=1, count=2 if level == HIT_H else 1),
         # particle03: spark05 streaks (the 5.4 x 30 cm model), speed 20 cm an ASBR frame
-        dict(kind='dir', tex='spark05', life={1: 20, 2: 16, 3: 16}[g], base=(0.54, 3.0),
+        dict(kind='dir', tex='spark05', life={1: 20, 2: 16, 3: 16}[g], base=(0.54, 3.0), delay=2,
              scale={1: ((0.7, 4), (0.4, 2), (0, 0)), 2: ((1.5, 4), (0.75, 2), (0, 0)),
                     3: ((2, 5), (1, 5), (0, 0))}[g],
-             colour=(s05,) * 3, alpha=(1.0, 1.0, 0.0), blend=1, speed=1.0,
+             colour=(HIT_YELLOW,) * 3, alpha=(1.0, 1.0, 0.0), blend=1, speed=1.0,
              count={HIT_L: 2, HIT_M: 2, HIT_H: 3, HIT_RUSH: 1}[level]),
-        # bd_hitsimble06: spark06's orange spikes
-        dict(kind='bb', tex='spark06', life=12,
-             scale={1: ((.3, .4), (.4, .8), (.5, 1.2)), 2: ((.3, .6), (.4, 1), (.5, 1.4)),
-                    3: ((.4, 1), (.5, 1.8), (.6, 2.6))}[g],
-             colour=(s06,) * 3, alpha=(1.0, 1.0, 0.0), blend=1, count=1 if level == HIT_RUSH else 2),
-        # bd_hitsimble05: hit_effect00's star, a cell a sample (white, yellow, orange, red), 3 ASBR frames
-        dict(kind='bb', tex=['star05_%d' % k for k in range(STAR05_CELLS)], life=6,
-             scale=[(v, v) for v in {1: (3, .8, .9), 2: (5, 2.5, 3), 3: (7, 2.5, 3)}[g]],
-             colour=('cell',) * 3, alpha=(1.0, 1.0, 0.76), blend=1),
+        # bd_hitsimble06: spark06's spikes, yellow, additive (above); x (1 + rand) as its mean 1.5 across, its least
+        # (1) along: at 1.5 the heavy spikes reached ~26 units, the clips' streaks 13 - 17
+        dict(kind='bb', tex='spark06', life=12, smid=0.47,
+             scale=[(1.5 * k[0], k[1]) for k in {1: ((.75, 3.37), (1.0, 6.74), (1.25, 10.1)),
+                                                         2: ((.75, 5.06), (1.0, 8.43), (1.25, 11.8)),
+                                                         3: ((1.0, 8.4), (1.25, 15.2), (1.5, 21.9))}[g]],
+             colour=y_star, alpha=(1.0, 1.0, 0.0), blend=1, count=1 if level == HIT_RUSH else 2),
+        # bd_hitsimble05: hit_effect00's star, a cell a sample (white, yellow, orange, red), 3 ASBR frames: its first
+        # key on the spawn frame only (middle time 0), then 1.2 -> 1.35 (L / R) or 3.75 -> 4.5
+        dict(kind='bb', tex=['star05_%d' % k for k in range(STAR05_CELLS)], life=6, delay=2, smid=0.1,
+             scale=[(v, v) for v in {1: (4.5, 1.2, 1.35), 2: (7.5, 3.75, 4.5), 3: (10.5, 3.75, 4.5)}[g]],
+             colour=('cell',) * 3, alpha=(1.0, 1.0, 0.76), blend=0),
     ]
     ink = [
         # bd_splash00: the black splash flipbook (4 x 4 over 15 ASBR frames)
-        dict(kind='bb', tex=['splash00_%d' % k for k in range(HIT_SLICES)], life=30,
-             scale=[(v, v) for v in ((2, 2.2, 2.4) if g == 1 else (2.5, 2.7, 2.9))],
+        dict(kind='bb', tex=['splash00_%d' % k for k in range(HIT_SLICES)], life=30, delay=4,
+             scale=[(v, v) for v in ((3, 3.3, 3.6) if g == 1 else (3.75, 4.05, 4.35))],
              colour=((0, 0, 0),) * 3, alpha=(1.0, 1.0, 1.0), blend=0),
     ]
     if level == HIT_RUSH:
@@ -232,11 +276,13 @@ def hit_pieces(level):
     if g >= 2:
         flash += [
             # hitsimble13 (the record with x 0.2 - 0.4, y 3 - 5): long thin spikes, spark06
-            dict(kind='bb', tex='spark06', life=12, scale=((.2, 3), (.3, 4), (.4, 5)), colour=(s06,) * 3,
-                 alpha=(1.0, 1.0, 0.0), blend=1, count=3 if g == 3 else 2),
-            # bd_hitsimble07: smoke_line00's 4 x 2 flipbook (its middle cell), grey, faint
-            dict(kind='bb', tex='smoke', life=16, scale=[(v, v) for v in (3, 3.2, 3.4)],
-                 colour=(TEX_TINT['ecmn_smoke_line00'],) * 3, alpha=(1.0, 0.383, 0.354), blend=0),
+            # (the data's 25.3 -> 42.1 halves reach past the clips' streaks, about a fighter's height: halved)
+            dict(kind='bb', tex='spark06', life=12, smid=0.47, scale=((.5, 12.6), (.75, 16.9), (1.0, 21.0)),
+                 colour=y_star, alpha=(1.0, 1.0, 0.0), blend=1, count=3 if g == 3 else 2),
+            # bd_hitsimble07: the smoke as a soft white puff (smoke_puff: the flat quad showed the cell's edges as a
+            # square), half 8 -> 10 units as the clips' burst (the data's 17.7 -> 20.1 is the quad's, not the smoke's)
+            dict(kind='bb', tex='smoke', life=16, delay=2, scale=[(v, v) for v in (8.0, 9.0, 10.0)],
+                 colour=((0.95, 0.95, 0.95),) * 3, alpha=(0.75, 0.6, 0.0), asec=(0.5, 0.7), blend=0),
         ]
     if g == 3:
         flash += [
@@ -244,36 +290,38 @@ def hit_pieces(level):
             # (RING_BAND) that breaks into arcs as the scroll leaves only the texture's spikes (report 2026-12-19:
             # the thick toothed band drawn before was the "yellow dial")
             dict(kind='bb', tex=['ring40_%d' % k for k in range(RING_SLICES)], life=40, base=RING_BASE,
-                 scale=[(v, v) for v in (2, 2.5, 3)],
-                 colour=((1, 1, 1), (1, .851, .157), (.906, .467, 0)), alpha=(1.0, 1.0, 1.0), blend=1),
+                 scale=[(v, v) for v in (2, 2.5, 3)], smid=0.47,
+                 colour=((1, 1, 1), (1, .851, .157), (.906, .467, 0)), cmid=0.18, alpha=(1.0, 1.0, 1.0),
+                 asec=(0.5, 1.0), blend=0),
             # ptcl_line01: the line fan (spark05), 6 turned at random, x 3 -> 2.5 -> 3
             dict(kind='bb', tex='line01', life=20, base=8.7, scale=[(v, v) for v in (3, 2.5, 3)],
-                 colour=(s05,) * 3, alpha=(1.0, 1.0, 1.0), blend=1, count=6),
+                 colour=(HIT_YELLOW,) * 3, alpha=(1.0, 1.0, 1.0), blend=1, count=6),
         ]
     n_ink = {1: 1, 2: 2, 3: 3}[g]
     ink += [
         # bd_ink00 - 03: ink00's four splats (two drawn), black, scattered (+0x24: 0.5 m)
-        dict(kind='bb', tex='ink00_0', life=6 if g == 1 else 8, scale=[(v, v) for v in (.5, .55, .6)],
-             colour=((0, 0, 0),) * 3, alpha=(1.0, 1.0, 0.0), blend=0, count=n_ink, radius=5.0),
-        dict(kind='bb', tex='ink00_3', life=6 if g == 1 else 8, scale=[(v, v) for v in (.5, .55, .6)],
-             colour=((0, 0, 0),) * 3, alpha=(1.0, 1.0, 0.0), blend=0, count=n_ink, radius=5.0),
+        dict(kind='bb', tex='ink00_0', life=7 if g == 1 else 8, delay=4, scale=[(v, v) for v in (.94, 1.01, 1.13)],
+             colour=((0, 0, 0),) * 3, alpha=(1.0, 1.0, 0.0), blend=0, count=n_ink, radius={1: 3.0, 2: 5.0, 3: 8.0}[g]),
+        dict(kind='bb', tex='ink00_3', life=7 if g == 1 else 8, delay=4, scale=[(v, v) for v in (.94, 1.01, 1.13)],
+             colour=((0, 0, 0),) * 3, alpha=(1.0, 1.0, 0.0), blend=0, count=n_ink, radius={1: 3.0, 2: 5.0, 3: 8.0}[g]),
         # bd_ink06: ink03's black flipbook x wave01 (its second texture, scrolled U 0 -> 1)
-        dict(kind='bb', tex=['ink06_%d' % k for k in range(HIT_SLICES)], life=32,
-             scale=[(v, v) for v in ((1, 1.2, 1.4) if g == 1 else (1.5, 1.2, 1.4))],
+        dict(kind='bb', tex=['ink06_%d' % k for k in range(HIT_SLICES)], life=32, delay=4,
+             scale=[(1.5 * v * (1 if g == 1 else 1.5), 5.0 * v * (1 if g == 1 else 1.5)) for v in (1, 1.2, 1.4)],
              colour=((0, 0, 0),) * 3, alpha=(1.0, 1.0, 0.0), blend=0),
         # bd_splash04: the black splash flipbook
-        dict(kind='bb', tex=['splash04_%d' % k for k in range(HIT_SLICES)], life=32,
-             scale=[(v, v) for v in ((1, 1.2, 1.4) if g == 1 else (1.5, 1.8, 2.1))],
+        dict(kind='bb', tex=['splash04_%d' % k for k in range(HIT_SLICES)], life=32, delay=4,
+             scale=[(1.14 * 1.75 * v, 2.15 * 1.75 * v) for v in ((1, 1.2, 1.4) if g == 1 else (1.5, 1.8, 2.1))],
              colour=((0, 0, 0),) * 3, alpha=(1.0, 1.0, 0.0), blend=0),
     ]
     if g >= 2:
         ink += [
             # bd_ink04: ink01's thin splatter, black
-            dict(kind='bb', tex='ink01', life=12, scale=[(v, v) for v in (1.5, 1.2, 1.4)], colour=((0, 0, 0),) * 3,
-                 alpha=(1.0, 1.0, 0.0), blend=0, count=2, radius=5.0),
-            # bd_shock00 (grey .937 -> .8): the shock's UV track
-            dict(kind='bb', tex=['hshock_%d' % k for k in range(2)], life=16, scale=[(v, v) for v in (1.6, 1.8, 2)],
-                 colour=((.937,) * 3, (.918,) * 3, (.8,) * 3), alpha=(1.0, 1.0, 1.0), blend=1),
+            dict(kind='bb', tex='ink01', life=15, delay=4, scale=[(v, v) for v in (2.25, 1.8, 2.1)],
+                 colour=((0, 0, 0),) * 3, alpha=(1.0, 1.0, 0.0), blend=0, count=2, radius=8.0),
+            # bd_shock00 (grey .937 -> .8): the shock's UV track; x (1 + 0.5 rand): its mean 1.25
+            dict(kind='bb', tex=['hshock_%d' % k for k in range(2)], life=16, delay=2,
+                 scale=[tuple(1.25 * v for v in k) for k in ((8.5, 9.8), (9.55, 11.05), (10.6, 12.3))],
+                 colour=((.937,) * 3, (.918,) * 3, (.8,) * 3), alpha=(1.0, 1.0, 1.0), asec=(0.5, 1.0), blend=0),
         ]
     if g == 3:
         # bd_splash01: a black splash thrown out (speed 6 cm an ASBR frame)
@@ -382,14 +430,13 @@ def hit_textures(xfbin_path):
         out['ink00_%d' % q] = resize(alpha_of(cell(np.asarray(tex['ecmn_ink00']), 2, 2, q)), 64, 64)
     out['ink01'] = resize(alpha_of(tex['ecmn_ink01']), 128, 128)
     out['splash01'] = resize(alpha_of(tex['ecmn_splash01']), 64, 64)
-    out['smoke'] = resize(intensity(cell(np.asarray(tex['ecmn_smoke_line00']), 4, 2, 4)) / 0.86, 128, 128).clip(0, 1)
+    out['smoke'] = smoke_puff(intensity(cell(np.asarray(tex['ecmn_smoke_line00']), 4, 2, 4)) / 0.86)
     t = {k: intensity(v) for k, v in tex.items()}
     for k in range(2):
         out['hshock_%d' % k] = polar(t['ecmn_shock00'], 0.25, 0.98, soft=0.25,
                                      vmap=uv_at(dict(uv=UV_SHOCK, life=16), (k + 0.5) / 2))
     for k in range(RING_SLICES):
-        out['ring40_%d' % k] = polar(t['ecmn_hitring00'], RING_BAND[0], RING_BAND[1], size=RING_TEX,
-                                     vmap=(RING_V * (k + 0.5) / RING_SLICES, 1))
+        out['ring40_%d' % k] = ring_line(t['ecmn_hitring00'], (RING_V * (k + 0.5) / RING_SLICES, 1.0), size=RING_TEX)
     # ptcl_hitsimble12 (7 ASBR frames): hitsimble13 with spark05 at UV offset (0 -> -1, -0.92 -> 0), UV scale
     # (1 -> 2, 1.8 -> 5) (its material curves 0, 1, 8, 9), the spikes' far half (z > 0) and near half together
     sp = intensity(tex['ecmn_spark05'])
@@ -498,6 +545,23 @@ def polar(strip, r_in, r_out, repeats=1, size=128, soft=0.0, vmap=(0.0, 1.0)):
     return np.where((r >= r_in) & (r <= r_out), out, 0.0)
 
 
+def smoke_puff(strip, size=128):
+    """the heavy hits' smoke (bd_hitsimble07) as a soft round puff. ASBR draws smoke_line00's cell on that billboard's
+    own +-59.2 cm mesh, whose UV layout isn't decoded; on eft's flat quad the cell (a streak along its left edge, cut
+    at the cell's borders) showed as a grey smeared square (report 2026-12-19, the coordinator's review of the
+    compare). Fitted to clips e3 / 4744c405 (a soft white burst): the streak wrapped round the centre (its bright
+    side in, polar), over a soft disc, faded out well inside the quad (no edge)"""
+    c = (size - 1) / 2.0
+    y, x = np.mgrid[0:size, 0:size]
+    r = np.hypot(x - c, y - c) / (size / 2.0)
+    s = np.clip(strip / max(float(strip.max()), 1e-6), 0.0, 1.0)
+    streaks = polar(s.T[:, ::-1], 0.0, 0.92, repeats=2, size=size)
+    disc = np.exp(-(r / 0.45) ** 2)
+    edge = np.clip((0.92 - r) / 0.35, 0.0, 1.0) ** 2
+    out = (0.6 * disc + 0.8 * streaks) * edge
+    return np.clip(out / max(float(out.max()), 1e-6), 0.0, 1.0)
+
+
 def mirror_quarter(q):
     """a quarter texture (ASBR draws it mirrored) as the whole: its brightest corner in the middle"""
     h, w = q.shape
@@ -532,17 +596,43 @@ def asbr_textures(xfbin_path, names):
     return out
 
 
+def ring_line(strip, vmap=(0.0, 1.0), size=RING_TEX_FLASH, cut=0.5):
+    """hitring00 as ASBR's ring draws it: a line from RING_LINE x RING_OUT to RING_OUT, its rows 0.958 - 1.0 shifted by
+    the V offset, 0 / 1 at CUT (the alpha cut)"""
+    line = polar(strip, RING_OUT * RING_LINE, RING_OUT, repeats=2, size=size, vmap=(0.958 + vmap[0], 0.042))
+    return (line >= cut).astype(float)
+
+
+def flame_fan(mask, strands, size=128):
+    """the Stand flame's fan (ecmn_bd_stand_aura00 / 01's mesh) on a square texture centred on its pivot (y up)"""
+    c = (size - 1) / 2.0
+    y, x = np.mgrid[0:size, 0:size]
+    fx, fy = (x - c) / (size / 2.0), (c - y) / (size / 2.0)
+    w = 0.866 * np.clip(fy, 1e-3, 1.0)
+    u = 0.5 + fx / (2.0 * w)
+    v = np.clip((fy - 0.028) / (1.0 - 0.028), 0.0, 1.0)
+    inside = (fy >= 0.028) & (fy <= 1.0) & (np.abs(fx) <= w)
+    st = strands / max(strands.max(), 1e-6)
+    val = bilinear(mask, u, 1.0 - v) * (0.5 + 0.5 * bilinear(st, 3.0 * u, 0.44 + 0.25 * v))
+    edge = np.clip((1.0 - np.abs(2.0 * u - 1.0)) / 0.3, 0.0, 1.0)      # soft sides
+    return np.where(inside, val * edge, 0.0)
+
+
 def piece_textures(tex, vmap=(0.0, 1.0)):
     """the pieces' textures (intensity 0..1) from ASBR's; vmap: the ring's / shock's UV (offset, scale) at a moment"""
     t = {k: intensity(v) for k, v in tex.items()}
     return {
-        RING: polar(t['ecmn_hitring00'], 0.55, 0.98, repeats=2, vmap=vmap),
+        # report 2026-12-19 (doc section 5): a line, inner radius 0.9918 of the outer, hitring00's rows v 0.958 - 1.0
+        # (+ the V offset) across it, cut by the texture's alpha (no blend): 0 / 1
+        RING: ring_line(t['ecmn_hitring00'], vmap),
         WAVE: polar(t['ecmn_wave01'], 0.45, 0.98, repeats=3, vmap=vmap),      # bd_hitsimble08: U scale 3
         SHOCK: polar(t['ecmn_shock00'], 0.25, 0.98, repeats=1, soft=0.25, vmap=vmap),
         # ecmn_bd_stand_aura00 / 01: ecmn_stand_aura04 (the strands) x ecmn_stand_aura02 (the flame mask: the first
         # build took aura01, the aura's), UV scale (3, 0.25) from V 0.44 (the scroll over its 5 frames negligible)
-        FLAME: polar(t['ecmn_stand_aura02'], 0.3, 0.98, repeats=3, vmap=(0.44, 0.25)) * (0.5 + 0.5 * resize(
-            t['ecmn_stand_aura04'] / max(t['ecmn_stand_aura04'].max(), 1e-6), 128, 128)),
+        # report 2026-12-19 (doc section 5): a fan from the centre up (mesh x +-7.91, y 0.26 - 9.13 units: x +-0.866,
+        # y 0.028 - 1 of the half size), turned at random about the view axis; the mask aura02 over it, the strands
+        # aura04 at UV scale (3, 0.25) from V 0.44 (was: a whole disc, three lobes)
+        FLAME: flame_fan(t['ecmn_stand_aura02'], t['ecmn_stand_aura04']),
         GLOW: resize(mirror_quarter(t['ecmn_particle01']), 128, 128),
         LINES: resize(t['ecmn_line00'], 128, 32),
         STREAK: resize(mirror_quarter(t['ecmn_particle00']), 128, 32),
@@ -582,25 +672,26 @@ def curve3(keys, t, s1=0.5, s2=0.5):
 
 
 def alpha_ramp(piece):
-    """(a0, a1, a2, section 1, section 2) as drawn: a held last key fades out from FADE_TAIL of the life"""
+    """(a0, a1, a2, section 1, section 2) as drawn: the record's keys and middle time (asec), its own fades folded in
+    (report 2026-12-19: no added fade; a piece without asec: 0.5)"""
     a0, a1, a2 = piece['alpha']
-    if a2 >= a1 - 1e-6 and a2 > 0:
-        return a0, a1, 0.0, 0.5, FADE_TAIL
-    return a0, a1, a2, 0.5, 0.5
+    s1, s2 = piece.get('asec', (0.5, 0.5))
+    return a0, a1, a2, s1, s2
 
 
 def slices(piece):
     """[(t0, t1)] the parts of the life drawn by separate emitters (a scrolled billboard: SLICES; else one)"""
     if not piece.get('uv'):
         return [(0.0, 1.0)]
-    return [(k / SLICES, (k + 1) / SLICES) for k in range(SLICES)]
+    n = piece.get('slices', SLICES)
+    return [(k / float(n), (k + 1) / float(n)) for k in range(n)]
 
 
 def uv_at(piece, t):
-    """the billboard's UV (V offset, V scale) at T of the piece's life (a sample every 4 game frames, held at the
-    last)"""
+    """the billboard's UV (V offset, V scale) at T of the piece's life (a sample every 2 game frames: one an ASBR
+    frame, report 2026-12-19; held at the last)"""
     tr = piece['uv']
-    x = min(t * piece['life'] / 4.0, len(tr) - 1.0)
+    x = min(t * piece['life'] / 2.0, len(tr) - 1.0)
     i = min(int(x), len(tr) - 2)
     f = x - i
     return tuple(a + (b - a) * f for a, b in zip(tr[i], tr[i + 1]))
@@ -614,18 +705,21 @@ def piece_emitter(p, tmpl, piece, texture, part=(0.0, 1.0)):
     start = int(round(t0 * piece['life']))
     life = int(round(t1 * piece['life'])) - start
     whole = part == (0.0, 1.0)
+    start += piece.get('delay', 0)
+    span = piece.get('emit', 1)          # frames it emits over (the black lines: 40 a second), count spread over them
     p.set_field(em, 'ptcl_life', life)
     p.set_field(em, 'ptcl_life_random', 0)
     p.set_field(em, 'one_time', 1)
     p.set_field(em, 'emit_start', start)
-    p.set_field(em, 'end_frame', start + 1)
-    p.set_field(em, 'emit_rate', float(piece.get('count', 1)))
+    p.set_field(em, 'end_frame', start + span)
+    p.set_field(em, 'emit_rate', float(piece.get('count', 1)) / span)
     p.set_field(em, 'emit_rate_random', 0)
     p.set_key_anims(em, [])
     p.set_field(em, 'gravity', [0.0, 0.0, 0.0])
     p.set_field(em, 'air_resistance', 1.0)
     p.set_field(em, 'init_velocity_random', 0.0)
-    if kind in (LINES, STREAK):
+    smid = piece.get('smid', 0.5)
+    if kind == STREAK:
         # directional particles out from the middle, in the screen's plane (the call's XY): a circle volume (XZ)
         # turned by X 90 degrees, all-direction speed outward
         bw, bl = piece['base']
@@ -639,17 +733,33 @@ def piece_emitter(p, tmpl, piece, texture, part=(0.0, 1.0)):
         p.set_emitter_srt(em, (1, 1, 1), (math.pi / 2, 0, 0), (0, 0, 0))
         p.set_field(em, 'rotation_random', [0.0, 0.0, 0.0])
     else:
+        # half sizes (x, y) at the keys -> eft's full width (base x the half size); the record's middle time: whole,
+        # its keys and sections; a slice, the curve sampled at its start / middle / end
         b = piece['base']
-        ks = [float(curve3(piece['scale'], t)) for t in (t0, (t0 + t1) / 2, t1)]
-        r0 = ks[0]
-        three_keys(p, em, 'scale', [(s / r0 * 1.0,) * 2 for s in ks], (50, 50))
-        p.set_field(em, 'scale', [b * r0, b * r0])
-        p.set_field(em, 'volume_type', 0)
+        sk = [np.broadcast_to(np.asarray(k, float), (2,)) for k in piece['scale']]
+        if whole:
+            ks, sec = sk, (int(round(smid * 100)),) * 2
+        else:
+            ks = [np.asarray(curve3(sk, t, smid, smid), float) for t in (t0, (t0 + t1) / 2, t1)]
+            sec = (50, 50)
+        r0 = np.maximum(ks[0], 1e-3)
+        three_keys(p, em, 'scale', [k / r0 for k in ks], sec)
+        p.set_field(em, 'scale', [float(b * r0[0]), float(b * r0[1])])
+        r = piece.get('radius', 0.0)
+        if r:
+            # scattered in the screen's plane (the call's XY): a circle volume (XZ) turned by X 90 degrees, unmoving
+            p.set_field(em, 'volume_type', 3)
+            p.set_field(em, 'volume_radius', [r, 0.0, r])
+            p.set_emitter_srt(em, (1, 1, 1), (math.pi / 2, 0, 0), (0, 0, 0))
+        else:
+            p.set_field(em, 'volume_type', 0)
+            p.set_emitter_srt(em, (1, 1, 1), (0, 0, 0), (0, 0, 0))
         p.set_field(em, 'figure_velocity', 0.0)
         p.set_field(em, 'emitter_velocity', 0.0)
-        p.set_field(em, 'blend_type', 1)
-        p.set_emitter_srt(em, (1, 1, 1), (0, 0, 0), (0, 0, 0))
-        # turned at random, but a sliced piece's parts alike (one piece: unturned)
+        bl = piece.get('blend', 1)
+        p.set_field(em, 'blend_type', 1 if bl == 1 else 0)      # 'cut': alpha blend over a 0 / 1 texture
+        # turned at random (ASBR: every axis), but a sliced piece's parts alike (one piece: unturned); the lines
+        # upright (no rotation)
         spin = kind in (RING, SHOCK, WAVE, FLAME) and whole
         p.set_field(em, 'rotation_random', [0.0, 0.0, 2 * math.pi if spin else 0.0])
     a0, a1, a2, s1, s2 = alpha_ramp(piece)
@@ -660,11 +770,18 @@ def piece_emitter(p, tmpl, piece, texture, part=(0.0, 1.0)):
     p.set_field(em, 'alpha_diff21', float(a1 - a0))
     p.set_field(em, 'alpha_diff32', float(a2 - a1))
     p.set_field(em, 'alpha_section1', float(s1))
-    p.set_field(em, 'alpha_section2', float(max(s2, 0.5)))
-    keys = [tuple(float(x) for x in curve3(piece['colour'], t)) + (1.0,) for t in (t0, (t0 + t1) / 2, t1)]
+    p.set_field(em, 'alpha_section2', float(max(s2, s1)))
+    cmid = piece.get('cmid', 0.5)
+    if whole:
+        keys = [tuple(float(x) for x in c) + (1.0,) for c in piece['colour']]
+        csec = int(round(cmid * 100))
+    else:
+        keys = [tuple(float(x) for x in curve3(piece['colour'], t, cmid, cmid)) + (1.0,)
+                for t in (t0, (t0 + t1) / 2, t1)]
+        csec = 50
     p.set_color_keys(em, 0, keys, typ=2)
     p.set_color_keys(em, 1, [keys[0]], typ=0)          # combiner 2's colour 1 (the shape's falloff): the first key
-    for n, s in ((1, 0), (2, 50), (3, 100)):
+    for n, s in ((1, 0), (2, csec), (3, 100)):
         p.set_field(em, 'color_section%d' % n, [s, s])
     p.set_field(em, 'color_scale', 1.0)
     p.set_texture(em, 0, as_bc4(texture))
@@ -678,11 +795,13 @@ def hit_emitter(p, tmpl, pc, texture, k=0, n=1, tint=None):
     life = pc['life']
     start, end = int(round(k * life / float(n))), int(round((k + 1) * life / float(n)))
     t0, t1 = k / float(n), (k + 1) / float(n)
+    smid, cmid = pc.get('smid', 0.5), pc.get('cmid', 0.5)
     p.set_field(em, 'ptcl_life', max(1, end - start))
     p.set_field(em, 'ptcl_life_random', 0)
     p.set_field(em, 'one_time', 1)
-    p.set_field(em, 'emit_start', start)
-    p.set_field(em, 'end_frame', start + 1)
+    p.set_field(em, 'emit_start', start + pc.get('delay', 0))      # its spawn time: the records' 66 / 100 ms after the
+    #                                                                glow's 33 ms (2 / 4 frames after the hit frame)
+    p.set_field(em, 'end_frame', start + pc.get('delay', 0) + 1)
     p.set_field(em, 'emit_rate', float(pc.get('count', 1)))
     p.set_field(em, 'emit_rate_random', 0)
     p.set_key_anims(em, [])
@@ -691,15 +810,20 @@ def hit_emitter(p, tmpl, pc, texture, k=0, n=1, tint=None):
     p.set_field(em, 'init_velocity_random', 0.0)
     p.set_field(em, 'emitter_velocity', 0.0)
     p.set_field(em, 'blend_type', pc['blend'])
-    keys = [np.asarray(curve3(pc['scale'], t), float) for t in (t0, (t0 + t1) / 2, t1)]
+    if n == 1:
+        keys = [np.asarray(kk, float) for kk in pc['scale']]
+        sec = (int(round(smid * 100)),) * 2
+    else:
+        keys = [np.asarray(curve3(pc['scale'], t, smid, smid), float) for t in (t0, (t0 + t1) / 2, t1)]
+        sec = (50, 50)
     if pc['kind'] == 'dir':
         bw, bl = pc['base']
         p.set_field(em, 'scale', [bw, bl])
-        three_keys(p, em, 'scale', keys, (50, 50))
+        three_keys(p, em, 'scale', keys, sec)
     else:
         b = pc.get('base', HIT_BILL)
         r0 = np.maximum(keys[0], 1e-3)
-        three_keys(p, em, 'scale', [kk / r0 for kk in keys], (50, 50))
+        three_keys(p, em, 'scale', [kk / r0 for kk in keys], sec)
         p.set_field(em, 'scale', [float(b * r0[0]), float(b * r0[1])])
     r = pc.get('radius', 0.0)
     if pc['kind'] == 'dir' or r or pc.get('speed'):
@@ -721,14 +845,18 @@ def hit_emitter(p, tmpl, pc, texture, k=0, n=1, tint=None):
     p.set_field(em, 'alpha_diff21', float(a1 - a0))
     p.set_field(em, 'alpha_diff32', float(a2 - a1))
     p.set_field(em, 'alpha_section1', float(s1))
-    p.set_field(em, 'alpha_section2', float(max(s2, 0.5)))
+    p.set_field(em, 'alpha_section2', float(max(s2, s1)))
+    csec = 50
     if pc['colour'][0] == 'cell':
         ck = [tuple(tint) + (1.0,)] * 3
+    elif n == 1:
+        ck = [tuple(float(x) for x in c) + (1.0,) for c in pc['colour']]
+        csec = int(round(cmid * 100))
     else:
-        ck = [tuple(float(x) for x in curve3(pc['colour'], t)) + (1.0,) for t in (t0, (t0 + t1) / 2, t1)]
+        ck = [tuple(float(x) for x in curve3(pc['colour'], t, cmid, cmid)) + (1.0,) for t in (t0, (t0 + t1) / 2, t1)]
     p.set_color_keys(em, 0, ck, typ=2)
     p.set_color_keys(em, 1, [ck[0]], typ=0)
-    for m, s in ((1, 0), (2, 50), (3, 100)):
+    for m, s in ((1, 0), (2, csec), (3, 100)):
         p.set_field(em, 'color_section%d' % m, [s, s])
     p.set_field(em, 'color_scale', 1.0)
     p.set_texture(em, 0, as_bc4(texture))
@@ -767,7 +895,36 @@ def hit_sets(p, ecmn, tmpl):
     return {name: p.new_set(name, ems, names) for name, (ems, names) in hit_set_emitters(p, ecmn, tmpl).items()}
 
 
-def redo_hits(in_dir, ecmn, out_dir, log=print):
+def flash_set_emitters(p, ecmn, tmpl, keep):
+    """{set name: (emitters, names)} the Stand on / off / rush flashes from STAND_ON / STAND_OFF / STAND_RUSH; keep:
+    {set name: [(emitter bytes, name)]} emitters kept from the built set (the distortion)"""
+    tex = asbr_textures(ecmn, ASBR_TEXTURES)
+    pt = piece_textures(tex)
+    out = {}
+    for name, pieces in (('PtcYuyaStandOn', STAND_ON), ('PtcYuyaStandOff', STAND_OFF),
+                         ('PtcYuyaStandRush', STAND_RUSH)):
+        ems, names = [], []
+        for pc in pieces:
+            for k, part in enumerate(slices(pc)):
+                t = pt[pc['kind']] if part == (0.0, 1.0) else \
+                    piece_textures(tex, uv_at(pc, (part[0] + part[1]) / 2))[pc['kind']]
+                ems.append(piece_emitter(p, tmpl['dir'] if pc['kind'] == STREAK else tmpl['add'], pc, t, part))
+                names.append(pc['kind'] + ('' if part == (0.0, 1.0) else str(k)))
+        for em, nm in keep.get(name, []):
+            ems.append(bytearray(em))
+            names.append(nm)
+        assert len(ems) <= 16, (name, len(ems))
+        out[name] = (ems, names)
+    return out
+
+
+def redo_flashes(in_dir, ecmn, out_dir, log=print):
+    """a built bank with its hit sets AND its three Stand flashes made again in place (report 2026-12-19:
+    docs/asbr-particle-code.md); the flashes keep their distortion emitter; the .efc and every other set unchanged"""
+    return redo_hits(in_dir, ecmn, out_dir, log, flashes=True)
+
+
+def redo_hits(in_dir, ecmn, out_dir, log=print, flashes=False):
     """a built bank (yuya.010d0000.ptcl in IN_DIR) with its seven hit sets' emitters made again from hit_pieces, in
     place: the sets keep their index and name, so the .efc and every other set are unchanged (report 2026-12-19: the
     heavy ring). The textures nothing points at any more are dropped. Only the .ptcl is written to OUT_DIR"""
@@ -778,7 +935,15 @@ def redo_hits(in_dir, ecmn, out_dir, log=print):
     tmpl = {'add': p.emitter_bytes(*find_emitter(p, *TEMPLATE_GLOW)),
             'alpha': p.emitter_bytes(*find_emitter(p, *TEMPLATE_ALPHA)),
             'dir': p.emitter_bytes(*find_emitter(p, *TEMPLATE_LINE))}
-    for name, (ems, names) in hit_set_emitters(p, ecmn, tmpl).items():
+    todo = dict(hit_set_emitters(p, ecmn, tmpl))
+    if flashes:
+        keep = {}
+        for name in ('PtcYuyaStandOn', 'PtcYuyaStandOff'):
+            si = p.find_set(name)
+            keep[name] = [(p.emitter_bytes(si, k), 'distortion') for k, e in enumerate(p.sets[si]['emitters'])
+                          if e['data'] is not None and p.emitter_name(e['data']) == 'distortion']
+        todo.update(flash_set_emitters(p, ecmn, tmpl, keep))
+    for name, (ems, names) in todo.items():
         si = p.find_set(name)
         new = []
         for k, em in enumerate(ems):
@@ -1050,7 +1215,18 @@ STREAK_ALPHA = 0.8
 STOMP_TIP = -45.0
 VOLLEY_KICK = dict(base=np.array([[0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]]), axis='x', tip=0.0)
 VOLLEY_STOMP = dict(base=np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]]), axis='z', tip=STOMP_TIP)
-SOLE_GLOW = (0.3, 0.45)   # the prints' rings: across / along the toes, x the foot's length (clips; approximated)
+# EffYuyaFootSole at ASBR's own sizes (report 2026-12-19, docs/asbr-particle-code.md; tools/asbr_eff_info.py on
+# 4fgm01eff1's 4hws01_eff_footprints01): its feet are footmark00's meshes in cm (26.4 cm long), drawn at cm / 10 x the
+# group's 1.0 (the flashes measure at 0.95 - 1.0: section 4), not FOOT_SCALE's 1.5x; and the purple glow round them is
+# the record 1 billboard ecmn_bd_particle01 (a +-15 cm soft disc) at scale keys 0.05 -> 2.0 @0.169 -> 3.0: a half size
+# of 3 -> 4.5 units for most of its 16 - 32 frame life, colour (0.353, 0.353, 1) -> (0.294, 0.196, 0.784) @0.219 ->
+# (0.118, 0.039, 0.588), alpha 0.86 -> 0.82, 10 a second within 1 unit of the trail. Here it stays aura03's rings
+# round each foot (a model effect has no emitter), scaled round so the rings' outer edge (50 cm: alpha 0 there and
+# inside 12.5 cm) is that disc's half size, 3.75 units (the keys' 2 -> 3 middle); approximated: one ring per foot
+# rather than a soft disc over the trail, aura03's violet #7566E0 rather than the record's (0.294, 0.196, 0.784)
+SOLE_SCALE = 0.1 / FOOT_SCALE   # the down special's prints x this (FOOT_SCALE stays the volleys': clip-fitted)
+SOLE_GLOW_HALF = 1.5 * 2.5      # units: the glow disc's half size (+-15 cm mesh / 10 x the middle of keys 2 -> 3)
+AURA03_OUTER = 50.0             # cm: aura03's rings' outer radius (alpha 0)
 
 
 def _rx(deg):
@@ -1172,10 +1348,10 @@ def write_soles(foot_xfbin, out_dir):
     parts = []
     for k, (mi, at) in enumerate(((0, (0.0, 0.0, 0.0)), (1, (SOLE_STEP[0], 0.0, SOLE_STEP[1])))):
         me = marks[mi]
-        pos = _centred(me) + at
-        length = float(np.ptp(me['pos'][:, 2]))
+        pos = _centred(me) * SOLE_SCALE + at
         parts.append(('skin', 'foot%d' % k, pos, me['nrm'], me['uv'], me['faces'], None))
-        s = np.array([SOLE_GLOW[0], SOLE_GLOW[0] * 0.6, SOLE_GLOW[1]]) * length / GLOW_PEAK
+        g = SOLE_GLOW_HALF / AURA03_OUTER
+        s = np.array([g, g * 0.6, g])
         parts.append(('glow', 'glow%d' % k, rp * s + at, np.zeros_like(rp), ruv, rf, ra))
     return _write_parts('EffYuyaFootSole', parts, foot_textures(foot_xfbin)[:2], FOOTSOLE_LIFE, FOOTSOLE_POP,
                         FOOTSOLE_FADE, FOOTSOLE_ALPHA, out_dir)
@@ -1653,7 +1829,7 @@ def build_bank(in_dir, xfbin_path, out_dir, log=print, foot_xfbin=None, body_xfb
             for k, part in enumerate(slices(pc)):
                 t = pt[pc['kind']] if part == (0.0, 1.0) else \
                     piece_textures(tex, uv_at(pc, (part[0] + part[1]) / 2))[pc['kind']]
-                ems.append(piece_emitter(p, line if pc['kind'] in (LINES, STREAK) else glow, pc, t, part))
+                ems.append(piece_emitter(p, line if pc['kind'] == STREAK else glow, pc, t, part))
                 names.append(pc['kind'] + ('' if part == (0.0, 1.0) else str(k)))
         if dist is not None and name != 'PtcYuyaStandRush':
             ems.append(bytearray(dist))
@@ -2227,12 +2403,13 @@ def window_level(boxes):
     return (HIT_L, HIT_M, HIT_H)[max(0, min(2, max(int(h.params[19]) for h in boxes)))]
 
 
-def hit_effect_cmds(level, pos, z_var=None):
+def hit_effect_cmds(level, pos, z_var=None, ink=True):
     """the hit's two effects (+ the shake) at pos (model space: depth, up, forward); z_var: the forward offset from a
     variable (the victim's). The ink (black, alpha blended) is made first and the flash (additive) after it, so the
     flash draws over it as in ASBR (clip e3: the hit's middle bright on its first frames; eft draws a manager's sets in
-    the order they were made: not checked in game)"""
-    flash, ink = HIT_ID[level]
+    the order they were made: not checked in game). ink False: the flash set alone (Highway Star's own hit,
+    4hws01_eff_hit01, never emits its splash / ink records: docs/asbr-particle-code.md section 6)"""
+    flash, ink = HIT_ID[level][0], HIT_ID[level][1] if ink else None
     z = var_word(z_var) if z_var else r2(pos[2])
     out = []
     for gid in (ink, flash):
@@ -2244,8 +2421,8 @@ def hit_effect_cmds(level, pos, z_var=None):
     return out
 
 
-def hit_poll(level, pos, z_var=None, pre=()):
-    inner = list(pre) + hit_effect_cmds(level, pos, z_var) + [C('SET_FLOAT', 1.0, VAR_HIT)]
+def hit_poll(level, pos, z_var=None, pre=(), ink=True):
+    inner = list(pre) + hit_effect_cmds(level, pos, z_var, ink) + [C('SET_FLOAT', 1.0, VAR_HIT)]
     return block([C('Float_Var_Compare', VAR_HIT, 0, 0.0)], block([C('Hit_Check', 0, 0, 2)], inner))
 
 
@@ -2428,7 +2605,7 @@ def hitfx_script(kind, h, eff, game, rec, rig, log, bullet=False, rush=False):
                 p = [float(x) for x in imp[0].params[2:5]]
             else:
                 p = hit_points(top)[0]
-            items.append((float(g), hit_poll(lvl, p)))
+            items.append((float(g), hit_poll(lvl, p, ink=kind != 'tico')))
     if bullet:
         f0, f1 = BULLET_WINDOW
         items.append((float(f0), [C('SET_FLOAT', 0.0, VAR_HIT)]))
@@ -2464,6 +2641,23 @@ def drop_lines(eff, log=print):
             eff.scripts[h] = clean(sc, drop_ids((LINE,)))
             n += k
     log('drop-lines: %d AttackLine commands dropped' % n)
+    return n
+
+
+INK_IDS = (0x34A0034, 0x34A0035, 0x34A0036)      # PtcYuyaInkL / M / H
+
+
+def drop_ink(eff, log=print):
+    """the hit sets' ink (PtcYuyaInk*: the black splash / ink flipbooks, the grey shock) dropped from every script of an
+    effect.bin, cleanly (report 2026-12-19, docs/asbr-particle-code.md section 6: Highway Star's own hit effect,
+    4hws01_eff_hit01, is hit00 with its splash and ink pieces never emitted: only stop keys). The commands dropped"""
+    n = 0
+    for h, sc in list(eff.scripts.items()):
+        k = sum(1 for c in sc if is_effect(c) and c.params and c.params[0] in INK_IDS)
+        if k:
+            eff.scripts[h] = clean(sc, drop_ids(INK_IDS))
+            n += k
+    log('drop-ink: %d ink commands dropped' % n)
     return n
 
 
@@ -2556,6 +2750,14 @@ def main():
     r.add_argument('in_dir')
     r.add_argument('xfbin')
     r.add_argument('out_dir')
+    di = sub.add_parser('drop-ink', help="an effect.bin without the hit sets' ink (Highway Star's: report 2026-12-19)")
+    di.add_argument('in_bin')
+    di.add_argument('out_bin')
+    r = sub.add_parser('fx-redo', help="a built bank's hit sets and Stand flashes made again (the .ptcl only; report "
+                       "2026-12-19, docs/asbr-particle-code.md)")
+    r.add_argument('in_dir')
+    r.add_argument('xfbin')
+    r.add_argument('out_dir')
     f = sub.add_parser('feet', help="the Stand-off feet's models (EffYuyaFootmark / Sole / Stomp) and a built bank's "
                        "efc with the stomp's entry (0x34A003E) added if it lacks it (report 2026-12-19)")
     f.add_argument('in_efc')
@@ -2571,6 +2773,12 @@ def main():
         eff.save(a.out_bin)
     elif a.cmd == 'hits-redo':
         redo_hits(a.in_dir, a.xfbin, a.out_dir)
+    elif a.cmd == 'drop-ink':
+        eff = acmd.ACMDFile.load(a.in_bin)
+        drop_ink(eff)
+        eff.save(a.out_bin)
+    elif a.cmd == 'fx-redo':
+        redo_flashes(a.in_dir, a.xfbin, a.out_dir)
     elif a.cmd == 'feet':
         import efc as EFC
         e = EFC.Efc(open(a.in_efc, 'rb').read())

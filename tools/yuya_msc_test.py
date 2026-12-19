@@ -268,10 +268,26 @@ class Yuya(Base):
         self.ints, self.flags = {}, set()
         self.ledge, self.trans = False, set()
         self.motion, self.mframe, self.mrate = 0, 0.0, None
+        self.fx, self.fx_next, self.fx_last, self.fxpos = {}, 1, 0, {}  # his effects by handle (the scent mark)
 
     def sys(self, sid, a):
         self.calls.append((sid, tuple(a)))
         op = a[0] if a else None
+        if sid == 0x1C and op in (0x272C, 0x2730, 0x30, 0x1A, 0x6, 0x8, 0x17):  # EffectModule by handle
+            if op in (0x272C, 0x2730):                        # a request on a bone: a record; returns 1
+                self.fx_last, self.fx_next = self.fx_next, self.fx_next + 1
+                self.fx[self.fx_last] = a[1]
+                return 1
+            if op == 0x30:
+                return self.fx_last
+            if op == 0x1A:
+                return int(a[1] in self.fx)
+            if op == 0x17:
+                if a[1] in self.fx:
+                    self.fxpos[a[1]] = tuple(i2f(w) for w in a[2:5])
+                return 0
+            self.fx.pop(a[1], None)
+            return 0
         if sid == 0x17 and op == 0 and vl_word('y', a[1]) is not None:   # WorkModuleF(0, a vl param)
             return vl_word('y', a[1])
         if sid == 0x17:                                       # WorkModuleF(0, var)
@@ -1061,7 +1077,8 @@ def luma_checks(path, cpath):
         if [want.get(g) for g in got[:3]] != [0, 1, 2] or got[3:] != [0, 0, 0]:
             bad.append('0x%X' % s)
     check('F every status 0 - 0x31 is the pinned idle (pre / main / end ours, init / exec none)', not bad, ' '.join(bad))
-    check('F global14 is the pin', L.vm.at.get(L.G('global14')) is L.fn['yy_pin'])
+    check('F global14 is the per-frame hook yy_frame (the pin, then his hit record per move)',
+          L.vm.at.get(L.G('global14')) is L.fn['yy_frame'])
     L.run('yy_pre')
     check('F pre: StatusModule(5, ...) as Luma\'s vanilla status 4 (situation 5, kinetic 2, GC 0)', L.pre is not None and L.pre[1:4] == (5, 2, 0), str(L.pre))
 
@@ -2013,6 +2030,7 @@ FD_SPEED, FD_TRAIL = 1.5, 6                        # tico.c yy_fd_*: 4fgm_skl_sp
 FD_LEAP_X, FD_LEAP_V, FD_LEAP_N = 15.0, 1.25, 14   # CLOSE_TO_TARGET_HORIZONAL 150, action 1 Velocity 25, 7 ticks
 FD_DROP, FD_GRAV = 0.75, 0.05                      # action 2 Velocity 15, Gravity 2
 FD_SPINE, FD_AIM_UP = 8.0, 2.0                     # the aim: spine stand-in + InductiveOffset_Z 20 cm
+FD_HIT_Y0, FD_HIT_Y1 = 4.0, 12.0                  # the arrival's box over the victim's feet (tico.c yy_fd_hit_y0 / _y1)
 FP_TILT, FP_UP_AIM = 25.0, 46.0                    # tico.c yy_fp_tilt / yy_fp_up_aim (yuya_fx.py FOOT_TILT)
 FS_LIFE = 30.0                                     # tico.c yy_fs_life: spa02's 5 + 5 x 2 ticks
 FS_WALK, FS_PATH_FROM, FS_PATH_END = 16.0, 9.0, 25.0   # tico.c yy_fs_walk / _path_from / _path_end (report 2026-12-18:
@@ -2380,6 +2398,39 @@ def standoff_checks(path, cpath):
           % (90 - FP_TILT), len(pr) == 1 and pr[0][0] == want[0] and abs(pr[0][1] - 0.3 * y.var(5) if y.var(5) > 0.3
                                                                        else pr[0][1] - 0.3) < 1e-3 and pr[0][3:] ==
           want[3:], str((pr, y.var(5))))
+    # report 2026-12-19: the purple scent mark on the victim: one looping set (0x272C, its colour with it: the Stand
+    # aura x (0.47, 0.57, 10) -> violet, a stand-in), moved onto his chest every frame by its handle, made again when
+    # gone (a Training reset's clear-all), ended at once by handle when the drain stops (KO'd victim, Yuya hit)
+    y, dmg, fx = drain(1)
+    mk = [c[1] for c in y.calls if c[0] == 0x1C and c[1][:2] == (0x272C, 0x34A002D)]
+    allmk = 0
+    for _ in range(29):
+        y.calls = []
+        y.run('func_82')
+        allmk += y.count(0x1C, (0x272C, 0x34A002D))
+    allmk += len(mk) - 1
+    h = y.G('yy_dm_h')
+    sc = y.var(5) if y.var(5) > 0.3 else 1.0
+    col = tuple(round(i2f(w), 1) for w in mk[0][-3:]) if mk else None
+    alive = h in y.fx and y.fx[h] == 0x34A002D
+    at = y.fxpos.get(h)
+    y.fx.pop(h, None)                                   # the clear-all
+    y.calls = []
+    y.run('func_82')
+    remade = y.count(0x1C, (0x272C, 0x34A002D))
+    h2 = y.G('yy_dm_h')
+    y.shift(0x45)                                       # Yuya hit: over
+    y.calls = []
+    y.run('func_82')
+    end_ok = h2 not in y.fx and y.G('yy_dm_h') == 0 and y.count(0x1C, (0x17,)) == 0
+    y2, _d, _f = drain(45, ko_at=30)
+    ko_ok = y2.G('yy_dm_h') == 0 and not any(i == 0x34A002D for i in y2.fx.values())
+    check('U drain (report 2026-12-19): the scent mark: one request (0x34A002D, colour (120, 146, 2550)) moved onto the '
+          'victim\'s chest (30, %g) every frame, made again after a clear-all, ended by its handle when Yuya is hit (no '
+          'move after) and when the victim is KO\'d' % (9.0 * sc),
+          allmk == 0 and col == (120.0, 146.0, 2550.0) and alive and at is not None and
+          near(at, (30.0, 9.0 * sc, 0.0)) and remade == 1 and h2 != h and end_ok and ko_ok,
+          str((allmk, col, alive, at, remade, h, h2, end_ok, ko_ok)))
     y, dmg, fx = drain(180, own=0.0)
     check('U drain at 0%: nothing to heal (no gray, no negative damage)', y.damage_added == [] and
           i2f_g(y.G('yy_gr')) == 0 and close(dmg, 50 + 9 * DR_TICK), str((y.damage_added, y.G('yy_gr'))))
@@ -2749,6 +2800,28 @@ def standoff_hs_checks(path, cpath):
           all(g[1] == [3, 7, 11, 15, 19] and g[2] and g[3] and g[4] == [13, 17, 21, 25, 29] and
               all(g[0] * (b - a) > 3.0 for a, b in zip(g[5], g[5][1:4])) and g[6] == 0 and
               near(g[7], want_turn(g[0]), 2e-3) for g in got), str(got))
+    # report 2026-12-19 ("side special only does the flat foot effect if it touches a floor"): a landing's sole pair
+    # only where a ground ray from the stomp's spot finds a floor (at the floor's height); none in the air or off the
+    # stage
+    def side_soles(x, y, md=11.0):
+        L = hs(0.0, 0.0, 0x231, 30.0, mode=md)
+        L.floats[SHARED + 8 + 4], L.floats[SHARED + 8 + 6] = x, y
+        out = []
+        for f in range(0, 31):
+            if f:
+                L.mframe = float(f)
+            L.frame()
+            out += [(f, round(i2f(c[1][3]), 3)) for c in L.calls if c[0] == 0x1C and c[1][:2] == (0x3, 0x34A002F)]
+        return out
+    on_floor = side_soles(30.0, 0.0)
+    on_plat = side_soles(-10.0, 30.0)
+    off_stage = side_soles(100.0, 20.0)
+    in_air = side_soles(-40.0, 60.0)
+    check('V side (report 2026-12-19): a sole pair only where it touches a floor: on the stage 5 at its height (0.5 up), '
+          'on the platform 5 at 30.5, sent off the stage in the air none, high in the air (60 over the stage, out of '
+          'the ground ray\'s reach) none',
+          [y for _f, y in on_floor] == [0.5] * 5 and [y for _f, y in on_plat] == [30.5] * 5 and off_stage == [] and
+          in_air == [], str((on_floor, on_plat, off_stage, in_air)))
     # V down: the runner
     def runner(tx, ty, frames, x0=0.0, y0=0.0, status=0, sit=0, inv=0.0, tlr=1.0):
         L = hs(-60.0, 0.0, 0x249, 2.0, mode=12.0)
@@ -2842,13 +2915,18 @@ def standoff_hs_checks(path, cpath):
     L.floats[SHARED + 8 + 4], L.floats[SHARED + 8 + 6] = 0.0, 0.0
     L.floats[POS + 8], L.floats[POS + 9], L.floats[POS + 11] = 40.0, 0.0, 1.0
     L.floats[KIND + 8 * 5 + 5] = 3.0
-    air, n = [], 0
+    air, gnd, n, leap = [], [], 0, 0
     while n < 80 and L.shared(1, 7) < 12.5:
         L.frame()
-        air += [round(i2f(c[3]), 2) for c in prints(L) if i2f(c[3]) > 0.31]
+        up = L.pos[1] > 0.01
+        leap += up
+        for c in prints(L):
+            (air if i2f(c[3]) > 0.31 else gnd).append((n, up))
         n += 1
-    check('V down (bug 1216 G3): prints along the leap too (in the air, every %d frames), then the catch' % FD_TRAIL,
-          len(air) >= 1 and L.shared(1, 7) == 13.0, str((air, n, L.shared(1, 7))))
+    check('V down (report 2026-12-19: "its prints on the ground"): along the leap its prints go on the floor under it '
+          '(0.3 up, every %d frames), none in the air, then the catch' % FD_TRAIL,
+          air == [] and leap > FD_TRAIL and any(u for _n, u in gnd) and L.shared(1, 7) == 13.0,
+          str((air, gnd, leap, n, L.shared(1, 7))))
     L, tr, fx = runner(40.0, 30.0, 120, sit=2)
     top = max(p[1] for p, _m in tr)
     check('V down (bug 1216 G3): a target 30 up (40, 30): the leap follows it up there and catches it (ASBR\'s single '
@@ -2876,9 +2954,42 @@ def standoff_hs_checks(path, cpath):
           max(p[0] for p, _m in tr) <= 70.0, str((len(tr), tr[-1])))
     L, tr, fx = runner(40.0, 0.0, 120, y0=25.0, x0=-40.0)
     ys = [round(p[1], 3) for p, _m in tr[:3]]
-    check('V down sent in the air: it falls to the floor (gravity %g), then runs; caught' % FD_GRAV,
-          ys == [round(25.0 - FD_GRAV, 3), round(25.0 - 3 * FD_GRAV, 3), round(25.0 - 6 * FD_GRAV, 3)] and
-          tr[-1][1] == 13.0, str((ys, tr[-1])))
+    check('V down sent in the air (report 2026-12-19): on the floor under its place at once (ASBR\'s action 0 walks the '
+          'ground), runs; caught', ys == [0.0, 0.0, 0.0] and tr[-1][1] == 13.0, str((ys, tr[-1])))
+    # ... from a platform (y 30, -24 to 24) and from the air over it: it runs on the platform, its prints on it
+    def plat_run(y0):
+        L = hs(-60.0, 0.0, 0x249, 2.0, mode=12.0)
+        L.floats[SHARED + 8 + 4], L.floats[SHARED + 8 + 6] = -10.0, y0
+        L.floats[POS + 8], L.floats[POS + 9], L.floats[POS + 11] = 60.0, 0.0, 1.0
+        L.floats[KIND + 8 * 5 + 5] = 3.0
+        ys, py = [], []
+        for _ in range(12):
+            L.frame()
+            ys.append(round(L.pos[1], 3))
+            py += [round(i2f(c[3]), 3) for c in prints(L)]
+        return ys, py
+    pl = [plat_run(30.0), plat_run(50.0)]
+    check('V down from a platform (30) and from the air over it (50): on the platform at once, along it, its prints on '
+          'it (30.3)', all(set(ys) == {30.0} and py and set(py) == {30.3} for ys, py in pl), str(pl))
+    # report 2026-12-19: the arrival is a hit (spa01 action 1's SkillAttack: Amount 0 -> 0.5 %, a flinch: 361 KBG 80 BKB
+    # 30, unblockable, no hitlag, no native graphic) on the victim's body, ASBR's burst (PtcYuyaHitL) at his spine; the
+    # box stays out that frame and is cleared by the cling's next frame
+    L, tr, fx = runner(40.0, 0.0, 60)
+    box = [c[1] for c in L.calls if c[0] == 0x2E and c[1][:1] == (0x272C,)]
+    after = [c[1] for c in L.calls if c[0] == 0x2E][-1:]
+    burst = [c[1] for c in L.calls if c[0] == 0x1C and c[1][:2] == (0x3, 0x34A0030)]
+    b = box[0] if box else None
+    ok = b is not None and len(b) == 44 and round(i2f(b[4]), 3) == 0.5 and b[5:9] == (0x169, 0x50, 0, 0x1E) and \
+        b[29] == 0 and b[38] == 1 and b[39] == 1 and i2f(b[15]) == 0.0
+    vic = None
+    if b is not None:
+        vic = (L.pos[0] + i2f(b[12]), L.pos[1] + i2f(b[11]) - FD_HIT_Y0, L.pos[1] + i2f(b[42]) - FD_HIT_Y1)
+    check('V down: the arrival is a hit: one box (0.5 %%, 361, KBG 80, BKB 30, unblockable, hitlag 0, no hitlag, no '
+          'native graphic) over the victim\'s body (%g - %g up), still out at the frame\'s end; ASBR\'s burst '
+          '(0x34A0030) at his spine (%g up)' % (FD_HIT_Y0, FD_HIT_Y1, FD_SPINE),
+          ok and len(box) == 1 and after == [b] and vic is not None and abs(vic[0] - 40.0) < 1e-3 and
+          abs(vic[1]) < 1e-3 and abs(vic[2]) < 1e-3 and len(burst) == 1 and
+          near(tuple(i2f(w) for w in burst[0][2:5]), (40.0, FD_SPINE, 0.0)), str((b, after, vic, burst)))
     # V the Stand turned on: Highway Star's footprints over on the first frame he sees it (Yuya's VAR_31 still the mode,
     # or already 0): hits cleared, every print of his killed, then shown on Yuya's frame; nothing on the next frames
     def on_after(L, mode):
@@ -3537,6 +3648,254 @@ def reset_checks(ypath, ycpath, tpath, tcpath):
                   [i + 1 for i, k in enumerate(n) if k] == [0x190], str(sum(n)))
 
 
+def hitlog_checks(tpath, tcpath):
+    """HL, report 2026-12-19 ("hit effects even when not hitting an opponent"): the effect scripts' polls read his
+    "has hit since the move started" record (Hit_Check When 0: AttackModule +0xC8), which only a status change or
+    AttackModule(0x2724) starts again; he plays every move in one status, so tico.c's per-frame hook starts it again
+    (0x2724) on every motion change or restart, after the frame's motion change, and never mid-move"""
+    L = LumaSp(tpath, tcpath)
+    L.run('func_43')
+
+    def step(motion, frame):
+        L.slot(1, x=0.0, y=0.0, on=1.0, claim=2.0, motion=motion, frame=frame, scale=1.0)
+        L.frame()
+        resets = [i for i, c in enumerate(L.calls) if c[0] == 0x2E and c[1][:1] == (0x2724,)]
+        changes = [i for i, c in enumerate(L.calls) if c[0] == 0x12 and c[1][:1] in ((0x1,), (0x26,))]
+        return resets, changes, L.motion
+    first = step(0x253, 0.0)
+    mid = [step(0x253, float(f))[0] for f in range(1, 12)]
+    other = step(0x255, 0.0)
+    again = [step(0x255, float(f))[0] for f in range(1, 6)]
+    restart = step(0x255, 0.0)
+    idle = step(0x0, 0.0)
+    held = [step(0x0, 0.0)[0] for _ in range(5)]
+    check('HL a new move (Yuya\'s 0x253 -> his attack): his hit record started again once, after the motion change',
+          len(first[0]) == 1 and first[2] != IDLE and (not first[1] or first[0][0] > first[1][-1]), str(first))
+    check('HL through the move (frames 1 - 11): never started again (a hit stays seen by the polls)',
+          all(not r for r in mid), str(mid))
+    check('HL another move (0x255): started again; through it: not', len(other[0]) == 1 and other[2] != first[2]
+          and all(not r for r in again), str((other, again)))
+    check('HL the same move over again (Yuya\'s frame back to 0): started again', len(restart[0]) == 1, str(restart))
+    check('HL back to his wait (Yuya\'s 0): started again once, then not while he waits', len(idle[0]) == 1
+          and idle[2] != other[2] and all(not r for r in held), str((idle, held)))
+
+
+def nhit_checks(tpath, tcpath):
+    """NH, report 2026-12-19 ("Stand on neutral special isn't aligned with the opponent when hitting them"): Highway
+    Star's place through the command grab's throw (Yuya's 0x265, his HsSpecialNHit 0x94) is the one
+    tools/yuya_nhit_hold.py puts the held fighter in front of (HS_FWD: ThrowN = it + his fists' reach + its MARGIN)"""
+    import yuya_nhit_hold as NH
+    L = LumaSp(tpath, tcpath)
+    L.run('func_43')
+    got = []
+    for f in (0, 17, 49, 73, 97, 139):
+        L.slot(1, x=0.0, y=0.0, on=1.0, claim=2.0, motion=0x265, frame=float(f), scale=1.0)
+        L.frame()
+        got.append((f, round(L.pos[0], 3), round(L.pos[1], 3), L.motion))
+    check('NH through the throw (0x265) Highway Star plays HsSpecialNHit at %.3f in front of Yuya (size 1), the place '
+          'yuya_nhit_hold.py holds the fighter in front of' % NH.HS_FWD,
+          all(abs(g[1] - NH.HS_FWD) < 0.01 and g[3] == 0x94 for g in got), str(got))
+
+
+def sidegrav_checks(tpath, tcpath):
+    """SG, report 2026-12-19 ("make Stand on side special not have gravity for Highway Star after being released"):
+    the Stand-on side special (Yuya's StandOnSpecialAirS 0x25F / StandOnSpecialS 0x260, ASBR SPA_S_10) lets him go at
+    game 1.6 (ME_STAND_FOLLOW_OFF anm 1): from there he keeps his height and the x Yuya let him go from (his travel
+    forward along that facing), however Yuya falls or drifts, until the GOBACK (game 51.43, 12 frames), which eases him
+    back onto Yuya's place; other moves follow Yuya as before"""
+    def run(motion, fall, drift, frames=70):
+        L = LumaSp(tpath, tcpath)
+        L.run('func_43')
+        out = []
+        for f in range(frames):
+            y = 50.0 - fall * f
+            x = 10.0 + drift * f
+            L.slot(1, x=x, y=y, on=1.0, claim=2.0, motion=motion, frame=float(f), scale=1.0)
+            L.frame()
+            out.append((f, x, y, L.pos[0], L.pos[1]))
+        return out
+    for motion in (0x25F, 0x260):
+        tr = run(motion, 0.8, 0.3)
+        rel = [p for p in tr if 2 <= p[0] <= 51]
+        ys = [round(p[4], 3) for p in rel]
+        early = [p for p in tr if p[0] == 1][0]
+        end = tr[-1]
+        off_y = early[4] - early[2]                   # his up offset over Yuya before the release
+        check('SG 0x%X: after the release (game 2 - 51) his height stays where he was let go (Yuya falls 0.8 a frame)'
+              % motion, max(ys) - min(ys) < 1e-3 and abs(ys[0] - (50.0 - 0.8 * 2 + off_y)) < 0.81,
+              str((ys[0], ys[-1], off_y)))
+        xs = [p[3] for p in rel]
+        check('SG 0x%X: his x is the release x plus his own travel (never back: Yuya drifting 0.3 a frame isn\'t in it)'
+              % motion, all(b >= a - 1e-4 for a, b in zip(xs, xs[1:])) and xs[-1] - xs[0] > 5.0,
+              str((round(xs[0], 2), round(xs[-1], 2))))
+        back = [p for p in tr if 52 <= p[0] <= 63]
+        check('SG 0x%X: the GOBACK eases him back down onto Yuya\'s place; after it he follows Yuya again' % motion,
+              all(b[4] <= a[4] + 1e-4 for a, b in zip(back, back[1:])) and abs(end[4] - end[2] - off_y) < 1e-3,
+              str([(p[0], round(p[4], 2)) for p in back[::3]] + [(end[0], round(end[4] - end[2], 3))]))
+    tr = run(0x255, 0.8, 0.0, 20)
+    check('SG another move (0x255) still follows Yuya down', all(abs((p[4] - p[2]) - (tr[0][4] - tr[0][2])) < 1e-3
+                                                                 for p in tr), str([round(p[4] - p[2], 3) for p in tr[:4]]))
+
+
+def reset2_checks(ypath, ycpath, tpath, tcpath):
+    """RS2, report 2026-12-19 (fighters/yuya/README.md "Training reset"): Training's Reset with the Stand off (Highway
+    Star hidden), and with the Stand-off down special latched on an opponent (mode 13: VAR_30 the victim, Highway Star
+    clinging to him, Yuya draining him and printing EffYuyaFootSole on him every tick). Replayed the ways the reset
+    may treat Yuya: set up again (his VARs forgotten by hk_wmreset, his entry status 0x14F's init, then Wait) or in
+    place (VARs kept, through the entry status or no status change); the game's clear-all kills every effect, the
+    victim is put back at 0 %% somewhere else."""
+    def hs_reads(calls):
+        reads = sorted({c[1][1] for c in calls if c[0] == 0x17 and c[1][0] == 0 and 0x0F000000 <= c[1][1] < 0x10000000})
+        return [hex(r) for r in reads if not (POS <= r < POS + 32 or KIND + 8 * 3 <= r < KIND + 8 * 11 or
+                                             SHARED <= r < SHARED + 64 or TEAM_OF + 3 <= r <= TEAM_OF + 10 or
+                                             SLOTIN + 0x20 * 3 <= r < SLOTIN + 0x20 * 11)]
+
+    def after(L, n, fill):
+        """n frames after the reset: (vis each frame, effect ids asked, op 0x17 moves on a handle the clear-all
+        killed, reads out of range, places)"""
+        dead = set(range(1, L.fx_next))                       # every handle made before the reset: killed
+        vis, ids, moves, bad, pos = [], set(), 0, set(), []
+        for _ in range(n):
+            fill(L)
+            L.frame()
+            vis.append(L.vis)
+            ids |= {c[1][1] for c in L.calls if c[0] == 0x1C and c[1][0] in (0x3, 0x2710, 0x2711, 0x2712, 0x2717,
+                                                                              0x272C, 0x2730)}
+            moves += sum(1 for c in L.calls if c[0] == 0x1C and c[1][0] == 0x17 and c[1][1] in dead)
+            bad |= set(hs_reads(L.calls))
+            pos.append(L.pos)
+        return vis, ids, moves, sorted(bad), pos
+
+    # Highway Star, Stand off (hidden) at the reset
+    for wm in (True, False):
+        L = LumaSp(tpath, tcpath)
+        L.run('func_43')
+        for _ in range(30):
+            L.slot(1, x=10.0, y=0.0, on=0.0, claim=2.0, scale=1.0)
+            L.frame()
+        p_before, vis_before = L.pos, L.vis
+        L.clear_effects()
+
+        def fill(L, wm=wm):
+            if wm:
+                L.slot(1, x=-60.0, y=0.0, on=0.0, hide=0.0, claim=0.0, scale=0.0)
+            else:
+                L.slot(1, x=-60.0, y=0.0, on=0.0, claim=2.0, scale=1.0)
+        vis, ids, moves, bad, pos = after(L, 3, fill)
+        what = 'VARs cleared' if wm else 'VARs kept'
+        dx = round(pos[-1][0] - p_before[0], 4)
+        check('RS2 Stand off (%s): hidden before and on every frame after, no effect asked (no flash, no aura), no '
+              'print moved, his Yuya kept, reads only slots 0 - 7, his hidden place moved with Yuya (-70)' % what,
+              vis_before == 0 and vis == [0, 0, 0] and not ids and moves == 0 and not bad and L.G('yy_slot') == 1
+              and dx == -70.0, str((vis_before, vis, sorted(hex(i) for i in ids), moves, bad, L.G('yy_slot'), dx)))
+        L.slot(1, x=-60.0, y=0.0, on=1.0, claim=0.0 if wm else 2.0, scale=1.0)
+        L.frame()
+        check('RS2 Stand off (%s): the Stand on again: shown, the on flash and the aura' % what,
+              (L.vis, L.count(0x1C, (0x3, 0x34A002A)), L.count(0x1C, (0x2712, 0x34A002D))) == (1, 1, 1),
+              str((L.vis, L.count(0x1C, (0x3, 0x34A002A)), L.count(0x1C, (0x2712, 0x34A002D)))))
+
+    # Highway Star clinging to the down special's victim (mode 13) at the reset
+    def cling(wm, victim_live=True):
+        L = LumaSp(tpath, tcpath)
+        L.run('func_43')
+        s = 2
+
+        def at(L, x, live=1.0):
+            L.floats[POS + 4 * s], L.floats[POS + 4 * s + 1], L.floats[POS + 4 * s + 3] = x, 0.0, live
+            L.floats[KIND + 8 * (s + 3) + 5] = 3.0
+        for _ in range(10):
+            L.slot(1, x=-60.0, y=0.0, on=0.0, claim=2.0, motion=0x0, frame=0.0, scale=1.0, mode=13.0)
+            L.floats[SHARED + 8 + 6] = float(s)
+            at(L, 20.0)
+            L.frame()
+        p_before, vis_before = L.pos, L.vis
+        L.clear_effects()
+
+        def fill(L):
+            if wm:
+                L.slot(1, x=-60.0, y=0.0, on=0.0, hide=0.0, claim=0.0, scale=0.0, mode=0.0)
+                L.floats[SHARED + 8 + 6] = 0.0
+            else:
+                L.slot(1, x=-60.0, y=0.0, on=0.0, claim=2.0, motion=0x0, frame=0.0, scale=1.0, mode=13.0)
+                L.floats[SHARED + 8 + 6] = float(s)
+            at(L, 40.0, 1.0 if victim_live else 0.0)
+        return (L, p_before, vis_before) + after(L, 3, fill)
+    for wm in (True, False):
+        what = 'VARs cleared' if wm else 'VARs kept'
+        L, p0, v0, vis, ids, moves, bad, pos = cling(wm)
+        hits = L.count(0x2E, (0x2719,))
+        if wm:
+            ok = near(p0, (20.0, FD_SPINE, 0.0)) and v0 == 0 and vis == [0, 0, 0] and not ids and moves == 0 and \
+                not bad and pos[-1][0] < -50.0 and L.shared(1, 7) == 0.0
+            check('RS2 down special on a victim (VARs cleared: mode 0): clinging before (on him at the spine, hidden); '
+                  'after: hidden, back at his hidden place by Yuya, no effect asked, no print moved by a killed '
+                  'handle, reads in range, the mode left at 0', ok, str((p0, v0, vis, sorted(hex(i) for i in ids),
+                                                                          moves, bad, pos[-1], L.shared(1, 7), hits)))
+        else:
+            ok = v0 == 0 and vis == [0, 0, 0] and not ids and moves == 0 and not bad and \
+                near(pos[-1], (40.0, FD_SPINE, 0.0)) and L.shared(1, 7) == 13.0
+            check('RS2 down special on a victim (VARs kept: mode 13 on): hidden, on the victim at his new place (40), '
+                  'no effect asked, no print moved by a killed handle, reads in range', ok,
+                  str((v0, vis, sorted(hex(i) for i in ids), moves, bad, pos[-1], L.shared(1, 7))))
+    L, p0, v0, vis, ids, moves, bad, pos = cling(False, victim_live=False)
+    check('RS2 down special, the victim not live after the reset (VARs kept): hidden, where he was, nothing asked or '
+          'moved, reads in range', vis == [0, 0, 0] and not ids and moves == 0 and not bad and
+          near(pos[-1], p0), str((vis, sorted(hex(i) for i in ids), moves, bad, pos[-1], p0)))
+
+    # Yuya draining (mode 13) at the reset
+    def drain_reset(how):
+        y = spec_yuya(ypath, ycpath, on=0.0)
+        y.own = 10.0
+        s = 2
+        y.floats[POS + 4 * s + 3] = 1.0
+        y.floats[POS + 4 * s], y.floats[POS + 4 * s + 1] = 30.0, 0.0
+        y.floats[SLOTIN + 0x20 * (s + 3) + 0x17] = 50.0
+        y.floats[VAR + 7], y.floats[VAR + 6] = 13.0, float(s)
+        for _ in range(2 * DR_EVERY):
+            y.calls = []
+            y.run('func_82')
+        before = (y.floats[SLOTIN + 0x20 * (s + 3) + 0x17], y.var(7))
+        # the reset: the victim back at 0 %% elsewhere, Yuya at 0 %%
+        y.floats[SLOTIN + 0x20 * (s + 3) + 0x17] = 0.0
+        y.floats[POS + 4 * s] = 40.0
+        y.own = 0.0
+        if how == 'cleared':
+            y.floats = {k: v for k, v in y.floats.items() if not 0x0F000300 <= k < 0x0F000340}
+        if how in ('cleared', 'entry'):
+            y.gset('global4', 0x14F)
+            y.run('func_2161')
+            y.shift(0x14F)
+            y.shift(0x0)
+        prints, calls = 0, []
+        hud = []
+        for _ in range(3 * DR_EVERY + DH_LEN):
+            y.calls = []
+            y.run('func_82')
+            prints += y.count(0x1C, (0x3, DRAIN_PRINT))
+            calls += y.calls
+            hud.append(tuple(y.floats.get(0x0F000310 + k, 0.0) for k in range(4)))
+        return y, before, y.floats[SLOTIN + 0x20 * (s + 3) + 0x17], prints, calls, hud
+    for how in ('cleared', 'entry', 'place'):
+        y, before, dmg, prints, calls, hud = drain_reset(how)
+        ids = sorted({c[1][1] for c in calls if c[0] == 0x1C and c[1][0] in (0x3, 0x2710, 0x2711, 0x2712)})
+        heal = [d for d in y.damage_added if d < 0]
+        what = {'cleared': 'set up again, VARs cleared', 'entry': 'through the entry status, VARs kept',
+                'place': 'in place, VARs kept'}[how]
+        if how == 'place':
+            n = (3 * DR_EVERY + DH_LEN) // DR_EVERY
+            check('RS2 drain at the reset (%s): the reset is not seen (no status, the VARs kept): the drain goes on '
+                  'from the victim\'s 0 %% (%d ticks, a print each), only bank 0x34A\'s prints, no heal past his 0 %%'
+                  % (what, n), abs(before[0] - 50 - 2 * DR_TICK) < 1e-3 and before[1] == 13.0 and abs(dmg - n * DR_TICK) < 1e-3 and prints == n
+                  and ids == [DRAIN_PRINT] and y.own >= 0.0, str((before, dmg, prints, ids, y.own)))
+        else:
+            check('RS2 drain at the reset (%s): the drain over (mode 0, VAR_30 0), no tick on the victim after '
+                  '(0 %% stays 0), no print, no heal (his %% 0), the HUD\'s absorb effect played out (VAR_16 / 17 0 at the '
+                  'end) and no gray left' % what,
+                  abs(before[0] - 50 - 2 * DR_TICK) < 1e-3 and before[1] == 13.0 and dmg == 0.0 and prints == 0 and not ids and y.var(7) == 0.0
+                  and y.var(6) == 0.0 and hud[-1][:2] == (0.0, 0.0) and hud[-1][3] == 0.0 and y.own >= 0.0,
+                  str((before, dmg, prints, ids, y.var(7), y.var(6), hud[-1], heal, y.own)))
+
+
 def is_read(sid, a):
     op = a[0] if a else None
     return sid in READS or sid == 0x12 and op in (0x7, 0x2712) or sid == 0x18 and op in (0, 0x1, 0x6) or sid == 0xE \
@@ -4005,6 +4364,10 @@ def main():
     standoff_checks(a[0], yc)
     standoff_hs_checks(a[1], tc)
     reset_checks(a[0], yc, a[1], tc)
+    reset2_checks(a[0], yc, a[1], tc)
+    hitlog_checks(a[1], tc)
+    sidegrav_checks(a[1], tc)
+    nhit_checks(a[1], tc)
     if 'float yy_vl(' in open(tc).read():
         vl_checks(a[0], yc, a[1], tc, vl, base)
     else:

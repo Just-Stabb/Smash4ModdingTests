@@ -38221,6 +38221,7 @@ void yy_mode_reset()
     yy_set(7, 0.0f);
     yy_set(6, 0.0f);
     yy_rush_on = 0;
+    yy_dr_mark_end();                       // the victim's scent mark with it (report 2026-12-19)
 }
 
 // ---- Stand Rush (side and down specials): shield in the window splits them
@@ -38803,9 +38804,9 @@ void yy_specials_frame()
 // every status change (yy_status_shift)
 void yy_specials_shift(int s)
 {
-    if (s == 0xb1)
+    if (s == 0xb1 || s == 0x14f)
     {
-        yy_mode_reset();                    // KO: nothing runs on
+        yy_mode_reset();                    // KO, or the entry (a new life, Training's reset): nothing runs on
     }
     else if (yy_rush_on && yy_hide_status(s))
     {
@@ -39353,6 +39354,54 @@ float yy_fp_tilt()
     return 25.0f;           // tico.c yy_fp_tilt, tools/yuya_fx.py FOOT_TILT
 }
 
+// report 2026-12-19 ("please fix down special": the purple scent mark on the victim). ASBR's caught fighter glows
+// purple on the chest for the whole drain (the user's clip; hlthId 78 "養分吸収"). Ours: one looping particle set
+// requested on Yuya (EffectModule 0x272C: its colour by the request, vt +0x27C) and moved onto the victim's chest every
+// frame by its handle (op 0x17), made again when it is gone (op 0x1A: a Training reset's clear-all), ended by handle at
+// once (op 0x8, 1, 1) when the drain stops for any reason (yy_fp_modes, yy_mode_reset). The set and its colour are
+// STAND-INS until the ASBR particle code is read: Highway Star's Stand aura (0x34A002D, gold 252 / 178 / 23) times
+// (0.47, 0.57, 10) = ASBR's aura03 violet #7566E0 (the colour multiplies the emitters': native-notes "EffectModule MSC
+// ops by handle")
+int yy_dm_h;                // the scent mark's handle (0: none)
+
+int yy_dr_mark_id()
+{
+    return 0x34a002d;
+}
+
+float yy_dr_mark_up()
+{
+    return 9.0f;            // the chest over the victim's feet (x Yuya's size: no victim size to read)
+}
+
+float yy_dr_mark_size()
+{
+    return 0.8f;
+}
+
+void yy_dr_mark(int s)
+{
+    float sc;
+    sc = yy_size();
+    if (yy_dm_h == 0 || EffectModule(0x1a, yy_dm_h) == 0)
+    {
+        EffectModule(0x272c, yy_dr_mark_id(), 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, yy_dr_mark_size() * sc, 0.0f,
+                     0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 120.0f, 146.0f, 2550.0f);
+        yy_dm_h = EffectModule(0x30);
+    }
+    EffectModule(0x17, yy_dm_h, WorkModuleF(0, 0x0f000020 + 0x4 * s),
+                 WorkModuleF(0, 0x0f000021 + 0x4 * s) + yy_dr_mark_up() * sc, WorkModuleF(0, 0x0f000022 + 0x4 * s));
+}
+
+void yy_dr_mark_end()
+{
+    if (yy_dm_h != 0 && EffectModule(0x1a, yy_dm_h))
+    {
+        EffectModule(0x8, yy_dm_h, 0x1, 0x1);
+    }
+    yy_dm_h = 0;
+}
+
 void yy_drain()
 {
     int s;
@@ -39375,6 +39424,7 @@ void yy_drain()
         yy_mode_reset();                    // over: Highway Star back to his hidden place
         return;
     }
+    yy_dr_mark(s);
     if (yy_dr_t % yy_dr_every() != 0)
     {
         return;
@@ -39539,7 +39589,17 @@ void yy_fp_frame()
     yy_hud_frame();
 }
 
+// every frame: the modes, then the scent mark ended whenever no drain runs (whatever ended it)
 void yy_fp_modes()
+{
+    yy_fp_modes1();
+    if (yy_dr_on == 0)
+    {
+        yy_dr_mark_end();
+    }
+}
+
+void yy_fp_modes1()
 {
     float md;
     md = yy_var(7);

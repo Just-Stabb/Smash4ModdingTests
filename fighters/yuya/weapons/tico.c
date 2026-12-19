@@ -573,8 +573,9 @@ void func_43()
     func_42();
     global21 = 0;
     yy_slot = -1;
+    yy_hl_m = -1;
     yy_last_yf = -1.0f;
-    global14 = yy_pin; // the pin, every frame
+    global14 = yy_frame; // the pin, every frame (and his hit record per move: yy_hit_log_new)
 }
 
 void func_44()
@@ -5237,6 +5238,111 @@ float yy_gb_step(float lr)
     return r * r * r * MathF(0, MathF(0, r));
 }
 
+// Report 2026-12-19 ("hit effects even when not hitting an opponent"): the effect scripts' hit polls
+// (tools/yuya_fx.py hitfx: Hit_Check(0, since the move started, a hurtbox)) read his AttackModule's "has hit since
+// the start" record (+0xC8: AttackModule(0x2727), docs/native-notes.md "What an attack connected with"). A fighter's
+// status change starts it again; Highway Star plays every move in one status (yy_register: every status the pinned
+// idle), so after his first hit it stayed set and every later window played its hit effect on its first polled frame,
+// on him, whiff or not. It is started again here when his motion changes or starts over (his frame back more than 3),
+// after the frame's motion changes (the per-frame hook's end): the old move's hits are in, the new one's come after.
+// His own reads (AttackModule(0x2726): this frame's) are not this record.
+int yy_hl_m;                // his motion at the last check (-1: none yet)
+float yy_hl_f;              // ... and its frame
+
+void yy_hit_log_new()
+{
+    int m;
+    float f;
+    m = MotionModule(0x7);
+    f = MotionModuleF(0x1);
+    if (m != yy_hl_m || f + 3.0f < yy_hl_f)
+    {
+        AttackModule(0x2724);
+    }
+    yy_hl_m = m;
+    yy_hl_f = f;
+}
+
+// Report 2026-12-19 ("make Stand on side special not have gravity for Highway Star after being released"): ASBR's
+// SPA_S_10 (StandOnSpecial(Air)S, Yuya's 0x25F / 0x260) sends him off on his own at anm 1 (ME_STAND_FOLLOW_OFF; game
+// 1.6, the move's 1.6 game frames an anm frame: anm 4 = game 6.4) at a forward speed only (ME_FWDVELOCITY_SET: the
+// Stand is airborne, no gravity, yy_trav_out), until ME_STAND_GOBACK at anm 32 (game 51.43, 12 frames). His place
+// was Yuya's + the offsets every frame, so in the air he fell with Yuya. From the release he keeps the place Yuya let
+// him go from (x along the facing he had then, y level); over the GOBACK he glides from there back to Yuya's (eased as
+// the GOBACK's distance: yy_goback), then follows him again.
+int yy_sr_on;               // 1: released (the anchor below is set)
+float yy_sr_ax;             // Yuya's x when he let go
+float yy_sr_ay;             // his own y then (Yuya's + the up offset)
+float yy_sr_lr;             // Yuya's facing then
+
+float yy_sr_f0()
+{
+    return 1.6f;            // ME_STAND_FOLLOW_OFF anm 1 (game)
+}
+
+// the side special's way back still to go (1 before its GOBACK, 0 at its end); -1: not in the side special's release
+float yy_sr_r()
+{
+    int ym;
+    float yf;
+    if (yy_slot < 0 || yy_shared(yy_slot, 0) < 0.5f || yy_shared(yy_slot, 1) > 0.5f)
+    {
+        return -1.0f;
+    }
+    ym = (int)yy_shared(yy_slot, 3);
+    yf = yy_shared(yy_slot, 4);
+    if ((ym != 0x25f && ym != 0x260) || yf < yy_sr_f0() || yf >= yy_gb_g0(0x25f) + yy_gb_len(0x25f))
+    {
+        return -1.0f;
+    }
+    return yy_goback(yf, yy_gb_g0(0x25f), yy_gb_len(0x25f));
+}
+
+// his x this frame: tx, where following Yuya puts him (Yuya's x + the forward offset x lr)
+float yy_sr_x(float tx, float lr)
+{
+    float r;
+    float ax;
+    r = yy_sr_r();
+    if (r < 0)
+    {
+        yy_sr_on = 0;
+        return tx;
+    }
+    if (yy_sr_on == 0)
+    {
+        yy_sr_on = 0x1;
+        yy_sr_ax = yy_slot_pos(yy_slot, 0);
+        yy_sr_ay = yy_slot_pos(yy_slot, 1) + yy_offset_up();
+        yy_sr_lr = lr;
+    }
+    ax = yy_sr_ax + yy_offset_fwd() * yy_sr_lr;
+    return tx + (ax - tx) * r;
+}
+
+// his y this frame: ty, where following Yuya puts him (after yy_sr_x this frame)
+float yy_sr_y(float ty)
+{
+    float r;
+    if (yy_sr_on == 0)
+    {
+        return ty;
+    }
+    r = yy_sr_r();
+    if (r < 0)
+    {
+        return ty;
+    }
+    return ty + (yy_sr_ay - ty) * r;
+}
+
+// the per-frame hook (global14)
+void yy_frame()
+{
+    yy_pin();
+    yy_hit_log_new();
+}
+
 void yy_pin()
 {
     int st;
@@ -5282,6 +5388,8 @@ void yy_pin()
         {
             yy_gb_reset();
         }
+        tx = yy_sr_x(tx, lr);
+        ty = yy_sr_y(ty);
         PostureModule(0x2714, tx + (yy_gb_x - tx) * f, ty + (yy_gb_y - ty) * f, yy_slot_pos(yy_slot, 2));
         if (PostureModuleF(0) != lr)
         {
@@ -6752,6 +6860,8 @@ float yy_fd_vx;
 float yy_fd_vy;
 float yy_fd_dist;           // ... distance run
 float yy_fd_y0;             // ... its start's height (fallen this far under it: gone)
+float yy_fd_py;             // ... the floor under it this frame (yy_fd_print_y)
+int yy_fd_hit;              // ... 1: the arrival's box is out (yy_fd_strike; cleared by the cling's hold)
 
 // ---- the values (README "Stand-off specials": each from ASBR's decrypted skill objects, data/spc 4fgm_skl_*.xml, the
 // field named; or flagged a stand-in). Units: an ASBR skill object steps once per 1/30 s (a "tick": 2 Smash frames;
@@ -7354,6 +7464,7 @@ void yy_fp_clean()
 // hold: hidden, no hits
 void yy_fp_hold()
 {
+    yy_fd_hit = 0;
     yy_pm_drop();
     yy_vis(0);
     HitModule(0x2710, 0x3);
@@ -7518,8 +7629,19 @@ void yy_fs_prints(float f)
     while (yy_fs_landed < yy_pm_k && f >= yy_fs_stomp_f(yy_fs_landed + 0x1) - yy_fs_lead() + yy_fv_fly())
     {
         yy_fs_landed += 0x1;
-        yy_fp_print(0x34a002f, ex, yy_fp_y + 0.5f * sc, yy_slot_pos(yy_slot, 2), yy_fp_lr);
+        if (yy_fp_ground(ex, yy_fp_y, yy_fs_sole_reach() * sc))
+        {
+            yy_fp_print(0x34a002f, ex, yy_lt_y + 0.5f * sc, yy_slot_pos(yy_slot, 2), yy_fp_lr);
+        }
     }
+}
+
+// report 2026-12-19 ("side special only does the flat foot effect if it touches a floor"): a landing's sole pair only
+// where a ground ray from the stomp's spot (3 up, down this far, x his size) finds a floor, at the floor's height;
+// none in the air, over a gap or off the stage (the walk sent in the air stays on its line, yy_fs_walk_to)
+float yy_fs_sole_reach()
+{
+    return 4.0f;
 }
 
 // ---- the down special's runner
@@ -7532,13 +7654,14 @@ void yy_fd_begin()
     yy_fd_dist = 0;
     yy_fd_vx = yy_fp_lr * yy_fd_speed() * yy_scale();
     yy_fd_vy = 0;
-    yy_fd_y0 = yy_fp_y;
     yy_fd_air = 0x1;
-    if (yy_fp_ground(yy_fp_x, yy_fp_y, 3.0f))
+    yy_fd_hit = 0;
+    if (yy_fp_ground(yy_fp_x, yy_fp_y, yy_fd_lost() * yy_scale()))
     {
-        yy_fp_y = yy_lt_y;
-        yy_fd_air = 0;
+        yy_fp_y = yy_lt_y;                  // report 2026-12-19: on the floor under its place at once (ASBR's action 0
+        yy_fd_air = 0;                      // walks the ground: sent from the air or over a platform, it starts there)
     }
+    yy_fd_y0 = yy_fp_y;
     if (MotionModule(0x7) != yy_motion)
     {
         func_24(yy_motion, 0, 1.0f);        // no hits of his own: the catch is MSC's
@@ -7610,6 +7733,7 @@ int yy_fd_contact(int s)
     }
     yy_share(yy_slot, 6, (float)s);
     yy_share(yy_slot, 7, 13.0f);
+    yy_fd_strike(s);
     return 0x1;
 }
 
@@ -7676,8 +7800,97 @@ void yy_fd_trail_step()
     if (yy_fd_tr >= yy_fd_trail())
     {
         yy_fd_tr = 0;
-        yy_pm_new(0, 0x34a002f, yy_fp_x, yy_fp_y + 0.3f, 0, yy_sgn(yy_fd_vx));
+        if (yy_fd_print_y())
+        {
+            yy_pm_new(0, 0x34a002f, yy_fp_x, yy_fd_py + 0.3f, 0, yy_sgn(yy_fd_vx));
+        }
+        else
+        {
+            yy_pm_h0 = 0;                   // none over a gap: the last one stays where it was left
+        }
     }
+}
+
+// report 2026-12-19 ("please fix down special": its prints on the ground): where its print goes this frame, the
+// floor under it (yy_fd_py; a ground ray down yy_fd_print_reach() x his size, platforms too): 1, or 0 none within
+// reach (a leap over a gap, off the stage: no print). On the ground it is its own height
+float yy_fd_print_reach()
+{
+    return 40.0f;
+}
+
+int yy_fd_print_y()
+{
+    if (yy_fd_air == 0)
+    {
+        yy_fd_py = yy_fp_y;
+        return 0x1;
+    }
+    if (yy_fp_ground(yy_fp_x, yy_fp_y, yy_fd_print_reach() * yy_scale()))
+    {
+        yy_fd_py = yy_lt_y;
+        return 0x1;
+    }
+    return 0;
+}
+
+// report 2026-12-19: the arrival is a hit. ASBR's action 1 SkillAttack (4fgm_skl_spa01_bullet): Amount 0, KnockBack 0,
+// HitStop 0, DAMAGE_ID_SMALL_UC (a flinch), Strength Low, GuardImp (unblockable), hlthId 78 (the drain). Converted by
+// tools/yuya_acmd.py's rule (convert(): x 0.4, at least 0.5 %; a stagger: 361, KBG 80 (L), BKB 30): one frame's box on
+// the victim's body (bone 0 at his offset, a capsule from yy_fd_hit_y0() to _y1() over his feet, radius yy_fd_hit_r():
+// yuya.c yy_dh_box's), unblockable, no hitlag, indirect, no native hit graphic: ASBR's burst (PtcYuyaHitL, 0x34A0030,
+// ecmn_common_hit00) is drawn at his spine instead. Cleared the next frame (yy_fp_cling -> yy_fp_hold)
+float yy_fd_hit_dmg()
+{
+    return 0.5f;
+}
+
+float yy_fd_hit_r()
+{
+    return 6.0f;
+}
+
+float yy_fd_hit_y0()
+{
+    return 4.0f;
+}
+
+float yy_fd_hit_y1()
+{
+    return 12.0f;
+}
+
+// caught: hidden, no hurtbox, as yy_fp_hold, but the arrival's box stays out this frame
+void yy_fd_caught()
+{
+    yy_pm_drop();
+    yy_vis(0);
+    HitModule(0x2710, 0x3);
+}
+
+void yy_fd_strike(int s)
+{
+    float sc;
+    float lr;
+    float dx;
+    float dy;
+    sc = yy_scale();
+    lr = PostureModuleF(0);
+    if (lr == 0)
+    {
+        lr = 1.0f;
+    }
+    dx = (yy_slot_pos(s, 0) - yy_fp_x) * lr / sc;
+    dy = (yy_slot_pos(s, 1) - yy_fp_y) / sc;
+    AttackModule(0x2719);
+    // id 0, part 0, bone 0; 361 KBG 80 BKB 30; effect normal, hitlag 0; SFX kick L; both; indirect; kick; every target;
+    // Shieldable 0 (GuardImp), facing 0, DisableHitlag 1, NoGFX 1
+    AttackModule(0x272c, 0, 0, 0, yy_fd_hit_dmg(), 0x169, 0x50, 0, 0x1e, yy_fd_hit_r() / sc, 0.0f,
+        dy + yy_fd_hit_y0() / sc, dx, 0, 0.0f, 0.0f, 1.0f, 0, 0, 0, 0, 0x2, 0x3, 0, 0x6, 0x3f, 0, 0xf, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0x1, 0x1, 0, 0.0f, dy + yy_fd_hit_y1() / sc, dx);
+    EffectModule(0x3, 0x34a0030, yy_slot_pos(s, 0), yy_slot_pos(s, 1) + yy_fd_spine() * sc, yy_slot_pos(s, 2), 0, 0,
+                 0, sc, 0, 0xffffffff);
+    yy_fd_hit = 0x1;
 }
 
 // down (bug 1216 G3: "doesn't jump"): the leap follows its target (aimed again every frame at its spine: a target
@@ -7757,7 +7970,7 @@ void yy_fd_step()
         c = yy_fd_contact(s);
         if (c == 0x1)
         {
-            yy_fp_hold();
+            yy_fd_caught();
             return;
         }
         if (c == 0x2)
@@ -7816,14 +8029,17 @@ void yy_fd_step()
             PostureModule(0x2);
         }
     }
-    yy_pm_move(0, yy_fp_x, yy_fp_y + 0.3f);  // its newest print runs with it (report 2026-12-18)
+    if (yy_fd_print_y())
+    {
+        yy_pm_move(0, yy_fp_x, yy_fd_py + 0.3f);  // its newest print runs with it (report 2026-12-18), on the floor
+    }                                       // under it (report 2026-12-19)
     // a catch this frame (after its move)
     if (s >= 0)
     {
         c = yy_fd_contact(s);
         if (c == 0x1)
         {
-            yy_fp_hold();
+            yy_fd_caught();
         }
         if (c == 0x2)
         {

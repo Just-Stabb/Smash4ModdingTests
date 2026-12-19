@@ -2042,6 +2042,38 @@ def check_article_travel_hitlag(name, rep, srcs=None):
                     'yy_travel), or say hitlag-ok' % (os.path.relpath(src, ROOT), ', '.join(hits[:4])))
 
 
+def check_article_hit_since_start(inst, name, rep, srcs=None):
+    """W17: an article's effect / game scripts test "has this attack hit since the move started" (Hit_Check / Hit_Get
+    with Target 0 and When 0: AttackModule +0xC8, docs/native-notes.md "What an attack connected with") while its MSC
+    plays every move in one status (the same status functions registered for every status: a pinned article) and never
+    starts the record again (AttackModule(0x2724) / Hit_Reset). Only a status change does that, so after its first hit
+    the record stays set and every later poll passes at once: hit effects on every swing, whiff or not, on the article
+    (Yuya's Highway Star, report 2026-12-19: "hit effects even when not hitting an opponent"; tico.c yy_hit_log_new now
+    starts it again on every motion change)"""
+    if srcs is None:
+        srcs = sorted(glob.glob(os.path.join(ROOT, 'fighters', name, 'weapons', '*.c')))
+    for src in srcs:
+        text = open(src).read()
+        art = os.path.splitext(os.path.basename(src))[0]
+        if not re.search(r'while \(s < 0x[0-9a-f]+\)\s*\{\s*sv_set_mem\(0x1, 0, s,', text):
+            continue                                    # its statuses are its own: a move starts the record again
+        if 'AttackModule(0x2724' in text:
+            continue
+        found = []
+        for fn in ('effect', 'game'):
+            sc = scripts(inst, 'fighter/%s/script/animcmd/weapon/%s/%s.bin' % (name, art, fn))
+            for h, cmds in (sc or {}).items():
+                if any(c.name in ('Hit_Check', 'Hit_Get') and len(c.params) >= 2 and c.params[0] == 0 and
+                       c.params[1] == 0 for c in cmds) and not any(c.name == 'Hit_Reset' for c in cmds):
+                    found.append('%s 0x%08X' % (fn, h))
+        if found:
+            rep.add('WARN', 'W17 article-hit-since-start', '%s: %d of %s\'s scripts test Hit_Check / Hit_Get(0, 0, ...) '
+                    '(hit since the move started) but its MSC plays every move in one status and never calls '
+                    'AttackModule(0x2724): after its first hit every poll passes (hit effects on whiffs, Yuya\'s '
+                    'Highway Star, report 2026-12-19): start the record again on each move (tico.c yy_hit_log_new) '
+                    '(%s)' % (os.path.relpath(src, ROOT), len(found), art, ', '.join(found[:3])))
+
+
 LEAK_SPAN = 60      # E12: a following effect whose particles last this long after it starts outlives a cut-short move
 
 
@@ -5919,6 +5951,7 @@ def main():
     check_weapon_kind_compares(inst, a.name, rep)
     check_weapon_custom_source(a.name, rep)
     check_article_travel_hitlag(a.name, rep)
+    check_article_hit_since_start(inst, a.name, rep)
     check_weapon_endless_effects(inst, a.name, rec, vanilla, rep)
     check_body_effect_leaks(inst, a.name, rec, rep)
     check_base_effects(inst, a.name, rec, rep)

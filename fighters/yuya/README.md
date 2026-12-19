@@ -1871,6 +1871,52 @@ who asked), `rst` the training restart step. `--sizes NUD...` lists the vertex b
 check_gameplay_sites 0 differ (the `made` hook sits past the rollback patches' `0x032F0250`), check_loaded_words 0
 ERROR, rpx_reloc_at 0 on every hook.
 
+### Two more crashes: the Stand off, and the down special latched (report 2026-12-19)
+
+The user, on the release exe (Cemu RPX hash 35aea223, exe chain d0e095e6): Training, **Stand off**, Reset: the same
+`GX2RSetAttributeBuffer(): Offset exceeds buffer size`, five a frame for about 8 frames, then Cemu stops with **Luma's
+moving sound looping**. And: "Down special also seems to cause a crash if attached to an opponent then reset is
+pressed" (Stand-off down special, mode 13: the footprints clinging and draining).
+
+**Read in the executable (static, v288 and the current exe; not run).**
+- The line's only caller is still NU's attribute-buffer setter `0x036F3CE0` (bl at `0x036F3DA4`): a **model draw**.
+  The HUD and the effect library bind their streams with GX2SetAttribBuffer directly, so a 2D layout or an eft
+  particle can't print it; an effect *model* (our prints, the aura's shells) or a fighter / article model can.
+- The reset: the training restart step `0x02FBA350`; the battle sequence's restart virtual `0x02FF5E7C` -> the
+  clear-all `0x02FB3498` -> the effect manager's kill-all `0x032EE7F8` (every live record reset). `0x02FB7960` is the
+  post-entry release, not the reset. Highway Star is still not removed (above), and with the Stand off he is hidden.
+- Luma's sound looping means a SoundModule request of Rosalina's rows (0x4A4 / 0x4A5) still being renewed, or a loop
+  never stopped, after the game stopped drawing frames: it names Highway Star's (Luma's) SoundModule, not the cause.
+- Nothing pins the draw: no path from the reset into our MSC draws a model, and the MSC replays below show nothing bad.
+
+**Replayed** (`tools/yuya_msc_test.py` RS2, Yuya's VARs wiped / kept / no status change at all):
+- Stand-off reset: Highway Star hidden, no effect asked, no move (op 0x17) on a handle the clear-all killed, every
+  slot read in 0 - 7, his slot kept, his hidden place moved with Yuya; the Stand on again brings the flash and the
+  aura.
+- Down special clinging (mode 13) at the reset: the footprints end, the victim's slot is no longer read as live.
+- The drain at the reset, three ways. **A gap found and fixed:** with Yuya's VARs kept, the reset's entry status
+  (0x14F) didn't end the footprint modes, so the drain went on into the new life (ticks on the victim, gray health,
+  HS on the victim). `yuya.c` `yy_specials_shift` now ends the modes on the entry status as on a KO
+  (`yy_mode_reset`). With no status change at all (only the place moved) the drain goes on from 0 %, which is what a
+  reset that doesn't restart Yuya would give; whether the game restarts him is not settled.
+
+**Diagnostic build, second** (`tools/diag_yuya_reset2_cave.py`, test `tools/diag_yuya_reset2_test.py`: 0 failed, 47
+ok; TEMPORARY, not in the chain): the release exe with OSReport lines `S4YR2 <tag> ...` (cave 0x04C3D000 -
+0x04C3F000). Lines: `gx2` / `gxc` (the bad offset, the buffer, ten return addresses: who draws), `req` / `made` /
+`kill` (banks 0x34A / 0x327 / unregistered), `rst` / `rsv` (the reset steps), `yv` / `yw` / `yp` (every fighter's
+Stand / hidden / claim / footprint mode / victim, motion, drain HUD, gray health, status and place at the reset),
+`mot` (Highway Star's motion changes: a 0x3D is a status start), `snd` (Luma's sound requests and who made them),
+`free` (resources released after a reset), `kal` (the kill-all), `fst` (status changes after a reset), and `col`
+(an effect's colour set by handle at `0x0334C938`: for Highway Star's magenta glow, below). Built on cross_f.rpx
+d0e095e6: Cemu hash **0dee0638**, SHA-1 c3ed256c0abfa0cc2c6e0a145079c4f4a5ba6784. rpx_reloc_at 0 on v288,
+be400445 and the release exe; check_gameplay_sites 0 of 3631 differ; check_loaded_words 0 ERROR.
+
+    python3 tools/rpx_patch.py cross_f.rpx OUT.rpx $(python3 tools/diag_yuya_reset2_cave.py --rpx cross_f.rpx)
+    python3 tools/diag_yuya_reset2_test.py OUT.rpx cross_f.rpx
+
+**To do with it:** back up the release cross_f.rpx (hash 35aea223), put the diagnostic one in its place, reproduce
+both crashes (Stand off, then the down special latched), send Cemu's log.txt, then put the release exe back.
+
 ## Visual fixes (the aura, the Stand on / off flashes, the drain HUD ribbon)
 
 The user: "Highway Star's aura is upside down", "The stand summoning/off effect looks nothing like the real thing",
@@ -2836,3 +2882,193 @@ motion frame 46.
 
 A full `yuya_fx.py bank` / `hitfx` build gives the same: the ring is built into `hit_pieces`, and `hitfx` drops
 AttackLine. No new script, motion slot, bank entry or ACMD command.
+
+## Whiffed hit effects, the neutral's victim, the side and down specials (report 2026-12-19, second set)
+
+### Hit effects on whiffs, on Highway Star
+
+The user: "Yuya and Highway Star in general have hit effects even when not hitting an opponent, and the hit effects
+are placed on him or Highway Star rather than where he hit the opponent."
+
+**Cause.** Every hit-effect poll in his scripts (`yuya_fx.py hitfx`) is `Hit_Check(0, 0, 2)`: When 0 is AttackModule
+`+0xC8`, "hit since the start", which `0x02C09C0C` ORs in on each connect and only a new status clears (the
+AttackModule init, vt +0x2C `0x02C07F7C`, and `0x02C0DEE0`, vtable slot +0x4F4) or `Hit_Reset` / MSC 0x2724
+(handler store at `0x02C0BC18`). Highway Star registers the same pinned functions for all 50 statuses, so his status
+never changes: after his first connect the record stayed set for the rest of the match, and every later poll fired on
+a whiff, at the poll's place (his box, on him). Yuya's own records clear on his status changes.
+
+**Fix** (`tico.c`): his per-frame hook (global14) is now `yy_frame`: the pin, then `yy_hit_log_new`, which clears his
+record (AttackModule 0x2724) when his motion changes or its frame goes back (a restart). A real hit still shows: the
+poll runs in the frame of the connect, after it.
+
+**Checks:** `yuya_msc_test.py` HL (a clear after each new move, a restart, back to the wait; none mid-move); F (global14
+is `yy_frame`). `port_check` **W17 article-hit-since-start** (a bug class: an article with pinned statuses whose effect /
+game scripts poll Hit_Check / Hit_Get "since start" and never reset it): fires on the old tico.c with the Dec 19 effect
+file (27 scripts), silent now; catalogue row in docs/ultimate-port-guide.md.
+
+**Placement:** a real hit's effects are drawn at the poll's box centre, not the contact point (Smash gives the MSC /
+ACMD no contact point). Approximated.
+
+### Highway Star's magenta glow (not fixed)
+
+The user: "Highway Star glows magenta after hitting an opponent with a normal attack until hitting them again. It also
+seems to happen randomly on some attacks." In the clips it is his always-on Stand aura (0x34A002D on RotN, gold 252 /
+178 / 23) drawn magenta, attached, until the next hit. Ruled out: the hit sets 0x34A0030 - 36 (all one-shot emitters,
+life 20 at most), colour commands (his effect.bin has none), Rosalina's bank entries (0x00 - 0x29 all PtcYuyaNone).
+Possibly the stuck hit record above (polls firing every frame); recheck in game after this package. The diagnostic
+exe's `col` lines log every colour set by handle with its caller, to match against the aura's `made` handle.
+
+### The pink sphere in the Stand on / off clip
+
+It is Yuya's own shield bubble (player 1's red): the toggle is shield + special, and the sphere shows only when shield
+was held between the Stand going on and off (the second Stand-on in the clip has none). Not a Luma / Rosalina effect:
+left as it is. The flashes themselves ("a visible dial ... a large wave of light") wait for the ASBR particle code.
+
+### Stand-on neutral special: the victim in front of Highway Star
+
+"Stand on neutral special isn't aligned with the opponent when hitting them." The victim hangs on Yuya's ThrowN
+(StandOnSpecialNHit, ThrowF 0x78), which was constant at 6.46 forward / 11.07 up; Highway Star plays HsSpecialNHit
+(motion 148) at 6.403 forward (vl preset), and his fists reach 4.1 (frame 17) and 7.6 (49 / 73 / 97) farther: the
+victim hung inside his body. ASBR's spa_08_hit holds him in front of the fists.
+
+**Fix** (`tools/yuya_nhit_hold.py`, data): ThrowN's forward place in FitRosettaBodyMainD00StandOnSpecialNHit.omo is
+6.403 + the farthest fist + 2.0 on each hit frame (12.507 / 15.990 / 16.009 / 16.008), linear between, held before
+the first and after the last; height and turn kept. Only that entry of the 326 differs.
+
+    python3 -I tools/yuya_nhit_hold.py BODY_MAIN.pac TICO_MAIN.pac BODY.vbn TICO.vbn OUT_BODY_MAIN.pac
+    python3 -I tools/yuya_nhit_hold.py --check OUT_BODY_MAIN.pac TICO_MAIN.pac BODY.vbn TICO.vbn   (gaps 2.00 x 4)
+
+Approximated: each victim's own thrown pose offset (ThrownF) is not known; 2.0 clears the fist. Test NH: Highway Star
+at 6.403 on motion 148 through the move.
+
+### Stand-on side special: no gravity once released
+
+"Please make Stand on side special not have gravity for Highway Star after being released." From the release
+(FOLLOW_OFF, game 1.6) to the glide back (GOBACK, game 51.43, 12 frames) he now holds the height he was released at
+and goes on from where he was, whatever Yuya does (`tico.c` `yy_sr_*`: anchored at the release, blended into the glide
+back). Test SG (0x25F / 0x260, Yuya falling 0.8 a frame and drifting 0.3): height constant from frame 2 to 51, x
+monotone, the glide back descends onto Yuya; the Stand-on up special still follows.
+
+### Side special (Stand off): soles only on a floor
+
+"Please make it so side special only does the flat foot effect if it touches a floor." A landing's sole pair
+(EffYuyaFootSole, MSC only: no tico effect script draws 0x34A002F) is left only where a ground ray from the stomp's
+spot (3 up, down `yy_fs_sole_reach()` 4 x his size, platforms too) finds a floor, at the floor's height; none in the
+air, over a gap or off the stage. Test: 5 on the stage at 0.5, 5 on the platform at 30.5, none off the stage or 60 up.
+
+### Down special (Stand off)
+
+"Please fix down special" (the clips: our prints small and in the air, no hit, nothing on the victim; ASBR's run on
+the ground, a burst on the victim, then a purple glow on his chest).
+- **On the ground.** The runner starts on the floor under its place at once (a ground ray down 80 x his size,
+  platforms too: ASBR's action 0 walks the ground), so sent from the air or over a platform it runs there. Along a
+  leap its prints go on the floor under it (`yy_fd_print_y`, down 40); none over a gap. Speed 1.5 (spa01 Velocity 30)
+  as before; a print every 6 frames (stand-in).
+- **The arrival is a hit.** ASBR's action 1 SkillAttack: Amount 0, HitStop 0, DAMAGE_ID_SMALL_UC (a flinch), Strength
+  Low, GuardImp, hlthId 78 (the drain). By `yuya_acmd.py`'s rule: 0.5 %, 361, KBG 80, BKB 30; unblockable, no
+  hitlag, indirect, kick, no native graphic. One frame's box over the victim's body (`yy_fd_strike`: bone 0 at his
+  offset, capsule 4 - 12 up, radius 6), cleared by the cling's next frame. ASBR's burst (PtcYuyaHitL 0x34A0030) at
+  his spine. The drain then runs as before (2.3.3 values).
+- **The scent mark.** One looping particle set kept on the victim's chest (9 up) for the whole drain (`yuya.c`
+  `yy_dr_mark`): requested with its colour (EffectModule 0x272C), moved by handle every frame (0x17), made again after
+  a clear-all (0x1A), ended by handle at once (0x8) whenever the drain stops (`yy_fp_modes`, `yy_mode_reset`: KO,
+  Yuya hit, the Stand on, a special, the reset's entry). **Stand-ins until the ASBR particle code is read:** the set
+  (Highway Star's Stand aura 0x34A002D), its colour (x (0.47, 0.57, 10): the aura's gold to aura03's violet #7566E0)
+  and size (0.8), the print size (x his size, unchanged).
+- Tests (V / U): on the floor at once from 25 up; on the platform from it and from 50 over it (prints at 30.3); leap
+  prints on the floor, none in the air; the hit box's values, still out at the frame's end, the burst at (40, 8); the
+  mark made once, on the chest, remade after a clear-all, ended when Yuya is hit and when the victim is KO'd.
+
+### Checks and build
+
+- `tools/yuya_msc_test.py`: 0 failed (new: RS2, HL, SG, NH, the side soles, the down special's ground / hit / mark).
+- `tools/msc_stack_check.py`: 0 problems (yuya 2465 scripts, globals 112 of 128; tico 478, 110).
+- `tools/port_check.py` over the full install with this package: 0 errors.
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o yuya.mscsb
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb
+
+No new script, motion slot or ACMD command (ModAnimNames.txt and Sm4shCommand unchanged).
+
+## The flashes, the hits and the down special from ASBR's particle code (report 2026-12-19, second set)
+
+`docs/asbr-particle-code.md` (the particle code and records read; its section 7 is the change list) applied with
+`tools/yuya_fx.py fx-redo` (the hit sets and the Stand flashes made again in a built bank's .ptcl), `drop-ink`
+(Highway Star's scripts) and `write_soles` (EffYuyaFootSole). Sizes are the records' keys x the billboards' own
+meshes (cm / 10), read with `tools/asbr_eff_info.py --group-scale`.
+
+### Stand on / off flash (PtcYuyaStandOn / Off, 0x34A002A / 2B)
+
+- Keys are half sizes in units at scale 1.0 (the doc: the flashes measure at 0.95 - 1.0, not standAuraScale 0.8); eft
+  quads are +-0.5, so `BILL` = 2 / `FLASH_CALL` (tico.c calls them at Highway Star's 1.15). The first build's `BILL`
+  10 x 0.8 read the header's 50 (a time step) as a size.
+- Ring: a line (inner 0.9918 of the outer: `ring_line`, rows v 0.958 - 1.0 of hitring00, binarised: no blend, cut by
+  alpha), radius 12.86 -> 14.14 @0.477 -> 15.43 over 24 frames from frame 2; white -> (0.918, 0.875, 0.705) @0.545 ->
+  (0.749, 0.728, 0.162); V offset -0.075 a sample (one every 2 frames) to -0.75 at frame 20, held. Off: 16.07 -> 9.64
+  @0.408 -> 3.21 over 20 frames from frame 3, V -0.75 -> -0.267 by frame 10. 6 emitters each (the scroll in steps).
+- Glow: half 9 -> 12 -> 15 (on; off 15 -> 12 -> 1.5), (0.851, 0.911, 1), alpha 0.518 -> 0 faded over the last 30 %,
+  additive. This was the "large wave of light": the first build's 48 -> 80 were full widths, so 2.7x (the doc's
+  5.3x reads them as half sizes).
+- Shock: alpha blend, on x 10.6 / y 12.3 -> 14.9 / 17.2; off 4.25 -> 6.38 from frame 14; V 0 -> 0.8, scale 1 -> 4 by
+  frame 12. Black lines: 8 over 11 frames (off 12, from frame 5), 8 frames each, on a 5.6-unit circle (eft has no
+  sphere volume for billboards here: a circle). Flames: 4 (on) / 5 (off) fans (`flame_fan`: aura02's mask x aura04's
+  strands, from the centre up), the size factor (1 + rand) as its mean 1.5, ASBR's alpha keys.
+- `FADE_TAIL` is gone: each piece fades only as its record does (`asec`).
+- Previews (`tools/yuya_fx_preview.py flash`): the first build, this build and the records drawn the same way, and
+  the ASBR clip (flash_asbr.mp4). The rebuild matches the records but for the stepped scroll.
+
+### Hits (PtcYuyaHit* / PtcYuyaInk*, 0x34A0030 - 36)
+
+- Half sizes in units at the call's `HIT_CALL` 1.1 (measured; the doc's section 4): `HIT_BILL` = 2 x 1.1 / `HIT_SIZE`
+  0.5 (the scripts' call size, unchanged). The first build drew 5 units x the key wide: 1.5x ASBR's, not the doc's
+  3x (eft's quad is +-0.5: its 10 x 0.5 was a full width).
+- Each piece's middle times, fades and spawn times from its record: the 66 / 100 ms pieces (star05, sparks, smoke,
+  shock; splash / ink) 2 / 4 frames after the 33 ms glow (on the hit frame); the heavy ring a line as the flash's
+  (`ring40`); the spikes (bd_hitsimble06, dst 177) alpha blended.
+- **Highway Star's hits draw no ink**: his own hit, 4hws01eff1's `4hws01_eff_hit01`, is hit00 with its splash / ink
+  records never emitted (their only key a stop). `yuya_fx.py drop-ink` takes PtcYuyaInk* out of his effect.bin (251
+  calls), and `hitfx` no longer writes them for him (`hit_effect_cmds(..., ink=False)`); Yuya's own hits keep theirs.
+- **Fitted to the clips where the data drawn by eft looked wrong** (the coordinator's review of the compare; clips e3
+  and 4744c405):
+  - The smoke (bd_hitsimble07) showed as big grey smeared squares: ASBR draws smoke_line00's cell (a streak along its
+    left edge) on the billboard's own +-59.2 cm mesh, whose UV layout isn't decoded; on eft's flat quad the cell's
+    borders showed. Now `smoke_puff`: the streak wrapped round the centre over a soft disc, 0 at the quad's edges;
+    white (0.95), alpha 0.75 -> 0.6 -> 0, half 8 -> 9 -> 10 units (the clips' burst; the data's 17.7 -> 20.1 is the
+    quad's).
+  - The stars and streaks read orange and thin; ASBR's read bright yellow with a white core (glare / bloom we don't
+    have). The glow's colour keys whitened toward its core ((1, .9, .55) -> (1, .75, .25) -> (1, .8, .15); data
+    (1, .559, .235) -> (1, .749, .216) -> (1, .898, .22)); the spike star (`HIT_STAR_BASE` 40, 1.5x the earlier clip
+    fit of 27; the data's 135 cm x key x 1.1 would be ~59), the spikes and the long spikes yellow (1, .95, .55) ->
+    (1, .8, .2) -> (1, .6, .08), additive (their material is dst 177: alpha blend); the sparks and line01
+    `HIT_YELLOW` (1, .85, .3).
+  - Streak length: the spikes at the least of x (1 + rand) along (the mean 1.5 made the heavy ones ~26 units; the
+    clips' 13 - 17), the long M / H spikes at half the data's (12.6 -> 21 units).
+- Kept as the data: the glow's sizes, the white star (hit_effect00), the ink, the heavy ring.
+
+### Down special (Stand off)
+
+- `4hws01_eff_hit01` in 4fgm01eff1 (the arrival burst) is the same records as above: PtcYuyaHitL with no ink, as
+  tico.c already calls it. Unchanged.
+- The prints (`write_soles`, EffYuyaFootSole 0x34A002F): footmark00's feet (26.4 cm) at cm / 10 (`SOLE_SCALE` =
+  0.1 / `FOOT_SCALE`: 2/3 of before; the volleys keep `FOOT_SCALE`), each in aura03's rings scaled so their outer
+  edge is footprints01's glow (record 1, ecmn_bd_particle01: a +-15 cm disc at keys 0.05 -> 2 @0.169 -> 3, so a half
+  size of 3 -> 4.5 units; `SOLE_GLOW_HALF` 3.75). Approximated: a ring round each foot rather than ASBR's soft disc
+  emitted along the trail (a model effect has no emitter), aura03's violet rather than the record's (0.294, 0.196,
+  0.784), the spacing (`SOLE_STEP`; footprints01's trail positions are in its model, not decoded).
+- The runner (`4hws01_eff_spa_bullet00_lp`) is a walking leg model (4hws01leg1_l / _r) in aura02 glows, not drawn
+  here (the prints and EffYuyaFootFlame stand for it). The scent mark stays a stand-in: hlthId 78's effect is not in
+  4fgm01eff1.
+
+### Where the doc and the clips disagree
+
+- The flames: at their mean size factor the fans are 9 - 18 units tall at key 1; the clip's are about 5 - 6 units over
+  Highway Star's head. Built from the data; check in game.
+- The hits' smoke, star, spikes and colours (above): fitted to the clips.
+- The glow's "5.3x" and the hits' "3x" in the doc are 2.7x and 1.5x (eft's quad is +-0.5).
+
+### Checks
+
+- `tools/yuya_fx_test.py` (pure, `--bank`, `--hitfx`): 0 failed. Its flash checks now test the doc's reading (6 ring
+  parts, V -0.75 at frame 20, `BILL` 2 / 1.15, the ring's radii and spawn, no `FADE_TAIL`, the end shock at frame 14,
+  8 black lines), that Highway Star's hits carry no ink, and the smoke puff (0 on its border, round).
+- `tools/port_check.py` over the full install with this package: 0 errors (62 warnings, 20 notes).
