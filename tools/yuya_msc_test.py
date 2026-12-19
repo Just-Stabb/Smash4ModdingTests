@@ -1626,11 +1626,14 @@ class YuyaSp(Yuya):
 def hit_answer(hit, mask):
     """AttackModule(0x2726, mask) in the mocks: hit is what the move connected with this frame: 1 (or True) a hurtbox
     (the older checks' "hit"), else the kind bits (2 a hurtbox, 4 a shield: 6 both); a dict {mask: answer} the G7
-    checks' (their {2: 1, 6: 1} a hurtbox, {2: 0, 6: 1} a shield). The game's: (kinds & mask) != 0 (docs/native-notes.md
-    "What an attack connected with")"""
+    checks' (their {2: 1, 6: 1} a hurtbox, {2: 0, 6: 1} a shield; the ST checks' {4: 1} a shield, {2: 1} a hurtbox): a
+    mask it names answers as given, another from the kinds it implies. The game's: (kinds & mask) != 0
+    (docs/native-notes.md "What an attack connected with")"""
     if isinstance(hit, dict):
+        if mask in hit:
+            return int(bool(hit[mask]))
         hurt = int(bool(hit.get(2, 0)))
-        shield = int(bool(hit.get(6, 0)) and not hurt)
+        shield = int(bool(hit.get(4, 0)) or (bool(hit.get(6, 0)) and not hurt))
         bits = 2 * hurt + 4 * shield
     else:
         bits = 2 if hit in (1, True) else int(hit)

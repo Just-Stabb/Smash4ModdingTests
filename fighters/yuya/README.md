@@ -4315,13 +4315,17 @@ Preview `previews/dash_before_after.png`.
 
 ### Checks
 
-- `tools/yuya_msc_test.py --vl (this vl) --acmd (this body game.bin)`: 652 ok, 0 failed. New: AC (each step on its
+- `tools/yuya_msc_test.py --vl (this vl) --acmd (this body game.bin)`: 677 ok, 0 failed (with 1219m's ST checks; the
+  mocks' AttackModule(0x2726, mask) answers from the move's hit kinds, `hit_answer`). New: AC (each step on its
   first open frame, Stand off / on, held / released, the press first, the air, hitlag, the rate, 40 % / knockback only
   in the autocombo, jab and special untouched, Highway Star's 0.75 / 0.4 / x 1.5) and SH (a shield and a hurtbox told
   apart: the chain opens on a shield on both Stands, the autocombo doesn't: a shielded jab with attack held gives no
   tilt, a shielded tilt mid-combo no smash; both in one move: none); FU / Z / RS updated for the kind bits.
-- `tools/msc_stack_check.py`: yuya 0 of 2497 scripts with problems, globals 119 / 128; tico 0 of 491, 112 / 128.
-- `tools/yuya_autocombo_acmd.py --check`: 6 ok (the shipped 1219l files: the first three fail, as they should).
+- `tools/msc_stack_check.py`: yuya 0 of 2501 scripts with problems, globals 119 / 128; tico 0 of 508, 119 / 128 (no
+  new globals: the autocombo lives in VAR_23 / VAR_26 bits).
+- `tools/yuya_autocombo_acmd.py --check`: 6 ok (the shipped 1219m files: the first three fail, as they should).
+  `tools/yuya_standon_tuning_acmd.py --check` and `tools/yuya_upb_cap.py --check` on this package's files: 1219m's and
+  1219l's changes there.
 - `tools/yuya_fx_test.py`: pure 0 failed; `--hitfx --msc` over the install with this package 106 ok, 0 failed.
 - `tools/yuya_borrow_test.py --vl`: 186 checks, 0 failed (over the installed scripts; the hits' values checked
   against the source's with the retune). `tools/hitbox_plane_test.py --vanilla`: 0 failed.
@@ -4329,6 +4333,10 @@ Preview `previews/dash_before_after.png`.
 - Sm4shCommand round trip (SALT): body game.bin 198 / 199, Highway Star's 39 / 41, every file rebuilt byte-identical;
   the failures are the shipped files' own (0x6F900DBB back air, 0xBF7EF5B8 / 0xD61B0C1F: -0.0 offsets come back +0.0).
   The changed scripts round-trip (the back air's -0.0 as before).
+- `tools/port_check.py` over the install through 1219m: 0 errors, 62 warnings, 20 notes; with this package the same.
+- Against the installed files: body game.bin 5 scripts (attack11, attackairhi, attackairb, attacks3, attacks4), Highway
+  Star's 1 (attack11), body main.pac 1 entry (A02Dash), the vl 1 byte; the MSC sources before this change compile to
+  1219m's shipped yuya.mscsb / tico.mscsb byte for byte.
 
 ### Build
 
