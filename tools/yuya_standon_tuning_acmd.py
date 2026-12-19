@@ -3,7 +3,8 @@
 tuning"): the game / effect script changes, made on the shipped files (so it can be run again over another change's
 output: each step checks what it finds and leaves a script it already changed as it is).
 
-  python3 -I tools/yuya_standon_tuning_acmd.py TICO_GAME TICO_EFFECT BODY_GAME BODY_EFFECT OUTDIR [--check]
+  python3 -I tools/yuya_standon_tuning_acmd.py TICO_GAME TICO_EFFECT BODY_GAME BODY_EFFECT OUTDIR
+  python3 -I tools/yuya_standon_tuning_acmd.py --check TICO_GAME TICO_EFFECT BODY_GAME BODY_EFFECT
 
 OUTDIR gets weapon/tico/game.bin, weapon/tico/effect.bin, body/game.bin, body/effect.bin (every other script byte for
 byte its input's). --check: only report whether the inputs are already this tool's output (exit 1 if not).
@@ -28,8 +29,9 @@ Highway Star (tico game.bin):
   tico.c's (yy_lw_guard_*: the position variables' q 7, docs/position-variables.md).
 Highway Star (tico effect.bin):
 - specialhi / hsspecialairhi: the hit-effect polls of frames 27 - 45 can't run while his motion is held on frame 20
-  (a held motion's script waits), so they are dropped (tico.c plays the hit effect 0x34A0032 and the latch); the
-  swing trail (Sword_Glow on LHandN) from FRAME(28) to FRAME(20), Terminate_Sword_Glow kept at FRAME(44).
+  (a held motion's script waits), so they are dropped (1219o's victim-placed ones too: tico.c yy_tv_hit_fx plays
+  0x34A0032 once, on the fighter hit); the swing trail (Sword_Glow on LHandN) from FRAME(28) to FRAME(20),
+  Terminate_Sword_Glow kept at FRAME(44).
 Yuya (body game.bin / effect.bin):
 - standonspeciallw / standonspecialairlw: the Stand Rush window starts at game 17.5 (anm 7; was 26.5, anm 11):
   yuya.c yy_rush_lw_start(); the scripts' cue (game) and flash (effect) blocks from FRAME(18) (were from 27), their

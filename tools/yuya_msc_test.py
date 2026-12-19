@@ -5470,9 +5470,41 @@ def standon_tuning_checks(path, cpath):
     again = fx()
     pos = tuple(round(i2f(w), 3) for w in one[0][1][2:5]) if one else None
     check('ST up special: its hit effect 0x34A0032 from MSC on the flight\'s first hit on a hurtbox (none before, not again), '
-          'at his hitbox (TransN + 6 x his size up), 0.5 x his size',
+          'nobody struck near: at his hitbox (TransN + 6 x his size up), 0.5 x his size',
           not none and len(one) == 1 and not again and pos == (round(at[0], 3), round(at[1] + 6.0 * 1.15, 3), 0.0)
           and abs(i2f(one[0][1][8]) - 0.5 * 1.15) < 1e-4, str((none, one, again, pos, at)))
+    # ST ... drawn on the fighter hit (README "Hit effects on the victim"): its body point nearest the hitbox (forward
+    # within 3.5 of its place, 2 - 13 over its feet); a teammate / one not struck / one far off is not taken
+    def upfx(victims, teams=None):
+        L = LumaSp(path, cpath)
+        L.run('func_43')
+        L.slot(1, x=0.0, y=60.0, on=1.0, claim=2.0, motion=0x261, frame=0.0, scale=1.15, mode=3.0)
+        L.floats[SHARED + 8 + 6] = HI_MAX
+        L.frame()
+        p = L.pos
+        for s_, (dx, dy, st) in victims.items():
+            L.slot(s_, kind=0x3, x=p[0] + dx, y=p[1] + 3.45 + dy, lr=-1.0)
+            L.floats[HITSTUN + 8 * s_] = 10.0 if st else 0.0
+        if teams:
+            L.teams.update(teams)
+        L.hit = {0x2: 1}
+        L.calls = []
+        L.frame()
+        c = [c for c in L.calls if c[0] == 0x1C and c[1][:2] == (0x3, 0x34A0032)]
+        return L.pos, tuple(round(i2f(w), 3) for w in c[0][1][2:4]) if c else None
+    p, got = upfx({2: (10.0, 0.0, True)})
+    by = p[1] + 6.0 * 1.15
+    w1 = (round(p[0] + 10.0 - 3.5, 3), round(min(max(by, p[1] + 2.0), p[1] + 13.0), 3))
+    p2, got2 = upfx({2: (0.0, -20.0, True)})
+    w2 = (round(p2[0], 3), round(p2[1] - 20.0 + 13.0, 3))
+    p3, got3 = upfx({2: (6.0, 0.0, True), 3: (2.0, 0.0, True), 4: (1.0, 0.0, False), 5: (1.5, 0.0, True)},
+                    teams={5: 1, 1: 1})
+    w3 = (round(p3[0], 3), round(p3[1] + 6.0 * 1.15, 3))
+    p4, got4 = upfx({2: (200.0, 0.0, True)})
+    check('ST up special\'s hit effect on the victim: one 10 ahead -> its near side (3.5 before it) at the box\'s height; '
+          'one 20 below -> 13 over its feet; the nearest struck one (not the unstruck one, not a teammate) -> inside it, '
+          'the box\'s place; one 200 off -> the box\'s centre', got == w1 and got2 == w2 and got3 == w3
+          and got4 == (round(p4[0], 3), round(p4[1] + 6.0 * 1.15, 3)), str(((got, w1), (got2, w2), (got3, w3), got4)))
     # ST the up special's numbers (tico): the held pose 20, the pre-launch cap 18, ledge play-on 44, the way back 4
     got = [round(i2f(L.run(n)), 3) for n in ('yy_tv_hold_f', 'yy_tv_rest_f', 'yy_ur_speed', 'yy_tvo_dmax')]
     check('ST up special constants: held pose frame 20 (was 43), on again from 44, back at 4 a frame, the Stand-off '

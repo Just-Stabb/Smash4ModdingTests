@@ -7091,10 +7091,62 @@ void yy_ur_step()
 
 // the Stand-on up special's hit effect (0x34A0032, the effect script's polls of frames 27 - 45 before: his motion is
 // now held on frame 20, where a script waits): once, on the flight's first hit on a hurtbox (AttackModule 0x2726 2,
-// this frame's), at his hitbox's place (TransN + 6 up, tools/yuya_standon_tuning_acmd.py), size 0.5 x his size.
-// The polls' QUAKE(3) is not played (no MSC call for it found: open).
+// this frame's), size 0.5 x his size, drawn on the fighter hit (README "Hit effects on the victim", 1219o: the victim's
+// body point nearest his hitbox, TransN + 6 up x his size: forward within 3.5 of the victim's place, 2 - 13 over its
+// feet; the victim yy_tv_fx_victim: the nearest fighter in hitstop / hitstun, not Yuya or his team, within 30 x his
+// size; nobody: the hitbox's centre). The polls' QUAKE(3) is not played (no MSC call for it found: open).
+float yy_tv_clamp(float v, float lo, float hi)
+{
+    if (v < lo)
+    {
+        return lo;
+    }
+    if (v > hi)
+    {
+        return hi;
+    }
+    return v;
+}
+
+int yy_tv_fx_victim(float bx, float by)
+{
+    int s;
+    int best;
+    int tm;
+    float d;
+    float bd;
+    float dx;
+    float dy;
+    best = -1;
+    bd = 30.0f * yy_scale();
+    tm = yy_slot_team(yy_slot);
+    s = 0;
+    while (s < 0x8)
+    {
+        if (s != yy_slot && yy_slot_kind(s) >= 0 && yy_slot_pos(s, 3) != 0 && (tm < 0 || yy_slot_team(s) != tm)
+            && yy_hc_struck(s))
+        {
+            dx = yy_slot_pos(s, 0) - bx;
+            dy = yy_slot_pos(s, 1) + 7.5f - by;
+            d = MathF(0, dx * dx + dy * dy);
+            if (d < bd)
+            {
+                bd = d;
+                best = s;
+            }
+        }
+        s += 1;
+    }
+    return best;
+}
+
 void yy_tv_hit_fx()
 {
+    float bx;
+    float by;
+    float vx;
+    float vy;
+    int s;
     if (yy_tv_off || yy_tv_fx || yy_shared(yy_slot, 7) < 3.5f || yy_shared(yy_slot, 7) > 4.5f)
     {
         return;
@@ -7102,8 +7154,17 @@ void yy_tv_hit_fx()
     if (AttackModule(0x2726, 0x2))
     {
         yy_tv_fx = 0x1;
-        EffectModule(0x3, 0x34a0032, PostureModuleF(0x1), PostureModuleF(0x2) + 6.0f * yy_scale(), PostureModuleF(0x3),
-                     0, 0, 0, 0.5f * yy_scale(), 0, 0xffffffff);
+        bx = PostureModuleF(0x1);
+        by = PostureModuleF(0x2) + 6.0f * yy_scale();
+        s = yy_tv_fx_victim(bx, by);
+        if (s >= 0)
+        {
+            vx = yy_slot_pos(s, 0);
+            vy = yy_slot_pos(s, 1);
+            bx = vx + yy_tv_clamp(bx - vx, -3.5f, 3.5f);
+            by = vy + yy_tv_clamp(by - vy, 2.0f, 13.0f);
+        }
+        EffectModule(0x3, 0x34a0032, bx, by, PostureModuleF(0x3), 0, 0, 0, 0.5f * yy_scale(), 0, 0xffffffff);
     }
 }
 
