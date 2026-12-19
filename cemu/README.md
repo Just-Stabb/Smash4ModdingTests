@@ -11992,6 +11992,21 @@ judged from R229's restore timings first. (Judged in 0234's section: R229 run 3'
   (R230_present_ab.bat among them). Sent as `cemu-smash4-0230.zip` (the main artifact).
 - Not yet run in the game: Sudden Death's effects with rollbacks (a tied timed match, `[rb] 0230:` at its start), the R230 A/B.
 
+### Build record: 0234 - 0235 (the AX hold's stall breaker; Mii Fighters in the room's rollback battles)
+
+- 0234 (held since its port until a real Cemu change came): the AX hold's stall breaker from Cemu-Poyo, R234 in the 0226 bat rule.
+  0235: each PC sends its own player's PLAYERINFO entry ('F') before 'S' and the other PC's Mii Fighter is written from its owner's
+  data at phase 9's enter and the input copy, put back after the battle (the user: a Mii Fighter pick desynced on frame 1).
+- Agent commits 7f85b17 (0234) and 8e8de8f (0235; merged 08af0cd). Mine, on a clean 29f2f1f checkout: 0101 - 0235 (131) apply;
+  the store test all passed run alone (TestMiiFighters0235 among them); check_gameplay_sites 0 of 3676 differ on v288, be400445 and
+  a9ff5d8f; 311 bats 0 ERROR. The agent's pace / net mapping / iroh runs passed.
+- Actions run 50478612103 (08af0cd): success on the first attempt. Main artifact 17307925132 (sha256 ab1165fc...), kit artifact
+  17307292695 (sha256 d62e00af...). Cemu.exe sha1 413c0ddc... in both; built-from-commit 08af0cd; patches-applied ends with 0235;
+  the 0235 strings (`CEMU_SMASH4_ROOM_MII`) in Cemu.exe; the main artifact's 311 bats match the repo. Sent as `cemu-smash4-0235.zip`
+  and `cemu-smash4-friend-kit-0235.zip`.
+- Not yet run in the game: two PCs each on a Mii Fighter (the frame-1 checksums, the same Miis and sizes on both screens, the restore
+  after the results); 0234's stall breaker in a real stall.
+
 ### Build record: 0233 (steady pacing on any refresh rate)
 
 - 0233: Smash 4's emulated vsync from 0186's clock in every run (not only netplay): the display's refresh measured (120 vblanks), a
