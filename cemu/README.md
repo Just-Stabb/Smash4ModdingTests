@@ -4,7 +4,7 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0233 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0234 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
   N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143, and run 86's crash family's fix (run 72's draw path by default for host / join, NU's command manager's update nodes retired once, the faces' measurement at the DMA'd block), 0144, and run 88's countdown without lockstep (the start held until a stable round trip and agreed, the auto delay decided there), 0145, and run 89's N13C crash fix (the effect manager's end marker kept off the pending display lists, the GPU's indirect buffers checked, the GPU waits bounded), 0146, and the friend kit for run 91 (two PCs over a VPN: each side's own controller, the results screen confirming only the local player, the hello's exe and mod files check, run 90's bad GPU call cut at its list's end), 0147; 0148 - 0227 each in its own section below; and two optimizations ported from Cemu-Poyo (`AlephZeroChill/Cemu-Poyo`, MPL 2.0, credited in `THIRD_PARTY_NOTICES.txt`): more of a re-run pass's draw side skipped, 0228, and the main loop's loop-top order, 0229; and R229 run 3's fix for Sudden Death's lost effects (0182's net at a session's start skipped when the battle carries on), 0230; and the stutter at a match's start and end with the slow-pass diagnostic, 0231; and a player who leaves never hanging the other PC, 0232; and the game paced at an even 60 a second on any refresh rate, 0233).
@@ -55,6 +55,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0231-smash4-match-edge-hitches.patch` | The user: "Can you fix the long stutter at the start and end of each match?" (R228, R229). The end with rollbacks (1.6 - 1.9 s at the results' load) was 0142's eviction past its cap, an O(n^2) scan for the oldest block per block: now one sort a save, the same blocks in the same order (`CEMU_SMASH4_RB_QUARANTINE_EVICT`: sort, scan). The start's rollback set-up (137 - 192 ms at frame 1): the OS-object scan's search and the mirror's fill on the set-up's threads (`CEMU_SMASH4_RB_SETUP_THREADS`, half the PC's, 4 at most), the mirror's memory kept across sessions (`CEMU_SMASH4_RB_MIRROR_KEEP`, on) and made before the battle on a host thread (`CEMU_SMASH4_RB_MIRROR_EARLY`, on). A netplay match's end: the 300 ms linger on the main loop's passes, one GekkoNet poll each (`CEMU_SMASH4_NET_LINGER`: frames, block). The diagnostic for the rest (the game's own load, Cemu's compiles, the attribution): every main-loop pass of 25 ms or more logged in normal play, `[slow] 0231:` lines (the frame, the guest threads' times, idle, the swap / presents / vsyncs, the probe's work, the file commands, Cemu's shader and pipeline compiles; `CEMU_SMASH4_SLOW_PASS_MS`, `CEMU_SMASH4_SLOW_PASS_MAX`), and the set-up's parts (`[rb] 0231:`). Game state, the snapshot, the wire and the hello unchanged |
 | `patches/0232-smash4-peer-gone.patch` | The user: "When a player disconnects from a lobby or closes the game when connected to a host, the host's game freezes indefinitely until closed with Task Manager." Both leaves end in the other PC's game thread calling the game's own "a player left" (NETROOM's station left 0x029EBAFC; a guest whose host left: then the network error 0x029EB730), which 0183 - 0231 called holding the probe's lock s_fpMutex; that code takes a game OSLockMutex (0x029E450C -> ... -> 0x03375FB8) while Cemu's iosu_fpd thread needs s_fpMutex to answer the game's nn_fp calls (FriendsProbeFaked): a three-way wait the game thread never leaves, and the window's close joins that thread. Now the calls are made with the lock released (L1; `CEMU_SMASH4_ROOM_LEAVE_LOCK`: free, held = 0192's), a watchdog names a leave call not back in 5 s (W1), and every netplay wait for the other side ends when its connection closes (at once) or after `CEMU_SMASH4_NET_PEER_GONE_MS` (8000; off) of nothing at all from it: the agreement, the hold and GekkoNet's start (up to the barrier's 600 s before), a stall after the start on a closed connection (GekkoNet's 5 s for the silence, as before); the mesh's agreement and hold take 0190's Abort too; the match copy's wait (0148, its rules-screen pause unbounded) ends on Cemu's shutdown and a closed connection. `[net] 0232:` / `[fp] 0232` lines. No wire or hello change (the liveness ping is 0145's 'P'), nothing in the snapshot, no game code word newly hooked or read |
 | `patches/0233-smash4-pace-any-refresh.patch` | The user: "Can you fix the refresh rate issue?" Cemu's emulated vsync came from its own 60.12 Hz timer (VSync off / double / triple buffering: LatteTiming_HandleTimedVsync) or, with "match emulated display", from a ladder over the display's vblanks (LatteTiming_NotifyHostVSync: a vblank at least 16.63 ms after the last step), which on R229's 160 Hz display made frames 12.5 / 18.75 ms apart (never 16.7; 120 Hz: a short 8.3 ms frame every ~250) and queued frames in fifo without a limit. 0233 (`CEMU_SMASH4_PACE`: `auto` the default, `timer`, `display` = 0232's) paces Smash 4 in all play, not only netplay (0186's clock widened, its new `Smash4Pace.h`): Cemu's vblank thread is started whatever the VSync setting and measures the display (120 intervals at the game's start, again when the refresh moves 1 % or the window goes to another monitor); a refresh within 0.25 % of 60 / 120 / 180 / 240 Hz locks the clock to every Nth vblank (a phase lock), anything else (144, 160, 165, a variable refresh, no vblanks) gets a steady 60.000 Hz timer with absolute deadlines (no drift; a stall skips the missed frames, no burst). The present mode: mailbox when offered, else fifo with a present waiting for the one before it (one frame in flight); Cemu's VSync off keeps immediate; netplay keeps 0212's choice, `CEMU_SMASH4_VSYNC` 0143's. `[pace] 0233:` lines (the source and why, every 600 emulated vsyncs in normal play too) and `Smash 4 (0233)` in Cemu's log. Host-side only: nothing in the snapshot, no game code word hooked, no wire or hello change |
+| `patches/0234-smash4-hold-audio-stall-breaker.patch` | Ported from Cemu-Poyo's SKIP_DSP stall breaker (MPL 2.0, commit a5ace5d; credited in `THIRD_PARTY_NOTICES.txt`). With the AX hold on (`CEMU_SMASH4_RB_HOLD_AUDIO=1`, a test setting, off by default since 0008), a re-run frame that has run `CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS` (20 ms: a vsync and an AX period; `0` = no limit, as before) gets AX frames until it ends, so a step waiting for one can't hang the batch. With the hold off (the default) nothing changes. `[rb] 0234:` at the install (and in normal play: "nothing to break"), a line per let-through (the first 8, then powers of two) and a 600-frame line with the hold on. Host-side only: no snapshot, game word, wire or hello change. Cemu-Poyo's 50956fc (aborting a restore's abandoned GPU draws) and 23e2293 (thread / alarm graveyards) were looked at and not ported: see 0234's section |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -11955,7 +11956,7 @@ Checked here (0229):
 The abort of a restore's abandoned GPU draws instead of waiting (Poyo's "abort abandoned GPU draws on restore"; planned here as
 "0230", a number 0230's Sudden Death fix now has) isn't made yet.
 Under 0229 a restore meets the live render already done (above), so 0032 / 0035's waits mostly return at once. Its value is to be
-judged from R229's restore timings first.
+judged from R229's restore timings first. (Judged in 0234's section: R229 run 3's 1796 restores found the GPU idle every time, so it isn't made.)
 
 ### Build record: 0228 - 0229 (re-run draw skips; the loop-top order; both ported from Cemu-Poyo)
 
@@ -12556,6 +12557,93 @@ own link: 1 = Auto (0145's rule, today's default: 2 up to a 146.7 ms round trip,
   frame-time bins are the histogram's, so "over 16.7 ms" is 17.17 or more and "over 33" is 34 or more, and the p99 is a bin.
 - **On the user's earlier link** (0209's F6 logs, 29 matches): round trip 49 - 58 ms, so Auto chose 2 every match. On that link
   runs 1 and 2 are the same delay, and the real question is 2 against 1. Auto differs only on a link over 146.7 ms.
+
+### 0234: the AX hold's stall breaker (ported from Cemu-Poyo's SKIP_DSP stall breaker), and Cemu-Poyo's other changes looked at
+
+The user: "Make the next Cemu build with the Cemu-Poyo fixes and the newer Cemu test additions." Cemu-Poyo's `main` (59ff737, nothing
+newer than 2026-12-17) has five commits after the two 0228 / 0229 ported. Each was read and mapped onto our engine (our rollback is a
+different code base: guest pages saved at the step's return, whole main-loop passes re-run in real time, the render threads parked).
+One is ported (0234), two don't apply, two aren't rollback code.
+
+**0234: Poyo's a5ace5d, "Add SKIP_DSP stall breaker to prevent audio-wait livelocks during resim".**
+- **Poyo's**: its `CEMU_ROLLBACK_SKIP_DSP` keeps AX / DSP ticks from firing while it re-simulates silently. A re-simulated frame that
+  waits for an audio fence (its example: Smash 4's sound stop / fence spin-sleep loop at 0x033EBCC8 in v304) then never wakes: a
+  livelock. The breaker lets AX ticks through for the rest of a frame once the frame has run a vsync and an AX period (~19.7 ms of
+  Poyo's virtual time).
+- **Ours**: 0007's AX hold (`CEMU_SMASH4_RB_HOLD_AUDIO=1`: `AXOut_update` queues no AX frame while a batch re-runs frames) is the same
+  thing. It has been **off by default since 0008** ("holding sound that long could starve the sound thread"), and no bat turns it on:
+  in normal play AX frames come in re-run passes as in live ones, so the livelock can't happen there. With the hold on (a test), a
+  re-run step that waits for an AX frame would wait for good and the batch would never end.
+- **0234**: with the hold on, a re-run frame that has run `CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS` (20, the default: 16.67 + 3 ms, Poyo's
+  limit) gets AX frames until it ends; the next re-run frame is held again. A re-run frame starts at the restore and at each re-run
+  frame's end (the logic thread notes the time; `AXOut_update`'s caller, on any core, compares). Our re-runs run in real time, so the
+  limit is real time, not Poyo's virtual cycles. `AXOut_update`'s own timer queues one AX frame at a time after a hold, so no burst
+  follows (Poyo's catch-up rule isn't needed). `0` = no limit (the hold as 0007 made it).
+- **What it changes**: nothing with the hold off (the default): `HoldAudio()` returns at once as before. With it on, only the AX
+  frames of a re-run frame that is already stuck. Host-side only: nothing in the snapshot, no game word hooked, no wire or hello change
+  (the patch list stays `0101-0206`; a 0233 PC plays with a 0234 one). No input delay or buffering.
+- **Logged**:
+  - At the install, in every run (normal play too): `[rb] 0234: the AX hold's stall breaker (CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS=20;
+    Cemu-Poyo's SKIP_DSP stall breaker, MPL 2.0): nothing to break: the AX hold is off (CEMU_SMASH4_RB_HOLD_AUDIO=0, the default), AX
+    frames come in re-run passes as in live ones`, or `... the AX hold is on (CEMU_SMASH4_RB_HOLD_AUDIO=1): a re-run frame that runs
+    20 ms or more gets AX frames until it ends`, or `... without a limit (CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS=0): as before 0234`.
+  - Each let-through (the first 8, then the 16th, 32nd, ...): `[rb] 0234: the AX hold let through: re-run frame F has run X ms
+    (CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS=20); AX frames come until it ends, so a wait for one in the step ends (count n)`.
+  - With the hold on, every 600 frames and at the session's end: `[rb] every 600 frames: session N frame F: 0234: the AX hold
+    (CEMU_SMASH4_RB_HOLD_AUDIO=1, let through after 20 ms): AX update calls held h; re-run frames let through t (c calls, the longest
+    frame at its let-through X ms); in the session ...`.
+- **Settings**: `CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS` (ms, default 20, at most 10000; `0` no limit). Read only with the hold on.
+
+**Not ported: Poyo's 50956fc, "Abort abandoned-frame GPU draws during rollback restore".**
+- **Poyo's**: before a restore rewinds guest RAM it waits for the GPU to finish (`Rollback_WaitGpuIdle`); the commit arms a window in
+  which Latte's command processor skips the remaining draws, clears, scan-buffer copies and swaps (register writes and EOP markers still
+  run), and spins with a CPU pause before yielding. It measured the pre-restore GPU wait at ~0.65 ms p50 before, ~0.07 ms after.
+- **Ours**: the same wait is 0018's `RbGpuDrain` (the last submitted GX2 timestamp retired). Its session line ("GPU drained before a
+  restore N times (X ms avg, Y max)") measured it in the user's runs:
+  - R229 run 3 (loop-top on, the default; sync rollbacks every 4 frames back 2): **1796 rollbacks (3592 re-run frames), the GPU
+    already idle at every one** (0 waits, 0.000 ms), and the same in every one of the 13 600-frame lines of its run at 120 Hz. Under
+    0229 the restore is at the step's return, after the cave waited for the render, handed it over and waited a vsync: Latte has long
+    finished.
+  - R228 (`CEMU_SMASH4_LOOPTOP=0`, the game's order): a few waits a session, 0.008 - 0.011 ms avg a rollback.
+  - Before 0229 (0209's two-PC F6 logs): 9 - 19 waits a session, up to 0.21 ms avg.
+
+  So with 0229 on there is nothing pending to abort.
+- **And it isn't safe in our order**: what Latte would still hold at our restore is the **live** frame (the one just simulated and handed
+  to the swap, on screen next), not an abandoned one. Skipping its swap would drop a shown frame, a hitch at every rollback. Skipping its
+  draws would also skip their GPU writes into guest memory (stream-out, the readbacks and copies 0025 / 0041 track), which the restore's
+  kept ranges are built around. Its spin change only matters when there is a wait.
+- If a later change brings a wait back (0018's line shows it in every session), this is the one to look at again.
+
+**Not ported: Poyo's 23e2293, "Prune rollback thread and alarm graveyards by snapshot epoch".**
+- Poyo snapshots host thread fibers and alarms (`OSHostThread`, `OSHostAlarm`), so it kept every exited thread's 64 MiB fiber stack
+  and every destroyed alarm in "graveyards" for good; the commit frees them once no snapshot can restore them.
+- Ours saves guest pages only (the threads are parked at saves, not captured). Cemu's own thread delete (its one-slot deferred delete)
+  and alarms are untouched by our patches: there is no graveyard, so nothing leaks and nothing applies.
+
+**Not rollback code**: b99a525 (GekkoNet's session id never 0, in Poyo's own netcode: our sessions are made by `Smash4Net`) and ae2b9b9
+(Poyo's documentation).
+
+**The newer test additions (R234)**: `phase3/R234_delay_compare.bat` and `tools/rollback/delay_compare.py` (added after 0233's build)
+ship as every phase 3 bat does: the workflow copies `phase3/*.bat` into the main artifact (`bats-included.txt` lists it); the friend kit
+keeps its F set (R234's bat tells the player to send it to the friend). R234 plays as normal on purpose (no `CEMU_SMASH4_PROBE2_OFF`), so
+0226's store-test rule (every test bat carries the debug-text marker) failed on it: R234 now says so (`rem 0226: played as normal`) and the
+rule accepts a bat that says so and sets no marker. No A/B bat for 0234: with the hold off (normal play) it does nothing to measure.
+
+Checked here (0234):
+- The chain 0101 - 0234 (130 patches) applies at `29f2f1f` in `LC_ALL=C` order, giving the same `Smash4Probe.cpp` as the tree the
+  patch was made from.
+- `Smash4Probe.cpp` compiles (g++ 13 `-fsyntax-only -std=c++20 -Wall -Wextra` with the precompiled header; no warning in 0234's lines).
+- `rollback_store_test` (TestHoldAudio0234): the hold off (never held, no line), on in a live pass (not held), a young re-run frame held,
+  a frame past 20 ms let through (counted once, every call through), the next frame held again, the batch's end, the 600-frame line and
+  the totals, `MAX_MS=0` (held for good), the log's first-8-then-powers-of-two rule. The whole store test on the fresh tree: all passed
+  run alone (a run before had one failure in 0212's sleep-timed catch-up test, 5 short intervals of 43 for 6, a timing case; the next
+  run passed it), the 0226 bat rule with R234 among 311 bats.
+- `pace_test` (1252117 checks, 0 failed), the net mapping test and the iroh link test: all passed. `delay_compare_test.py`: all passed.
+  `tools/bat_paren_check.py cemu`: 311 bats, 0 ERROR.
+- No game word, so no check_gameplay_sites / check_loaded_words / rpx_reloc_at change.
+
+Not verified (needs the game): the hold's let-through in a real re-run (no run turns the hold on; with it on, a stuck re-run frame
+should log `[rb] 0234: the AX hold let through` and the batch end). Normal play's `[rb] 0234:` install line.
 
 ## Updating the base
 

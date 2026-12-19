@@ -20,6 +20,11 @@ GX2_Event.cpp, commit b5db241). The ported code is in Cemu's own files (src/Cafe
 GX2.cpp, GX2_Event.cpp / .h), each part marked as Cemu-Poyo's, and stays under the MPL 2.0 (https://mozilla.org/MPL/2.0/), as
 the rest of Cemu and these patches. Their source: the patches in cemu/patches/ of the Smash4ModdingTests repository.
 
+Patch 0234 ports a technique from Cemu-Poyo (MPL 2.0, as above): its SKIP_DSP stall breaker (src/Cafe/Rollback/Rollback.cpp,
+commit a5ace5d), which lets the audio ticks a re-simulated frame holds back through once that frame has run longer than a vsync
+and an audio period. 0234 applies it to the AX hold of our re-run passes (CEMU_SMASH4_RB_HOLD_AUDIO=1) in
+src/Cafe/Smash4/Smash4Probe.cpp, marked as Cemu-Poyo's, under the MPL 2.0 like the rest of Cemu and these patches.
+
 
 ==== GekkoNet: BSD 2-Clause License ====
 
