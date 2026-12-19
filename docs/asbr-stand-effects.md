@@ -545,6 +545,10 @@ sizes, speeds and emission shapes (the build sizes and spreads them by eye, READ
   q(0.5, 0.5, 0.5, 0.5): a t0 point p is 0.1 C^T p in RotN's frame); its MSC joint id is 0x7D1 (0x7D0 + jtb entry 1),
   not 0x7D2 (HipN, the first build's: upside down). UV: aura04 at (2, 0.5) inner / (3, 0.5) outer, the mask at
   (2, 1) / (3, 1), scrolled (1, 6) / (1, 7) per 200 ASBR frames.
+- **Corrected by docs/asbr-particle-code.md** (the code's reading): records start at +0x28, not +0x2C (every offset
+  below is 4 low); the middle times are S+0x7C (scale) and S+0xB0 (colour, the "/255-looking" +0xBC), not 0.5; the
+  billboards' 50 is ticks a sample (one sample every 2 Smash frames), not a half size: a billboard draws its own mesh
+  (the ring 64.28 cm, the glow +-15 cm) x the scale key, and the flashes measure at a scale of 0.95-1.0, not 0.8.
 - **Particle record fields used:** life u16 +0x28; count +0x1C / +0x20; scale keys (x, y, z) at +0x58 / +0x70 /
   +0x7C with the middle key's time at +0x6C (0.5); colour RGBA keys +0x8C / +0x9C / +0xAC. Not decoded: +0x88 and
   +0xBC (the latter holds /255-looking values, not a time), so the colour keys' middle time is taken as 50 %.
