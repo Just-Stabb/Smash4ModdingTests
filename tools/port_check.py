@@ -2008,7 +2008,7 @@ def check_weapon_custom_source(name, rep):
 
 
 def check_article_travel_hitlag(name, rep, srcs=None):
-    """W11: an article's MSC flying it (PostureModule 0x2714 from its own position globals) with a per-frame counter
+    """W16: an article's MSC flying it (PostureModule 0x2714 from its own position globals) with a per-frame counter
     (frames / distance: a global += 0x1 or -= ...) and no StopModule(0x1) in that function, its callers or the functions
     it calls: the flight runs through the article's hitlag while its ACMD hits, its motion and the victim stand still,
     so a multi-hit move leaves its victim behind and its later hits miss, and the counter eats the move's length (Yuya's
@@ -2036,7 +2036,7 @@ def check_article_travel_hitlag(name, rep, srcs=None):
                 continue
             hits.append('%s (%s)' % (n, cnt[0]))
         if hits:
-            rep.add('WARN', 'W11 article-travel-hitlag', '%s: %s fly the article from MSC with a frame / distance count '
+            rep.add('WARN', 'W16 article-travel-hitlag', '%s: %s fly the article from MSC with a frame / distance count '
                     'and no StopModule(0x1): in its hitlag it flies on while its hits, motion and victim stand still, '
                     'so the next hits miss (Yuya\'s up special, report 2026-12-19): hold it in hitlag (tico.c '
                     'yy_travel), or say hitlag-ok' % (os.path.relpath(src, ROOT), ', '.join(hits[:4])))

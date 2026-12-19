@@ -2824,7 +2824,7 @@ motion frame 46.
 - `tools/yuya_specials_acmd_test.py PHASE2/animcmd P220DEC yuya_motions.json`: 0 failed, 46 ok.
 - Sm4shCommand round trip: body effect.bin 186 / 186, Highway Star 56 / 56.
 - `tools/port_check.py` over phase 1 ... yuya_followups_1218, yuya_feet_fix_1219 and this package: 0 errors, 62
-  warnings, 20 notes. That is yuya_feet_fix_1219's own totals; E3 now finds 22 common effects (was 23). New check: W11
+  warnings, 20 notes. That is yuya_feet_fix_1219's own totals; E3 now finds 22 common effects (was 23). New check: W16
   article-travel-hitlag (WARN), which finds the previous tico.c's yy_travel and nothing else in the repo.
 
 ### Build
