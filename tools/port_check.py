@@ -2316,6 +2316,102 @@ def check_article_status_sounds(inst, name, rep, srcs=None):
                         rel, ', '.join('0x%X' % x for x in left), art))
 
 
+TWINKLE_FLAG = 0x20000011          # Luma's twinkle request flag (W19): ON_FLAG in a tico effect script
+TWINKLE_IDS = (0x3270016, 0x3270003, 0x3270015)     # TwinkleFree, TwinkleAttack (magenta), Warp: Rosalina's bank
+
+
+def check_article_native_twinkle(inst, name, rec, rep, srcs=None):
+    """W19: a port's Luma article (weapon/tico, Luma's native code) whose MSC pins every status (its status never ends)
+    and whose effect scripts keep Luma's ON_FLAG(0x20000011): the native per-frame code (vtable +0x7C 0x031E5EA0 ->
+    0x031E5C80) flips its twinkle between TwinkleFree and TwinkleAttack on each flag, drawn from Rosalina's bank, which
+    base_effects loads with the port unless its extra_kinds record says "effects_base": false. A move cut between a
+    pair of flags (a hit, a landing, a chain) leaves TwinkleAttack (a magenta flare every 8 frames) on until another
+    cut move flips it back (Yuya's Highway Star, report 2026-12-19: "glows magenta after hitting an opponent with a
+    normal attack until hitting them again"; tools/yuya_twinkle_test.py runs the native code). ERROR with no kill in
+    the MSC, WARN with one (the flare can still start between two frames); fix: tools/yuya_hs_twinkle.py, tico.c
+    yy_twinkle_off. srcs: {article: MSC text} for the tests."""
+    if rec is not None and rec.get('effects_base', True) is False:
+        return
+    if srcs is None:
+        srcs = {}
+        path = os.path.join(ROOT, 'fighters', name, 'weapons', 'tico.c')
+        if os.path.exists(path):
+            srcs['tico'] = open(path, errors='replace').read()
+    text = srcs.get('tico')
+    if text is None or not re.search(r'sv_set_mem\(0x1, 0x1, [a-z_]\w*, ', text):
+        return
+    sc = scripts(inst, 'fighter/%s/script/animcmd/weapon/tico/effect.bin' % name)
+    on = acmd.BY_NAME['on_flag']
+    found = sorted(h for h, cmds in (sc or {}).items()
+                   if any(c.ident == on and c.params and c.params[0] == TWINKLE_FLAG for c in cmds))
+    if not found:
+        return
+    killed = all(re.search(r'EffectModule\(0x2723, 0x%x, ' % i, text) for i in TWINKLE_IDS)
+    rep.add('WARN' if killed else 'ERROR', 'W19 article-native-twinkle',
+            'fighter/%s/script/animcmd/weapon/tico/effect.bin: %d scripts set Luma\'s twinkle flag (ON_FLAG 0x20000011: '
+            '%s) while tico.c pins every status: each flag flips the native twinkle, a move cut between two leaves '
+            'Rosalina\'s magenta TwinkleAttack on (Highway Star\'s glow): turn them into OFF_FLAG '
+            '(tools/yuya_hs_twinkle.py)%s' % (name, len(found), ', '.join('0x%08X' % h for h in found[:4]),
+                                              '' if killed else ' and kill the twinkle ids per frame (tico.c '
+                                              'yy_twinkle_off)'))
+
+
+def check_article_cut_hitboxes(inst, name, rep, srcs=None):
+    """W20: an article whose MSC pins every status (one status for its whole life) and switches its motion to follow
+    its owner (an `if (MotionModule(0x7) != X)` block that changes motion: MotionModule(0x1 / 0x26) or func_24) with
+    no AttackModule(0x2719) before the switch (in the block, or the statement just before it, directly or through a
+    function of the same MSC that calls it), while its game scripts have hitboxes: nothing but the outgoing script's
+    own Remove_All_Hitboxes ends them (a status change would), so a move cut short (the owner landing during an
+    aerial, being hit, a chain cancel) leaves its live hitboxes out (Yuya's Highway Star, report 2026-12-19: "if an
+    attack is cancelled in some way (ex. landing during an aerial) the hitbox doesn't go away"; tico.c yy_cut;
+    Greninja's clones v1 the same, docs/native-notes.md). A switch that can't have hitboxes out (the article hidden and
+    cleared before) says so with "cut-ok" in the block. srcs: {article: MSC text} for the tests."""
+    if srcs is None:
+        srcs = {}
+        for path in sorted(glob.glob(os.path.join(ROOT, 'fighters', name, 'weapons', '*.c'))):
+            srcs[os.path.basename(path)[:-2]] = open(path, errors='replace').read()
+    for art, text in sorted(srcs.items()):
+        if not re.search(r'sv_set_mem\(0x1, 0x1, [a-z_]\w*, ', text):
+            continue
+        sc = scripts(inst, 'fighter/%s/script/animcmd/weapon/%s/game.bin' % (name, art)) if inst is not None else None
+        if sc is not None and not any(c.name and 'Hitbox' in c.name and 'Remove' not in c.name and 'Hold' not in c.name
+                                      for cmds in sc.values() for c in cmds):
+            continue
+        bodies = {}
+        for m in re.finditer(r'^\w[\w ]*?\b(\w+)\([^)]*\)\s*\n\{', text, re.M):
+            depth, i = 0, m.end() - 1
+            while i < len(text):
+                depth += {'{': 1, '}': -1}.get(text[i], 0)
+                if depth == 0:
+                    break
+                i += 1
+            bodies[m.group(1)] = (m.end(), text[m.end():i])
+        clears = {f for f, (_, b) in bodies.items() if 'AttackModule(0x2719)' in b}
+        for _ in range(3):
+            clears |= {f for f, (_, b) in bodies.items() if any(re.search(r'\b%s\(' % c, b) for c in clears)}
+        clear_re = r'AttackModule\(0x2719\)|\b(?:%s)\(' % '|'.join(sorted(clears)) if clears else r'AttackModule\(0x2719\)'
+        bad = []
+        for f, (_, b) in sorted(bodies.items()):
+            for m in re.finditer(r'if \(MotionModule\(0x7\) != [^\n]*\)\s*\{', b):
+                depth, i = 1, m.end()
+                while i < len(b) and depth:
+                    depth += {'{': 1, '}': -1}.get(b[i], 0)
+                    i += 1
+                blk = b[m.end():i - 1]
+                sw = re.search(r'MotionModule\(0x(?:1|26),|\bfunc_24\(', blk)
+                if not sw:
+                    continue
+                before = b[:m.start()].rstrip().rstrip(';').rsplit(';', 1)[-1]   # the statement just before the if
+                if re.search(clear_re, blk[:sw.start()]) or re.search(clear_re, before) or 'cut-ok' in blk:
+                    continue
+                bad.append(f)
+        if bad:
+            rep.add('ERROR', 'W20 article-cut-hitboxes', '%s.c pins every status and switches its motion to follow its '
+                    'owner with no AttackModule(0x2719) first (%s): a move cut short (a landing, a hit, a chain) leaves '
+                    'its live hitboxes out (Highway Star, report 2026-12-19): clear them before each switch (tico.c '
+                    'yy_cut)' % (art, ', '.join(sorted(set(bad)))))
+
+
 def check_weapon_endless_effects(inst, name, rec, vanilla, rep):
     """E10: an article's script starting an effect with endless emitters (one_time 0) or never-dying particles
     (life 0x7FFFFFFF) that no script of that article ends (Terminate_Graphic_Effect) and its MSC doesn't kill
@@ -6064,6 +6160,8 @@ def main():
     check_article_travel_hitlag(a.name, rep)
     check_article_hit_since_start(inst, a.name, rep)
     check_article_status_sounds(inst, a.name, rep)
+    check_article_native_twinkle(inst, a.name, rec, rep)
+    check_article_cut_hitboxes(inst, a.name, rep)
     check_weapon_endless_effects(inst, a.name, rec, vanilla, rep)
     check_body_effect_leaks(inst, a.name, rec, rep)
     check_base_effects(inst, a.name, rec, rep)
