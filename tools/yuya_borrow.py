@@ -1001,7 +1001,7 @@ def build_scripts(a, log=print):
             # aerial now: no chain)
             g_cmds = CH.prologue(CH.BODY_VAR if kind == 'body' else CH.TICO_VAR) + g_cmds
             if kind == 'body' and spec['our'] in AC.STUN_SCRIPTS:
-                AC.stun(g_cmds)             # the autocombo's hitstun after the hits (tools/yuya_autocombo_acmd.py)
+                AC.stun(g_cmds, spec['our'])   # the autocombo's hitstun after the hits (yuya_autocombo_acmd.py)
         files[(kind, 'game')].scripts[acmd.crc(spec['our'])] = g_cmds
         eff, edrop = effect_items(mv, src_script(a.sources, spec['src'], 'effect', spec['script']))
         polls = hit_polls(mv, g_cmds, ink=kind == 'body')

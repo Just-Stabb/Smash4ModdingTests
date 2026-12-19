@@ -5470,6 +5470,49 @@ int yy_same_move(int a, int b)
     return 0;
 }
 
+// Request 2026-12-19 (1219p, "Highway Star doesn't do an autocombo", "normals and aerials also aren't special
+// cancellable"): his chain / autocombo reports go through Yuya's VAR_26 only once it holds the claim (2: yuya.c
+// yy_chain_share writes it only past 1.5, yy_chain_report reports only from 2 on), and he claimed it only once, in
+// yy_find_owner, when he had no owner. In game it read 0 (the diag build's "yv s=0" lines: v26 = 0 in every one, before
+// any reset), so neither ever reached Yuya (the dash attack's follow-up, whose report doesn't look at the claim, did).
+// He puts the claim back every frame he has an owner: below 1.5 (0: lost, 1: made, not claimed) -> 2; the chain's and
+// the follow-up's bits (2 and up) stay as they are.
+void yy_claim_keep()
+{
+    if (yy_shared(yy_slot, 2) < 1.5f)
+    {
+        yy_share(yy_slot, 2, 2.0f);
+    }
+}
+
+// Request 2026-12-19 (1219p, "effects and hitboxes don't spawn if it cancelled into the move beforehand via IASA (Ex.
+// Up air -> Up air)"): a Stand-on move cancelled into itself is the same paired motion again, so yy_follow saw his
+// motion already playing and only put its frame back on Yuya's: the motion never started again, so its game and
+// effect scripts didn't either (their frames had passed) and the move came out with no hitboxes or effects. A drop of
+// Yuya's frame to the start (below 3, from more than 3 above it) on a Stand-on attack (0x253 - 0x269, none loops) is the
+// move starting again: the old move's hitboxes go, REACTION_MUL back to 1, and the motion starts again on Yuya's frame
+// (a change to the motion it is in runs its scripts from the start: docs/ultimate-port-guide.md, Lucario's Spirit
+// Bomb). Hitlag and the smash charge hold the frame; they never drop it.
+int yy_restart_due(int ym, float yf)
+{
+    if (ym < 0x253 || ym > 0x269)
+    {
+        return 0;
+    }
+    if (yy_last_yf >= 0 && yf < 3.0f && yf + 3.0f < yy_last_yf)
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+void yy_restart(int hm, float yf, float rate)
+{
+    AttackModule(0x2719);
+    AttackModule(0x272e, 1.0f);
+    MotionModule(0x1, hm, yf, rate);
+}
+
 void yy_cut(int hm)
 {
     int m;
@@ -5511,6 +5554,7 @@ void yy_pin()
         AttackModule(0x2719);
         return;
     }
+    yy_claim_keep();
     yy_apply_scale();
     if (yy_modes())
     {
@@ -5598,10 +5642,21 @@ void yy_charge_shake(int ym)
 // past this frame: its hit is on FRAME 26 (tico game specialhi / hsspecialairhi), Yuya's pose holds on 25 while he
 // charges (yuya.c yy_hi_hold_f), and the rate-1 follow, a frame ahead of Yuya's, ran into the hit during the hold.
 // Request 2026-12-19 (README "Stand-on tuning"): the hit is on FRAME 19 now (the held pose's frame 20, before the
-// slide: yy_tv_hold_f), so the pair stands on 18 (25 before)
+// slide: yy_tv_hold_f), so the pair stands on 18 (25 before).
+// Request 2026-12-19 (1219p, "keep the current pose for Highway Star as the charge pose for Stand on Up special, but
+// make it continue the animation after the release"): the pair stands on 20, the pose he held in the flight, while
+// Yuya charges; its hit (FRAME 19) is only made once he is launched (his VAR_4 = 1: yy_hi_live; the scripts' hit is
+// in Float_Var_Compare(VAR_4 > 0.5), tools/yuya_1219p_acmd.py) and its sword trail starts on 21, not 20 (the launch's
+// change to frame 20 runs both, the charge's pose on 20 neither)
 float yy_hi_pre_last()
 {
-    return 18.0f;
+    return 20.0f;
+}
+
+// ... his VAR_4: 1 from the launch (yy_launch), 0 whenever he follows Yuya (yy_follow)
+void yy_hi_live(float v)
+{
+    WorkModule(0, v + 0, 0x0f000304);
 }
 
 // bug 1216 G9, the cancel chain (yuya.c yy_chain_*): his side. Yuya's VAR_26 (SLOTn_SHARED_2: 2 claimed) + 4 while
@@ -5810,6 +5865,30 @@ void yy_pre_clamp(float cap)
     }
 }
 
+// Request 2026-12-19 (1219p, "make Stand On side special's multihit segment slightly longer in duration"): the side
+// special's (his SpecialS / HsSpecialAirS, Yuya's 0x25F / 0x260) rapid hits are on frames 16 - 35 and its finisher on
+// 38 (tico game specials / hsspecialairs); from 16 to 38 Yuya's motion and his run at yy_s_mh_rate() (yuya.c's: the
+// test checks they are the same), so the same 10 hits take 27.5 frames, not 22. His travel is on Yuya's frame
+// (yy_trav), so it goes the same way, slower, with them.
+float yy_s_mh_from()
+{
+    return 16.0f;
+}
+
+float yy_s_mh_to()
+{
+    return 38.0f;
+}
+
+float yy_s_mh_rate(float f)
+{
+    if (f > yy_s_mh_from() - 0.001f && f < yy_s_mh_to())
+    {
+        return 0.8f;
+    }
+    return 1.0f;
+}
+
 // Hitboxes phase: Yuya's motion (SLOTn_SHARED_3, after his Stand-on map) and frame (SLOTn_SHARED_4) pick and time his
 // own. A paired motion starts on Yuya's frame and runs at rate 1 beside his; it is put back on Yuya's frame when the
 // two drift more than a frame apart (hitlag on one side). A motion with no pair: the idle.
@@ -5821,6 +5900,7 @@ void yy_follow()
     float yr;
     float cap;
     float rate;
+    yy_hi_live(0);                          // 1219p: the up special's hit only from its launch (yy_hi_pre_last)
     ym = (int)yy_shared(yy_slot, 3);
     yf = yy_shared(yy_slot, 4);
     yr = yy_shared(yy_slot, 3) - (float)ym;  // phase 4: Yuya's smash charge (his AttackModule power - 1) in the fraction
@@ -5851,11 +5931,22 @@ void yy_follow()
     {
         rate = yy_ac_rate();                // an autocombo tilt / smash: Yuya's motion is faster, his with it
     }
+    if (ym == 0x25f || ym == 0x260)
+    {
+        rate = yy_s_mh_rate(yf);            // 1219p: the side special's multihit, as Yuya's
+    }
     if (MotionModule(0x7) != hm)
     {
         yy_cut(hm);                         // the move cut short (or another started): its hitboxes with it
         AttackModule(0x272e, 1.0f);         // REACTION_MUL back to 1: a chained normal's script sets its own (G9)
         MotionModule(0x1, hm, yf, rate);
+        yy_last_yf = yf;
+        yy_pre_clamp(cap);
+        return;
+    }
+    if (yy_restart_due(ym, yf))
+    {
+        yy_restart(hm, yf, rate);           // 1219p: the same move again (IASA into itself): its scripts from the start
         yy_last_yf = yf;
         yy_pre_clamp(cap);
         return;
@@ -6218,6 +6309,15 @@ float yy_tv_dy;
 float yy_tv_left;           // the distance left
 float yy_tv_sdir;           // sliding: -1 left, 1 right
 float yy_tv_dmg;
+// Request 2026-12-19 (1219p, "make it so Stand off up special isn't cancelled by leaving an edge and continues on its
+// path"): a Stand-off flight from the ground ended at the first ledge he came to (flying over the stage's end:
+// yy_box_ledge; sliding off a floor's end: yy_ledge / a platform's end: yy_tv_end), and Yuya, on the ground (no pull
+// from there: yuya.c yy_hi_loop), ended the move with it, the hits not out yet. 1: this is one (Stand off, Yuya on the
+// ground at the launch: his SITUATION, position variable 0x16, 0): no ledges; off a floor's end he flies on along the
+// floor's way with what is left, and only a wall (or the distance, or his frames) ends it. A flight from the air is the
+// recovery: its ledge pull is kept.
+int yy_tv_gnd;
+float yy_tv_rate;          // 1219p: the Stand-on flight's motion rate (yy_tv_rate_of, yy_tv_pose)
 float yy_lt_x;              // the last line test's point
 float yy_lt_y;
 int yy_lt_kind;             // ... its line's kind (1 floor, 2 wall, 3 ceiling)
@@ -6454,6 +6554,10 @@ void yy_split(float md)
     HitModule(0x2710, 0);
     AttackModule(0x2728, 1.0f);
     MotionModule(0x4, 1.0f);
+    if (yy_sp_m == 0x62 || yy_sp_m == 0x8f)
+    {
+        MotionModule(0x4, yy_s_mh_rate(MotionModuleF(0x1)));   // 1219p: the side special's multihit (yy_follow's)
+    }
     if (MotionModule(0x2712) || MotionModule(0x7) != yy_sp_m)
     {
         yy_share(yy_slot, 7, 2.0f);
@@ -6495,6 +6599,11 @@ void yy_launch()
     yy_tv_t = 0;
     yy_tv_on = 0x1;
     yy_tv_off = yy_off_hi((int)yy_shared(yy_slot, 3));
+    yy_tv_gnd = 0;
+    if (yy_tv_off && yy_slot_q(yy_slot, 0x16) < 0.5f)
+    {
+        yy_tv_gnd = 0x1;                    // 1219p: from the ground, Stand off: no ledges (yy_fly / yy_slide)
+    }
     yy_tv_fx = 0;
     yy_hc_mask = 0;
     if ((yy_tv_dx > 0.05f || yy_tv_dx < -0.05f) && PostureModuleF(0) != yy_sgn(yy_tv_dx))
@@ -6514,7 +6623,12 @@ void yy_launch()
         }
         else
         {
-            MotionModule(0x1, hm, yy_tv_hold_f(), 0);  // SPA_S_11's held pose (frame 20) and its hit (FRAME 19)
+            // 1219p: from the charge's pose (frame 20) and its hit (FRAME 19, live from here: yy_hi_live) the motion
+            // plays on through the flight, at yy_tv_rate: its dive (22 - 44) over the flight, held on
+            // yy_tv_fly_last() (43.5, the hit still live) if the flight goes on longer (yy_tv_pose)
+            yy_hi_live(1.0f);
+            yy_tv_rate = yy_tv_rate_of(yy_tv_left / yy_tv_sp);
+            MotionModule(0x1, hm, yy_tv_hold_f(), yy_tv_rate);
         }
     }
     AttackModule(0x2728, 1.0f);
@@ -6726,7 +6840,7 @@ void yy_fly(float sp)
             return;
         }
         // a wall / the stage's underside: the ledge box from just off it, else his end
-        if (yy_box_ledge(yy_tv_x - yy_tv_dx * 0.5f, yy_tv_y - yy_tv_dy * 0.5f, yy_tv_side()))
+        if (yy_tv_gnd == 0 && yy_box_ledge(yy_tv_x - yy_tv_dx * 0.5f, yy_tv_y - yy_tv_dy * 0.5f, yy_tv_side()))
         {
             return;
         }
@@ -6736,7 +6850,10 @@ void yy_fly(float sp)
     yy_tv_x = nx;
     yy_tv_y = ny;
     yy_tv_left = yy_tv_left - sp;
-    yy_box_ledge(yy_tv_x, yy_tv_y, yy_tv_side());
+    if (yy_tv_gnd == 0)
+    {
+        yy_box_ledge(yy_tv_x, yy_tv_y, yy_tv_side());   // (1219p: not from the ground, Stand off: yy_tv_gnd)
+    }
 }
 
 void yy_slide(float sp)
@@ -6754,6 +6871,15 @@ void yy_slide(float sp)
     {
         yy_tv_x = nx;
         yy_tv_y = yy_lt_y;
+        yy_tv_left = yy_tv_left - sp;
+        return;
+    }
+    if (yy_tv_gnd)
+    {
+        yy_tv_slide = 0;                    // 1219p: off the floor's end he flies on, level, the way he slid
+        yy_tv_dx = yy_tv_sdir;
+        yy_tv_dy = 0;
+        yy_tv_x = nx;
         yy_tv_left = yy_tv_left - sp;
         return;
     }
@@ -7086,6 +7212,30 @@ float yy_tvo_hold_f()
     return 57.0f;
 }
 
+// Request 2026-12-19 (1219p): Stand on, the flight's motion plays on from yy_tv_hold_f() (20) to here at yy_tv_rate
+// (the flight's frames: yy_tv_rate_of), the hit (removed on 44) live all the way; a longer flight (a slide, his frames'
+// cap) holds this frame. His way back (mode 8): the rest of the motion at rate 1, its last frame held.
+
+float yy_tv_fly_last()
+{
+    return 43.5f;
+}
+
+float yy_tv_rate_of(float n)
+{
+    float r;
+    if (n < 1.0f)
+    {
+        return 1.0f;
+    }
+    r = (yy_tv_fly_last() - yy_tv_hold_f()) / n;
+    if (r > 1.0f)
+    {
+        r = 1.0f;
+    }
+    return r;
+}
+
 void yy_tv_pose(float md)
 {
     float last;
@@ -7098,11 +7248,27 @@ void yy_tv_pose(float md)
         MotionModule(0x4, 1.0f);
         return;
     }
-    last = yy_tv_hold_f();
     if (MotionModule(0x7) == 0x91)
     {
         last = yy_tvo_hold_f();
+        if (MotionModuleF(0x1) > last - 0.001f)
+        {
+            MotionModule(0x2713, last);
+            MotionModule(0x4, 0);
+        }
+        return;
     }
+    if (md > 7.5f)
+    {
+        MotionModule(0x4, 1.0f);            // Stand on, his way back (1219p): the motion on to its end, held there
+        if (MotionModule(0x2712))
+        {
+            MotionModule(0x4, 0);
+        }
+        return;
+    }
+    MotionModule(0x4, yy_tv_rate);
+    last = yy_tv_fly_last();
     if (MotionModuleF(0x1) > last - 0.001f)
     {
         MotionModule(0x2713, last);
@@ -7944,6 +8110,12 @@ void yy_fp_follow(int hm, float yf)
     {
         yy_cut(hm);                         // as yy_follow: the outgoing motion's hitboxes go first
         MotionModule(0x1, hm, yf, 1.0f);
+        yy_last_yf = yf;
+        return;
+    }
+    if (yy_last_yf >= 0 && yf < 3.0f && yf + 3.0f < yy_last_yf)
+    {
+        yy_restart(hm, yf, 1.0f);           // 1219p: the neutral again at once (as yy_follow's yy_restart_due)
         yy_last_yf = yf;
         return;
     }

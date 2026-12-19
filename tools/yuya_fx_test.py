@@ -220,8 +220,9 @@ def pure():
     ph = C('Graphic_Effect2', FX.RUSH_FLASH, FX.RUSH_BONE, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0,
            0.0, 0.0, 0)
     r = FX.rush_call(ph, fk, 7, 3.0)
-    check('rush: the placeholder -> 0x34A002C on bone 0 at his spine, Y 90 (the streaks on the screen)',
-          r.params[:7] == [FX.ID_RUSH, 0, 0.0, 11.32, -2.4, 0.0, 90.0] and words([r]) == words([ph]), str(r.params[:7]))
+    check('rush: the placeholder -> 0x34A002C on bone 0 at his spine (forward in X: Terminate 0\'s world axes, '
+          '1219p), Y 90 (the streaks on the screen)',
+          r.params[:7] == [FX.ID_RUSH, 0, -2.4, 11.32, 0.0, 0.0, 90.0] and words([r]) == words([ph]), str(r.params[:7]))
     r = FX.rush_call(ph, fk, None, 3.0)
     check('rush: no animation: on joint 12 as it was, the id changed', r.params[:2] == [FX.ID_RUSH, FX.RUSH_BONE])
 
@@ -859,6 +860,14 @@ def hitfx(d):
         check('hitfx: the %s onomatopoeia drawn (%d calls, turned Y 90 to the camera)' % (what, n), n >= 1 and all(
             c.params[6] == 90.0 for f in (body, tico) for sc in f.scripts.values() for c in sc
             if c.name == 'Graphic_Effect2' and c.params[0] == g))
+    # 1219p: Terminate 0 places on the world axes (X along the facing, Y up, Z the depth: README 1219o "Cause"): the
+    # onomatopoeia and the Rush flash on bone 0 have their forward offset in X, none in Z
+    place = [c for f in (body, tico) for sc in f.scripts.values() for c in sc if c.name == 'Graphic_Effect2' and
+             c.params[0] in (FX.ID_RUSH, FX.ID_GION_SWING, FX.ID_GION_ATTACK, FX.ID_GION_STANDON) and
+             int(c.params[1]) == 0 and int(c.params[15]) == 0]
+    check('hitfx: the onomatopoeia / Rush flash calls on bone 0, Terminate 0 (%d): the forward offset in X, Z 0 (1219p: '
+          'it was in Z, the depth)' % len(place), place and all(float(c.params[4]) == 0 for c in place) and
+          any(float(c.params[2]) != 0 for c in place), str([c.params[2:5] for c in place if float(c.params[4])][:4]))
     arms = [(c.params[0], c.params[1]) for sc in tico.scripts.values() for c in sc if c.name == 'Graphic_Effect2' and
             c.params[0] in (FX.ID_ARM_L, FX.ID_ARM_R)]
     check('hitfx tico: the side special\'s fist after-images on his hands (LHandN 0x7DB / RHandN 0x7DD: 0x7D0 + jtb '

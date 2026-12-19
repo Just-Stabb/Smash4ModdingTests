@@ -4357,3 +4357,173 @@ Preview `previews/dash_before_after.png`.
 - The link estimates are the knockback formula on a 100-weight fighter on the ground, with no DI, rage or stale moves;
   the victim's travel (a 32-knockback launch slides about 9 units) and Highway Star's reach are not modelled.
 - The vl is 1219m's (`yuya_standon_tuning_1219m`: group 16 fields 6 / 8) with group 1 row 0x63 byte 2 56 -> 50 on top.
+
+## Stand fixes and tuning (requests 2026-12-19; package `yuya_stand_fixes_1219p`)
+
+The user: "When doing a Stand Rush in the air, airdodge happens immediately as well. Please fix this. Also please make
+Stand On side special's multihit segment slightly longer in duration. Highway Star has a bug where effects and hitboxes
+don't spawn if it cancelled into the move beforehand via IASA (Ex. Up air -> Up air, all up airs after the first have
+no hitbox or effects.) Highway Star's normals and aerials also aren't special cancellable. Please increase the
+knockback growth on the final hit of Stand On neutral special. Please keep the current pose for Highway Star as the
+charge pose for Stand on Up special, but make it continue the animation after the release. Please remove Yuya's
+leftover crawl and angled forward smashes from Rosalina. Please increase Jab's hitstun for both Yuya and Highway Star.
+Highway Star doesn't do an autocombo. Please make Yuya's autocombo forward smash have 1.5x hitstun from normal and even
+deal less knockback, as well as make the autocombo neutral special cut a few frames of startup. ... Also make it so
+stand off dash attack can start autocombos and is treated the same as jab. Please make it so Stand off up special isn't
+cancelled by leaving an edge and continues on its path. Please make it so Stand on down tilt is much weaker and still
+sends up to make it a consistent combo starter." Also in this package, the deferred fix of the onomatopoeia / Stand
+Rush flash offset. Install after `yuya_standoff_autocombo_1219n`. No exe change, no vl change, no new script or motion.
+
+### Air Stand Rush: the air dodge (yuya.c `yy_ad_ok`, `yy_spec_ok`)
+
+Cause: the Stand Rush turns the air dodge group (0x1f00000d) off from the per-frame hook (func_82, which runs before
+the status), but its end asks Fall (`yy_rush_check`: func_16(0xe)), and Fall's main (func_501) turns its air groups
+back on (func_40: 0x1f000008 - 0x11) and runs its loop at once (func_78) on the same frame. The shield press that
+started the Stand Rush was still in the buffer (it doesn't age while the World_Stop pause holds the game), so the
+loop's air dodge ask (func_62) took it. The in-game report matches: the dodge came "immediately". Fix: func_62, the
+air dodge's one way in, also asks `yy_ad_ok()`: 0 while `yy_rush_ad` is on (the Stand Rush's press held, or let go
+and not pressed again; a fresh press puts it to 0 in the hook before the status runs, so it dodges). The specials'
+asks had the same hole (groups 0x1f000000 / 0x1f00000a): Rosalina's special hooks global25 - 28 (func_72: none = 1)
+are now `yy_spec_ok`, 0 while a Stand Rush blocks the specials (`yy_rush_on && yy_rush_free() != 1`, as
+`yy_specials_frame` decides). Before -> after (the old / new build in the test's emulation): Fall's first frame after
+an air Stand Rush air dodged ([(0x22, 1)]) -> nothing. New `port_check` C10 hook-group-off (WARN; guide row).
+
+### Stand-on side special's multihit (yuya.c / tico.c `yy_s_mh_rate`)
+
+Yuya's StandOnSpecialS / Air (0x260 / 0x25F) plays frames 16 - 38 at rate 0.8 (`yy_s_charge`'s phase 2; the split
+in the air, `yy_split`), Highway Star following it (`yy_follow`: the same rate on Yuya's frame). The multihit: 22 ->
+27.5 frames, the move 5.5 frames longer; its hits are the same ones (their frames on the motion), only further apart.
+
+### Highway Star: IASA into the same move (tico.c `yy_restart_due`, `yy_restart`)
+
+Cause: a Stand-on move cancelled into itself (up air -> up air) is the same paired motion again, so `yy_follow` saw his
+motion already playing (`MotionModule(0x7) == hm`) and only set his frame back to Yuya's: the motion never started
+again, so its game and effect scripts, whose frames had passed, didn't either. Fix: a drop of Yuya's frame to the start
+(below 3, from more than 3 above it) on a Stand-on attack (0x253 - 0x269, none of which loops) is the move starting
+again: the old move's hitboxes go (`AttackModule(0x2719)`), REACTION_MUL back to 1, and the same motion is changed to
+again on Yuya's frame (a change to the motion already playing runs its scripts from the start: the guide's Lucario
+Spirit Bomb row). The footprint effect carrier (`yy_fp_follow`) the same. Hitlag and the smash charge hold the frame
+and never drop it. Old / new build: motion starts on a same-move repeat [1, 0, 0, 0, 0] -> [1, 0, 0, 0, 1]. New
+`port_check` W21 article-same-motion-restart (WARN; guide row).
+
+### Highway Star's autocombo and special cancels (tico.c `yy_claim_keep`)
+
+Cause: his chain / autocombo reports reach Yuya through Yuya's VAR_26 only once it holds the claim (2: yuya.c
+`yy_chain_share` writes it only past 1.5, `yy_chain_report` reports only from 2 on), and he claimed it once, in
+`yy_find_owner`, when he had no owner. The diag build read v26 = 0 in every `yv` line, so none of his hits (the special
+cancels on his normals / aerials and the autocombo, both from the chain report) reached Yuya; the dash attack's
+follow-up, whose report doesn't look at the claim, did. Fix: `yy_claim_keep()` in `yy_pin` every frame he has an owner:
+below 1.5 (0 lost, 1 made) -> 2, the report bits above kept. Old / new build: VAR_26 after his hit with the claim at
+0: 0 -> 259. What zeroes it in game is not found.
+
+### Stand-on neutral special's final hit (body game.bin `standonspecialnhit`)
+
+The throw (Throw_Specifier 0, 3 %, BKB 70, after the pre-hits' 23.5 %): KBG 100 -> 130 (`yuya_followups_acmd.py`
+G1_THROW_KBG). Knockback at 0 / 50 / 100 / 150 % (weight 100): 97.3 -> 105.5, 114.8 -> 128.2, 132.3 -> 151.0,
+149.8 -> 173.7.
+
+### Stand-on up special: the charge pose and the flight (tico.c `yy_hi_pre_last`, `yy_tv_rate`, `yy_tv_pose`)
+
+Before: the pair stood on frame 18 while Yuya charged and on 20 (rate 0) through the whole flight. Now it stands on 20
+(the pose of the flight, as asked) while Yuya charges, and from the launch plays on: frames 20 -> 43.5
+(`yy_tv_fly_last`, the dive) over the flight at `yy_tv_rate` = min(1, 23.5 / the flight's frames): 0.881 uncharged
+(distance 40), 0.641 fully charged (110); held on 43.5 if the flight runs longer; the way back (md > 7.5) at rate 1 to
+its end, held there. The hit (FRAME 19) is inside Float_Var_Compare(VAR_4 0x0F000304 > 0.5) in specialhi /
+hsspecialairhi: VAR_4 is 1 from the launch (`yy_hi_live`) and 0 whenever he follows Yuya, so the charge's change to
+frame 20 (which runs the commands at frames <= 20) doesn't make it and the launch's does. Its sword trail (effect.bin)
+moves from FRAME 20 to 21 for the same reason: the launch starts it a frame later as the motion plays on.
+
+### Crawl and the angled forward smashes (yuya.c `yy_has_crawl`, `yy_s4_angled`)
+
+Rosalina's Squat main turned crawling on (SquatF 0x13 / SquatB 0x14): func_601 by her "Has Crawl" fighter_param
+(0x1300011B, 1 in her vl), func_619 / func_621 the Squat loops' ways in; and her forward smash picked AttackS4Hi /
+AttackS4Lw (0x5E / 0x61) by the stick (func_291). Both answer 0 for Yuya now: no crawl, the forward smash always
+AttackS4S (0x5F; Stand on: StandOnAttackS4S). The base trap is in `reference/port_bases.json` (rosetta).
+
+### Jab hitstun (body / Highway Star game.bin `attack11`)
+
+Both jabs' box becomes Extra_Special_Hitbox (the same 41 parameters) with HitstunMul 1.5: set knockback 29.9 (FKB 15,
+KBG 100, BKB 0, weight 100), hitstun 12.0 -> 17.9 frames; knockback kept. The Stand-off dash attack plays attack11, so
+it gets it too.
+
+### The autocombo (yuya.c `yy_chain_shift`, `yy_fn_release`; body game.bin `attacks4`)
+
+- Forward smash (Stand off): VAR_20 x 0.5 -> x 0.4 (`yy_ac_kb_smash`, `yy_ac_kb_of`), and its stun block sets x 3.75
+  (`yy_ac_stun_smash`; `yuya_autocombo_acmd.py` STUN per script): 0.4 x 3.75 = 1.5 x the smash's own hitstun.
+  At 0 / 50 / 100 %: own knockback 63.2 / 118.4 / 173.5 (hitstun 25.3 / 47.3 / 69.4); in the autocombo knockback
+  31.6 -> 25.3, 59.2 -> 47.3, 86.7 -> 69.4, hitstun 30.4 -> 37.9, 56.8 -> 71.0, 83.3 -> 104.1 frames. The tilt keeps
+  x 0.5 / x 2.4; Highway Star's steps keep x 0.75.
+- Neutral special (Stand off): VAR_23 + 8192 marks the autocombo's special; `yy_fn_release` starts it 6 frames later
+  in its motion (`yy_ac_fn_cut`): the first hit 24 -> 18 frames after the release forward, 18 -> 12 up / low.
+- The Stand-off dash attack (status 0x27, motion attack11's, the jab's box) starts one like jab 1: attack held from its
+  start, it hits a body -> forward tilt -> forward smash -> neutral special. Stand on, the dash attack doesn't (its
+  follow-up is 1218's).
+
+### Stand-off up special: off a floor's end (tico.c `yy_tv_gnd`, `yy_fly`, `yy_slide`)
+
+Before: from the ground, at a floor's end the slide asked the ledge code and the flight ended there (mode 7, the
+recovery's pull) or caught a ledge. Now a flight started on the ground (Yuya's SITUATION 0 at the launch) goes on: off
+a floor's end level, in its direction, until its distance is used up; no ledge catch; a wall still ends it. Started in
+the air: as before (its ledge). Old / new build at a ground edge: mode 7 -> 6.
+
+### Stand-on down tilt (Highway Star game.bin `attacklw3`)
+
+Both boxes 9 % -> 5 %, angle 77 -> 85, KBG 95 -> 30, BKB 62 -> 50. Knockback at 0 / 50 / 100 / 150 %: 85.7 -> 56.1,
+122.3 -> 63.5, 158.8 -> 70.8, 195.4 -> 78.2 (no tumble: 80); hitstun 34 -> 22, 49 -> 25, 64 -> 28, 78 -> 31 frames; in
+the autocombo (x 0.75) 42.1 / 47.6 / 53.1 / 58.6.
+
+### The onomatopoeia and Stand Rush flash offset (both effect.bin; `yuya_fx.py`)
+
+Graphic_Effect2 0x34A002C / 3B / 3C / 3D on bone 0 with Terminate 0 places its offset on the fighter's axes (X x
+facing forward, Y up, Z depth: 1219o "Cause"), and the forward offset was in Z (toward the camera). X = the old Z, Z =
+0: 147 calls in Yuya's effect.bin (13 scripts), 1 in Highway Star's. `yuya_fx.py` rush_call / gion_items / rush_rework
+write it in X now.
+
+### Checks
+
+- `tools/yuya_msc_test.py --vl (installed vl) --acmd (this body game.bin)`: 708 ok, 0 failed (677 before). New NP
+  (`p1219_checks`, 28 checks): NP1 air dodge / specials in an air Stand Rush, a fresh press dodging; NP2 the side
+  special's rate; NP3 the same-move restart (and never on a held frame, a drift or a loop); NP4 / NP9 the claim; NP7
+  crawl and angled smash; NP10 the autocombo's special and smash values, the dash attack; NP11 the up special off an
+  edge from the ground / air. Updated: R (split rate), G6 / the flight pose (20, VAR_4, the rate), AC (smash 0.4,
+  VAR_23 8192, the dash attack now starting one Stand off).
+- `tools/msc_stack_check.py`: yuya 0 of 2510 scripts with problems, globals 119 / 128; tico 0 of 517, 121 / 128.
+- `tools/yuya_1219p_acmd.py --check` on this package's files: 12 ok (the installed 1219n files fail, as they should).
+  `tools/yuya_autocombo_acmd.py --check`: 6 ok; `yuya_standon_tuning_acmd.py --check`: nothing to change;
+  `yuya_upb_cap.py --check`: match.
+- `tools/yuya_fx_test.py`: pure 0 failed; `--hitfx --msc` with this package 107 ok, 0 failed (new: the bone-0
+  Terminate-0 gion / rush calls have Z 0: 148 calls; it fails on 1219n's files).
+- `tools/yuya_twinkle_test.py`: 17 ok, 0 failed (new: W21 on tico.c without its restart WARN, as is none).
+- `tools/yuya_borrow_test.py --vl`: 186 checks, 0 failed (over this install's scripts, with the report of a
+  `yuya_borrow.py scripts` run over the pre-borrow 1219d files; the old report from 1219d's run fails the 1219n retune's
+  two moves, as it should). A `scripts` run over this install writes this package's body / Highway Star game.bin byte
+  for byte. `tools/hitbox_plane_test.py --vanilla`: 0 failed.
+- Sm4shCommand round trip (SALT): body game.bin 198 / 199, effect 190 / 190, Highway Star's game 39 / 41, effect 57 /
+  57; the failures are the shipped files' own (0x6F900DBB, 0xBF7EF5B8, 0xD61B0C1F, as 1219n); the changed scripts
+  round-trip.
+- `tools/port_check.py` over the install through 1219n: 0 errors, 62 warnings, 20 notes; with this package the same
+  lines. W21 and C10 WARN on the 1219n sources (yy_follow / yy_fp_follow; func_62 and the special hooks) and not on
+  these; no other fighter in the repo is flagged by C10.
+- Against the installed files: body game.bin 3 scripts (attack11, attacks4, standonspecialnhit), effect.bin 13;
+  Highway Star's game.bin 4 (attack11, attacklw3, specialhi, hsspecialairhi), effect.bin 3 (specialhi, hsspecialairhi,
+  attacks4: the flash). The MSC sources before this change compile to 1219n's shipped yuya.mscsb / tico.mscsb byte for
+  byte.
+
+### Build
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o yuya.mscsb
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb
+    python3 -I tools/yuya_1219p_acmd.py INSTALLED/body/game.bin INSTALLED/body/effect.bin \
+        INSTALLED/weapon/tico/game.bin INSTALLED/weapon/tico/effect.bin OUT
+        (writes OUT/body/{game,effect}.bin, OUT/tico/{game,effect}.bin; --check on them; --table the numbers)
+
+### Unconfirmed / approximated
+
+- Not seen in game. The IASA restart relies on a change to the motion already playing starting its scripts again
+  (seen for Lucario's Spirit Bomb), not yet on Highway Star.
+- The claim fix compensates for VAR_26 reading 0; what clears it is not found.
+- VAR_4's Float_Var_Compare on a weapon (VAR_3's compares on Highway Star already work in game); the trail on FRAME 21.
+- "1.5x hitstun from normal" is read as 1.5 x the forward smash's own (non-autocombo) hitstun; KBG 130, the down
+  tilt's values and the side special's 0.8 are picks. Numbers: the formula on a 100-weight fighter, no DI / rage /
+  staleness; the autocombo's 40 % damage is not in the "own" knockback.
+- The up special's ground / air choice is Yuya's SITUATION at the launch.

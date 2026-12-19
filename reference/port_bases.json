@@ -82,7 +82,8 @@
    "Her MSC drives Luma through her own native commands BattleObject(0x3e8, 0x4cc..0x4d4) (0x4cc 'Luma available' -> status 0x159 without him): a new moveset doesn't use them, but her specializer (vtable 0x101431B0) stays.",
    "Her skeleton's jtb table 1 holds TicoN (0x40, parent RotN) and FaceN (0x41) as joints 1001 / 1002: keep or replace knowingly.",
    "Her motions use part pacs rosettapt2 / rosettasw1 / lhand / rhand beside main.pac.",
-   "Common MSC has ~32 '== 0x27' tests; only the Luma spawn is a fighter-kind test (the rest test item kinds / empty cases)."
+   "Common MSC has ~32 '== 0x27' tests; only the Luma spawn is a fighter-kind test (the rest test item kinds / empty cases).",
+   "Her MSC crawls (Squat main func_601: fighter_param \"Has Crawl\" 0x1300011B is 1 in her vl; func_619 / func_621, the Squat loops' ways to SquatF 0x13 / SquatB 0x14) and angles the forward smash by the stick (func_291: AttackS4Hi 0x5E / AttackS4Lw 0x61 when those motions exist): a port without them closes those gates in its MSC (Yuya 1219p: yy_has_crawl / yy_s4_angled), else it crawls and angles with leftover slots."
   ]
  },
  "_texture_ids": {

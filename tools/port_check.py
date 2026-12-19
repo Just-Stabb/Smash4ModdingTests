@@ -1880,6 +1880,53 @@ def check_grab_status(name, rep):
                     'a standing grab is 0x35 (Catch)' % (name, name, i, fn))
 
 
+def check_hook_group_off(name, rep, text=None):
+    """C10: a transition group turned off by a hand-written MSC function (any not func_N: a per-frame hook's, as Yuya's
+    yy_rush_ad_frame from func_82) while the status the fighter goes into turns its groups back on in its main and runs
+    its loop on that same frame (Fall's main: func_40 turns the air groups 0x1F000008 - 0x1F000011 on, then func_78 runs
+    the loop): a press still in the buffer (it doesn't age in a World_Stop pause) acts there. Yuya 1219p ("When doing a
+    Stand Rush in the air, airdodge happens immediately as well"). Turning off the air dodge's group (0x1F00000D) needs
+    its one way in to ask too: the `global24 & 0x400000` test before WorkModule(0x15, 0x1E00003D) has another condition
+    (yuya.c func_62 `&& yy_ad_ok()`); turning off the specials' (0x1F000000 / 0x1F00000A) needs each special ask's
+    func_N(globalM) hook (Rosalina's func_72(global25 - 28)) to be a function that answers 0 then (a global left 0 answers
+    1: yuya.c yy_spec_ok). WARN. text: the source, for the tests."""
+    if text is None:
+        path = os.path.join(ROOT, 'fighters', name, '%s.c' % name)
+        if not os.path.exists(path):
+            return
+        text = open(path, errors='replace').read()
+    off, fn = set(), None
+    for line in text.split('\n'):
+        m = re.match(r'(?:void|int|float)\s+(\w+)\s*\(', line)
+        if m:
+            fn = m.group(1)
+        g = re.search(r'WorkModule\(0x1a, (0x1f0000(?:0d|00|0a))\)', line)
+        if g and fn and not re.match(r'func_\d+$', fn):
+            off.add((int(g.group(1), 16), fn))
+    bad = []
+    ad = [f for g, f in off if g == 0x1F00000D]
+    if ad:
+        for m in re.finditer(r'if \(([^\n]*global\d+ & 0x400000[^\n]*)\)\s*\{\s*if \(WorkModule\(0x15, 0x1e00003d\)\)',
+                             text):
+            if '&&' not in m.group(1):
+                bad.append('the air dodge (0x1F00000D, off in %s): its ask `if (%s)` has no other condition' % (
+                    ', '.join(sorted(set(ad))), m.group(1)))
+                break
+    sp = sorted({f for g, f in off if g in (0x1F000000, 0x1F00000A)})
+    if sp:
+        hooks = sorted(set(re.findall(r'WorkModule\(0x15, 0x1e00006[2-5]\)\)\s*\{\s*if \(func_\d+\((global\d+)\)\)',
+                                      text)))
+        unset = [h for h in hooks if not re.search(r'\b%s = [a-z_]\w*;' % h, text)]
+        if unset:
+            bad.append('the specials (0x1F000000 / 0x1F00000A, off in %s): their ask hooks %s are never set (0: '
+                       'always 1)' % (', '.join(sp), ', '.join(unset)))
+    for b in bad:
+        rep.add('WARN', 'C10 hook-group-off', 'fighters/%s/%s.c: %s: a status whose main turns its groups back on and '
+                'runs its loop at once (Fall: func_40) acts on a buffered press on its first frame (Yuya 1219p: the air '
+                'Stand Rush\'s press came out as an air dodge): guard the ask itself (yuya.c yy_ad_ok / yy_spec_ok)'
+                % (name, name, b))
+
+
 def check_weapon_owner(inst, name, rec, rep):
     """W7: a weapon MSC written for an article (fighters/NAME/weapons/X.c, shipped as script/msc/X/X.mscsb; helper
     files compiled into others' aren't) that isn't one of
@@ -2455,6 +2502,53 @@ def check_article_cut_hitboxes(inst, name, rep, srcs=None):
                     'owner with no AttackModule(0x2719) first (%s): a move cut short (a landing, a hit, a chain) leaves '
                     'its live hitboxes out (Highway Star, report 2026-12-19): clear them before each switch (tico.c '
                     'yy_cut)' % (art, ', '.join(sorted(set(bad)))))
+
+
+def check_article_same_motion_restart(inst, name, rep, srcs=None):
+    """W21: an article whose MSC pins every status and follows its owner's motion on the owner's frame (an
+    `if (MotionModule(0x7) != X)` block switching with MotionModule(0x1 / 0x26, kind, <a variable frame>, ...)) with no
+    way to start the same motion again: when the owner's move is cancelled into itself (IASA: up air -> up air) the
+    article's motion is already X, so only its frame is put back and its game / effect scripts, whose frames have
+    passed, never run again: the move comes out with no hitboxes or effects (Yuya's Highway Star, 1219p: "all up airs
+    after the first have no hitbox or effects"). The function holding the block must also restart it (a call or name
+    with "restart" in it, tico.c yy_restart_due / yy_restart: the owner's frame dropping to the start), or say
+    "restart-ok" (a motion that can't be asked twice in a row). WARN (a heuristic). srcs: {article: MSC text}."""
+    if srcs is None:
+        srcs = {}
+        for path in sorted(glob.glob(os.path.join(ROOT, 'fighters', name, 'weapons', '*.c'))):
+            srcs[os.path.basename(path)[:-2]] = open(path, errors='replace').read()
+    for art, text in sorted(srcs.items()):
+        if not re.search(r'sv_set_mem\(0x1, 0x1, [a-z_]\w*, ', text):
+            continue
+        sc = scripts(inst, 'fighter/%s/script/animcmd/weapon/%s/game.bin' % (name, art)) if inst is not None else None
+        if sc is not None and not any(c.name and 'Hitbox' in c.name and 'Remove' not in c.name and 'Hold' not in c.name
+                                      for cmds in sc.values() for c in cmds):
+            continue
+        bad = []
+        for m in re.finditer(r'^\w[\w ]*?\b(\w+)\([^)]*\)\s*\n\{', text, re.M):
+            depth, i = 0, m.end() - 1
+            while i < len(text):
+                depth += {'{': 1, '}': -1}.get(text[i], 0)
+                if depth == 0:
+                    break
+                i += 1
+            body = text[m.end():i]
+            follows = False
+            for b in re.finditer(r'if \(MotionModule\(0x7\) != [^\n]*\)\s*\{', body):
+                depth, j = 1, b.end()
+                while j < len(body) and depth:
+                    depth += {'{': 1, '}': -1}.get(body[j], 0)
+                    j += 1
+                if re.search(r'MotionModule\(0x(?:1|26), [^,]+, [A-Za-z_]\w*\s*[,)]', body[b.end():j]):
+                    follows = True
+            if follows and not re.search(r'restart', body):
+                bad.append(m.group(1))
+        if bad:
+            rep.add('WARN', 'W21 article-same-motion-restart', '%s.c follows its owner\'s motion on the owner\'s frame '
+                    '(%s) with no restart: the owner\'s move cancelled into itself (IASA) keeps the article\'s motion, '
+                    'only its frame is put back, and its game / effect scripts never run again (no hitboxes, no '
+                    'effects: Highway Star 1219p): start it again when the owner\'s frame drops to the start (tico.c '
+                    'yy_restart_due / yy_restart), or mark "restart-ok"' % (art, ', '.join(sorted(set(bad)))))
 
 
 def check_weapon_endless_effects(inst, name, rec, vanilla, rep):
@@ -6193,6 +6287,7 @@ def main():
     check_weapon_facing(a.name, rep)
     check_weapon_joint_facing(a.name, rep)
     check_grab_status(a.name, rep)
+    check_hook_group_off(a.name, rep)
     check_special_grab(inst, a.name, rep)
     check_weapon_owner(inst, a.name, rec, rep)
     check_weapon_instances(a.name, rec, rep)
@@ -6207,6 +6302,7 @@ def main():
     check_article_status_sounds(inst, a.name, rep)
     check_article_native_twinkle(inst, a.name, rec, rep)
     check_article_cut_hitboxes(inst, a.name, rep)
+    check_article_same_motion_restart(inst, a.name, rep)
     check_weapon_endless_effects(inst, a.name, rec, vanilla, rep)
     check_body_effect_leaks(inst, a.name, rec, rep)
     check_base_effects(inst, a.name, rec, rep)

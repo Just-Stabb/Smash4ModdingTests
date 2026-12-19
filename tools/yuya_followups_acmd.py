@@ -142,8 +142,10 @@ def g1(a):
 # picked, 0.65 (to the nearest 0.25: 5.25 / 6.25 / 4 / 4 / 4 = 23.5 % before the throw), and the launch (ASBR's 0.5 x
 # 0.5 = 0.25 %, KBG 95, BKB 60: knockback about 80 at 0 %, 95 at 100 %) its own damage / KBG / BKB, ASBR's angle kept:
 # 3 % / 100 / 70: knockback about 97 at 0 % (the pre-hits' 23.5 % on), 132 at 100 % (weight 100). 26.5 % in all.
+# 1219p ("Please increase the knockback growth on the final hit of Stand On neutral special"): KBG 100 -> 130 (BKB 70,
+# 3 % kept): knockback about 105 at 0 %, 151 at 100 %, 174 at 150 % (weight 100; 97 / 132 / 150 before).
 G1_DAMAGE_SCALE = 0.65
-G1_THROW_DMG, G1_THROW_KBG, G1_THROW_BKB = 3.0, 100, 70
+G1_THROW_DMG, G1_THROW_KBG, G1_THROW_BKB = 3.0, 130, 70
 # 1219l ("Remove the hit sound and make it play its ASBR sound effects"): the pre-hits are the pummel's hitbox, whose
 # SFX (level 0, type 0x10 Magic) played Smash's hit sound on every hit; SFX level / type 0 (type 0 Nothing) here, so only
 # the ASBR sounds in its sound script (tools/yuya_asbr_sound.py: std_swing03, energy x 3) play. Special_Hitbox params
