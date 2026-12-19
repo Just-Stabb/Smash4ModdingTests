@@ -140,6 +140,8 @@ VAR = 0x0F000318          # VAR_24 (Stand on), VAR_25 (hidden), VAR_26 (claim)
 SHARED = 0x0F000340       # SLOTn_SHARED_k = 0x0F000340 + 8n + k: slot n's VAR_24 + k seen by another object
 POS, KIND = 0x0F000020, 0x0F0000A0
 TEAM_OF = 0x0F000510      # TEAM_OF target t (tools/team_vars_cave.py): t 3 - 10 slots 1 - 8; their team, -1 none
+POWER_MUL_5TH, REACTION_MUL = 0x0F0003FA, 0x0F0003FB   # power_mul: the object's own damage / knockback multipliers
+HURT26, SHIELD26 = 256, 512   # Highway Star's report in Yuya's VAR_26: his move hit a hurtbox / a shield (the autocombo)
 STARTUP, TOTAL = 6, 16    # yy_toggle_startup() / yy_toggle_total() (placeholders; README)
 AIR_WINDOW = 5            # yy_air_window(): the air dodge's frames 1 - 5 (the user)
 ESC_FRAME = 0x11000002    # EscapeAir's own frame count (status int)
@@ -1568,9 +1570,9 @@ class YuyaSp(Yuya):
         if sid == 0x18 and op == 0x1:                         # StatusModule(1): situation
             self.calls.append((sid, tuple(a)))
             return self.sit
-        if sid == 0x2E and op == 0x2726:                      # AttackModule(0x2726, 6): hit or shielded (G9)
+        if sid == 0x2E and op == 0x2726:                      # AttackModule(0x2726, mask): 2 a hurtbox, 4 a shield
             self.calls.append((sid, tuple(a)))
-            return int(self.hit)
+            return hit_answer(self.hit, a[1] if len(a) > 1 else 0)
         if sid == 0x12 and op == 0x2712:                      # MotionModule(0x2712): the motion is over
             self.calls.append((sid, tuple(a)))
             return int(getattr(self, 'ended', False))
@@ -1583,6 +1585,20 @@ class YuyaSp(Yuya):
                 self.own += i2f(a[1])                         # his % follows (the gray's recovery lowers it)
             return 0
         return Yuya.sys(self, sid, a)
+
+
+def hit_answer(hit, mask):
+    """AttackModule(0x2726, mask) in the mocks: hit is what the move connected with this frame: 1 (or True) a hurtbox
+    (the older checks' "hit"), else the kind bits (2 a hurtbox, 4 a shield: 6 both); a dict {mask: answer} the G7
+    checks' (their {2: 1, 6: 1} a hurtbox, {2: 0, 6: 1} a shield). The game's: (kinds & mask) != 0 (docs/native-notes.md
+    "What an attack connected with")"""
+    if isinstance(hit, dict):
+        hurt = int(bool(hit.get(2, 0)))
+        shield = int(bool(hit.get(6, 0)) and not hurt)
+        bits = 2 * hurt + 4 * shield
+    else:
+        bits = 2 if hit in (1, True) else int(hit)
+    return int((bits & (mask if mask else 0x7F)) != 0)
 
 
 def spec_yuya(path, cpath, on=1.0, air=False):
@@ -1983,9 +1999,7 @@ class LumaSp(Luma):
             self.hurt = a[1]
         if sid == 0x2E and op == 0x2726:
             self.calls.append((sid, tuple(a)))
-            if isinstance(self.hit, dict):                    # {kinds: answer} (G7: 2 a hurtbox, 6 or a shield)
-                return int(self.hit.get(a[1], 0))
-            return int(self.hit)
+            return hit_answer(self.hit, a[1] if len(a) > 1 else 0)    # 2 a hurtbox, 4 a shield (G7 / G9)
         return Luma.sys(self, sid, a)
 
 
@@ -3723,8 +3737,8 @@ def chain_checks(path, cpath, tpath, tcpath):
     a = fr(y)
     b = fr(y, HI4)
     check('Z Highway Star\'s hit (VAR_26 3) opens Yuya\'s chain', a == [] and b == [(0x31, 1)], str((a, b)))
-    for claim, hit, want3, want26 in ((2.0, 0, 0.0, 2.0), (2.0, 1, 0.0, 3.0), (6.0, 0, CH_KB, 6.0),
-                                      (6.0, 1, CH_KB, 7.0)):
+    for claim, hit, want3, want26 in ((2.0, 0, 0.0, 2.0), (2.0, 1, 0.0, 3.0 + HURT26), (6.0, 0, CH_KB, 6.0),
+                                      (6.0, 1, CH_KB, 7.0 + HURT26)):
         L = LumaSp(tpath, tcpath)
         L.run('func_43')
         L.slot(1, x=10.0, y=20.0, on=1.0, claim=claim, motion=0x253, frame=5.0, scale=1.0)
@@ -3733,6 +3747,306 @@ def chain_checks(path, cpath, tpath, tcpath):
         got = (L.floats.get(0x0F000303, 0.0), L.shared(1, 2))
         check('Z Highway Star, Yuya\'s VAR_26 %g, %s: his VAR_3 %g, VAR_26 -> %g' % (claim, 'his hit' if hit else
               'no hit', want3, want26), abs(got[0] - want3) < 1e-6 and got[1] == want26, str(got))
+
+
+
+AC_DMG, AC_KB, AC_RATE = 0.4, 0.5, 1.5                  # yuya.c / tico.c yy_ac_dmg / yy_ac_kb / yy_ac_rate
+AC_OFF = (0x25, 0x28, 0x2B, 0x152)                      # the autocombos: Stand off jab 1 -> forward tilt -> side smash
+AC_ON = (0x25, 0x2A, 0x2B, 0x153)                       # -> neutral special; Stand on ... down tilt ... side special
+
+
+def autocombo_checks(path, cpath, tpath, tcpath):
+    """AC: the autocombo (README "Autocombo"); SH: the cancel chain on a shield, Stand on and off"""
+    S3, HI3, LW3, S4, HI4, SN, SS = 0x2, 0x4, 0x8, 0x10, 0x20, 0x1000, 0x2000
+    HURT, SHIELD, BOTH = 2, 4, 6
+
+    def mk(on=1.0, s=0x25, held=True, air=False, claim=None):
+        y = spec_yuya(path, cpath, on=on, air=air)
+        if claim is not None:
+            y.floats[VAR + 2] = claim
+        y.held = {0} if held else set()
+        y.shift(s)
+        return y
+
+    def fr(y, cmd=0, stop=0, hit=0, held=True):
+        y.held = {0} if held else set()
+        y.hit = hit
+        y.gset('global24', cmd)
+        y.gset('global3', stop)
+        y.requests = []
+        y.run('func_82')
+        return list(y.requests)
+
+    def var(y, a, d=0.0):
+        return y.floats.get(a, d)
+
+    def st(y):
+        return int(var(y, 0x0F000317))
+
+    def lag(y, hit, n=4, held=True, cmd=0):
+        """the hit's frame and n - 1 more of hitlag (global3 1), then the first open frame"""
+        out = [fr(y, cmd, stop=1, hit=hit, held=held)] + [fr(y, stop=1, held=held) for _ in range(n - 1)]
+        return out, fr(y, held=held)
+
+    check('AC yy_ac_dmg %g, yy_ac_kb %g, yy_ac_rate %g (yuya.c); Highway Star\'s (tico.c) the same' % (AC_DMG, AC_KB,
+          AC_RATE), all(abs(i2f(mk().run(n)) - v) < 1e-6 and abs(i2f(LumaSp(tpath, tcpath).run(n)) - v) < 1e-6
+                        for n, v in (('yy_ac_dmg', AC_DMG), ('yy_ac_kb', AC_KB), ('yy_ac_rate', AC_RATE))))
+    # the whole autocombo, each step on the first frame after hitlag, attack held throughout, every step a hurtbox
+    for on, seq, what in ((0.0, AC_OFF, 'Stand off'), (1.0, AC_ON, 'Stand on')):
+        y = mk(on)
+        a = fr(y)
+        before, got1 = lag(y, HURT)
+        y.shift(seq[1])
+        t = (st(y), var(y, 0x0F000314), var(y, POWER_MUL_5TH, 1.0))
+        r = fr(y)
+        rate1 = y.mrate
+        b2, got2 = lag(y, HURT)
+        y.shift(seq[2])
+        y.shift(seq[2] + 1)
+        hold = fr(y)
+        y.shift(seq[2] + 2)
+        m = (st(y), var(y, 0x0F000314), var(y, POWER_MUL_5TH, 1.0))
+        fr(y)
+        rate2 = y.mrate
+        b3, got3 = lag(y, HURT)
+        y.mrate = None
+        y.shift(seq[3])
+        e = (st(y), var(y, 0x0F000314), var(y, POWER_MUL_5TH, 1.0))
+        fr(y)
+        rate3 = y.mrate
+        b4, got4 = lag(y, HURT)
+        check('AC %s: jab 1 (attack held) hits a hurtbox -> 0x%X on the first frame after hitlag, then 0x%X (no charge: '
+              'its hold asks 0x%X at once), then 0x%X; nothing after the special' % ((what,) + seq[1:3] + (seq[2] + 2,
+                                                                                     seq[3])),
+              a == [] and before == [[]] * 4 and got1 == [(seq[1], 1)] and b2 == [[]] * 4 and got2 == [(seq[2], 1)] and
+              hold == [(seq[2] + 2, 1)] and b3 == [[]] * 4 and got3 == [(seq[3], 1)] and got4 == [] and b4 == [[]] * 4,
+              str((a, before, got1, got2, hold, got3, got4)))
+        check('AC %s: the tilt and the smash are autocombo steps (VAR_23 + 2048, attack held + 1024; VAR_20 = %g, '
+              'POWER_MUL_5TH %g, motion rate %g); the special full (VAR_20 0, POWER_MUL_5TH 1, its own rate)'
+              % (what, AC_KB, AC_DMG, AC_RATE),
+              t[0] & 0x800 and t[0] & 0x400 and t[0] % 8 == 2 and abs(t[1] - AC_KB) < 1e-6 and abs(t[2] - AC_DMG) < 1e-6
+              and r == [] and rate1 == AC_RATE and m[0] & 0x800 and m[0] % 8 == 3 and abs(m[1] - AC_KB) < 1e-6 and
+              abs(m[2] - AC_DMG) < 1e-6 and rate2 == AC_RATE and not e[0] & 0x800 and e[1] == 0.0 and e[2] == 1.0 and
+              rate3 is None, str((t, rate1, m, rate2, e, rate3)))
+    # jab 1 itself: full (nothing written but the resets)
+    y = mk(0.0)
+    check('AC jab 1: full damage and knockback (VAR_20 0, POWER_MUL_5TH 1), its rate not touched',
+          var(y, 0x0F000314) == 0.0 and var(y, POWER_MUL_5TH, 1.0) == 1.0 and (fr(y) == [] and y.mrate is None),
+          str((var(y, 0x0F000314), var(y, POWER_MUL_5TH), y.mrate)))
+    # the rate is set only out of hitlag (the hit stop holds the motion)
+    y = mk(0.0)
+    lag(y, HURT)
+    y.shift(0x28)
+    y.mrate = None
+    fr(y, stop=1)
+    r1 = y.mrate
+    fr(y)
+    check('AC the autocombo tilt\'s rate: not set in hitlag, %g on the next frame' % AC_RATE,
+          r1 is None and y.mrate == AC_RATE, str((r1, y.mrate)))
+    # Highway Star's report (Stand on: his hits): VAR_26 + 1 and + 256 a hurtbox, + 512 a shield
+    for k26, want, what in ((3.0 + HURT26, [(0x2A, 1)], 'a hurtbox (VAR_26 3 + 256) -> down tilt'),
+                            (3.0 + SHIELD26, [], 'a shield (3 + 512) -> nothing'),
+                            (3.0 + HURT26 + SHIELD26, [], 'a hurtbox and a shield (3 + 768) -> nothing'),
+                            (3.0, [], 'the hit without its kind (3: an older Highway Star) -> nothing')):
+        y = mk(1.0, claim=2.0)
+        fr(y)
+        y.floats[VAR + 2] = k26
+        got = fr(y)
+        check('AC Stand on, Highway Star\'s jab report %s' % what, got == want, str(got))
+    y = mk(1.0, claim=2.0)
+    fr(y)
+    y.floats[VAR + 2] = 3.0 + HURT26
+    fr(y)
+    y.shift(0x2A)
+    check('AC Stand on: Yuya\'s VAR_26 2 + 4 (chained) + 128 (an autocombo step) in the down tilt, 2 after it',
+          y.var(2) == 134.0, str(y.var(2)))
+    y.shift(0)
+    check('AC ... 2 after it', y.var(2) == 2.0, str(y.var(2)))
+    # no autocombo on a shield, from jab 1 or any later step; a hurtbox and a shield in the same move: none either
+    for on, seq, what in ((0.0, AC_OFF, 'Stand off'), (1.0, AC_ON, 'Stand on')):
+        for hit, name in ((SHIELD, 'shielded'), (BOTH, 'a shield and a hurtbox at once')):
+            y = mk(on)
+            _b, got = lag(y, hit)
+            more = [fr(y) for _ in range(5)]
+            check('AC %s: jab 1 %s, attack held -> no autocombo' % (what, name), got == [] and more == [[]] * 5,
+                  str((got, more)))
+        y = mk(on)
+        lag(y, HURT)
+        y.shift(seq[1])
+        fr(y)
+        _b, got = lag(y, SHIELD)
+        press = fr(y, S4)
+        check('AC %s: the autocombo\'s tilt shielded -> no smash; a smash pressed then (the chain: open on a shield) -> '
+              'the side smash' % what, got == [] and press == [(0x2B, 1)], str((got, press)))
+        y.shift(0x2B)
+        check('AC %s: ... that smash is the chain\'s, not the autocombo\'s (VAR_20 %g, POWER_MUL_5TH 1, no + 2048)'
+              % (what, CH_KB), abs(var(y, 0x0F000314) - CH_KB) < 1e-6 and var(y, POWER_MUL_5TH, 1.0) == 1.0 and
+              not st(y) & 0x800, str((st(y), var(y, 0x0F000314), var(y, POWER_MUL_5TH))))
+        y = mk(on)
+        lag(y, HURT)
+        y.shift(seq[1])
+        fr(y)
+        lag(y, HURT)
+        y.shift(seq[2])
+        y.shift(seq[2] + 1)
+        fr(y)
+        y.shift(seq[2] + 2)
+        fr(y)
+        _b, got = lag(y, SHIELD)
+        check('AC %s: the autocombo\'s smash shielded -> no special' % what, got == [], str(got))
+    # attack let go: before the hit, in hitlag, before the next step; not held at the jab's start (a buffered jab)
+    y = mk(0.0)
+    fr(y, held=False)
+    _b, got = lag(y, HURT)
+    check('AC attack let go before the hit (held again after) -> no autocombo', got == [], str(got))
+    y = mk(0.0)
+    fr(y)
+    b, got = lag(y, HURT, held=False)
+    check('AC attack let go in hitlag -> no autocombo', got == [], str((b, got)))
+    y = mk(0.0)
+    fr(y)
+    out = [fr(y, stop=1, hit=HURT)] + [fr(y, stop=1) for _ in range(3)] + [fr(y, held=False)]
+    check('AC attack let go on the first open frame -> no autocombo', out == [[]] * 5, str(out))
+    y = mk(0.0, held=False)
+    _b, got = lag(y, HURT)
+    check('AC jab 1 started without attack held (a buffered jab), held after -> no autocombo', got == [], str(got))
+    y = mk(0.0)
+    lag(y, HURT)
+    y.shift(0x28)
+    fr(y)
+    fr(y, held=False)
+    _b, got = lag(y, HURT)
+    check('AC attack let go during the autocombo\'s tilt (held again) -> the tilt\'s hit gives no smash', got == [],
+          str(got))
+    y = mk(0.0)
+    lag(y, HURT)
+    y.held = set()
+    y.shift(0x28)
+    check('AC attack let go on the step\'s first frame: the tilt runs but the autocombo is over (no + 1024)',
+          st(y) & 0x800 and not st(y) & 0x400, str(st(y)))
+    # every step must connect: a whiffed tilt with attack held -> nothing
+    y = mk(0.0)
+    lag(y, HURT)
+    y.shift(0x28)
+    got = [fr(y) for _ in range(30)]
+    check('AC the autocombo\'s tilt whiffs (attack held 30 frames) -> nothing', got == [[]] * 30, str(got[:3]))
+    y = mk(0.0)
+    got = [fr(y) for _ in range(30)]
+    check('AC jab 1 whiffs, attack held -> nothing', got == [[]] * 30)
+    # a different input still uses the normal chain (it goes first, and the autocombo is over)
+    for on, cmd, want, what in ((0.0, LW3, 0x2A, 'down tilt pressed (Stand off: not the autocombo\'s forward tilt)'),
+                                (1.0, S3, 0x28, 'forward tilt pressed (Stand on: not the autocombo\'s down tilt)'),
+                                (0.0, SS, 0x153, 'side special pressed')):
+        y = mk(on)
+        fr(y)
+        _b, got = lag(y, HURT, cmd=cmd)
+        y.shift(want)
+        check('AC jab 1 hits a hurtbox, attack held, %s -> 0x%X, the chain\'s (no + 2048 / + 1024)' % (what, want),
+              got == [(want, 1)] and not st(y) & 0xC00, str((got, st(y))))
+    # Stand Rush (G8): no special; the normals still go on
+    y = mk(0.0)
+    y.gset('yy_rush_on', 1)
+    y.floats[VAR + 7] = 1.0
+    lag(y, HURT)
+    y.shift(0x28)
+    fr(y)
+    _b, g2 = lag(y, HURT)
+    y.shift(0x2B)
+    y.shift(0x2C)
+    fr(y)
+    y.shift(0x2D)
+    fr(y)
+    _b, g3 = lag(y, HURT)
+    check('AC Stand Rush on: the tilt -> the smash, then no special', g2 == [(0x2B, 1)] and g3 == [], str((g2, g3)))
+    # the air: no autocombo (jab 1 is a ground move; an aerial held through its hit -> nothing)
+    y = mk(0.0, s=0x34, air=True)
+    _b, got = lag(y, HURT)
+    check('AC the air: an aerial hits a hurtbox with attack held -> nothing', got == [], str(got))
+    y = mk(0.0)
+    y.gset('global18', 2)
+    _b, got = lag(y, HURT)
+    check('AC jab 1 in the air (off a ledge) -> no autocombo', got == [], str(got))
+    # only jab 1 starts it: the Stand-off dash attack (jab 1's clip, a jab step) does not
+    y = mk(0.0, s=0x27)
+    _b, got = lag(y, HURT)
+    check('AC the Stand-off dash attack (jab 1\'s clip) hits, attack held -> no autocombo (jab 1 only)', got == [],
+          str(got))
+    # hitlag: however long, the step waits for it
+    y = mk(0.0)
+    b, got = lag(y, HURT, n=12)
+    check('AC 12 frames of hitlag: nothing in them, the tilt on the 13th', b == [[]] * 12 and got == [(0x28, 1)],
+          str((b, got)))
+    # the queries: one reader, hurtbox (mask 2) and shield (mask 4)
+    y = mk(0.0)
+    y.calls = []
+    fr(y)
+    masks = sorted({c[1][1] for c in y.calls if c[0] == 0x2E and c[1][:1] == (0x2726,)})
+    check('AC / SH Yuya\'s hit query: AttackModule(0x2726) with mask 2 (a hurtbox) and 4 (a shield)', masks == [2, 4],
+          str(masks))
+
+    # SH: the cancel chain on a shield, Stand off (his own hit) and Stand on (Highway Star's report, VAR_26 + 1 + 512)
+    rows = [('jab', 0x25, False, S3, 0x28), ('forward tilt', 0x28, False, S4, 0x2B), ('down tilt', 0x2A, False, SN, 0x152),
+            ('side smash', 0x2D, False, SS, 0x153), ('up smash', 0x30, False, SN, 0x152), ('aerial', 0x34, True, SS, 0x153)]
+    for on, what in ((0.0, 'Stand off (his hit, mask 4)'), (1.0, 'Stand on (Highway Star\'s, VAR_26 3 + 512)')):
+        for name, s0, air, cmd, want in rows:
+            y = mk(on, s=s0, air=air, held=False, claim=2.0)
+            fr(y, held=False)
+            if on:
+                y.floats[VAR + 2] = 3.0 + SHIELD26
+                b, got = [fr(y, stop=1, held=False)], fr(y, cmd, held=False)
+            else:
+                b, got = [fr(y, stop=1, hit=SHIELD, held=False)], fr(y, cmd, held=False)
+            check('SH %s: %s shielded, then 0x%X pressed -> 0x%X' % (what, name, cmd, want),
+                  b == [[]] and got == [(want, 1)], str((b, got)))
+    # a press buffered through the shield's hitlag fires on the first frame after it
+    for on in (0.0, 1.0):
+        y = mk(on, held=False, claim=2.0)
+        seq = [fr(y, HI3, held=False), fr(y, held=False)]
+        if on:
+            y.floats[VAR + 2] = 3.0 + SHIELD26
+            seq += [fr(y, stop=1, held=False) for _ in range(6)]
+        else:
+            seq += [fr(y, stop=1, hit=SHIELD, held=False)] + [fr(y, stop=1, held=False) for _ in range(5)]
+        seq.append(fr(y, held=False))
+        check('SH Stand %s: up tilt pressed in the startup, the jab shielded (6 frames of shield hitlag) -> the up tilt '
+              'on the first frame after it' % ('on' if on else 'off'), seq[:-1] == [[]] * 8 and seq[-1] == [(0x29, 1)],
+              str(seq))
+    # Highway Star's side: his report on a hurtbox / a shield / both, once per move for the + 1
+    for claim, hit, want, what in ((2.0, HURT, 3.0 + HURT26, 'a hurtbox'), (2.0, SHIELD, 3.0 + SHIELD26, 'a shield'),
+                                   (2.0, BOTH, 3.0 + HURT26 + SHIELD26, 'both'), (6.0, SHIELD, 7.0 + SHIELD26,
+                                                                                  'a shield, a chained normal'),
+                                   (2.0, 0, 2.0, 'a whiff')):
+        L = LumaSp(tpath, tcpath)
+        L.run('func_43')
+        L.slot(1, x=10.0, y=20.0, on=1.0, claim=claim, motion=0x253, frame=5.0, scale=1.0)
+        L.hit = hit
+        L.frame()
+        check('SH Highway Star\'s report, %s: Yuya\'s VAR_26 %g -> %g' % (what, claim, want), L.shared(1, 2) == want,
+              str(L.shared(1, 2)))
+    L = LumaSp(tpath, tcpath)
+    L.run('func_43')
+    L.slot(1, x=10.0, y=20.0, on=1.0, claim=2.0, motion=0x253, frame=5.0, scale=1.0)
+    L.hit = HURT
+    L.frame()
+    L.slot(1, x=10.0, y=20.0, on=1.0, claim=L.shared(1, 2), motion=0x253, frame=6.0, scale=1.0)
+    L.hit = SHIELD
+    L.frame()
+    check('SH Highway Star: a hurtbox, then a shield next frame: + 1 once, both kinds (VAR_26 3 + 768)',
+          L.shared(1, 2) == 3.0 + HURT26 + SHIELD26, str(L.shared(1, 2)))
+    # Highway Star in an autocombo step (VAR_26 + 128): his knockback, damage and rate; else as before
+    for claim, k3, pm, rate, what in ((134.0, AC_KB, AC_DMG, AC_RATE, 'an autocombo step (2 + 4 + 128)'),
+                                      (6.0, CH_KB, 1.0, 1.0, 'a chained normal (6)'), (2.0, 0.0, 1.0, 1.0, 'a move (2)')):
+        L = LumaSp(tpath, tcpath)
+        L.run('func_43')
+        L.slot(1, x=10.0, y=20.0, on=1.0, claim=claim, motion=0x256, frame=2.0, scale=1.0)
+        L.frame()
+        a = (L.floats.get(0x0F000303, 0.0), L.floats.get(POWER_MUL_5TH, 1.0), L.rate)
+        L.slot(1, x=10.0, y=20.0, on=1.0, claim=claim, motion=0x256, frame=2.0 + rate, scale=1.0)
+        L.frame()
+        b = L.rate
+        check('AC Highway Star, %s: his VAR_3 %g, POWER_MUL_5TH %g, his paired motion at %g (started and kept)'
+              % (what, k3, pm, rate), abs(a[0] - k3) < 1e-6 and abs(a[1] - pm) < 1e-6 and a[2] == rate and b == rate,
+              str((a, b)))
 
 
 # ---------------------------------------------------------------------------------------------------------------- bug 1216
@@ -3911,43 +4225,44 @@ def followup_checks(ypath, ycpath, tpath, tcpath):
     HIT, SHIELD = {2: 1, 6: 1}, {2: 0, 6: 1}
     L = hs(dict(status=0x45))
     got = run(L, [HIT, {}, {}])
-    check('FU G7 his lunge hits a fighter (slot 2, Damage 0x45): VAR_26 2 -> 3 (the chain) + 8 x 3 = 27, once',
-          got == [27.0, 27.0, 27.0], str(got))
+    check('FU G7 his lunge hits a fighter (slot 2, Damage 0x45): VAR_26 2 -> 3 (the chain) + 8 x 3 = 27, once (+ 256: a hurtbox)',
+          got == [27.0 + HURT26] * 3, str(got))
     L = hs(dict(status=0))
     got = run(L, [HIT] + [{}] * 9)
     check('FU G7 the hit fighter in no damage status, no hitstun / hitstop (invincible): no follow-up (9 frames)',
-          got == [3.0] * 10, str(got))
+          got == [3.0 + HURT26] * 10, str(got))
     L = hs(dict(status=0))
     got = run(L, [HIT] + [{}] * 5, between=lambda L, i: L.slot(2, kind=0x10, x=L.pos[0] + 3.0, y=20.0,
                                                                status=0x45 if i == 3 else 0))
-    check('FU G7 ... its damage status a few frames late (hitlag): found then', got[:3] == [3.0] * 3 and got[3] == 27.0,
+    check('FU G7 ... its damage status a few frames late (hitlag): found then', got[:3] == [3.0 + HURT26] * 3 and got[3] == 27.0 + HURT26,
           str(got))
     L = hs(dict(status=0))
     got = run(L, [HIT] + [{}] * 9, between=lambda L, i: L.slot(2, kind=0x10, x=L.pos[0] + 3.0, y=20.0,
                                                                status=0x45 if i >= 9 else 0))
-    check('FU G7 ... too late (past yy_dh_look(), 8 frames): no follow-up', got[-1] == 3.0, str(got))
+    check('FU G7 ... too late (past yy_dh_look(), 8 frames): no follow-up', got[-1] == 3.0 + HURT26, str(got))
     L = hs(dict(status=0))
     L.floats[0x0F000058 + 8 * 2] = 12.0
     got = run(L, [HIT])
-    check('FU G7 ... hitstun (slot var 0x0F000058 + 8 x slot) counts as hit', got == [27.0], str(got))
+    check('FU G7 ... hitstun (slot var 0x0F000058 + 8 x slot) counts as hit', got == [27.0 + HURT26], str(got))
     L = hs(dict(status=0x45))
     got = run(L, [SHIELD, {}])
-    check('FU G7 his lunge shielded: the chain\'s 3, no follow-up', got == [3.0, 3.0], str(got))
+    check('FU G7 his lunge shielded: the chain\'s 3 (+ 512: a shield), no follow-up', got == [3.0 + SHIELD26] * 2,
+          str(got))
     L = hs(dict(status=0x45), motion=0x253)
     got = run(L, [HIT, {}], motion=0x253)
-    check('FU G7 another move\'s hit (the jab): no follow-up', got == [3.0, 3.0], str(got))
+    check('FU G7 another move\'s hit (the jab): no follow-up', got == [3.0 + HURT26] * 2, str(got))
     L = hs()
     L.slot(2, kind=0x10, x=L.pos[0] + 60.0, y=20.0, status=0x45)
     got = run(L, [HIT])
-    check('FU G7 the only fighter in damage 60 away (past 40 x his size): no follow-up', got == [3.0], str(got))
+    check('FU G7 the only fighter in damage 60 away (past 40 x his size): no follow-up', got == [3.0 + HURT26], str(got))
     L = hs(dict(status=0x45))
     L.teams = {1: 0, 2: 0}
     got = run(L, [HIT])
-    check('FU G7 the only fighter in damage on Yuya\'s team (TEAM_OF): no follow-up', got == [3.0], str(got))
+    check('FU G7 the only fighter in damage on Yuya\'s team (TEAM_OF): no follow-up', got == [3.0 + HURT26], str(got))
     L = hs()
     L.slot(1, x=10.0, y=20.0, on=1.0, claim=2.0, motion=0x254, frame=20.0, scale=1.0, status=0x45)
     got = run(L, [HIT])
-    check('FU G7 Yuya himself is never the victim', got == [3.0], str(got))
+    check('FU G7 Yuya himself is never the victim', got == [3.0 + HURT26], str(got))
     # Highway Star in the follow-up: where his lunge left him, his C00HsAttackDashHit
     L = LumaSp(tpath, tcpath)
     L.run('func_43')
@@ -4091,7 +4406,8 @@ def reset_checks(ypath, ycpath, tpath, tcpath):
         calls = list(L.calls)
         reads = sorted({c[1][1] for c in calls if c[0] == 0x17 and c[1][0] == 0 and 0x0F000000 <= c[1][1] < 0x10000000})
         bad = [hex(r) for r in reads if not (POS <= r < POS + 32 or KIND + 8 * 3 <= r < KIND + 8 * 11 or
-                                             SHARED <= r < SHARED + 64 or TEAM_OF + 3 <= r <= TEAM_OF + 10)]
+                                             SHARED <= r < SHARED + 64 or TEAM_OF + 3 <= r <= TEAM_OF + 10 or
+                                             r == POWER_MUL_5TH)]
         check('RS reset (%s): Highway Star keeps his Yuya (slot 2) and reads only slots 0 - 7' % what,
               L.G('yy_slot') == 2 and reads and not bad, 'slot %s, %d reads, out of range %s' % (L.G('yy_slot'), len(reads),
                                                                                          bad))
@@ -4988,6 +5304,8 @@ def main():
     else:
         print('--   X skipped: this tico.c has no yy_vl (a build from before the vl params)')
     chain_checks(a[0], yc, a[1], tc)
+    if 'yy_ac_pick' in open(yc).read():
+        autocombo_checks(a[0], yc, a[1], tc)
     single_jab_checks(a[0], yc)
     if acmd_game:
         single_jab_acmd(acmd_game)

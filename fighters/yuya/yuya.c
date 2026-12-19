@@ -37864,7 +37864,8 @@ void yy_publish()
 //   game scripts test (tools/yuya_chain_acmd.py: VAR_20 > 0 -> REACTION_MUL = VAR_20, else 1: their knockback x 0.6,
 //   base and growth alike; Highway Star's copy his VAR_3). A chained smash doesn't charge: its hold goes to the attack
 //   at once. Chained specials keep their full knockback.
-// - VAR_23: the move's step + 8 (it hit / was shielded) + 16 (chained) + 32 x the step asked (the frame's func_16).
+// - VAR_23: the move's step + 8 (it hit / was shielded) + 16 (chained) + 32 x the step asked (the frame's func_16);
+//   the autocombo's bits above (yy_ac_pick).
 // ---------------------------------------------------------------------------------------------------------------
 float yy_chain_kb()
 {
@@ -37905,16 +37906,119 @@ int yy_chain_step(int s)
 }
 
 // VAR_26 (the Luma's claim, 1 made / 2 claimed) carries the chain to Highway Star and back once he has claimed it:
-// + 1 he hit (his report), + 4 the move is a chained normal (his VAR_3: tico.c)
-void yy_chain_share(int chained)
+// + 1 he hit (his report), + 4 the move is a chained normal (his VAR_3: tico.c), + 8 x (slot + 1) the dash attack's
+// follow-up (tico.c yy_dh_report), + 128 the move is an autocombo's tilt / smash (his VAR_3 = yy_ac_kb(), his damage x
+// yy_ac_dmg(), his motion at yy_ac_rate()), + 256 / + 512 his hit was on a hurtbox / a shield (his report, the move's)
+void yy_chain_share(int chained, int ac)
 {
-    if (yy_var(2) > 1.5f && yy_var(2) != 2.0f + 4.0f * (float)chained)
+    float v;
+    v = 2.0f + 4.0f * (float)chained + 128.0f * (float)ac;
+    if (yy_var(2) > 1.5f && yy_var(2) != v)
     {
-        yy_set(2, 2.0f + 4.0f * (float)chained);
+        yy_set(2, v);
     }
 }
 
-// every status change (yy_status_shift): the new move's step, chained or not
+// The hit kinds of the move this frame, one reader for the cancel chain (any) and the autocombo (a hurtbox only): 1 a
+// hurtbox, 2 a shield. Yuya's own hit: AttackModule(0x2726, mask), the game's "connected this frame" bits
+// (AttackModule +0xC4, rebuilt every frame from the frame's hit records: 0x02C09C0C; mask 2 a hurtbox, 4 a shield,
+// docs/native-notes.md "What an attack connected with"); Highway Star's (his own AttackModule, the same class): his
+// report in VAR_26 (+ 256 / + 512, kept for the move)
+int yy_hit_kinds()
+{
+    int h;
+    int k;
+    h = 0;
+    if (AttackModule(0x2726, 0x2))
+    {
+        h = 0x1;
+    }
+    if (AttackModule(0x2726, 0x4))
+    {
+        h = h | 0x2;
+    }
+    k = (int)(yy_var(2) + 0.5f);
+    if (k / 0x100 % 0x2)
+    {
+        h = h | 0x1;
+    }
+    if (k / 0x200 % 0x2)
+    {
+        h = h | 0x2;
+    }
+    return h;
+}
+
+// The autocombo (the user, 2026-12-19: "Add autocombos to Yuya and Stand on Yuya. Autocombos should only happen if jab
+// hits an opponent's hurtbox and the attack button is being pressed continuously"; Stand off jab 1 -> forward tilt ->
+// uncharged forward smash -> uncharged neutral special, Stand on jab 1 -> down tilt -> uncharged forward smash -> side
+// special; "the moves in them should be faster and have lower knockback and 40% of their original damage other than
+// jab and the ending special"; "Autocombos shouldn't be doable on shield"). README "Autocombo".
+// - It is the chain's held-attack path: jab 1 (status 0x25, on the ground) started with attack held may start one; each
+//   step goes on to the next on the chain's first open frame (after hitlag) only while attack has been held every frame
+//   since the jab and the step hit a hurtbox and no shield (yy_hit_kinds; a hurtbox and a shield in the same move: no).
+//   A pressed input that the chain takes (yy_chain_pick: any new press, the Stand toggle) goes first and ends it.
+// - Its tilt and smash: motion x yy_ac_rate() (the hitboxes with it: their frames are the motion's), knockback x
+//   yy_ac_kb() (VAR_20, the chain's REACTION_MUL prologue), damage x yy_ac_dmg() (POWER_MUL_5TH: the knockback figured
+//   from the full damage, then x yy_ac_kb()); Highway Star's through VAR_26 + 128. Jab 1 and the special: as they are.
+// - VAR_23 (yy_chain_shift / frame): + 256 the move hit a hurtbox, + 512 a shield, + 1024 the autocombo is live (attack
+//   held since the jab), + 2048 the move is an autocombo tilt / smash, + 4096 the step asked is the autocombo's.
+float yy_ac_dmg()
+{
+    return 0.4f;
+}
+
+float yy_ac_kb()
+{
+    return 0.5f;
+}
+
+float yy_ac_rate()
+{
+    return 1.5f;
+}
+
+// the autocombo's next status from the move whose VAR_23 is st (0 none): Stand on (Highway Star's jab, yy_standon_motion)
+// down tilt, else forward tilt; then the side smash (its hold skipped: chained); then the side special (Stand on) or the
+// neutral special (Stand off), through yy_chain_pick (Stand Rush: no special; the special's own term)
+int yy_ac_pick(int st)
+{
+    int step;
+    int on;
+    step = st % 0x8;
+    if (st / 0x400 % 0x2 == 0 || st / 0x100 % 0x2 == 0 || st / 0x200 % 0x2 || global18 != 0)
+    {
+        return 0;
+    }
+    if (ControlModule(0x2712, 0) == 0)
+    {
+        return 0;
+    }
+    on = yy_standon_motion(0x50) == 0x253;
+    if (step == 0x1)
+    {
+        if (on)
+        {
+            return yy_chain_pick(0x8, 0x1);
+        }
+        return yy_chain_pick(0x2, 0x1);
+    }
+    if (step == 0x2)
+    {
+        return yy_chain_pick(0x10, 0x2);
+    }
+    if (step == 0x3)
+    {
+        if (on)
+        {
+            return yy_chain_pick(0x2000, 0x3);
+        }
+        return yy_chain_pick(0x1000, 0x3);
+    }
+    return 0;
+}
+
+// every status change (yy_status_shift): the new move's step, chained or not, autocombo or not
 void yy_chain_shift(int s)
 {
     int st;
@@ -37923,36 +38027,73 @@ void yy_chain_shift(int s)
     int ns;
     int hit;
     int ch;
+    int ac;
+    int live;
+    int kinds;
+    float mul;
     st = (int)WorkModuleF(0, 0x0f000317);
     step = st % 0x8;
-    go = st / 0x20;
+    go = st / 0x20 % 0x8;
     ch = st / 0x10 % 0x2;
     hit = 0;
+    kinds = 0;
+    ac = 0;
+    live = 0;
     ns = yy_chain_step(s);
     if (go > 0 && ns == go)
     {
         ch = 0x1;                           // the chain's own request
+        if (st / 0x1000 % 0x2 && (ns == 0x2 || ns == 0x3))
+        {
+            ac = 0x1;                       // ... the autocombo's tilt / smash
+            live = 0x1;
+        }
     }
     else if (ns == step && ns == 0x3 && step == 0x3)
     {
         hit = st / 0x8 % 0x2;               // the same move going on (a smash's start / charge / attack; single jab:
-    }                                       // each jab is its own move, its hit not kept)
+        kinds = st / 0x100 % 0x4;           // each jab is its own move, its hit not kept)
+        live = st / 0x400 % 0x2;
+        ac = st / 0x800 % 0x2;
+    }
     else
     {
         ch = 0;
+        if (s == 0x25)
+        {
+            live = 0x1;                     // jab 1: an autocombo can start (attack held, the ground: below)
+        }
     }
-    WorkModule(0, (float)(ns + 0x8 * hit + 0x10 * ch), 0x0f000317);
-    if (ch && (ns == 0x2 || ns == 0x3))
+    if (live && (ControlModule(0x2712, 0) == 0 || global18 != 0))
+    {
+        live = 0;
+    }
+    WorkModule(0, (float)(ns + 0x8 * hit + 0x10 * ch + 0x100 * kinds + 0x400 * live + 0x800 * ac), 0x0f000317);
+    if (ac)
+    {
+        WorkModule(0, yy_ac_kb(), 0x0f000314);
+        yy_chain_share(0x1, 0x1);
+    }
+    else if (ch && (ns == 0x2 || ns == 0x3))
     {
         WorkModule(0, yy_chain_kb(), 0x0f000314);
-        yy_chain_share(0x1);
+        yy_chain_share(0x1, 0);
     }
     else
     {
         WorkModule(0, 0.0f, 0x0f000314);
-        yy_chain_share(0);
+        yy_chain_share(0, 0);
     }
     AttackModule(0x272e, 1.0f);             // REACTION_MUL back to 1: each chained normal's script sets its own
+    mul = 1.0f;
+    if (ac)
+    {
+        mul = yy_ac_dmg();
+    }
+    if (WorkModuleF(0, 0x0f0003fa) != mul)
+    {
+        WorkModule(0, mul, 0x0f0003fa);     // POWER_MUL_5TH (power_mul): the autocombo's damage, 1 otherwise
+    }
 }
 
 // the chain target for the command flags b from step k (its status; 0 none): a special, else a smash, else a tilt
@@ -38014,7 +38155,8 @@ int yy_chain_pick(int b, int k)
     return 0;
 }
 
-// every frame (func_82, hitlag too): the press buffer, the hit latch, the chain's cancel, a chained smash's charge
+// every frame (func_82, hitlag too): the press buffer, the hit latch (and its kinds), the chain's cancel (a press first,
+// else the autocombo's held attack: yy_ac_pick), a chained smash's charge, an autocombo tilt / smash's rate
 void yy_chain_frame()
 {
     int st;
@@ -38026,6 +38168,9 @@ void yy_chain_frame()
     int k;
     int tgt;
     int nw;
+    int h;
+    int nst;
+    int ac;
     cur = global24 & 0xf07e;
     buf = (int)WorkModuleF(0, 0x0f000315);
     k = (int)WorkModuleF(0, 0x0f000316);
@@ -38043,13 +38188,35 @@ void yy_chain_frame()
     }
     st = (int)WorkModuleF(0, 0x0f000317);
     step = st % 0x8;
-    if (step > 0 && st / 0x8 % 0x2 == 0)
+    if (step > 0)
     {
+        h = yy_hit_kinds();                 // 1 a hurtbox, 2 a shield (his or Highway Star's), this frame
         k = (int)(yy_var(2) + 0.5f) % 0x8;  // (+ 8 x (slot + 1): the dash attack's follow-up, tico.c yy_dh_report)
-        if (AttackModule(0x2726, 0x6) || k == 0x3 || k == 0x7)
+        nst = st;
+        if ((h || k == 0x3 || k == 0x7) && st / 0x8 % 0x2 == 0)
         {
-            st = st + 0x8;                  // it hit / was shielded (his or Highway Star's): the chain is open
+            nst = nst + 0x8;                // it hit / was shielded (his or Highway Star's): the chain is open
+        }
+        if (h & 0x1 && st / 0x100 % 0x2 == 0)
+        {
+            nst = nst + 0x100;              // ... a hurtbox (the autocombo's)
+        }
+        if (h & 0x2 && st / 0x200 % 0x2 == 0)
+        {
+            nst = nst + 0x200;              // ... a shield (no autocombo)
+        }
+        if (nst / 0x400 % 0x2 && (ControlModule(0x2712, 0) == 0 || global18 != 0))
+        {
+            nst = nst - 0x400;              // attack let go (or in the air): the autocombo is over
+        }
+        if (nst != st)
+        {
+            st = nst;
             WorkModule(0, (float)st, 0x0f000317);
+        }
+        if (st / 0x800 % 0x2 && !global3 && MotionModuleF(0x9) != yy_ac_rate())
+        {
+            MotionModule(0x4, yy_ac_rate()); // an autocombo tilt / smash: faster (not in hitlag: the stop holds it)
         }
     }
     if (!global3)
@@ -38068,12 +38235,21 @@ void yy_chain_frame()
                 yy_chain_toggle();          // the toggle, as a special: before the specials (its press is one)
                 return;
             }
+            ac = 0;
             tgt = yy_chain_pick(cur | buf, step);
+            if (tgt == 0)
+            {
+                tgt = yy_ac_pick(st);       // no press: attack held through, a hurtbox hit -> the autocombo's step
+                if (tgt > 0)
+                {
+                    ac = 0x1000;
+                }
+            }
             if (tgt > 0)
             {
                 buf = 0;
                 t = 0;
-                WorkModule(0, (float)(st % 0x20 + 0x20 * yy_chain_step(tgt)), 0x0f000317);
+                WorkModule(0, (float)(st % 0x20 + 0x20 * yy_chain_step(tgt) + ac), 0x0f000317);
                 WorkModule(0, 0.0f, 0x0f000315);
                 WorkModule(0, (float)(0x40 * cur), 0x0f000316);
                 func_16(tgt, 0x1);
@@ -39881,7 +40057,7 @@ int yy_dh_loop()
     m = MotionModule(0x7);
     if (m == 0x254)
     {
-        k = (int)(yy_var(2) + 0.5f);
+        k = (int)(yy_var(2) + 0.5f) % 0x80; // (+ 256 / 512: Highway Star's hit kinds, yy_hit_kinds; not the slot)
         if (k < 0x8)
         {
             return 0;
