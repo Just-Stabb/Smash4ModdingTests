@@ -1545,13 +1545,17 @@ struct MeshRoom
 		for (auto& t : pumps)
 			t.join();
 	}
-	void Open(const std::vector<PeerNet*>& nets, uint32_t players, const std::function<void(int)>& join)
+	// muxOfFor (0237): PC i's Mesh::Options::muxOf (the run's own mux for a connection: remote 0's room link)
+	void Open(const std::vector<PeerNet*>& nets, uint32_t players, const std::function<void(int)>& join,
+		const std::function<std::function<std::shared_ptr<Mux>(int)>(int)>& muxOfFor = nullptr)
 	{
 		for (size_t i = 0; i < nets.size(); i++)
 		{
 			Mesh::Options o;
 			o.host = i == 0;
 			o.players = players;
+			if (muxOfFor)
+				o.muxOf = muxOfFor((int)i);
 			const std::string tag = "pc" + std::to_string(i);
 			meshes.push_back(std::make_unique<Mesh>(nets[i], o, [tag](const std::string& line) {
 				std::lock_guard<std::mutex> l(s_meshLogMu);
@@ -1808,6 +1812,106 @@ static void TestMeshMemory(int n)
 				CHECK(m->Stats().maxWire <= WIRE_MAX && m->Stats().tooBig == 0 && m->Stats().bad == 0);
 }
 
+// 0237: the With Friends room for 3 - 4 (Smash4RoomN.inl's shape, in memory): each PC's run's own mux (the room link's, "remote 0") is
+// the mesh's for one connection (a guest's to the host; the host's first guest's), handed in by Mesh::Options::muxOf; every other
+// connection the mesh's own mux. On every pair: a RoomLink on CH_ROOM both ways (the room's messages, in order through loss), the mesh's
+// slots and links (LinkedSlots, PeerOfSlot, SlotMux) as the probe reads them, then a battle of n on Muxes() (the run's muxes in it)
+static void TestMeshMuxOf0237(int n)
+{
+	MemNet net;
+	net.lossPct = 2;
+	net.swapPct = 5;
+	std::vector<PeerNet*> nets;
+	for (int i = 0; i < n; i++)
+		nets.push_back(net.Add(3));
+	std::vector<std::shared_ptr<Mux>> run((size_t)n);   // each PC's run's mux (the room link's), made on its first connection
+	std::vector<int> runPeer((size_t)n, -1);
+	std::mutex runMu;
+	auto muxOfFor = [&](int i) -> std::function<std::shared_ptr<Mux>(int)> {
+		return [&, i](int peer) -> std::shared_ptr<Mux> {
+			std::lock_guard<std::mutex> l(runMu);
+			const bool host = i == 0;
+			if (host ? runPeer[i] >= 0 : peer != nets[i]->HostPeer())
+				return nullptr;                        // (the host's later guests, a guest's other guests: the mesh's own)
+			runPeer[i] = peer;
+			run[i] = std::make_shared<Mux>(nets[i]->PeerPipe(peer));
+			return run[i];
+		};
+	};
+	const std::string what = MeshFmt("0237: the room link's mux in the mesh, in memory, %d PCs (2 %% lost, 5 %% reordered)", n);
+	MeshRoom room;
+	room.Open(nets, (uint32_t)n, [&](int i) { MemJoin(net, i); }, muxOfFor);
+	const bool ready = room.Ready(20000);
+	CHECK(ready);
+	if (!ready)
+		return;
+	// the slots as the probe reads them: every other slot linked; remote 0's the run's mux (the host: slot 1, its first guest)
+	for (int i = 0; i < n; i++)
+	{
+		const auto ls = room.meshes[i]->LinkedSlots();
+		CHECK(ls.size() == (size_t)n - 1);
+		const auto mx = room.meshes[i]->Muxes();
+		int runs = 0;
+		for (int j : ls)
+		{
+			CHECK(j != i && room.meshes[i]->PeerOfSlot(j) >= 0 && room.meshes[i]->SlotMux(j) && room.meshes[i]->SlotMux(j) == mx[j]);
+			runs += room.meshes[i]->SlotMux(j) == run[i];
+		}
+		CHECK(runs == 1 && run[i] && room.meshes[i]->SlotMux(i == 0 ? 1 : 0) == run[i]);
+	}
+	// a room link on every pair (each side's mux for the other's slot): the room's messages both ways, in order
+	struct Pair { int a, b; std::unique_ptr<RoomLink> la, lb; };
+	std::vector<Pair> pairs;
+	for (int a = 0; a < n; a++)
+		for (int b = a + 1; b < n; b++)
+			pairs.push_back(Pair{ a, b, std::make_unique<RoomLink>(room.meshes[a]->SlotMux(b), Mux::CH_ROOM, 0x100 + a),
+				std::make_unique<RoomLink>(room.meshes[b]->SlotMux(a), Mux::CH_ROOM, 0x200 + b) });
+	const int msgs = 40;
+	for (auto& pr : pairs)
+		for (int k = 0; k < msgs; k++)
+		{
+			const auto da = Pattern(20 + k, 1000 * pr.a + 10 * pr.b + k), db = Pattern(30 + k, 2000 * pr.b + 10 * pr.a + k);
+			CHECK(pr.la->Send(da.data(), da.size()) && pr.lb->Send(db.data(), db.size()));
+		}
+	std::vector<std::vector<int>> got(pairs.size(), std::vector<int>(2, 0));
+	bool order = true;
+	uint64_t now = 1000;
+	const bool all = WaitFor([&] {
+		now += 20;
+		bool done = true;
+		for (size_t q = 0; q < pairs.size(); q++)
+		{
+			auto& pr = pairs[q];
+			pr.la->Tick(now);
+			pr.lb->Tick(now);
+			std::vector<uint8_t> d;
+			while (pr.lb->Recv(d))
+				order = order && d == Pattern(20 + got[q][1], 1000 * pr.a + 10 * pr.b + got[q][1]) && ++got[q][1];
+			while (pr.la->Recv(d))
+				order = order && d == Pattern(30 + got[q][0], 2000 * pr.b + 10 * pr.a + got[q][0]) && ++got[q][0];
+			done = done && got[q][0] == msgs && got[q][1] == msgs;
+		}
+		return done;
+	}, 20000);
+	CHECK(all && order);
+	for (auto& pr : pairs)
+		CHECK(pr.la->PeerEpoch() == 0x200u + pr.b && pr.lb->PeerEpoch() == 0x100u + pr.a);
+	printf("%s: %zu room links (one per pair of PCs, the run's mux on remote 0's), %d messages each way in order\n", what.c_str(), pairs.size(), msgs);
+	{
+		std::vector<MeshGame> g((size_t)n);
+		std::vector<Session> s((size_t)n);
+		const SimLink none;
+		const MeshResult r = RunMesh(room, 400, none, g, s);
+		CheckMeshBattle(room, g, s, r, 400, none, what.c_str());
+	}
+	pairs.clear();
+	for (int i = 0; i < n; i++)
+		for (auto& m : room.meshes[i]->Muxes())
+			if (m)
+				CHECK(m->Stats().maxWire <= WIRE_MAX && m->Stats().tooBig == 0 && m->Stats().bad == 0);
+	room.stop = true;
+}
+
 // one player of three leaves mid-match: the other two play on (its input neutral), the same states, no desync
 static void TestMeshLeave()
 {
@@ -1856,6 +1960,87 @@ static void TestMeshLeave()
 	CHECK(before);
 	printf("0173: one of three players left at frame 200: the other two played on to frame 700 (its input neutral), the same states at every "
 		"frame, no desync\n");
+}
+
+// 0237: a friend that comes with every slot taken waits and takes the first one free (the friends' room's spare iroh connection); one that
+// comes in the same pump as a leaver's connection ends takes the leaver's slot (before: left alone for good, "came with the room full")
+static void TestMeshSlotWait0237()
+{
+	MemNet net;
+	std::vector<PeerNet*> nets;
+	nets.push_back(net.Add(4));                        // the host: its players' connections and one spare (RrIrohPeers)
+	for (int i = 1; i < 5; i++)
+		nets.push_back(net.Add(5));                    // (the in-memory net counts closed connections too)
+	size_t from;
+	{
+		std::lock_guard<std::mutex> l(s_meshLogMu);
+		from = s_meshLog.size();                       // (this test's lines from here)
+	}
+	std::vector<std::unique_ptr<Mesh>> m;
+	for (size_t i = 0; i < 4; i++)
+	{
+		Mesh::Options o;
+		o.host = i == 0;
+		o.players = 3;
+		const std::string tag = "w" + std::to_string(i);
+		m.push_back(std::make_unique<Mesh>(nets[i], o, [tag](const std::string& line) {
+			std::lock_guard<std::mutex> l(s_meshLogMu);
+			s_meshLog.push_back(tag + ": " + line);
+		}));
+	}
+	std::vector<bool> pumped = { true, true, true, true };
+	auto pumpUntil = [&](const std::function<bool()>& cond, int ms) {
+		return WaitFor([&] {
+			for (size_t i = 0; i < m.size(); i++)
+				if (pumped[i])
+					m[i]->Pump();
+			return cond();
+		}, ms);
+	};
+	auto logged = [&](const std::string& what) {
+		std::lock_guard<std::mutex> l(s_meshLogMu);
+		return (int)std::count_if(s_meshLog.begin() + (std::ptrdiff_t)from, s_meshLog.end(), [&](const std::string& x) {
+			return x.find(what) != std::string::npos;
+		});
+	};
+	// a room of three: the host, A (slot 1), B (slot 2)
+	MemJoin(net, 1);
+	CHECK(pumpUntil([&] { return m[1]->LocalSlot() == 1; }, 15000));
+	MemJoin(net, 2);
+	CHECK(pumpUntil([&] { return m[2]->LocalSlot() == 2; }, 15000));
+	// C comes with the room full: it waits (said once), no slot
+	MemJoin(net, 3);
+	pumpUntil([] { return false; }, 300);
+	CHECK(m[3]->LocalSlot() == -1 && m[0]->PeerOfSlot(1) == 0 && m[0]->PeerOfSlot(2) == 1);
+	CHECK(logged("w0: [net] 0173: connection 2 came with the room full (3 players): it waits for a free slot") == 1);
+	// B leaves: C takes its slot
+	net.nodes[2]->Close();
+	pumped[2] = false;
+	CHECK(pumpUntil([&] { return m[3]->LocalSlot() == 2 && m[0]->PeerOfSlot(2) == 2; }, 15000));
+	CHECK(logged("w0: [net] 0173: player 3's connection ended") == 1 && logged("w0: [net] 0173: player 3 joined (connection 2)") == 1);
+	// C's connection ends and D's comes before the host's next pump: D takes the slot in that one pump
+	m.push_back(nullptr);
+	pumped.push_back(false);
+	{
+		Mesh::Options o;
+		o.host = false;
+		o.players = 3;
+		m[4] = std::make_unique<Mesh>(nets[4], o, [](const std::string& line) {
+			std::lock_guard<std::mutex> l(s_meshLogMu);
+			s_meshLog.push_back("w4: " + line);
+		});
+	}
+	net.nodes[3]->Close();
+	pumped[3] = false;
+	MemJoin(net, 4);
+	m[0]->Pump();
+	CHECK(m[0]->PeerOfSlot(2) == 3 && logged("w0: [net] 0173: player 3 joined (connection 3)") == 1);
+	pumped[4] = true;
+	CHECK(pumpUntil([&] { return m[4]->LocalSlot() == 2 && m[1]->LocalSlot() == 1 && m[0]->Ready() && m[1]->Ready() && m[4]->Ready(); },
+		15000));                                       // (its roster sent although the slot's last one had the same bytes)
+	CHECK(logged("came with the room full") == 1);
+	printf("0237: a friend that came with the room full waited and took the slot its leaver freed; one that came in the leaver's own pump "
+		"took its slot at once, its roster sent though its slot's last one had the same bytes\n");
 }
 
 // a desync between three players: the others name the player whose checksum differs
@@ -2119,6 +2304,13 @@ static void TestIrohMesh(const std::string& relay)
 	CHECK(WaitFor([&] { return r[0]->View().peersUp == 2 && r[1]->View().peersUp == 2 && r[2]->View().peersUp == 2; }, 10000));
 	CHECK(r[1]->View().state == RoomState::Connected && r[2]->View().state == RoomState::Connected && r[0]->View().state == RoomState::Connected);
 	printf("iroh mesh: 3 rooms connected; the host's view: %s; guest 2's connection to the host: %s\n", r[0]->View().status.c_str(), r[2]->PathText().c_str());
+	// 0237: the host's own Pipe reads no connection until SetPipePeer names one (the room link's); a guest's is its host's
+	CHECK(r[0]->PipePeer() == -1 && !r[0]->Connected() && r[1]->PipePeer() == r[1]->HostPeer() && r[1]->Connected());
+	r[0]->SetPipePeer(0);
+	CHECK(r[0]->PipePeer() == 0 && r[0]->Connected() && !r[0]->PathText().empty());
+	r[0]->SetPipePeer(-1);
+	r[1]->SetPipePeer(5);                              // (a guest's: ignored)
+	CHECK(!r[0]->Connected() && r[1]->PipePeer() == r[1]->HostPeer());
 	MeshMatch(room, "iroh mesh (local relay)");
 	{
 		std::vector<MeshGame> g(3);
@@ -2164,7 +2356,10 @@ int main()
 	TestPeerGone0232();                                // 0232
 	TestMeshMemory(3);                                 // 0173
 	TestMeshMemory(4);
+	TestMeshMuxOf0237(3);                              // 0237
+	TestMeshMuxOf0237(4);
 	TestMeshLeave();
+	TestMeshSlotWait0237();                            // 0237
 	TestMeshDesync();
 	{
 		SimLink sim;                                   // 0220

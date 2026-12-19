@@ -379,6 +379,15 @@ flags, so the invite code never left the host. Now:
   friend in a room". The Join now takes the friend whose gathering is +0x408 and whose id is +0x410 (the 44 words checked at each Join;
   not as read: 0216's look-up).
 
+**0237: rooms of 3 - 4.** With `CEMU_SMASH4_ROOM_SIZE` 3 or 4 (4 by default) the room this PC hosts is iroh's mesh mode: its code
+stays in its presence while the room has space (`FriendsRoomInvite`: the room waiting or connected, fewer PCs than the size; a PC the
+host refused doesn't count, and two friends joining at the same moment both get in while there is space), and the
+room is **full** (`FriendsRoomFull`) at the size, or while a guest with a build before 0237 is in it (that room stays two PCs). Who may
+join: the host's friends only (they get the code with its presence); the guests link to each other directly through the room (the host
+hands out their room codes: not their Friend Codes, and they needn't be each other's friends). A Join while the room is in a match
+waits for its end (no 30 s limit then); a guest the host refuses (an older build in a room of 3 - 4, full) gets the game's
+couldn't-join and the reason on screen. `cemu/README.md` 0237 has the rest.
+
 ### The With Friends list's pictures (0225)
 
 The user (kit 0223): on the guest's list the host's "Room Open" row's picture and its four Players slots were blank white squares
