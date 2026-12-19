@@ -12515,6 +12515,48 @@ Risks (inferred, for the run):
   runs from the probe's install).
 - Netplay keeps 0212's immediate when no mailbox is offered (tearing), as before.
 
+### R234: the input delay compared on the user's link (Auto, 2, 1; `phase3/R234_delay_compare.bat`, `tools/rollback/delay_compare.py`)
+
+The user: "our rollback runs much smoother and with much less jitter when played at 2 frames" and "2 frames of delay and below has
+given us the best results historically", unsure whether Auto should be capped at 2 now that 0228 / 0229 (from Cemu-Poyo) make
+rollbacks cheaper. The delay stays as low as possible and is never raised for smoothness alone, so R234 measures it on the user's
+own link: 1 = Auto (0145's rule, today's default: 2 up to a 146.7 ms round trip, then 3 / 4 / 5 / 6), 2 = a fixed 2, 3 = a fixed 1
+(with 0143's late input, the press-to-use). No patch, no new setting: it ships in the next larger build's `phase3/`.
+
+- **Played as normal**: the bat sets none of normal play's settings (no `PROBE2_OFF`, so 0215's preset and the user's own
+  `smash4_rollback.ini` apply, 0226's debug text stays off, Cemu can be started from Steam for Steam Input). Everything the comparison
+  needs is in normal play's `smash4_probe.log` already. The bat only sets the delay, and stops if the ini fixes it (a
+  `CEMU_SMASH4_NET_DELAY` line wins over the box and the bat) or turns the box off.
+- **One session (recommended)**: 0227's Delay box applies from the next room match, so the bat writes `auto` to `smash4_net_delay.txt`
+  before Cemu starts and the players change the box between matches: match 1 Auto, ZR twice for 2, ZL once for 1. **Each PC has its
+  own delay (0220)**: the box (or the env setting) on one PC does nothing to the other, so both players change it and check with each
+  other. A mismatch still shows in the logs: each PC's 0145 start line has its own delay and "the other side's".
+- **One start per run** (if the box doesn't work): the bat sets `CEMU_SMASH4_NET_DELAY` (box dimmed) and the same value in the file
+  (for a Cemu started from Steam). Both PCs choose the same run.
+- **The logs**: the bat keeps the user's own `smash4_net_delay.txt` as `.before_R234` and puts it back when Cemu closes. It copies
+  (not moves) the logs written since it started as `R234H_...` / `R234J_...` (H the room's host, J the guest), zips them and
+  deletes the copies. Cemu's own rotation into `smash4_logs/sessions` and Save logs keep the originals.
+- **Reading it**: `python3 -I tools/rollback/delay_compare.py -a R234H_DELAYS_logs.zip -b R234J_DELAYS_logs.zip [--sessions]` (or a
+  PC's three per-run zips in order). Each match goes to the run of the delay it was played at. The table has a column per run,
+  each cell "host / guest": the delay used and the other PC's, the round trip at the start and GekkoNet's ping and jitter, the
+  link's path, rollbacks a second, their depth (1 / 2 / 3 / 4+), re-run frames per live frame, the re-run cost, late catches,
+  stalls, waits at the window, the measured press-to-use, the frame times (presents' intervals: the worst, the p99 bin, how many at
+  17.17 / 25 / 34 ms or more and per minute), slow main-loop passes, presents shown within 1 / 2 / 3+ presents, and desyncs.
+  Frame times, stalls, waits and slow passes are **mid-match** (the 600-frame windows after the first). The battle's load, the hold
+  and the countdown are in the first window and the results' load in none, and both are the same at any delay. The whole match's
+  worst present is its own row. FLAGS lists a delay that differs between the PCs (from either log alone, and across the two), a
+  desync, a match missing on one PC, the box fixed by the ini or changed mid-match. Exit 1 on a flag.
+- **The lines it reads**: `[ds] 0227` (the match's setting), `[net] session N: GekkoNet`, `[net] 0145: the start` (the delay, the
+  other side's, the round trip, host / guest), the 600-frame `[net]` lines (GekkoNet's counters and ping, stalls, desyncs; 0137's
+  rollbacks by depth; 0143's late catches; 0139's press-to-use; 0212's waits), `[rb] session N totals` (the re-run cost),
+  `[rb] ... 0186` (the presents' histograms: 0233's `[pace]` lines are the same histograms outside a match), `[slow] 0231`,
+  `[display] ... 0143` (shown within), `[net] DESYNC`, `[net] 0162: the link`. Tests: `tools/rollback/delay_compare_test.py`
+  (synthetic logs from these format strings).
+- **Not in any log**: how it looked and felt (the players' notes and marks out of 5: the bat asks for them after each match); the
+  frame-time bins are the histogram's, so "over 16.7 ms" is 17.17 or more and "over 33" is 34 or more, and the p99 is a bin.
+- **On the user's earlier link** (0209's F6 logs, 29 matches): round trip 49 - 58 ms, so Auto chose 2 every match. On that link
+  runs 1 and 2 are the same delay, and the real question is 2 against 1. Auto differs only on a link over 146.7 ms.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
