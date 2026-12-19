@@ -363,6 +363,7 @@ class Luma(Base):
         self.fxpos = {}                 # a world request's place {handle: (x, y, z)}, moved by op 0x17
         self.fxborn, self.t = {}, 0     # a request's frame (self.t: frames run): the prints end with their animation
         self.scale = 1.0
+        self.playing = set()            # sounds SoundModule(0x271E, id) reads as playing; 0x2714 stops them
         self.teams = {}                 # slot -> its team (TEAM_OF); unset: the slot number (free-for-all: all differ)
 
     def slot(self, s, kind=0x4A, x=0.0, y=0.0, z=0.0, lr=1.0, status=0, on=0.0, hide=0.0, claim=0.0, motion=0x0,
@@ -386,6 +387,11 @@ class Luma(Base):
             return f2i(math.sqrt(max(i2f(a[1]), 0.0)))
         self.calls.append((sid, tuple(a)))
         op = a[0] if a else None
+        if sid == 0x1E and op == 0x271E:                      # SoundModule: is it playing
+            return int(a[1] in self.playing)
+        if sid == 0x1E and op == 0x2714:                      # ... stop
+            self.playing.discard(a[1])
+            return 0
         if sid == 0x1C:                                       # EffectModule: the effect system's records
             if op in (0x3, 0x2710, 0x2711, 0x2712, 0x2717, 0x272C, 0x2730):   # a request: a new record, its handle
                 self.fx_last, self.fx_next = self.fx_next, self.fx_next + 1
@@ -1125,6 +1131,19 @@ def luma_checks(path, cpath):
     L.motion = 0x24
     L.frame()
     check('J the idle replayed over another motion', L.motion == IDLE)
+    # SN (report 2026-12-19, the whirling Luma loop): every frame he runs, whatever he does, stops 0x4A4004B
+    sn = []
+    for kw in (dict(on=1.0), dict(on=0.0), dict(on=1.0, hide=1.0), dict(on=0.0, motion=0x225, frame=10.0),
+               dict(on=1.0, status=0xB1)):
+        for playing in (True, False):
+            L.calls = []
+            L.playing = {0x4A4004B} if playing else set()
+            L.slot(2, x=40.0, y=10.0, lr=1.0, claim=2.0, **kw)
+            L.frame()
+            sn.append((L.count(0x1E, (0x2714, 0x4A4004B)), len(L.playing)))
+    check('SN every frame (Stand on / off / hidden / the neutral\'s low carrier / KO): Luma\'s Attack100 loop '
+          '0x4A4004B stopped when it plays (once), not asked to stop when it doesn\'t', sn == [(1, 0), (0, 0)] * 5,
+          str(sn))
     L.slot(2, kind=0x27)                                      # slot 2 no longer Yuya
     L.frame()
     check('I a slot no longer Yuya: the other Yuya found', L.G('yy_slot') == 5, str(L.G('yy_slot')))

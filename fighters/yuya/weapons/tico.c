@@ -5337,10 +5337,25 @@ float yy_sr_y(float ty)
 }
 
 // the per-frame hook (global14)
+// report 2026-12-19 ("Neutral special causes an infinitely whirling Luma sound"): Luma's rapid jab loop
+// snd_se_Chico_Attack100 (0x04A4004B), which his Attack100 sound script (motion 0xB, the Stand-off neutral's low
+// carrier) started as PLAY_STATUS: stopped by the game only at a status end, and his status never ends (yy_register).
+// tools/yuya_hs_sound.py takes it out of his sound.bin; this stops one an older sound.bin (or a session from before)
+// left playing, on every frame he runs (the Stand toggled, hits, a Training reset alike): as Luma's own code stops
+// his sounds (0x271E is it playing, 0x2714 stop: docs/native-notes.md "SoundModule (MSC)"). Presentation only.
+void yy_snd_guard()
+{
+    if (SoundModule(0x271e, 0x4a4004b))
+    {
+        SoundModule(0x2714, 0x4a4004b);
+    }
+}
+
 void yy_frame()
 {
     yy_pin();
     yy_hit_log_new();
+    yy_snd_guard();
 }
 
 void yy_pin()

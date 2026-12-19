@@ -3072,3 +3072,52 @@ meshes (cm / 10), read with `tools/asbr_eff_info.py --group-scale`.
   parts, V -0.75 at frame 20, `BILL` 2 / 1.15, the ring's radii and spawn, no `FADE_TAIL`, the end shock at frame 14,
   8 black lines), that Highway Star's hits carry no ink, and the smoke puff (0 on its border, round).
 - `tools/port_check.py` over the full install with this package: 0 errors (62 warnings, 20 notes).
+
+## The endless Luma whirl, the Stand-on stop, diag 3 (report 2026-12-19, third set)
+
+### The log of diag 2 (Cemu, RPXHash 0dee0638; package yuya_fixes_1219b)
+
+583 `S4YR2` lines: gx2 96 (its cap, all at the match start: Cemu's 160 GX2RSetAttributeBuffer warnings, buffers
+0x64840 / 0x5E7C0 / 0x66F30, ra1 the outline shell cave, ra6 CPUSkinningManager: the known match-start burst, none
+at the end), req / made 200 each, mot 26, snd 19, fst 16, gxc 16, kal 6, col 3, rst 1; no yv / yw / yp (the reset's
+dump found no live entry), no kill / free / rsv. The session: the Stand-off neutral (Highway Star's motions 0xA, then
+0xB with snd 0x4A4004B), side specials (motion 0x10, 0x4A4004A), down specials (the scent mark's col lines), the
+kill-all and the reset (03:48.1 / .2), Yuya walking, a run's brake (snd 0x4A4000B: Rosetta's dash_stop on Yuya's own
+SoundModule, benign), shield (fst 1B), the Stand toggle (fst 1D, 03:49.700) and in the toggle's MSC frame (03:49.767)
+the flash 0x34A002A (h 0x11C), the gion 0x34A003D (0x100011D) and the aura 0x34A002D (0x300011E). The log ends there.
+Highway Star's MSC changes his motion (0x24) right after the aura, in the same call (yuya_msc_test's replay of that
+frame: the aura's 0x2712, EffectModule 0x30, MotionModule 7, WorkModule reads, AttackModule 0x2728 / 0x2726 /
+0x272E, then MotionModule 1 0x24); the `mot` hook (its cap had room: 2 of MOT_A's 160) never logged it. So the game
+stopped in that frame between the aura's request being made and his motion change, at the first Stand-on of the
+session. Cemu logged no exception: the main thread hung (the sound kept looping). Not reproduced: the MSC's calls in
+that frame are the same after any neutral / side / down special, mid-move or after it, as on a fresh Stand-on; the
+cause is not known. The col lines are all the scent mark's own colour (yuya.c yy_dr_mark): nothing about the magenta
+glow in this session.
+
+### The endless whirl (fixed)
+
+"Neutral special causes an infinitely whirling Luma sound" (Stand off). The low release's carrier is Luma's Attack100
+(Highway Star's motion 0xB); its sound script, kept from Rosalina's, plays `Transient_Sound_Effect` 0x4A4004B
+(snd_se_Chico_Attack100, row 0x4A4 = Rosetta's se bank, label 0x4B: the rapid jab's loop). Transient is PLAY_STATUS:
+the game stops it at a status end, and Highway Star's status never ends (tico.c yy_register pins every status to
+yy_main), so it played for ever, through a Training reset too: the "Luma's moving sound looping" in every crash report.
+The up / forward / side carriers played Luma's one-shot swings (0x4A40049 / 4A) from the hidden Stand as well.
+- `tools/yuya_hs_sound.py` (tico sound.bin): every Transient_Sound_Effect out of every script, and every sound out of
+  the carriers (attack12 / attack13 / attack100 / attackairb, the mtable's crcs checked): 6 commands.
+- `tico.c` yy_snd_guard, every frame (Stand on or off, hidden, any mode, after a reset): 0x4A4004B stopped if it plays
+  (SoundModule 0x271E / 0x2714, as Luma's own code stops his), for an old sound.bin or a loop already running.
+- `yuya_msc_test.py` SN; `port_check` W18 article-status-sounds (a pinned article's PLAY_STATUS sound with no MSC stop:
+  ERROR; the install before this package has two).
+
+### Diag 3 (`tools/diag_yuya_reset3_cave.py`, `S4YR3`)
+
+Diag 2's lines with higher caps (MAX_LINES 6000, gx2 96 before the first reset and 160 after, MOT_U 48), plus:
+- `hbo` / `hba` / `hbc`: a heartbeat at the battle frame's objects phase (0x02FF4F38), eft's calc start (0x02D88C18)
+  and end (0x02FF54A8): every frame for 300 frames after a reset and after each Stand flash request, else every
+  0x200th; the last one says which phase a stop is in.
+- `efr`: the return of each MSC EffectModule call (0x030B2D0C), 48 after each reset / flash request: whether the
+  aura's request and the 0x30 after it came back.
+- the fighters' dump (yv / yw / yp) again 30 frames after each reset and at the frame after each flash request.
+Hook sites checked: rpx_reloc_at on the three exes, check_gameplay_sites 0 of 3631 differ (0x02FF4F48 / 4C are 0201's
+sites, so `hbo` sits at 0x02FF4F38), check_loaded_words 0 ERROR. `tools/diag_yuya_reset3_test.py` runs every hook in
+unicorn on the diagnostic exe and the release it was built on (0 failed).
