@@ -197,6 +197,9 @@ HIT_BILL = 2.0 * HIT_CALL / HIT_SIZE  # report 2026-12-19: a default piece's sca
 #                          5 x the key wide: 1.5 x too big.) Pieces with their own base (the models baked to textures:
 #                          star13, the sparks, line01) keep it: their sizes are open (doc "Still open")
 HIT_SLICES = 3           # a flipbook drawn as this many cells
+HIT_STAR_BASE = 40.0     # the spike star (hitsimble13 baked: its texture's half is 135 cm): 27 fitted to clip e3 before;
+#                          1.5x that for the clips' bigger yellow stars (the data's 135 cm x key x 1.1 would be ~59)
+HIT_YELLOW = (1.0, 0.85, 0.3)   # the sparks / line fan (spark05: orange as its mean; the clips' streaks yellow)
 TEX_TINT = {'ecmn_spark05': (0.914, 0.533, 0.165), 'ecmn_spark06': (0.882, 0.412, 0.043),
             'ecmn_smoke_line00': (0.855, 0.855, 0.855)}         # alpha-weighted means (textures: #E9882A etc.)
 STAR05_CELLS = 4         # bd_hitsimble05: hit_effect00's 2 x 2 cells, one a sample (4 samples over the life)
@@ -223,7 +226,12 @@ def hit_pieces(level):
     life (game frames), scale keys ((x, y) x 3), colour (rgb x 3), alpha (x 3), blend (1 add, 0 alpha), count,
     radius (an emission circle, units), speed (units a frame, outward), spin (a random turn)"""
     g = {HIT_L: 1, HIT_M: 2, HIT_H: 3, HIT_RUSH: 1}[level]
-    s05, s06 = TEX_TINT['ecmn_spark05'], TEX_TINT['ecmn_spark06']
+    # report 2026-12-19 (the coordinator's review of the compare): ASBR's hits read as bright yellow / white stars with
+    # long yellow streaks (clips e3, 4744c405), brighter and bigger than the records drawn as eft draws them (ASBR adds
+    # glare / bloom; its spark textures' orange means came out orange here). The clips win: the glow's colour keys
+    # whitened toward its core, the star, sparks, spikes and line fan yellow (HIT_YELLOW) and additive (the spikes'
+    # material is dst 177, alpha blend: drawn additive as the clips show), the star 1.5x, the long spikes half
+    y_star = ((1.0, 0.95, 0.55), (1.0, 0.8, 0.2), (1.0, 0.6, 0.08))
     # report 2026-12-19: half sizes in units (doc section 6), middle times from the records
     glow_s = {1: _k(1.5, 3.75, 6), 2: _k(3, 6, 9), 3: _k(4.5, 7.5, 10.5)}[g]
     glow_a = {HIT_L: 0.66, HIT_M: 0.562, HIT_H: 0.546, HIT_RUSH: 0.66}[level]
@@ -232,24 +240,25 @@ def hit_pieces(level):
         # bd_add_particle00: particle01's falloff (UV scale 2, mirrored), the orange glow; its fade-out over the last 30 %
         # folded into the last key's ramp
         dict(kind='bb', tex='glow', life=16, scale=[(v, v) for v in glow_s], smid=0.48,
-             colour=((1, .559, .235), (1, .749, .216), (1, .898, .22)), cmid=glow_t, alpha=(1.0, glow_a, 0.0),
+             colour=((1, .9, .55), (1, .75, .25), (1, .8, .15)), cmid=glow_t, alpha=(1.0, glow_a, 0.0),
              asec=(glow_t, glow_t), blend=1),
         # ptcl_hitsimble12: hitsimble13's spikes, spark05 sliding out along them (7 frames: 14), x 0.7 (L / R) or 1
-        dict(kind='bb', tex=['star13_%d' % k for k in range(HIT_SLICES)], life=14, base=27.0,
-             scale=[(0.7 if level in (HIT_L, HIT_RUSH) else 1.0,) * 2] * 3, colour=(s05,) * 3,
+        dict(kind='bb', tex=['star13_%d' % k for k in range(HIT_SLICES)], life=14, base=HIT_STAR_BASE,
+             scale=[(0.7 if level in (HIT_L, HIT_RUSH) else 1.0,) * 2] * 3, colour=y_star,
              alpha=(1.0, 1.0, 1.0), blend=1, count=2 if level == HIT_H else 1),
         # particle03: spark05 streaks (the 5.4 x 30 cm model), speed 20 cm an ASBR frame
         dict(kind='dir', tex='spark05', life={1: 20, 2: 16, 3: 16}[g], base=(0.54, 3.0), delay=2,
              scale={1: ((0.7, 4), (0.4, 2), (0, 0)), 2: ((1.5, 4), (0.75, 2), (0, 0)),
                     3: ((2, 5), (1, 5), (0, 0))}[g],
-             colour=(s05,) * 3, alpha=(1.0, 1.0, 0.0), blend=1, speed=1.0,
+             colour=(HIT_YELLOW,) * 3, alpha=(1.0, 1.0, 0.0), blend=1, speed=1.0,
              count={HIT_L: 2, HIT_M: 2, HIT_H: 3, HIT_RUSH: 1}[level]),
-        # bd_hitsimble06: spark06's orange spikes (x (1 + rand): its mean 1.5), alpha blended (dst 177)
+        # bd_hitsimble06: spark06's spikes, yellow, additive (above); x (1 + rand) as its mean 1.5 across, its least
+        # (1) along: at 1.5 the heavy spikes reached ~26 units, the clips' streaks 13 - 17
         dict(kind='bb', tex='spark06', life=12, smid=0.47,
-             scale=[tuple(1.5 * v for v in k) for k in {1: ((.75, 3.37), (1.0, 6.74), (1.25, 10.1)),
+             scale=[(1.5 * k[0], k[1]) for k in {1: ((.75, 3.37), (1.0, 6.74), (1.25, 10.1)),
                                                          2: ((.75, 5.06), (1.0, 8.43), (1.25, 11.8)),
                                                          3: ((1.0, 8.4), (1.25, 15.2), (1.5, 21.9))}[g]],
-             colour=(s06,) * 3, alpha=(1.0, 1.0, 0.0), blend=0, count=1 if level == HIT_RUSH else 2),
+             colour=y_star, alpha=(1.0, 1.0, 0.0), blend=1, count=1 if level == HIT_RUSH else 2),
         # bd_hitsimble05: hit_effect00's star, a cell a sample (white, yellow, orange, red), 3 ASBR frames: its first
         # key on the spawn frame only (middle time 0), then 1.2 -> 1.35 (L / R) or 3.75 -> 4.5
         dict(kind='bb', tex=['star05_%d' % k for k in range(STAR05_CELLS)], life=6, delay=2, smid=0.1,
@@ -267,11 +276,13 @@ def hit_pieces(level):
     if g >= 2:
         flash += [
             # hitsimble13 (the record with x 0.2 - 0.4, y 3 - 5): long thin spikes, spark06
-            dict(kind='bb', tex='spark06', life=12, smid=0.47, scale=((.5, 25.3), (.75, 33.7), (1.0, 42.1)),
-                 colour=(s06,) * 3, alpha=(1.0, 1.0, 0.0), blend=0, count=3 if g == 3 else 2),
-            # bd_hitsimble07: smoke_line00's 4 x 2 flipbook (its middle cell), grey, faint
-            dict(kind='bb', tex='smoke', life=16, delay=2, scale=[(v, v) for v in (17.7, 18.9, 20.1)],
-                 colour=(TEX_TINT['ecmn_smoke_line00'],) * 3, alpha=(0.383, 0.354, 0.0), asec=(0.5, 0.7), blend=0),
+            # (the data's 25.3 -> 42.1 halves reach past the clips' streaks, about a fighter's height: halved)
+            dict(kind='bb', tex='spark06', life=12, smid=0.47, scale=((.5, 12.6), (.75, 16.9), (1.0, 21.0)),
+                 colour=y_star, alpha=(1.0, 1.0, 0.0), blend=1, count=3 if g == 3 else 2),
+            # bd_hitsimble07: the smoke as a soft white puff (smoke_puff: the flat quad showed the cell's edges as a
+            # square), half 8 -> 10 units as the clips' burst (the data's 17.7 -> 20.1 is the quad's, not the smoke's)
+            dict(kind='bb', tex='smoke', life=16, delay=2, scale=[(v, v) for v in (8.0, 9.0, 10.0)],
+                 colour=((0.95, 0.95, 0.95),) * 3, alpha=(0.75, 0.6, 0.0), asec=(0.5, 0.7), blend=0),
         ]
     if g == 3:
         flash += [
@@ -284,7 +295,7 @@ def hit_pieces(level):
                  asec=(0.5, 1.0), blend=0),
             # ptcl_line01: the line fan (spark05), 6 turned at random, x 3 -> 2.5 -> 3
             dict(kind='bb', tex='line01', life=20, base=8.7, scale=[(v, v) for v in (3, 2.5, 3)],
-                 colour=(s05,) * 3, alpha=(1.0, 1.0, 1.0), blend=1, count=6),
+                 colour=(HIT_YELLOW,) * 3, alpha=(1.0, 1.0, 1.0), blend=1, count=6),
         ]
     n_ink = {1: 1, 2: 2, 3: 3}[g]
     ink += [
@@ -419,7 +430,7 @@ def hit_textures(xfbin_path):
         out['ink00_%d' % q] = resize(alpha_of(cell(np.asarray(tex['ecmn_ink00']), 2, 2, q)), 64, 64)
     out['ink01'] = resize(alpha_of(tex['ecmn_ink01']), 128, 128)
     out['splash01'] = resize(alpha_of(tex['ecmn_splash01']), 64, 64)
-    out['smoke'] = resize(intensity(cell(np.asarray(tex['ecmn_smoke_line00']), 4, 2, 4)) / 0.86, 128, 128).clip(0, 1)
+    out['smoke'] = smoke_puff(intensity(cell(np.asarray(tex['ecmn_smoke_line00']), 4, 2, 4)) / 0.86)
     t = {k: intensity(v) for k, v in tex.items()}
     for k in range(2):
         out['hshock_%d' % k] = polar(t['ecmn_shock00'], 0.25, 0.98, soft=0.25,
@@ -532,6 +543,23 @@ def polar(strip, r_in, r_out, repeats=1, size=128, soft=0.0, vmap=(0.0, 1.0)):
     if soft:
         out = out * np.clip((r_out - r) / soft, 0.0, 1.0)
     return np.where((r >= r_in) & (r <= r_out), out, 0.0)
+
+
+def smoke_puff(strip, size=128):
+    """the heavy hits' smoke (bd_hitsimble07) as a soft round puff. ASBR draws smoke_line00's cell on that billboard's
+    own +-59.2 cm mesh, whose UV layout isn't decoded; on eft's flat quad the cell (a streak along its left edge, cut
+    at the cell's borders) showed as a grey smeared square (report 2026-12-19, the coordinator's review of the
+    compare). Fitted to clips e3 / 4744c405 (a soft white burst): the streak wrapped round the centre (its bright
+    side in, polar), over a soft disc, faded out well inside the quad (no edge)"""
+    c = (size - 1) / 2.0
+    y, x = np.mgrid[0:size, 0:size]
+    r = np.hypot(x - c, y - c) / (size / 2.0)
+    s = np.clip(strip / max(float(strip.max()), 1e-6), 0.0, 1.0)
+    streaks = polar(s.T[:, ::-1], 0.0, 0.92, repeats=2, size=size)
+    disc = np.exp(-(r / 0.45) ** 2)
+    edge = np.clip((0.92 - r) / 0.35, 0.0, 1.0) ** 2
+    out = (0.6 * disc + 0.8 * streaks) * edge
+    return np.clip(out / max(float(out.max()), 1e-6), 0.0, 1.0)
 
 
 def mirror_quarter(q):

@@ -115,6 +115,16 @@ def pure():
     check('flash: 7 - 8 black lines (40 a second over 11 frames), 8 frames each',
           7 <= lines['count'] <= 8 and lines['emit'] == 11 and lines['life'] == 8, str((lines['count'], lines['emit'])))
 
+    # the heavy hits' smoke: a soft round puff, nothing at the quad's edges (report 2026-12-19: the flat cell showed as a
+    # grey square)
+    st = np.zeros((64, 32))
+    st[:, :6] = 1.0                                 # smoke_line00's cell: a streak along its left edge
+    pf = FX.smoke_puff(st, size=64)
+    edge = np.concatenate([pf[0], pf[-1], pf[:, 0], pf[:, -1]])
+    check('smoke_puff: 0 on the texture\'s border, brightest near the centre, round',
+          edge.max() == 0.0 and pf[32, 32] > 0.5 and abs(pf[32, 10] - pf[10, 32]) < 0.25,
+          '%.2f %.2f %.2f' % (edge.max(), pf[32, 32], abs(pf[32, 10] - pf[10, 32])))
+
     # clean: flat
     old = [ge2(0x34A0004), C('LAST_EFFECT_SET_COLOR', 1.0, 0.5, 0.5), C('FRAME', 3.0), ge2(0x100008F),
            C('LAST_EFFECT_SET_RATE', 2.0)]

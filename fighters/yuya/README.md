@@ -3028,9 +3028,22 @@ meshes (cm / 10), read with `tools/asbr_eff_info.py --group-scale`.
 - **Highway Star's hits draw no ink**: his own hit, 4hws01eff1's `4hws01_eff_hit01`, is hit00 with its splash / ink
   records never emitted (their only key a stop). `yuya_fx.py drop-ink` takes PtcYuyaInk* out of his effect.bin (251
   calls), and `hitfx` no longer writes them for him (`hit_effect_cmds(..., ink=False)`); Yuya's own hits keep theirs.
-- Kept as fitted to the clips (their sizes are the models', open in the doc): the spike star (hitsimble13 baked,
-  `base` 27), the sparks, line01, the smoke. The data would make the star about 2x what clip e3 shows (its mesh
-  reaches 135 cm x 0.7 - 1.4 x 1.1), so it was not forced.
+- **Fitted to the clips where the data drawn by eft looked wrong** (the coordinator's review of the compare; clips e3
+  and 4744c405):
+  - The smoke (bd_hitsimble07) showed as big grey smeared squares: ASBR draws smoke_line00's cell (a streak along its
+    left edge) on the billboard's own +-59.2 cm mesh, whose UV layout isn't decoded; on eft's flat quad the cell's
+    borders showed. Now `smoke_puff`: the streak wrapped round the centre over a soft disc, 0 at the quad's edges;
+    white (0.95), alpha 0.75 -> 0.6 -> 0, half 8 -> 9 -> 10 units (the clips' burst; the data's 17.7 -> 20.1 is the
+    quad's).
+  - The stars and streaks read orange and thin; ASBR's read bright yellow with a white core (glare / bloom we don't
+    have). The glow's colour keys whitened toward its core ((1, .9, .55) -> (1, .75, .25) -> (1, .8, .15); data
+    (1, .559, .235) -> (1, .749, .216) -> (1, .898, .22)); the spike star (`HIT_STAR_BASE` 40, 1.5x the earlier clip
+    fit of 27; the data's 135 cm x key x 1.1 would be ~59), the spikes and the long spikes yellow (1, .95, .55) ->
+    (1, .8, .2) -> (1, .6, .08), additive (their material is dst 177: alpha blend); the sparks and line01
+    `HIT_YELLOW` (1, .85, .3).
+  - Streak length: the spikes at the least of x (1 + rand) along (the mean 1.5 made the heavy ones ~26 units; the
+    clips' 13 - 17), the long M / H spikes at half the data's (12.6 -> 21 units).
+- Kept as the data: the glow's sizes, the white star (hit_effect00), the ink, the heavy ring.
 
 ### Down special (Stand off)
 
@@ -3050,13 +3063,12 @@ meshes (cm / 10), read with `tools/asbr_eff_info.py --group-scale`.
 
 - The flames: at their mean size factor the fans are 9 - 18 units tall at key 1; the clip's are about 5 - 6 units over
   Highway Star's head. Built from the data; check in game.
-- The hit star (above) and the heavy smoke (half 17.7 -> 20.1 units by the data; the clip's white puff about 8 - 10)
-  are about 2x the clips: not changed.
+- The hits' smoke, star, spikes and colours (above): fitted to the clips.
 - The glow's "5.3x" and the hits' "3x" in the doc are 2.7x and 1.5x (eft's quad is +-0.5).
 
 ### Checks
 
 - `tools/yuya_fx_test.py` (pure, `--bank`, `--hitfx`): 0 failed. Its flash checks now test the doc's reading (6 ring
   parts, V -0.75 at frame 20, `BILL` 2 / 1.15, the ring's radii and spawn, no `FADE_TAIL`, the end shock at frame 14,
-  8 black lines) and that Highway Star's hits carry no ink.
+  8 black lines), that Highway Star's hits carry no ink, and the smoke puff (0 on its border, round).
 - `tools/port_check.py` over the full install with this package: 0 errors (62 warnings, 20 notes).
