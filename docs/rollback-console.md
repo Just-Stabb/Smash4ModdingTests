@@ -461,6 +461,12 @@ The user asked for both to be kept portable. They carry over; the parts that wer
     and the many patches in its base executable, would need porting and re-testing;
   - or relocations added for every cave reference, with the data moved out of code.
   The rollback rule "no hooked or read word moves" then has to hold across both builds.
+
+  Zenith-Team's Telkin loader (with its Tachyon build tool) was evaluated as a third route in `docs/telkin-evaluation.md`. It
+  doesn't give one binary: Tachyon builds a separate module per platform. Its hooks are direct branches only, and on Cemu the
+  game's code below about 0x02C4xxxx is out of their reach. Mod data lands in MEM2's default heap, outside the rollback
+  snapshot, and the hello's exe key doesn't see the mods. The recommendation is the Sm4shCloneTool-style plugin, after a tool that
+  classifies every cave word that needs relocating. Telkin stays an optional proof, starting with `yuya_stats` on Cemu.
 - **The Extended Memory pack.** The modpack needs MEM2 up to 0x80000000 (1792 MiB; 0151): its resource heap alone is 704 MiB with
   the pack, and its default 463.8 MiB is more than a console game gets without it (`docs/kind-expansion.md`). A console has 1 GiB
   in all. So a console modpack would need a smaller profile (fewer added fighters or assets loaded at once), and the Cemu players in
