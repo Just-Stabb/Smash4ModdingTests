@@ -37488,6 +37488,22 @@ void yy_spawn()
     }
 }
 
+// ASBR's Stand sounds on the toggle's flip (fighters/yuya/README.md "ASBR sound effects"): S_std_appear (Stand on) /
+// S_std_disappear (off), ASBR's common battle sounds by name (std_appear is what his entry's sound event plays as
+// Highway Star appears), which tools/yuya_asbr_sound.py puts in his se bank on row 0x4A4's labels 0x28 / 0x2A (Rosalina's
+// silent Special_H05 / Special_L02). One-shots on Yuya's own SoundModule. Presentation only.
+void yy_snd_stand(int on)
+{
+    if (on)
+    {
+        SoundModule(0x2710, 0x4a40028);
+    }
+    else
+    {
+        SoundModule(0x2710, 0x4a4002a);
+    }
+}
+
 // shield + special on the ground (GuardOn / Guard's loops): the toggle, through GuardOff
 int yy_toggle_check()
 {
@@ -37516,11 +37532,13 @@ int yy_toggle_step()
         if (yy_var(0) > 0.5f)
         {
             yy_set(0, 0.0f);
+            yy_snd_stand(0);
         }
         else
         {
             yy_set(0, 1.0f);
             yy_fp_stand_on();               // Stand on: every Stand-off footprint over on this frame
+            yy_snd_stand(0x1);
         }
     }
     if (yy_tog_t >= yy_toggle_total())
@@ -37582,11 +37600,13 @@ int yy_air_step()
         if (yy_var(0) > 0.5f)
         {
             yy_set(0, 0.0f);
+            yy_snd_stand(0);
         }
         else
         {
             yy_set(0, 1.0f);
             yy_fp_stand_on();               // Stand on: every Stand-off footprint over on this frame
+            yy_snd_stand(0x1);
         }
     }
     if (yy_tog_t >= yy_toggle_total())

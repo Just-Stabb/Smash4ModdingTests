@@ -389,6 +389,9 @@ class Luma(Base):
             return f2i(math.sqrt(max(i2f(a[1]), 0.0)))
         self.calls.append((sid, tuple(a)))
         op = a[0] if a else None
+        if sid == 0x1E and op == 0x2710:                      # SoundModule: play (a one-shot: playing until stopped)
+            self.playing.add(a[1])
+            return 0
         if sid == 0x1E and op == 0x271E:                      # SoundModule: is it playing
             return int(a[1] in self.playing)
         if sid == 0x1E and op == 0x2714:                      # ... stop
@@ -755,6 +758,26 @@ def yuya_checks(path, cpath):
     y.gset('global18', 0)
     y.shift(0x1D)                                            # a plain GuardOff: the vanilla loop
     check('B a plain GuardOff is not held', y.run('yy_toggle_step') == 0)
+    # SE (README "ASBR sound effects"): the flip plays S_std_appear (0x4A40028) to on, S_std_disappear (0x4A4002A) to
+    # off, once, on the flip's frame
+    se = []
+    y = Yuya(path, cpath)
+    y.gset('global1', 0x4A)
+    y.shift(0x14F)
+    for _ in range(2):
+        y.shift(0)
+        toggle(y)
+        y.shift(0x1D)
+        for fr in range(1, TOTAL):
+            y.calls = []
+            before = y.var(0)
+            y.run('func_410')
+            n_on, n_off = y.count(0x1E, (0x2710, 0x4A40028)), y.count(0x1E, (0x2710, 0x4A4002A))
+            if n_on or n_off or y.var(0) != before:
+                se.append((fr, y.var(0), n_on, n_off))
+    check('SE the ground toggle: S_std_appear once on the flip to on, S_std_disappear once on the flip to off (GuardOff '
+          'frame %d), no other sound' % (STARTUP - 1), se == [(STARTUP - 1, 1.0, 1, 0), (STARTUP - 1, 0.0, 0, 1)],
+          str(se))
 
     # C: a hit cuts the toggle short
     for hit_at, want in ((STARTUP - 2, 0.0), (STARTUP + 1, 1.0)):
@@ -940,6 +963,21 @@ def air_checks(path, cpath):
     y.requests = []
     y.run('func_503')
     check('K a plain Fall is not held', y.requests == [(0xD8, 0)], str(y.requests))
+    # SE: the air switch's flip, the same sounds
+    se = []
+    for stand in (0.0, 1.0):
+        y = yuya(stand)
+        switch(y)
+        y.flags = {PROBE}
+        for run in range(1, TOTAL):
+            y.calls = []
+            before = y.var(0)
+            y.run('func_503')
+            n_on, n_off = y.count(0x1E, (0x2710, 0x4A40028)), y.count(0x1E, (0x2710, 0x4A4002A))
+            if n_on or n_off or y.var(0) != before:
+                se.append((run + 1, y.var(0), n_on, n_off))
+    check('SE the air switch (Fall): S_std_appear once on the flip to on, S_std_disappear once on the flip to off '
+          '(the switch\'s frame %d)' % STARTUP, se == [(STARTUP, 1.0, 1, 0), (STARTUP, 0.0, 0, 1)], str(se))
 
     # a hit during the switch: before the flip the old state, after it the new; the switch over
     for hit_fr, want in ((STARTUP - 2, 0.0), (STARTUP - 1, 0.0), (STARTUP, 1.0), (STARTUP + 4, 1.0)):
@@ -2928,6 +2966,25 @@ def standoff_hs_checks(path, cpath):
     check('V down: along the floor at %g a frame (spa01 action 0 Velocity 30 cm a tick) toward its target, a sole print '
           'every %d frames, hidden, no hits' % (FD_SPEED, FD_TRAIL), xs[:3] == [1.5, 3.0, 4.5] and fx >= 2 and
           L.vis == 0, str((xs[:4], fx)))
+    # SE (README "ASBR sound effects"): S_4fgm_walk (0x4A40027) on its first frame and every 20 while it runs on the
+    # ground (the one before stopped first), none in the leap, stopped on its first frame off the ground (yy_snd_guard)
+    L = hs(-60.0, 0.0, 0x249, 2.0, mode=12.0)
+    L.floats[SHARED + 8 + 4], L.floats[SHARED + 8 + 6] = 0.0, 0.0
+    L.floats[POS + 8], L.floats[POS + 9], L.floats[POS + 11] = 60.0, 0.0, 1.0
+    L.floats[KIND + 8 * 5 + 5] = 3.0
+    plays, stops, air_at, n = [], [], None, 0
+    while n < 80:
+        n += 1
+        L.frame()
+        plays += [n for c in L.calls if c[0] == 0x1E and c[1][:2] == (0x2710, 0x4A40027)]
+        stops += [n for c in L.calls if c[0] == 0x1E and c[1][:2] == (0x2714, 0x4A40027)]
+        if air_at is None and L.G('yy_fd_air') != 0:
+            air_at = n                                  # its first frame off the ground (the leap)
+    check('SE down: the runner\'s steps S_4fgm_walk on frames 1 / 21 (every 20 on the ground), none in the leap '
+          '(from frame %s), stopped before each new one and on the leap\'s first frame (yy_snd_guard, after the runner), '
+          'nothing playing after' % air_at, air_at is not None and plays == [f for f in (1, 21, 41, 61) if f < air_at]
+          and stops == plays[1:] + [air_at] and 0x4A40027 not in L.playing,
+          str((plays, stops, air_at, sorted(L.playing))))
     # report 2026-12-18: the runner's newest sole pair runs with it (op 0x17 every frame), a new one every 6 frames
     # (from its first step) leaving the one before where it was: the trail
     L = hs(-60.0, 0.0, 0x249, 2.0, mode=12.0)
