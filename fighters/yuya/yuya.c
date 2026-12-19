@@ -38979,6 +38979,7 @@ void yy_specials_shift(int s)
     {
         yy_mode_reset();                    // KO, or the entry (a new life, Training's reset): nothing runs on
         yy_rush_ad = 0;
+        yy_da_s = 0;                        // 1219l: nor an attached drain
     }
     else if (yy_rush_on && yy_hide_status(s))
     {
@@ -38996,6 +38997,11 @@ void yy_specials_shift(int s)
     else if (yy_var(7) > 12.5f && yy_var(7) < 13.5f && s == 0x3e && yy_dr_end_on_throw())
     {
         yy_mode_reset();                    // Stand off: his throw ends the drain
+    }
+    yy_da_thr = 0;                          // 1219l: a Throw status looks for the thrown fighter afresh
+    if (s >= 0x152 && s <= 0x155)
+    {
+        yy_da_s = 0;                        // 1219l: a special ends an attached drain (ASBR: a skill ends it)
     }
     if (s == 0x36 && yy_n_grab)
     {
@@ -39526,19 +39532,22 @@ float yy_fp_tilt()
     return 25.0f;           // tico.c yy_fp_tilt, tools/yuya_fx.py FOOT_TILT
 }
 
-// report 2026-12-19 ("please fix down special": the purple scent mark on the victim). ASBR's caught fighter glows
-// purple on the chest for the whole drain (the user's clip; hlthId 78 "養分吸収"). Ours: one looping particle set
-// requested on Yuya (EffectModule 0x272C: its colour by the request, vt +0x27C) and moved onto the victim's chest every
-// frame by its handle (op 0x17), made again when it is gone (op 0x1A: a Training reset's clear-all), ended by handle at
-// once (op 0x8, 1, 1) when the drain stops for any reason (yy_fp_modes, yy_mode_reset). The set and its colour are
-// STAND-INS until the ASBR particle code is read: Highway Star's Stand aura (0x34A002D, gold 252 / 178 / 23) times
-// (0.47, 0.57, 10) = ASBR's aura03 violet #7566E0 (the colour multiplies the emitters': native-notes "EffectModule MSC
-// ops by handle")
+// report 2026-12-19 ("please fix down special": the purple scent mark on the victim) and 1219l ("moves that attach
+// footprints to the opponent don't attach"). ASBR's drained fighter carries Highway Star's footprints on his chest in
+// a purple glow for the whole drain (asbr_ref de1636f6: three bare feet on Jotaro's chest, the glow median (52, 36, 110)
+// over his coat; hlthId 78 "養分吸収"). Ours: EffYuyaDrainMark (0x34A003F, tools/yuya_fx.py write_drain_mark: three
+// feet in a violet glow, ASBR's footprints01 colour, alpha blended), requested IN THE WORLD (EffectModule 0x3) on the
+// victim's chest and moved there by its handle every frame (op 0x17), made again when it is gone (op 0x1A: a Training
+// reset's clear-all) and on every tick (its pop shows the tick), ended by handle at once (op 0x8, 1, 1) when no drain
+// runs (yy_fp_modes, yy_mode_reset). Before 1219l it was a bone request (0x272C, the Stand aura in a colour) moved by
+// 0x17: a bone request's handle moved by 0x17 is placed in the bone's frame and drifts off (docs/native-notes.md,
+// Sephiroth test 65), so the victim never showed it; and each tick left a print (0x34A002F) at his feet where he was,
+// hanging in the air as he moved (the user's clip): the mark's tick pop replaces it
 int yy_dm_h;                // the scent mark's handle (0: none)
 
 int yy_dr_mark_id()
 {
-    return 0x34a002d;
+    return 0x34a003f;
 }
 
 float yy_dr_mark_up()
@@ -39548,21 +39557,30 @@ float yy_dr_mark_up()
 
 float yy_dr_mark_size()
 {
-    return 0.8f;
+    return 1.0f;
 }
 
-void yy_dr_mark(int s)
+// the mark on slot s's chest this frame; pop 1: made again (a tick)
+void yy_dr_mark(int s, int pop)
 {
     float sc;
+    float x;
+    float y;
+    float z;
     sc = yy_size();
+    x = WorkModuleF(0, 0x0f000020 + 0x4 * s);
+    y = WorkModuleF(0, 0x0f000021 + 0x4 * s) + yy_dr_mark_up() * sc;
+    z = WorkModuleF(0, 0x0f000022 + 0x4 * s);
+    if (pop)
+    {
+        yy_dr_mark_end();
+    }
     if (yy_dm_h == 0 || EffectModule(0x1a, yy_dm_h) == 0)
     {
-        EffectModule(0x272c, yy_dr_mark_id(), 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, yy_dr_mark_size() * sc, 0.0f,
-                     0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 120.0f, 146.0f, 2550.0f);
+        EffectModule(0x3, yy_dr_mark_id(), x, y, z, 0.0f, 0.0f, 0.0f, yy_dr_mark_size() * sc, 0, 0xffffffff);
         yy_dm_h = EffectModule(0x30);
     }
-    EffectModule(0x17, yy_dm_h, WorkModuleF(0, 0x0f000020 + 0x4 * s),
-                 WorkModuleF(0, 0x0f000021 + 0x4 * s) + yy_dr_mark_up() * sc, WorkModuleF(0, 0x0f000022 + 0x4 * s));
+    EffectModule(0x17, yy_dm_h, x, y, z);
 }
 
 void yy_dr_mark_end()
@@ -39574,40 +39592,32 @@ void yy_dr_mark_end()
     yy_dm_h = 0;
 }
 
-void yy_drain()
+// one drain frame on slot s (t: the drain's frames, from 1): its mark, and every yy_dr_every() frames a tick (the
+// victim's % up, Yuya's gray, the HUD); 0: over (the victim gone / KO'd, Yuya hit)
+int yy_drain_on(int s, int t)
 {
-    int s;
     int st;
     float h;
-    float sc;
-    float lr;
-    s = (int)yy_var(6);
-    if (yy_dr_on == 0)
-    {
-        yy_dr_on = 0x1;
-        yy_dr_t = 0;
-    }
-    yy_dr_t += 0x1;
     st = (int)WorkModuleF(0, 0x0f0000a2 + 0x8 * (s + 0x3));
     if (s < 0 || s > 0x7 || WorkModuleF(0, 0x0f000023 + 0x4 * s) == 0 || st == 0xb1 || st == 0xb2 || st == 0x14c
-        || yy_dr_frames() > 0 && yy_dr_t > yy_dr_frames() || yy_fp_end_on_hit() && yy_hide_status(global4))
+        || yy_fp_end_on_hit() && yy_hide_status(global4))
     {
-        yy_dr_on = 0;
-        yy_mode_reset();                    // over: Highway Star back to his hidden place
-        return;
+        return 0;
     }
-    yy_dr_mark(s);
-    if (yy_dr_t % yy_dr_every() != 0)
+    if (t % yy_dr_every() != 0)
     {
-        return;
+        yy_dr_mark(s, 0);
+        return 0x1;
     }
     if (yy_slot_q(s, 0x1b) > 0.5f || yy_slot_q(s, 0x1c) > 0.5f)
     {
-        return;                             // intangible / invincible: this tick misses
+        yy_dr_mark(s, 0);
+        return 0x1;                         // intangible / invincible: this tick misses
     }
     if (yy_tog_t > 0 && yy_var(0) < 0.5f && yy_tog_t + 0x1 == yy_toggle_startup())
     {
-        return;                             // the Stand comes on in this frame's status loop (func_82 runs before it,
+        yy_dr_mark(s, 0);
+        return 0x1;                         // the Stand comes on in this frame's status loop (func_82 runs before it,
     }                                       // func_13): no tick on the flip frame
     WorkModule(0, yy_slot_q(s, 0x17) + yy_dr_tick(), 0x0f000100 + 0x20 * (s + 0x3) + 0x17);
     if (yy_dr_heal())
@@ -39629,11 +39639,204 @@ void yy_drain()
     {
         yy_dh_more = 0x1;
     }
-    sc = yy_size();
-    lr = PostureModuleF(0);
-    EffectModule(0x3, 0x34a002f, WorkModuleF(0, 0x0f000020 + 0x4 * s), WorkModuleF(0, 0x0f000021 + 0x4 * s) + 0.3f * sc,
-                 WorkModuleF(0, 0x0f000022 + 0x4 * s), 1.5708f, (90.0f - yy_fp_tilt()) * 0.0174533f * lr,
-                 1.5708f * lr, sc, 0, 0xffffffff);
+    yy_dr_mark(s, 0x1);
+    return 0x1;
+}
+
+// the down special's drain (mode 13, VAR_30 the slot the footprints cling to)
+void yy_drain()
+{
+    if (yy_dr_on == 0)
+    {
+        yy_dr_on = 0x1;
+        yy_dr_t = 0;
+    }
+    yy_da_s = 0;                            // the cling replaces an attached drain
+    yy_dr_t += 0x1;
+    if (yy_dr_frames() > 0 && yy_dr_t > yy_dr_frames() || yy_drain_on((int)yy_var(6), yy_dr_t) == 0)
+    {
+        yy_dr_on = 0;
+        yy_mode_reset();                    // over: Highway Star back to his hidden place
+    }
+}
+
+// ---- 1219l: the drain attached by a hit (ASBR's hlthId 78 "Drain Nutrients" on more moves than the down special)
+// The user: "down special, as well as other moves that attach footprints to the opponent (forward throw, back throw)
+// don't attach"; "Dash attack, forward/back throw, and stand on neutral special should all have life steal". ASBR's
+// dash attack follow-up bullets (4fgm_skl_spa09_bullet01 - 07) carry hlthId 78 on every hit; its command grab's and
+// throws' damage blocks were not decoded (the hlthId's offset there is unknown): attached here as the user asks.
+// The same drain (yy_drain_on: 0.8 % every 20 frames, Yuya's gray health, the HUD, the mark), on slot yy_da_s - 1,
+// started by:
+//   yy_da_src 1: his forward / back throw (status Throw 0x3E, throw kind ThrowF 0x78 / ThrowB 0x79 in either Stand;
+//       the thrown fighter: the nearest one in a capture / thrown status, yy_da_throw);
+//   yy_da_src 2: the Stand-on neutral special's throw (the command grab: ThrowF's kind with yy_n_cmd), which also
+//       steals yy_g1_steal() of its hits' damage at once (yy_g1_take);
+//   yy_da_src 3: the Stand-on dash attack's follow-up, on its first footprint hit that lands (yy_dh_hits).
+// It ends as ASBR's ailment does (no time limit): the victim KO'd / gone, Yuya hit or KO'd, the Stand turned on
+// (yy_fp_stand_on), a special started (0x152 - 0x155: ASBR "a skill"), another drain (a new attach, the down
+// special's cling). A throw ends the down special's cling (yy_dr_end_on_throw) and attaches to the thrown fighter.
+int yy_da_s;                // the attached drain's slot + 1 (0 none)
+int yy_da_t;                // ... its frames
+int yy_da_src;              // ... what attached it (1 throw, 2 the command grab's throw, 3 the dash follow-up)
+float yy_da_d;              // ... the victim's % after last frame (the command grab's steal: yy_g1_take)
+int yy_da_thr;              // this Throw status: frames looked for the thrown fighter (99: attached / given up)
+int yy_g1_w;                // the command grab's steal window (frames left: yy_g1_take)
+
+// the command grab's life steal: this part of the damage its hits deal is healed at once (picked, 1219l: "increase
+// the life steal on Stand on neutral special"; on top of the drain)
+float yy_g1_steal()
+{
+    return 0.5f;
+}
+
+// frames the throw looks for the thrown fighter (a capture / thrown status) before giving up
+int yy_da_look()
+{
+    return 6;
+}
+
+void yy_da_attach(int s, int src)
+{
+    if (s < 0 || s > 0x7)
+    {
+        return;
+    }
+    if (yy_da_s != s + 0x1)
+    {
+        yy_da_t = 0;
+        yy_da_d = yy_slot_q(s, 0x17);
+    }
+    yy_da_s = s + 0x1;
+    yy_da_src = src;
+}
+
+// the fighter Yuya holds: the nearest one (within 30 x his size) in a capture or thrown status (0x3F - 0x41, 0x44);
+// -1 none
+int yy_da_held()
+{
+    int s;
+    int st;
+    int best;
+    float d;
+    float bd;
+    float r;
+    best = -1;
+    bd = 0;
+    r = 30.0f * yy_size();
+    s = 0;
+    while (s < 0x8)
+    {
+        st = (int)WorkModuleF(0, 0x0f0000a2 + 0x8 * (s + 0x3));
+        if (WorkModuleF(0, 0x0f000023 + 0x4 * s) != 0 && (st >= 0x3f && st <= 0x41 || st == 0x44))
+        {
+            d = (WorkModuleF(0, 0x0f000020 + 0x4 * s) - PostureModuleF(0x1))
+                * (WorkModuleF(0, 0x0f000020 + 0x4 * s) - PostureModuleF(0x1))
+                + (WorkModuleF(0, 0x0f000021 + 0x4 * s) - PostureModuleF(0x2))
+                * (WorkModuleF(0, 0x0f000021 + 0x4 * s) - PostureModuleF(0x2));
+            if (d < r * r && (best < 0 || d < bd))
+            {
+                best = s;
+                bd = d;
+            }
+        }
+        s += 0x1;
+    }
+    return best;
+}
+
+// every frame in his Throw status (0x3E) until found: a forward / back throw (or the command grab's) attaches the
+// drain to the thrown fighter
+void yy_da_throw()
+{
+    int k;
+    int s;
+    if (global4 != 0x3e || yy_da_thr > yy_da_look())
+    {
+        return;
+    }
+    yy_da_thr += 0x1;
+    k = WorkModule(0x6, 0x11000002);
+    if (k != 0x78 && k != 0x79)
+    {
+        yy_da_thr = 99;                     // up / down throw: no drain
+        return;
+    }
+    s = yy_da_held();
+    if (s >= 0)
+    {
+        yy_dr_on = 0;
+        if (yy_var(7) > 12.5f && yy_var(7) < 13.5f)
+        {
+            yy_mode_reset();                // the down special's cling over (his throw)
+        }
+        if (yy_n_cmd)
+        {
+            yy_da_attach(s, 0x2);
+        }
+        else
+        {
+            yy_da_attach(s, 0x1);
+        }
+        yy_da_thr = 99;
+    }
+}
+
+// the command grab's steal: his % rose since last frame (not by the drain's own tick: yy_da_d is taken after it) while
+// its throw (StandOnSpecialNHit 0x265) plays and 3 frames after (its launch's damage lands as the status ends)
+void yy_g1_take(int s)
+{
+    float d;
+    float r;
+    if (MotionModule(0x7) == 0x265)
+    {
+        yy_g1_w = 0x3;
+    }
+    else if (yy_g1_w > 0)
+    {
+        yy_g1_w -= 0x1;
+    }
+    d = yy_slot_q(s, 0x17);
+    if (yy_da_src == 0x2 && yy_g1_w > 0 && d > yy_da_d + 0.01f)
+    {
+        r = (d - yy_da_d) * yy_g1_steal();
+        if (r > DamageModuleF(0))
+        {
+            r = DamageModuleF(0);
+        }
+        if (r > 0)
+        {
+            DamageModule(0x9, -r);
+        }
+    }
+    yy_da_d = d;
+}
+
+// every frame (yy_fp_modes): the attached drain
+void yy_da_frame()
+{
+    int s;
+    yy_da_throw();
+    if (yy_da_s == 0)
+    {
+        return;
+    }
+    if (yy_dr_on)
+    {
+        yy_da_s = 0;                        // the down special's cling replaced it
+        return;
+    }
+    s = yy_da_s - 0x1;
+    yy_da_t += 0x1;
+    yy_g1_take(s);
+    if (yy_drain_on(s, yy_da_t) == 0)
+    {
+        yy_da_s = 0;
+        return;
+    }
+    if (yy_da_t % yy_dr_every() == 0)
+    {
+        yy_da_d += yy_dr_tick();            // the tick's own %: not a hit of the command grab's
+    }
 }
 
 // the Stand turned on (yy_toggle_step / yy_air_step, on the switch's flip frame yy_toggle_startup()): a footprint mode
@@ -39648,6 +39851,8 @@ void yy_fp_stand_on()
         EffectModule(0x2723, 0x34a002f, 0x1, 0x1);
     }
     yy_dr_on = 0;
+    yy_da_s = 0;                            // 1219l: an attached drain too (ASBR: his Stand ends the ailment)
+    yy_dr_mark_end();
 }
 
 // gray health, every frame before the drain (yy_fp_frame): lost when he is hit (his % rose, or a hit / KO status:
@@ -39722,7 +39927,7 @@ void yy_hud_step()
         if (yy_dh_f > yy_dh_len())
         {
             yy_dh_f = 0;
-            if (yy_dh_more && yy_dr_on)
+            if (yy_dh_more && (yy_dr_on || yy_da_s))
             {
                 yy_dh_f = 0x1;              // ticks landed meanwhile: again
             }
@@ -39761,11 +39966,13 @@ void yy_fp_frame()
     yy_hud_frame();
 }
 
-// every frame: the modes, then the scent mark ended whenever no drain runs (whatever ended it)
+// every frame: the modes, the attached drain (1219l), then the scent mark ended whenever no drain runs (whatever
+// ended it)
 void yy_fp_modes()
 {
     yy_fp_modes1();
-    if (yy_dr_on == 0)
+    yy_da_frame();
+    if (yy_dr_on == 0 && yy_da_s == 0)
     {
         yy_dr_mark_end();
     }
@@ -39804,7 +40011,8 @@ void yy_fp_modes1()
 // waits, two hits a 1/30 s tick, each its half's damage), are Yuya's own boxes (MSC AttackModule) on that fighter where
 // he is that frame: bone 0 at his offset, a capsule over his body. No hitlag (the bullets' HitStop 0). The Stand goes
 // off on ASBR's ME_STAND_DISAPPEARANCE frame (anm 13; yy_dh_stand_off() 0 keeps it on), as in the user's clip, where
-// Yuya ends alone. The last bullet lands after the 28-frame motion: its last frame is held until it has.
+// Yuya ends alone. 1219l: the bullets' 13 hits a frame apart are now dealt at a slower pace with set knockback and a
+// capped final hit (below: "1219l").
 // ---------------------------------------------------------------------------------------------------------------
 int yy_dh_t;                // frames into the follow-up (0 its first); -1 not in it
 int yy_dh_k;                // the next hit (yy_dh_frame order)
@@ -39832,7 +40040,39 @@ float yy_dh_y1()
     return 12.0f;           // ... to this far
 }
 
-void yy_dh_box(float dmg)
+// ---- 1219l (the user, clip 2: "Dash attack has its footprint attacks go by far too fast and the small hits do too
+// low knockback. They should be set knockback and send into tumble with the final hit being somewhat weak knockback
+// with a low kb cap but always sends into tumble with a decently high hitstun multiplier"). Picked values, in the
+// generated part below (tools/yuya_followups_acmd.py G7_*; ASBR's bullets were 13 flinches a frame apart): yy_dh_small()
+// small hits yy_dh_gap() frames apart from ASBR's first landing, MSC boxes on the fighter with set knockback that
+// tumbles at every weight; from the first, the fighter is carried in his tumble to the place in front of Yuya
+// (yy_dh_px / py) by yy_dh_final_t(), where the final hit is the game script's Extra_Special_Hitbox with the mod's own
+// knockback limits and hitstun multiplier (KBMin / KBMax, HitstunMul: an MSC box can't take them, and an ACMD box can't
+// be put on a fighter). The motion plays at yy_dh_rate() so it lasts to the final hit (the Stand off at ASBR's anm 13
+// of it); the impacts are drawn from here on each hit that lands (yy_dh_impact: the effect script's per-frame polls
+// are gone, they follow the motion's frames) and the first hit that lands attaches the drain (yy_da_attach 3: the
+// bullets' hlthId 78)
+int yy_dh_count()
+{
+    return yy_dh_small();
+}
+
+// the follow-up's frame (from 0, its first frame) small hit k lands on, and its damage
+float yy_dh_frame(int k)
+{
+    if (k < yy_dh_small())
+    {
+        return yy_dh_first() + (float)k * yy_dh_gap();
+    }
+    return 9999.0f;
+}
+
+float yy_dh_dmg(int k)
+{
+    return yy_dh_small_dmg();
+}
+
+void yy_dh_box(int k)
 {
     int s;
     float sc;
@@ -39850,15 +40090,85 @@ void yy_dh_box(float dmg)
     }
     dx = (WorkModuleF(0, 0x0f000020 + 0x4 * s) - PostureModuleF(0x1)) * PostureModuleF(0) / sc;
     dy = (WorkModuleF(0, 0x0f000021 + 0x4 * s) - PostureModuleF(0x2)) / sc;
-    // id 0, part 0, bone 0; hitlag 0; SFX kick, type foot; facing 0 (away from Yuya); DisableHitlag
-    AttackModule(0x272c, 0, 0, 0, dmg, yy_dh_angle(), yy_dh_kbg(), 0, yy_dh_bkb(), yy_dh_r() / sc, 0.0f,
-        dy + yy_dh_y0() / sc, dx, 0, 0.0f, 0.0f, 1.0f, 0, 0, 0, 0, 0x2, 0x3, 0x1, 0x6, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0,
-        0, 0, 0, 0, 0x1, 0, 0, 0.0f, dy + yy_dh_y1() / sc, dx);
+    // id 0, part 0, bone 0; set knockback; hitlag 0; SFX kick, type foot; facing 0 (away from Yuya); DisableHitlag
+    AttackModule(0x272c, 0, 0, 0, yy_dh_dmg(k), yy_dh_angle(), yy_dh_kbg(), yy_dh_fkb(), yy_dh_bkb(), yy_dh_r() / sc,
+        0.0f, dy + yy_dh_y0() / sc, dx, 0, 0.0f, 0.0f, 1.0f, 0, 0, 0, 0, 0x2, 0x3, 0x1, 0x6, 0x3f, 0, 0xf, 0, 0x1, 0, 0,
+        0, 0, 0, 0, 0, 0, 0x1, 0, 0, 0.0f, dy + yy_dh_y1() / sc, dx);
 }
 
-// this frame's hit, if one lands; last frame's box cleared first (a new box re-hits: a new hit log)
+// a hit landed: ASBR's heavy hit set and ink (PtcYuyaHitH 0x34A0032, PtcYuyaInkH 0x34A0036, as hitfx drew them) on
+// the fighter's chest, and the drain attached on the first
+void yy_dh_impact()
+{
+    int s;
+    float sc;
+    float x;
+    float y;
+    float z;
+    s = yy_dh_s;
+    if (s < 0 || s > 0x7)
+    {
+        return;
+    }
+    sc = yy_size();
+    x = WorkModuleF(0, 0x0f000020 + 0x4 * s);
+    y = WorkModuleF(0, 0x0f000021 + 0x4 * s) + 9.5f * sc;
+    z = WorkModuleF(0, 0x0f000022 + 0x4 * s);
+    EffectModule(0x3, 0x34a0036, x, y, z, 0.0f, 0.0f, 0.0f, 0.5f * sc, 0, 0xffffffff);
+    EffectModule(0x3, 0x34a0032, x, y, z, 0.0f, 0.0f, 0.0f, 0.5f * sc, 0, 0xffffffff);
+    if (yy_da_s != s + 0x1)
+    {
+        yy_da_attach(s, 0x3);
+    }
+}
+
+// from the first small hit to the final one's window (2 frames): the fighter, while in hitstun and not in hitstop, is
+// moved a 1 / (frames left) part of the way to the final hit's place (forward yy_dh_px(), up yy_dh_py(), x his size),
+// and held there (tico.c yy_hc_carry's method: his position variables, the air's stage collision)
+void yy_dh_carry()
+{
+    int s;
+    float sc;
+    float k;
+    float tx;
+    float ty;
+    float x;
+    float y;
+    s = yy_dh_s;
+    if (s < 0 || s > 0x7 || (float)yy_dh_t < yy_dh_first() || (float)yy_dh_t > yy_dh_final_t() + 1.5f)
+    {
+        return;
+    }
+    if (WorkModuleF(0, 0x0f000023 + 0x4 * s) == 0.0f || WorkModuleF(0, 0x0f00005b + 0x8 * s) > 0.5f
+        || WorkModuleF(0, 0x0f000058 + 0x8 * s) < 0.5f)
+    {
+        return;
+    }
+    sc = yy_size();
+    k = 1.0f;
+    if (yy_dh_final_t() - (float)yy_dh_t > 1.0f)
+    {
+        k = 1.0f / (yy_dh_final_t() - (float)yy_dh_t);
+    }
+    tx = PostureModuleF(0x1) + PostureModuleF(0) * yy_dh_px() * sc;
+    ty = PostureModuleF(0x2) + yy_dh_py() * sc;
+    x = WorkModuleF(0, 0x0f000020 + 0x4 * s);
+    y = WorkModuleF(0, 0x0f000021 + 0x4 * s);
+    WorkModule(0, x + (tx - x) * k, 0x0f000020 + 0x4 * s);
+    WorkModule(0, y + (ty - y) * k, 0x0f000021 + 0x4 * s);
+    WorkModule(0, 5.0f, 0x0f0000a0 + 0x8 * (s + 0x3) + 0x6);
+}
+
+// this frame: did a hit of the move land since last frame (AttackModule 0x2727, hit since the status start, cleared
+// after by 0x2724: the small boxes' and the final Extra hitbox's), last frame's small box cleared (a new box re-hits: a
+// new hit log), this frame's small hit if one is due
 void yy_dh_hits()
 {
+    if (AttackModule(0x2727))
+    {
+        yy_dh_impact();
+        AttackModule(0x2724);
+    }
     if (yy_dh_on)
     {
         AttackModule(0x2719);
@@ -39868,7 +40178,7 @@ void yy_dh_hits()
     {
         return;
     }
-    yy_dh_box(yy_dh_dmg(yy_dh_k));
+    yy_dh_box(yy_dh_k);
     yy_dh_k += 0x1;
     yy_dh_on = 0x1;
 }
@@ -39878,6 +40188,7 @@ int yy_dh_loop()
 {
     int m;
     int k;
+    float o;
     m = MotionModule(0x7);
     if (m == 0x254)
     {
@@ -39892,6 +40203,8 @@ int yy_dh_loop()
         yy_dh_k = 0;
         yy_dh_on = 0;
         MotionModule(0x1, 0x266, 0, 1.0f);
+        MotionModule(0x4, yy_dh_rate());
+        AttackModule(0x2724);               // the hit record from 0 (the lunge was Highway Star's: none of his)
         yy_dh_hits();
         return 0;
     }
@@ -39901,156 +40214,93 @@ int yy_dh_loop()
     }
     yy_dh_t += 0x1;
     yy_dh_hits();
-    if (yy_dh_stand_off() && (float)yy_dh_t >= yy_dh_off_frame() && (float)yy_dh_t < yy_dh_off_frame() + 0.5f)
+    yy_dh_carry();
+    o = yy_dh_off_frame() / yy_dh_rate();   // ASBR's anm 13 at the motion's rate
+    if (yy_dh_stand_off() && (float)yy_dh_t >= o && (float)(yy_dh_t - 0x1) < o)
     {
         yy_set(0, 0.0f);                    // ASBR's ME_STAND_DISAPPEARANCE (0, 0): Stand off
     }
-    if (MotionModule(0x2712) && (yy_dh_k < yy_dh_count() || yy_dh_on) && global18 == 0)
+    if (MotionModule(0x2712) && ((float)yy_dh_t < yy_dh_final_t() + 2.0f || yy_dh_on) && global18 == 0)
     {
-        return 0x1;                         // (and the last box's frame: it is out until the next)
+        return 0x1;                         // (the final hit's window: its last frame held until it is over)
     }
     return 0;
 }
 
 // --- generated by tools/yuya_followups_acmd.py --c (ASBR PL_ANM_SPA_S_16 spa_09_hit's bullets): begin
-int yy_dh_count()
+// the follow-up's frame (from 0) ASBR's first bullets land on (game 17: bullet03 anm 6, bullet03 anm 6, bullet03 anm 6)
+float yy_dh_first()
 {
-    return 13;
+    return 16.0f;
 }
 
-// the follow-up's frame (from 0, its first frame) hit k lands on and its damage
-float yy_dh_frame(int k)
+// the 31 bullets' damage (ASBR's, x 0.4, as 13 hits two a tick: frames 17 - 31)
+float yy_dh_asbr_dmg()
 {
-    if (k == 0)
-    {
-        return 16.0f;    // game 17: bullet03 anm 6, bullet03 anm 6, bullet03 anm 6
-    }
-    if (k == 1)
-    {
-        return 17.0f;    // game 18: bullet03 anm 6, bullet03 anm 6
-    }
-    if (k == 2)
-    {
-        return 18.0f;    // game 19: bullet03 anm 6, bullet03 anm 6, bullet03 anm 6, bullet06 anm 6
-    }
-    if (k == 3)
-    {
-        return 19.0f;    // game 20: bullet06 anm 6, bullet04 anm 7, bullet04 anm 7, bullet04 anm 7
-    }
-    if (k == 4)
-    {
-        return 20.0f;    // game 21: bullet06 anm 6, bullet06 anm 6
-    }
-    if (k == 5)
-    {
-        return 21.0f;    // game 22: bullet05 anm 7, bullet05 anm 8
-    }
-    if (k == 6)
-    {
-        return 22.0f;    // game 23: bullet05 anm 8, bullet02 anm 8, bullet04 anm 9
-    }
-    if (k == 7)
-    {
-        return 23.0f;    // game 24: bullet04 anm 9, bullet04 anm 9, bullet01 anm 9
-    }
-    if (k == 8)
-    {
-        return 24.0f;    // game 25: bullet02 anm 8, bullet04 anm 9, bullet04 anm 9
-    }
-    if (k == 9)
-    {
-        return 25.0f;    // game 26: bullet01 anm 9, bullet01 anm 9
-    }
-    if (k == 10)
-    {
-        return 26.0f;    // game 27: bullet02 anm 8
-    }
-    if (k == 11)
-    {
-        return 27.0f;    // game 28: bullet02 anm 8
-    }
-    if (k == 12)
-    {
-        return 30.0f;    // game 31: bullet07 anm 12
-    }
-    return 9999.0f;
+    return 25.0f;
 }
 
-float yy_dh_dmg(int k)
+// ME_STAND_DISAPPEARANCE at anm 13 (game 24): the Stand off on this follow-up frame at rate 1 (yy_dh_stand_off)
+float yy_dh_off_frame()
 {
-    if (k == 0)
-    {
-        return 2.5f;
-    }
-    if (k == 1)
-    {
-        return 1.5f;
-    }
-    if (k == 2)
-    {
-        return 3.0f;
-    }
-    if (k == 3)
-    {
-        return 3.0f;
-    }
-    if (k == 4)
-    {
-        return 1.5f;
-    }
-    if (k == 5)
-    {
-        return 1.5f;
-    }
-    if (k == 6)
-    {
-        return 2.5f;
-    }
-    if (k == 7)
-    {
-        return 2.5f;
-    }
-    if (k == 8)
-    {
-        return 2.5f;
-    }
-    if (k == 9)
-    {
-        return 1.5f;
-    }
-    if (k == 10)
-    {
-        return 1.0f;
-    }
-    if (k == 11)
-    {
-        return 1.0f;
-    }
-    if (k == 12)
-    {
-        return 1.0f;
-    }
-    return 0.0f;
+    return 23.0f;
+}
+
+// 1219l, picked (G7_*): the small hits (MSC boxes), the motion's rate, the final hit's frame (the game
+// script's Extra_Special_Hitbox, FRAME 26.325: 7 % / 45 / KBG 60 / BKB 60, KBMin 81, KBMax 100, HitstunMul 1.5) and
+// the place the fighter is carried to for it ((forward, up) x his size)
+int yy_dh_small()
+{
+    return 5;
+}
+
+float yy_dh_gap()
+{
+    return 5.0f;
+}
+
+float yy_dh_small_dmg()
+{
+    return 3.5f;
 }
 
 int yy_dh_angle()
 {
-    return 361;
+    return 80;
 }
 
 int yy_dh_kbg()
 {
-    return 105;
+    return 100;
+}
+
+int yy_dh_fkb()
+{
+    return 40;
 }
 
 int yy_dh_bkb()
 {
-    return 30;
+    return 40;
 }
 
-// ME_STAND_DISAPPEARANCE at anm 13 (game 24): the Stand off on this follow-up frame (yy_dh_stand_off)
-float yy_dh_off_frame()
+float yy_dh_rate()
 {
-    return 23.0f;
+    return 0.65f;
+}
+
+float yy_dh_final_t()
+{
+    return 41.0f;
+}
+
+float yy_dh_px()
+{
+    return 14.0f;
+}
+
+float yy_dh_py()
+{
+    return 6.0f;
 }
 // --- generated: end
