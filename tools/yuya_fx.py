@@ -46,6 +46,14 @@ body/effect.bin and weapon/tico/effect.bin changed:
 
 msc-feet: the same change on a built tico effect.bin (one with the old ACMD prints): the carriers' prints dropped,
 their impacts kept on their frames (what `scripts` makes now). Run it on the pre-hitfx effect.bin, then hitfx.
+
+  python3 -I tools/yuya_fx.py hits-redo IN_EFFECT_DIR ECMN_XFBIN OUT_EFFECT_DIR
+  python3 -I tools/yuya_fx.py drop-lines IN_EFFECT_BIN OUT_EFFECT_BIN
+
+hits-redo (report 2026-12-19): a built bank's seven hit sets (PtcYuyaHit* / PtcYuyaInk*) made again in place from
+hit_pieces (the heavy ring as ASBR's thin line: the "yellow dial" fix), the textures nobody uses then dropped; only the
+.ptcl is written (the efc, the set indices and the shaders unchanged). drop-lines: every Smash AttackLine (0x100008D)
+taken out of an effect.bin (hitfx does it too now; ASBR draws no swing line).
 """
 import argparse
 import math
@@ -163,6 +171,17 @@ HIT_SLICES = 3           # a flipbook drawn as this many cells
 TEX_TINT = {'ecmn_spark05': (0.914, 0.533, 0.165), 'ecmn_spark06': (0.882, 0.412, 0.043),
             'ecmn_smoke_line00': (0.855, 0.855, 0.855)}         # alpha-weighted means (textures: #E9882A etc.)
 STAR05_CELLS = 4         # bd_hitsimble05: hit_effect00's 2 x 2 cells, one a sample (4 samples over the life)
+# The heavy hit's ring (bd_hitsimblering40f_00, report 2026-12-19). ASBR draws it as a thin line, white -> gold ->
+# orange, about 1.5 x a fighter's height across at its start and 1.8 x at its end, broken into arcs over its last third
+# (clip e3 2.87 - 3.24 s). The first build wrapped hitring00 (a strip of spikes over white) round a band from 0.55 to
+# 0.98 of the half size: a thick ring of teeth, at about half that size, held 40 frames (the "yellow dial" of the
+# report). The band and the base are fitted to the clip (ASBR's ring width and call scale are not in the data read):
+RING_BAND = (0.94, 0.985)  # the ring's inner / outer radius (of the half size): the texture's V across it
+RING_BASE = 27.0           # its billboard base at a call of 1 (x the call's HIT_SIZE 0.5: 27 -> 33 units across at
+#                            scale 2 -> 2.5, as clip e3 measures it against Yuya's 18.6 units)
+RING_TEX = 256             # its texture (a thin band needs more than the 128 of the others)
+RING_SLICES = 3            # its V scroll in three steps (the heavy flash set is then 16 emitters, eft's most)
+RING_V = -0.756            # the billboard's V offset at its life's end (21 samples of -0.0378: ecmn.xfbin's track)
 
 
 def _k(a, b, c):
@@ -221,8 +240,11 @@ def hit_pieces(level):
         ]
     if g == 3:
         flash += [
-            # bd_hitsimblering40f_00: hitring00 scrolled (V -0.038 a sample), white -> gold -> orange
-            dict(kind='bb', tex=['ring40_%d' % k for k in range(2)], life=40, scale=[(v, v) for v in (2, 2.5, 3)],
+            # bd_hitsimblering40f_00: hitring00 scrolled (V -0.038 a sample), white -> gold -> orange: a thin ring
+            # (RING_BAND) that breaks into arcs as the scroll leaves only the texture's spikes (report 2026-12-19:
+            # the thick toothed band drawn before was the "yellow dial")
+            dict(kind='bb', tex=['ring40_%d' % k for k in range(RING_SLICES)], life=40, base=RING_BASE,
+                 scale=[(v, v) for v in (2, 2.5, 3)],
                  colour=((1, 1, 1), (1, .851, .157), (.906, .467, 0)), alpha=(1.0, 1.0, 1.0), blend=1),
             # ptcl_line01: the line fan (spark05), 6 turned at random, x 3 -> 2.5 -> 3
             dict(kind='bb', tex='line01', life=20, base=8.7, scale=[(v, v) for v in (3, 2.5, 3)],
@@ -283,9 +305,10 @@ def mean_tint(img):
     return tuple(float(x) for x in (a[..., :3] * w).sum((0, 1)) / max(w.sum(), 1e-6) / 255.0)
 
 
-def raster(pos, uv, faces, tex, uvo=(0.0, 0.0), uvs=(1.0, 1.0), size=128, extent=None):
+def raster(pos, uv, faces, tex, uvo=(0.0, 0.0), uvs=(1.0, 1.0), size=128, extent=None, wrap=True):
     """a model's front view (x, y; its own units) as intensity: each triangle filled with the texture at its pixels' UV
-    (x uvs + uvo, wrapped), the layers added (an additive model) and clipped to 1. extent: the half size drawn"""
+    (x uvs + uvo, wrapped; wrap False: clamped to the texture's edge), the layers added (an additive model) and
+    clipped to 1. extent: the half size drawn"""
     pos = np.asarray(pos, float)
     ext = extent or float(np.abs(pos[:, :2]).max())
     xy = (pos[:, :2] / ext * 0.5 + 0.5) * (size - 1)
@@ -309,7 +332,10 @@ def raster(pos, uv, faces, tex, uvo=(0.0, 0.0), uvs=(1.0, 1.0), size=128, extent
             continue
         u = (l1 * uv[f[0], 0] + l2 * uv[f[1], 0] + l3 * uv[f[2], 0]) * uvs[0] + uvo[0]
         v = (l1 * uv[f[0], 1] + l2 * uv[f[1], 1] + l3 * uv[f[2], 1]) * uvs[1] + uvo[1]
-        val = bilinear(tex, u % 1.0, v % 1.0)
+        if wrap:
+            val = bilinear(tex, u % 1.0, v % 1.0)
+        else:
+            val = bilinear(tex, np.clip(u, 0.0, 1.0 - 0.5 / tex.shape[1]), np.clip(v, 0.0, 1.0))
         out[yy[m], xx[m]] += val[m]
     return np.clip(out, 0.0, 1.0)
 
@@ -361,7 +387,9 @@ def hit_textures(xfbin_path):
     for k in range(2):
         out['hshock_%d' % k] = polar(t['ecmn_shock00'], 0.25, 0.98, soft=0.25,
                                      vmap=uv_at(dict(uv=UV_SHOCK, life=16), (k + 0.5) / 2))
-        out['ring40_%d' % k] = polar(t['ecmn_hitring00'], 0.55, 0.98, repeats=2, vmap=(-0.038 * 20 * (k + 0.5) / 2, 1))
+    for k in range(RING_SLICES):
+        out['ring40_%d' % k] = polar(t['ecmn_hitring00'], RING_BAND[0], RING_BAND[1], size=RING_TEX,
+                                     vmap=(RING_V * (k + 0.5) / RING_SLICES, 1))
     # ptcl_hitsimble12 (7 ASBR frames): hitsimble13 with spark05 at UV offset (0 -> -1, -0.92 -> 0), UV scale
     # (1 -> 2, 1.8 -> 5) (its material curves 0, 1, 8, 9), the spikes' far half (z > 0) and near half together
     sp = intensity(tex['ecmn_spark05'])
@@ -712,8 +740,8 @@ HIT_SETS = ('PtcYuyaHitL', 'PtcYuyaHitM', 'PtcYuyaHitH', 'PtcYuyaHitRush', 'PtcY
             'PtcYuyaInkH')
 
 
-def hit_sets(p, ecmn, tmpl):
-    """the hit sets: {name: set index}; tmpl: {'add', 'alpha', 'dir'} template emitters"""
+def hit_set_emitters(p, ecmn, tmpl):
+    """{set name: (emitters, emitter names)} the hit sets' emitters; tmpl: {'add', 'alpha', 'dir'} template emitters"""
     tex, tint = hit_textures(ecmn)
     out = {}
     for level in (HIT_L, HIT_M, HIT_H, HIT_RUSH):
@@ -729,9 +757,43 @@ def hit_sets(p, ecmn, tmpl):
                     ems.append(hit_emitter(p, t, pc, tex[key], k, len(texs), tint.get(key)))
                     names.append(key)
             assert len(ems) <= 16, (name, len(ems))
-            out[name] = p.new_set(name, ems, names)
+            out[name] = (ems, names)
     assert sorted(out) == sorted(HIT_SETS), sorted(out)
     return out
+
+
+def hit_sets(p, ecmn, tmpl):
+    """the hit sets: {name: set index}; tmpl: {'add', 'alpha', 'dir'} template emitters"""
+    return {name: p.new_set(name, ems, names) for name, (ems, names) in hit_set_emitters(p, ecmn, tmpl).items()}
+
+
+def redo_hits(in_dir, ecmn, out_dir, log=print):
+    """a built bank (yuya.010d0000.ptcl in IN_DIR) with its seven hit sets' emitters made again from hit_pieces, in
+    place: the sets keep their index and name, so the .efc and every other set are unchanged (report 2026-12-19: the
+    heavy ring). The textures nothing points at any more are dropped. Only the .ptcl is written to OUT_DIR"""
+    import ptcl as P
+    stem = 'yuya.010d0000.ptcl'
+    p = P.Ptcl(open(os.path.join(in_dir, stem), 'rb').read())
+    shaders = p.shader_count()
+    tmpl = {'add': p.emitter_bytes(*find_emitter(p, *TEMPLATE_GLOW)),
+            'alpha': p.emitter_bytes(*find_emitter(p, *TEMPLATE_ALPHA)),
+            'dir': p.emitter_bytes(*find_emitter(p, *TEMPLATE_LINE))}
+    for name, (ems, names) in hit_set_emitters(p, ecmn, tmpl).items():
+        si = p.find_set(name)
+        new = []
+        for k, em in enumerate(ems):
+            em = bytearray(em)
+            struct.pack_into('>I', em, 0x38, p.add_name(names[k]))
+            new.append({'pos': 0, 'rt': (0, 0, 0), 'data': em})
+        log('%s (set %d): %d -> %d emitters' % (name, si, len(p.sets[si]['emitters']), len(new)))
+        p.sets[si]['emitters'] = new
+    p.dirty_layout = True
+    saved = p.drop_unused_textures()
+    assert p.shader_count() == shaders and not p.validate(), p.validate()[:3]
+    os.makedirs(out_dir, exist_ok=True)
+    open(os.path.join(out_dir, stem), 'wb').write(p.build())
+    log('hits-redo: %d sets, %d shaders, %d texture bytes dropped' % (len(p.sets), p.shader_count(), saved))
+    return p
 
 
 def null_emitter(p, tmpl):
@@ -2344,7 +2406,7 @@ def hitfx_script(kind, h, eff, game, rec, rig, log, bullet=False, rush=False):
             at += float(c.params[0])
         elif is_effect(c) and c.params and c.params[0] == IMPACT:
             impacts.append((at, c))
-    gone = (IMPACT, LINE) if has_trail else (IMPACT,)
+    gone = (IMPACT, LINE)       # ASBR draws no line on a swing without a trail (report 2026-12-19: drop_lines)
     rush_frames = []
     base = clean(esc, drop_ids(gone))
     if rush and pose:
@@ -2388,6 +2450,21 @@ def hitfx_script(kind, h, eff, game, rec, rig, log, bullet=False, rush=False):
     return '%d windows, %d trail / gion / arm items' % (len(windows) + (1 if bullet else 0),
                                                         sum(1 for _f, cs in items if cs and cs[0].name in (
                                                             'Sword_Glow', 'Graphic_Effect2')))
+
+
+def drop_lines(eff, log=print):
+    """Smash's AttackLine (0x100008D, made by `scripts` before the hit effects) dropped from every script of an
+    effect.bin, with the LAST_EFFECT_* after it and the blocks / loops around it shortened (clean): ASBR draws no
+    line on a swing whose animation has no trail (report 2026-12-19; hitfx keeps it out of new builds). The number of
+    commands dropped"""
+    n = 0
+    for h, sc in list(eff.scripts.items()):
+        k = sum(1 for c in sc if is_effect(c) and c.params and c.params[0] == LINE)
+        if k:
+            eff.scripts[h] = clean(sc, drop_ids((LINE,)))
+            n += k
+    log('drop-lines: %d AttackLine commands dropped' % n)
+    return n
 
 
 def records_by_script(kind, eff, table, hashes, recs):
@@ -2472,6 +2549,13 @@ def main():
     for k in ('base', 'out', 'rpx', 'model', 'motion', 'skeleton', 'tico_skeleton'):
         x.add_argument('--' + k.replace('_', '-'), required=True)
     x.add_argument('--motions', nargs='+', required=True, help="yuya_motions.py's json files (the clips and rates)")
+    dl = sub.add_parser('drop-lines', help="an effect.bin without Smash's AttackLine (report 2026-12-19)")
+    dl.add_argument('in_bin')
+    dl.add_argument('out_bin')
+    r = sub.add_parser('hits-redo', help="a built bank's seven hit sets made again (the .ptcl only; report 2026-12-19)")
+    r.add_argument('in_dir')
+    r.add_argument('xfbin')
+    r.add_argument('out_dir')
     f = sub.add_parser('feet', help="the Stand-off feet's models (EffYuyaFootmark / Sole / Stomp) and a built bank's "
                        "efc with the stomp's entry (0x34A003E) added if it lacks it (report 2026-12-19)")
     f.add_argument('in_efc')
@@ -2481,7 +2565,13 @@ def main():
     m.add_argument('in_bin')
     m.add_argument('out_bin')
     a = ap.parse_args()
-    if a.cmd == 'feet':
+    if a.cmd == 'drop-lines':
+        eff = acmd.ACMDFile.load(a.in_bin)
+        drop_lines(eff)
+        eff.save(a.out_bin)
+    elif a.cmd == 'hits-redo':
+        redo_hits(a.in_dir, a.xfbin, a.out_dir)
+    elif a.cmd == 'feet':
         import efc as EFC
         e = EFC.Efc(open(a.in_efc, 'rb').read())
         if len(e.entries) == (ID_FOOTSTOMP & 0xFFFF):

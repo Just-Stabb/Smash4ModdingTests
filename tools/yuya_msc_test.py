@@ -87,6 +87,14 @@ The Stand-off specials (README "Stand-off specials"):
      a whiff; the buffer (a press in the startup or hitlag fires on the first open frame, hitlag doesn't age it, 10
      frames, older dropped, no delay once open); the chained normals' VAR_20 0.6 (Highway Star's VAR_3), a chained
      smash's no charge, chained specials full knockback
+  UL the Stand-off up special's hits link (report 2026-12-19; upb_sim, also `--upb-trace OUT` for the frame-by-frame
+     table): in his hitlag (StopModule 1) he stands still (no step, no distance used, no frame counted); his flight
+     waits at its end until hit 3's window is over (motion frame 56); a fighter in hitstop / hitstun at hit 1 / hit 2
+     is marked (not Yuya, not a teammate, not one outside the box) and carried a 1 / (frames left) part of the way to
+     the next hit's place out of hitlag (none in his or its own hitstop), its collision the air's; the victim's path
+     simulated frame by frame (a medium body, Smash 4 hitlag, set knockback 50's 20 frames of hitstun, gravity) at 0 %
+     and 100 %, ground and air, tapped and full charge, up / diagonal / forward, with angle 367 giving it his motion,
+     nothing, or a 361-like push away (its effect is unconfirmed): all three hits land; the previous build's misses
   W  (with --base, the previous build) Stand on unchanged: the same Stand-on scenarios (every special: charges, Stand
      Rush, the command grab, the travel and ledge pull; the publish, the shifts; Highway Star's follow, split,
      travel, hit, hidden) run in both builds give the same calls (all but the reads), requests, motions, VARs, places
@@ -2636,6 +2644,8 @@ def standoff_hs_checks(path, cpath):
             n += 1
             if L.shared(1, 7) > 4.5:
                 break
+            L.mframe = min(L.mframe + L.rate, 57.0) if L.rate else L.mframe   # (its motion plays: report 2026-12-19's
+                                                                             # flight waits for motion frame 56)
         got.append((n, round(d / n, 3), L.vis))
     check('V up special, Stand off (bug 1216 G2): the flight at SPA_04\'s M (1 a frame, uncharged %g: 24 frames; was L '
           '0.5) - 2 (full %g: 70 frames; was 1.5), shown' % (HIO_MIN, HI_MAX),
@@ -3688,6 +3698,284 @@ def standon_same_checks(new_y, new_yc, old_y, old_yc, new_t, new_tc, old_t, old_
               not diff and len(a) == len(b), 'first differing frame %s' % diff[:1])
 
 
+# ---- UL: the Stand-off up special's three hits (report 2026-12-19, README "Up special (Stand off): hitlag and the carry")
+# HsOffSpecialHi's hits (tico game.bin after tools/yuya_upb_link_acmd.py; bone 0x7D1 = TransN, his feet; offsets and radii
+# x his size): (first motion frame, forward, up, radius, damage); each live 2 frames
+UPB_HITS = [(34.0, 7.5, 12.0, 4.63, 6.0), (44.0, 7.0, 12.0, 6.0, 6.0), (54.0, 5.5, 15.5, 6.0, 8.0)]
+UPB_STUN = 20                     # set knockback 50: 50 x 0.4 frames of hitstun (README "Up special (Stand off)")
+UPB_BODY = (3.0, 13.0, 4.0)       # the victim's body: a capsule from 3 to 13 over its feet, radius 4 (a medium fighter)
+UPB_GRAV, UPB_FALL, UPB_DECAY = 0.087, 1.5, 0.051   # its gravity / fall speed (Mario's), Smash 4's knockback decay a frame
+UPB_VICTIM = 2                    # its player slot (Yuya: 1)
+HITSTUN, HITSTOP = 0x0F000058, 0x0F00005B           # + 8 x slot (tools/position_vars_cave.py)
+
+
+class LumaUp(LumaSp):
+    """Highway Star with his hitlag (StopModule(1): self.stop frames)"""
+    def __init__(self, path, cpath):
+        LumaSp.__init__(self, path, cpath)
+        self.stop = 0
+
+    def sys(self, sid, a):
+        if sid == 0x30 and a and a[0] == 0x1:                 # StopModule(1): in hitlag
+            self.calls.append((sid, tuple(a)))
+            return int(self.stop > 0)
+        return LumaSp.sys(self, sid, a)
+
+
+def upb_hitlag(dmg):
+    """Smash 4's hitlag: floor(damage x 0.3846154 + 5) (hitlag multiplier 1)"""
+    return int(dmg * 0.3846154 + 5.0)
+
+
+def upb_touch(hx, hy, r, vx, vy):
+    lo, hi, br = UPB_BODY
+    cy = min(max(hy, vy + lo), vy + hi)
+    return math.hypot(hx - vx, hy - cy) < r + br
+
+
+def upb_sim(path, cpath, aim=(0.0, 1.0), dist=HIO_MIN, air=False, pct=0.0, push='367', hs_lag=True, scale=1.15,
+            x0=-40.0, frames=140, trace=None):
+    """the victim's path through the Stand-off up special, frame by frame, with the build's tico MSC moving Highway Star
+    (and, from this build, carrying the victim). Yuya at (x0, 0) on the stage (air: (x0, 60)), facing right, sends Highway
+    Star along aim over dist; the victim (slot 2) stands where hit 1 reaches on its first frame. Each game frame: his MSC
+    (pin / flight / carry: it reads the motion frame), the victim's own move (out of its hitstop: its speed, knockback
+    decay, gravity, the floor unless the carry gave it the air's collision), the hits live on that motion frame tested
+    against its body, then his motion frame + 1 out of hitlag. A hit: Smash 4 hitlag for both (hs_lag False: him none),
+    hits 1 / 2 20 frames of hitstun and a push (push '367': his motion over that frame, 0 on a hitbox's first; 'none';
+    'away': 50 x 0.03 at 45 degrees away from him); hit 3: done. pct: only hit 3's knockback reads it (hits 1 / 2 are set
+    knockback), noted in the trace. Returns (the hits that landed [(hit, motion frame, game frame)], the trace rows)"""
+    L = LumaUp(path, cpath)
+    L.run('func_43')
+    y0 = 60.0 if air else 0.0
+    L.stage = Stage.LINES
+    L.slot(1, x=x0, y=y0, on=0.0, claim=2.0, motion=0x23D, frame=HIO_HOLD, scale=scale)
+    L.frame()                                                  # pinned beside Yuya, his rising chop on Yuya's frame
+    hx, hy = L.pos[0], L.pos[1]
+    vx, vy = hx + UPB_HITS[0][1] * scale, (0.0 if not air else hy + (UPB_HITS[0][2] - 8.0) * scale)
+    svx, svy, stun, stop, in_air = 0.0, 0.0, 0, 0, air
+    L.slot(UPB_VICTIM, kind=0x3, x=vx, y=vy, lr=-1.0)
+    L.slot(1, x=x0, y=y0, on=0.0, claim=2.0, motion=0x23D, frame=HIO_HOLD, scale=scale, mode=3.0)
+    L.floats[SHARED + 8 + 4], L.floats[SHARED + 8 + 6] = aim[0] * dist, aim[1] * dist
+    landed, rows, last = [], [], None
+    for g in range(frames):
+        f = L.floats
+        f[POS + 4 * UPB_VICTIM], f[POS + 4 * UPB_VICTIM + 1] = vx, vy
+        f[HITSTUN + 8 * UPB_VICTIM], f[HITSTOP + 8 * UPB_VICTIM] = float(stun), 1.0 if stop > 0 else 0.0
+        f.pop(KIND + 8 * (UPB_VICTIM + 3) + 6, None)
+        before = L.pos
+        L.frame()
+        md = L.shared(1, 7)
+        if md < 3.5:                                           # (the launch is on the first frame)
+            L.slot(1, x=x0, y=y0, on=0.0, claim=2.0, motion=0x23D, frame=HIO_HOLD, scale=scale, mode=3.0)
+        cx, cy = f[POS + 4 * UPB_VICTIM], f[POS + 4 * UPB_VICTIM + 1]
+        carried = (cx, cy) != (vx, vy)
+        vx, vy = cx, cy
+        if f.get(KIND + 8 * (UPB_VICTIM + 3) + 6) == 5.0:
+            in_air = True
+        if stop > 0:
+            stop -= 1
+        else:
+            if stun > 0:
+                stun -= 1
+            vx, vy = vx + svx, vy + svy
+            sp = math.hypot(svx, svy)
+            if sp > 0:
+                k = max(sp - UPB_DECAY, 0.0) / sp
+                svx, svy = svx * k, svy * k
+            if in_air:
+                svy = max(svy - UPB_GRAV, -UPB_FALL)
+            if not air and vy < 0.0 and -70.0 <= vx <= 70.0:  # the stage's floor
+                vy, svy, in_air = 0.0, 0.0, False
+        mf = L.mframe
+        hit_now = None
+        if md > 3.5 and md < 4.5:
+            for n, (hf, fwd, up, r, dmg) in enumerate(UPB_HITS):
+                if hf <= mf < hf + 2.0 and n not in [h[0] for h in landed] and \
+                        upb_touch(L.pos[0] + L.lr * fwd * scale, L.pos[1] + up * scale, r * scale, vx, vy):
+                    hit_now = n
+                    landed.append((n, mf, g))
+                    lag = upb_hitlag(dmg)
+                    stop = lag
+                    if hs_lag:
+                        L.stop = lag + 1                       # (counted down below this frame)
+                    if n < 2:
+                        stun = UPB_STUN
+                        if push == '367':
+                            svx, svy = (0.0, 0.0) if mf == hf else (L.pos[0] - before[0], L.pos[1] - before[1])
+                        elif push == 'away':
+                            svx, svy = L.lr * 1.5 * math.cos(math.pi / 4), 1.5 * math.sin(math.pi / 4)
+                        else:
+                            svx, svy = 0.0, 0.0
+                        in_air = in_air or svy > 0
+                    break
+        if trace is not None:
+            rows.append((g, round(mf, 1), L.stop > 0, round(L.pos[0], 2), round(L.pos[1], 2), round(vx, 2), round(vy, 2),
+                         carried, stun, stop, hit_now, md))
+        if hit_now == 2 or md > 4.5:
+            break
+        if L.stop > 0:
+            L.stop -= 1
+        elif L.rate:
+            L.mframe += L.rate
+        last = md
+    if trace is not None:
+        trace.append(rows)
+    return landed, rows
+
+
+UPB_CASES = [(pct, air, name, dist, aim)
+             for pct in (0.0, 100.0) for air in (False, True)
+             for name, dist in (('tapped', HIO_MIN), ('charged', HI_MAX))
+             for aim in ((0.0, 1.0), (0.7071, 0.7071), (1.0, 0.0))]
+
+
+def upb_link_checks(path, cpath, base=None, trace_out=None):
+    """UL: the Stand-off up special's hits link"""
+    sc = 1.15
+    # hitlag: he stands still
+    L = LumaUp(path, cpath)
+    L.run('func_43')
+    L.slot(1, x=0.0, y=60.0, on=0.0, claim=2.0, motion=0x23D, frame=HIO_HOLD, scale=sc)
+    L.frame()
+    L.slot(1, x=0.0, y=60.0, on=0.0, claim=2.0, motion=0x23D, frame=HIO_HOLD, scale=sc, mode=3.0)
+    L.floats[SHARED + 8 + 4], L.floats[SHARED + 8 + 6] = 0.0, HIO_MIN
+    L.frame()
+    p1 = L.pos
+    L.mframe += 1.0
+    L.stop = 7
+    ps = []
+    for _ in range(7):
+        L.frame()
+        ps.append(L.pos)
+        L.stop -= 1
+    L.frame()
+    check('UL in his hitlag (StopModule 1, 7 frames) he stands still, no distance used, no frame counted; then on at '
+          '1 x %g' % sc, all(p == p1 for p in ps) and near(L.pos, (p1[0], p1[1] + sc, p1[2]))
+          and L.G('yy_tv_t') == 2, str((p1, ps[-1], L.pos, L.G('yy_tv_t'))))
+    # the end waits for hit 3
+    got = []
+    for d, lr in ((HIO_MIN, 1.0), (HIO_MIN, -1.0)):
+        L = LumaUp(path, cpath)
+        L.run('func_43')
+        L.slot(1, x=0.0, y=60.0, lr=lr, on=0.0, claim=2.0, motion=0x23D, frame=HIO_HOLD, scale=sc)
+        L.frame()
+        L.slot(1, x=0.0, y=60.0, lr=lr, on=0.0, claim=2.0, motion=0x23D, frame=HIO_HOLD, scale=sc, mode=3.0)
+        L.floats[SHARED + 8 + 4], L.floats[SHARED + 8 + 6] = 0.0, d
+        end, n, ys = None, 0, []
+        while n < 200:
+            L.frame()
+            ys.append(L.pos[1])
+            n += 1
+            if L.shared(1, 7) > 4.5:
+                end = L.mframe
+                break
+            L.mframe = min(L.mframe + L.rate, 57.0) if L.rate else L.mframe
+        got.append((n, end, round(ys[-1] - 60.0, 3)))
+    want = (23, 56.0, round(HIO_MIN + UP * sc, 3))          # (from his pinned place: Yuya's + UP x his size)
+    check('UL the uncharged flight (%g at 1 x %g: 20.4 frames) waits at its end until hit 3\'s window is over (motion '
+          'frame 56), then ends (mode 6); facing right and left' % (HIO_MIN, sc),
+          all(g[0] == want[0] and g[1] == want[1] and abs(g[2] - want[2]) < 0.05 for g in got), str(got))
+    # marking and the carry
+    def flight(victims, teams=None, frame=34.0, stop=0, stun=20.0, hstop=0.0):
+        L = LumaUp(path, cpath)
+        L.run('func_43')
+        L.slot(1, x=0.0, y=0.0, on=0.0, claim=2.0, motion=0x23D, frame=HIO_HOLD, scale=sc)
+        L.frame()
+        for s, (x, y) in victims.items():
+            L.slot(s, kind=0x3, x=x, y=y, lr=-1.0)
+            L.floats[HITSTUN + 8 * s], L.floats[HITSTOP + 8 * s] = stun, hstop
+        if teams:
+            L.teams.update(teams)
+        L.slot(1, x=0.0, y=0.0, on=0.0, claim=2.0, motion=0x23D, frame=HIO_HOLD, scale=sc, mode=3.0)
+        L.floats[SHARED + 8 + 4], L.floats[SHARED + 8 + 6] = 0.0, HI_MAX
+        L.stop = stop
+        L.frame()
+        return L
+    L = flight({2: (0.0, 0.0), 3: (60.0, 0.0), 4: (2.0, 3.0)}, teams={4: 1, 1: 1})
+    L.floats[POS + 8], L.floats[POS + 9] = 0.0, 0.0           # (the launch frame carried it already)
+    L.mframe = 36.0
+    L.frame()
+    m = L.G('yy_hc_mask')
+    tx, ty = L.pos[0] + 7.0 * sc, L.pos[1] + 4.0 * sc
+    want = (0.0 + (tx - 0.0) / 8.0, 0.0 + (ty - 0.0) / 8.0)
+    got = (L.floats[POS + 8], L.floats[POS + 9])
+    check('UL hit 1: the one in hitstun in the box marked (slot 2), not the one 60 away (3) nor Yuya\'s teammate (4); on '
+          'frame 36 it is moved 1 / 8 of the way to hit 2\'s place (7, 12 - 8 up x %g), the air\'s collision; the others '
+          'stay' % sc, m == 0x4 and near(got, want) and L.floats.get(KIND + 8 * 5 + 6) == 5.0
+          and (L.floats[POS + 12], L.floats[POS + 13]) == (60.0, 0.0) and (L.floats[POS + 16], L.floats[POS + 17]) ==
+          (2.0, 3.0), str((hex(m), got, want)))
+    L.stop = 3
+    L.floats[POS + 8], L.floats[POS + 9] = 1.0, 1.0
+    L.frame()
+    check('UL none moved in his hitlag', (L.floats[POS + 8], L.floats[POS + 9]) == (1.0, 1.0))
+    L.stop = 0
+    L.floats[HITSTOP + 16] = 1.0
+    L.frame()
+    check('UL none moved in its own hitstop', (L.floats[POS + 8], L.floats[POS + 9]) == (1.0, 1.0))
+    L.floats[HITSTOP + 16] = 0.0
+    L.mframe = 44.0
+    L.frame()
+    check('UL on hit 2\'s frame all the way to its place', near((L.floats[POS + 8], L.floats[POS + 9]),
+          (L.pos[0] + 7.0 * sc, L.pos[1] + 4.0 * sc)), str(((L.floats[POS + 8], L.floats[POS + 9]), L.pos)))
+    L.mframe = 50.0
+    L.frame()
+    x0, y0 = L.floats[POS + 8], L.floats[POS + 9]
+    L.frame()
+    tx, ty = L.pos[0] + 5.5 * sc, L.pos[1] + 7.5 * sc
+    check('UL after hit 2: towards hit 3\'s place (5.5, 15.5 - 8 up), 1 / 4 of the way on frame 50',
+          near((L.floats[POS + 8], L.floats[POS + 9]), (x0 + (tx - x0) / 4.0, y0 + (ty - y0) / 4.0)),
+          str(((L.floats[POS + 8], L.floats[POS + 9]), (tx, ty))))
+    L.floats[HITSTUN + 16] = 0.0
+    L.floats[POS + 8], L.floats[POS + 9] = 1.0, 1.0
+    L.frame()
+    check('UL out of hitstun: no longer carried', (L.floats[POS + 8], L.floats[POS + 9]) == (1.0, 1.0))
+    L = flight({2: (0.0, 0.0)}, stun=0.0)
+    L.mframe = 36.0
+    L.frame()
+    check('UL a fighter not in hitstop / hitstun: not marked', L.G('yy_hc_mask') == 0, str(L.G('yy_hc_mask')))
+    L = flight({2: (0.0, 0.0)})
+    L.gset('yy_hc_mask', 0)
+    L.mframe = 40.0
+    L.frame()
+    check('UL between the hits\' windows (frame 40) nobody is marked', L.G('yy_hc_mask') == 0, str(L.G('yy_hc_mask')))
+    # the simulation
+    tr = [] if trace_out else None
+    bad, base_bad, n = [], [], 0
+    for pct, air, name, dist, aim in UPB_CASES:
+        for push in ('367', 'none', 'away'):
+            for lag in (True, False):
+                landed, rows = upb_sim(path, cpath, aim=aim, dist=dist, air=air, pct=pct, push=push, hs_lag=lag,
+                                       trace=tr)
+                n += 1
+                if [h[0] for h in landed] != [0, 1, 2]:
+                    bad.append((pct, air, name, aim, push, lag, landed))
+                if base and push == '367' and lag:
+                    bl, _ = upb_sim(base[0], base[1], aim=aim, dist=dist, air=air, pct=pct, push=push, hs_lag=lag)
+                    if [h[0] for h in bl] != [0, 1, 2]:
+                        base_bad.append((pct, air, name, aim, [h[0] for h in bl]))
+    check('UL simulated (0 %% / 100 %%, ground / air, tapped / full charge, up / diagonal / forward, 367 his motion / '
+          'nothing / pushed away, his hitlag or none: %d runs): hits 1, 2 and 3 all land' % n, not bad, str(bad[:4]))
+    if base:
+        check('UL the previous build (367 as his motion, his hitlag): hit 2 / 3 missed in %d of %d of the same flights'
+              % (len(base_bad), len(UPB_CASES)), len(base_bad) == len(UPB_CASES), str(base_bad[:4]))
+    if trace_out:
+        with open(trace_out, 'w') as fh:
+            fh.write('game frame, motion frame, his hitlag, his x, y, victim x, y, carried, its hitstun, its hitstop, hit, '
+                     'mode\n')
+            k = 0
+            for pct, air, name, dist, aim in UPB_CASES:
+                for push in ('367', 'none', 'away'):
+                    for lag in (True, False):
+                        rows = tr[k]
+                        k += 1
+                        if push != '367' or not lag:
+                            continue
+                        fh.write('\n== %g %%, %s, %s (%g), aim (%g, %g), 367 his motion, his hitlag\n'
+                                 % (pct, 'air' if air else 'ground', name, dist, aim[0], aim[1]))
+                        for r in rows:
+                            fh.write(' '.join(str(v) for v in r) + '\n')
+
+
 def main():
     a = sys.argv[1:]
     base, vl = None, None
@@ -3695,6 +3983,10 @@ def main():
         i = a.index('--vl')
         vl, a = a[i + 1], a[:i] + a[i + 2:]
     load_vl(vl)
+    upb_trace = None
+    if '--upb-trace' in a:
+        i = a.index('--upb-trace')
+        upb_trace, a = a[i + 1], a[:i] + a[i + 2:]
     if '--base' in a:
         i = a.index('--base')
         base, a = a[i + 1:i + 5], a[:i]
@@ -3721,6 +4013,8 @@ def main():
     if 'yy_gb_step' in open(tc).read():
         glide_checks(a[1], tc)
         followup_checks(a[0], yc, a[1], tc)
+    if 'yy_hc_carry' in open(tc).read():
+        upb_link_checks(a[1], tc, (base[1], base[3]) if base else None, upb_trace)
     if base:
         standon_same_checks(a[0], yc, base[0], base[2], a[1], tc, base[1], base[3])
     print('%d failed' % len(FAILS))

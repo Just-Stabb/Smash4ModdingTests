@@ -2007,6 +2007,41 @@ def check_weapon_custom_source(name, rep):
                 'way (find the caster in the article: weapons/shot.c, placed.c pl_marked_hero)' % (name, name, '; '.join(hits[:4])))
 
 
+def check_article_travel_hitlag(name, rep, srcs=None):
+    """W11: an article's MSC flying it (PostureModule 0x2714 from its own position globals) with a per-frame counter
+    (frames / distance: a global += 0x1 or -= ...) and no StopModule(0x1) in that function, its callers or the functions
+    it calls: the flight runs through the article's hitlag while its ACMD hits, its motion and the victim stand still,
+    so a multi-hit move leaves its victim behind and its later hits miss, and the counter eats the move's length (Yuya's
+    Stand-off up special, report 2026-12-19: "Up special doesn't connect into its other hits"; tico.c yy_travel now
+    holds in hitlag). A function that may move in hitlag says `hitlag-ok` in a comment"""
+    if srcs is None:
+        srcs = sorted(glob.glob(os.path.join(ROOT, 'fighters', name, 'weapons', '*.c')))
+    for src in srcs:
+        text = open(src).read()
+        gl = set(re.findall(r'(?m)^(?:int|float) (\w+);', text))
+        fns = {m.group(1): m.group(2) for m in re.finditer(r'\n(?:void|int|float) (\w+)\([^)]*\)\s*\{(.*?)\n\}', text,
+                                                            re.S)}
+        hits = []
+        for n, body in fns.items():
+            m = re.search(r'PostureModule\(0x2714, (\w+)', body)
+            if not m or m.group(1) not in gl:
+                continue
+            cnt = [g for g in re.findall(r'\b(\w+) (?:\+= 0x1;|-= )', body) if g in gl] + \
+                [g for g in re.findall(r'\b(\w+) = \1 [+-] ', body) if g in gl]
+            if not cnt:
+                continue
+            near = [body] + [b for c, b in fns.items() if re.search(r'\b%s\(' % n, b)] + \
+                [fns[c] for c in fns if c != n and re.search(r'\b%s\(' % c, body)]
+            if any('StopModule(0x1)' in b or 'hitlag-ok' in b for b in near):
+                continue
+            hits.append('%s (%s)' % (n, cnt[0]))
+        if hits:
+            rep.add('WARN', 'W11 article-travel-hitlag', '%s: %s fly the article from MSC with a frame / distance count '
+                    'and no StopModule(0x1): in its hitlag it flies on while its hits, motion and victim stand still, '
+                    'so the next hits miss (Yuya\'s up special, report 2026-12-19): hold it in hitlag (tico.c '
+                    'yy_travel), or say hitlag-ok' % (os.path.relpath(src, ROOT), ', '.join(hits[:4])))
+
+
 LEAK_SPAN = 60      # E12: a following effect whose particles last this long after it starts outlives a cut-short move
 
 
@@ -5883,6 +5918,7 @@ def main():
     check_weapon_custom_clamp(inst, a.name, rec, rep)
     check_weapon_kind_compares(inst, a.name, rep)
     check_weapon_custom_source(a.name, rep)
+    check_article_travel_hitlag(a.name, rep)
     check_weapon_endless_effects(inst, a.name, rec, vanilla, rep)
     check_body_effect_leaks(inst, a.name, rec, rep)
     check_base_effects(inst, a.name, rec, rep)
