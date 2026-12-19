@@ -3115,3 +3115,49 @@ line 2 may show the same name, as the host's own plate may).
 2. Check: no heart on any plate; each player's name and picture on both PCs. `[wp] 0225 ...` lines in smash4_probe.log (each plate's
    station, whose, the kinds held, what was given).
 3. Send both Save logs zips.
+
+## 39. Mii Fighters in the room's rollback battles (patch 0235)
+
+### 39.1 What was asked
+
+"Can you add Mii compatibility to Rollback?" Today: "if a Mii Fighter is picked in rollback there's a desync on frame 1. That's
+all." No online files to dump (no FFL system files either), no Nintendo / Pretendo servers, no input delay.
+
+### 39.2 As read (cross_f v288 and be400445: the same 45 words in both; none at an import relocation)
+
+- PLAYERINFO's builder 0x03012D34 gives a Mii Fighter (0x028E2524 on the SEL's UI id) the id slot + 1 (0x0309EFF8), copies that id's
+  0x60-byte Mii from the Mii buffer table `[0x102F7350]` (0x033F7F14) into +0x168, stores the id at +0x1C8, the SEL's equipment at
+  +0x1CA - +0x1CF and specials at +0x1D0 - +0x1D3, then the custom stats +0x1D8 - +0x29C. The fighters read +0x1C8 - +0x1CE and the
+  table by that id.
+- The select's pick writes this console's own player's entry (0x0204C2F8 - 0x0204C32C: the save's Mii Fighter record, a plain copy).
+  The other stations' Miis come only through the room's record part 3, which the sender fills only with a Mii FFL accepts
+  (0x029E9188 -> 0x0377DC00: 4 without FFL's manager `[0x1044D348]`) and the receiver writes only after FFL converts it (0x0290DFF4 /
+  0x0290E00C). Cemu has no FFLResHigh.dat, so FFL never starts: each PC builds the other player's Mii Fighter from its own stale
+  entry, and the fighters differ at frame 1.
+- 0225's P1 (the waiting plate's picture: the other PC's hello Mii in the station's kind 1 storage, not held) doesn't reach this path.
+
+### 39.3 What 0235 does (`Smash4MiiFighters.inl`)
+
+- Each PC sends its own player's PLAYERINFO entry ('F' on the room link, texts zeroed) whenever it changes in phases 7 - 9 before the
+  mark, and again right before 'S' / 's' (ordered: it arrives before the agreement).
+- At M1 and at the input copy (P1) the other PC's Mii Fighter gets its own PC's PLAYERINFO +0x168 - +0x29F and table entry; a kind that
+  differs writes nothing (a WARNING); no 'F' writes nothing (a WARNING). This PC's own player is never touched.
+- What was replaced is put back when the friend sequence leaves the battle; the save is never written. No hook, nothing in a battle
+  frame. `CEMU_SMASH4_ROOM_MII` = owner (default) / game.
+
+### 39.4 Proven vs inferred
+
+**Proven** (TestMiiFighters0235, on the code as read): with two PCs modelled, the first-frame fighters agree with 0235 and differ
+without it; the restore, the save untouched, a mismatch, a leave mid-select, a late 'F', a bad 'F', a non-Mii pick.
+
+**Inferred until the run:** the waiting stage's own entry has the battle's +0x168 - +0x29F (P1 writes again if the game rebuilds it);
+M1 comes before anything in the battle reads the Mii (0197's point too); the head's drawing (FFL's) is the picture only.
+
+### 39.5 The field run
+
+1. Both PCs: the 0235 build. Host a room, join it, each pick a Mii Fighter (then one Mii Fighter against a non-Mii fighter, and a
+   rematch with a different Mii Fighter).
+2. Check: no desync at frame 1 (the G lines / `[det]` agree), the same Mii and size for each player on both PCs. `[rm] 0235` lines
+   in smash4_probe.log: each 'F' sent / taken, "the room match K's Mii Fighters at phase 9's enter (M1): ...", "this PC's own data
+   put back" after the results; back on the select, each PC's own Mii Fighter as before.
+3. Send both Save logs zips.

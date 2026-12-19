@@ -1,0 +1,613 @@
+diff --git a/src/Cafe/Smash4/Smash4MiiFighters.inl b/src/Cafe/Smash4/Smash4MiiFighters.inl
+new file mode 100644
+index 00000000..c831c41d
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4MiiFighters.inl
+@@ -0,0 +1,489 @@
++// ============================================================================================================================================
++// patch 0235: Mii Fighters in the room's rollback battles (the user: "if a Mii Fighter is picked in rollback there's a desync on frame 1").
++// Read in cross_f v288 and be400445 (every word in s_mfWords the same in both, none at an import relocation):
++//  - PLAYERINFO's builder 0x03012D34 asks 0x028E2524(the UI id, 0x030130D4 / 0x030130D8) whether the pick is a Mii Fighter; when it is,
++//    +0x65 = 1, the Mii id is the slot + 1 (0x030131FC bl 0x0309EFF8: addi r3, r3, 1), the Mii's 0x60 bytes come from the game's Mii buffer
++//    table [0x102F7350] (0x03013210 bl 0x033F7F14: [[t]] +0x10 + id x 0x60) into PLAYERINFO +0x168 (0x03013218 - 0x03013220), +0x1C8 = the
++//    id (0x03013224), +0x1CA / +0x1CC / +0x1CE the SEL's equipment +0x1A / +0x1C / +0x1E, +0x1D0 - +0x1D3 its specials +0xC - +0xF
++//    (0x03013228 - 0x0301325C); the custom stat floats +0x1D8 - +0x29C follow (0x03012270 / 0x03012BE0). The battle's fighters are made from
++//    PLAYERINFO +0x1C8 - +0x1CE (0x02E4DD54 - 0x02E4DD6C, 0x02FCCE98 - 0x02FCCEBC, 0x02FCD1AC - 0x02FCD1D4, 0x02FF15DC, 0x02FF169C), the Mii
++//    by its id from the same table
++//  - the table's entry for a slot is this console's own memory: the select's pick copies the Mii Fighter's Mii into it (0x0204C2F8 - 0x0204C32C:
++//    the save's Mii Fighter record [0x102F72DC] 0x029369A8, its Mii 0x02939674, 0x0309E934 -> 0x033F7EB4, a plain copy: no FFL needed).
++//    The game's own online copy of a station's Miis (the record part 3, 4 x 0x88 bytes: 0x029E911C -> 0x029E9020 -> 0x029E3A00) is made only
++//    from a Mii FFL accepts (0x029E9188 bl 0x033F7F6C -> 0x0377DC00, which returns 4 without FFL's manager [0x1044D348], 0x0377DC24 -
++//    0x0377DC40); otherwise the part is zeros (0x029E91BC - 0x029E91C4). The receiving console converts it back (0x0290DFF4 bl 0x033F8384)
++//    and writes its table only when that works (0x0290DFFC / 0x0290E00C). Cemu has no FFL resources (FFLResHigh.dat is a system title:
++//    0184's Mii diagnosis), so FFL's manager is never made (0x037863B4 - 0x037863BC) and the other PC's Mii never arrives: each PC builds
++//    the other player's Mii Fighter from whatever its own table holds for that slot (its PLAYERINFO +0x168 differs), and the first frame's
++//    fighters differ
++//  - the rule (the owner's data is the truth for its own player, as the host's are for the rules): each PC sends its own player's
++//    PLAYERINFO entry (the texts zeroed, as 0199's "~pi" keys) to the other PC as 'F' on the room link, each time it changes in the waiting
++//    stage and again right before the room match's 'S' / 's' (the link is ordered: the 'F' is there before the agreement M1 waits for).
++//    At M1 (phase 9's enter: PLAYERINFO complete, MeleeScene not made yet: nothing in the battle has read it) and again at the input copy
++//    (0192's P1), the other PC's Mii Fighter's PLAYERINFO +0x168 - +0x29F (the Mii, its id, the equipment, the specials, the custom stats)
++//    become its own PC's, and the table's entry for its id its own PC's Mii. A fighter kind that differs is a mismatch: nothing written
++//  - this PC's own data back: what M1 replaced (PLAYERINFO's bytes and the table's entry) is put back when the friend sequence leaves the
++//    battle (the room's select, a leave); nothing goes into the save (the save's Mii Fighter records [0x102F72DC] are never written)
++// No hook, nothing in a battle frame: no input delay, no buffering. CEMU_SMASH4_ROOM_MII=owner (the default) / game (nothing sent or written:
++// the base game's, the desync on frame 1)
++// ============================================================================================================================================
++constexpr uint32 RB_MF_DB_PTR = 0x102F7350;         // the Mii buffer table: [[p]] +0x10 the entries (0x60 bytes each), +0x74 their count
++constexpr uint32 RB_MF_DB_ARR = 0x10, RB_MF_DB_CNT = 0x74, RB_MF_MII = 0x60;
++constexpr uint32 RB_MF_PI_MII = 0x168, RB_MF_PI_ID = 0x1C8, RB_MF_PI_EQUIP = 0x1CA, RB_MF_PI_SPECIALS = 0x1D0, RB_MF_PI_END = 0x2A0;
++constexpr uint32 RB_MF_PI_CUSTOM = 0x65;            // PLAYERINFO +0x65: 1 for a Mii Fighter (0x030131F8)
++constexpr uint32 RB_MF_SPAN = RB_MF_PI_END - RB_MF_PI_MII;
++constexpr uint32 RB_MF_FFL = 0x1044D348;            // FFL's manager (0x03785C9C): 0 when FFL never started (no resources)
++constexpr uint8 RB_MF_MSG = 'F', RB_MF_VERSION = 1;
++// 'F': [0] 'F', [1] the version, [2] the slot, [3] the flags (bit 0 FFL's manager up on the sender, bit 1 its table's entry the same as its
++// PLAYERINFO +0x168), [4, 8) the sender's serial (BE), [8, 8 + 0x3A0) its PLAYERINFO entry (texts zeroed), then a 64-bit hash of all before
++constexpr uint32 RB_MF_HEAD = 8, RB_MF_MSG_SIZE = RB_MF_HEAD + RB_PLAYERINFO_STRIDE + 8;
++constexpr uint8 RB_MF_F_FFL = 1, RB_MF_F_DB_SAME = 2;
++static const RbF2Word s_mfWords[] = {
++	{ 0x030130C8, 0x38800060, "li r4, 0x60: 0x03012D34: PLAYERINFO +0x168 cleared" },
++	{ 0x030130CC, 0x387D0168, "addi r3, r29, 0x168" },
++	{ 0x030130D4, 0x887C0007, "lbz r3, 7(r28): the SEL's UI id" },
++	{ 0x030130D8, 0x4B8CF44D, "bl 0x28e2524: a Mii Fighter?" },
++	{ 0x030130E0, 0x7C7F1B78, "mr r31, r3" },
++	{ 0x030131EC, 0x41820074, "beq 0x3013260: not a Mii Fighter: no Mii" },
++	{ 0x030131FC, 0x4808BDFD, "bl 0x309eff8: the Mii id of the slot" },
++	{ 0x0309EFF8, 0x38630001, "addi r3, r3, 1: 0x0309EFF8: the slot + 1" },
++	{ 0x0309EFFC, 0x4E800020, "blr" },
++	{ 0x03013204, 0x3C60102F, "lis r3, 0x102f" },
++	{ 0x0301320C, 0x80637350, "lwz r3, 0x7350(r3): the Mii buffer table [0x102F7350]" },
++	{ 0x03013210, 0x483E4D05, "bl 0x33f7f14: its entry for the id" },
++	{ 0x03013218, 0x387D0168, "addi r3, r29, 0x168: copied into PLAYERINFO +0x168" },
++	{ 0x0301321C, 0x38A00060, "li r5, 0x60" },
++	{ 0x03013224, 0xB3FD01C8, "sth r31, 0x1c8(r29): PLAYERINFO +0x1C8 the id" },
++	{ 0x03013228, 0xA19C001A, "lhz r12, 0x1a(r28): the SEL's equipment" },
++	{ 0x0301322C, 0xB19D01CA, "sth r12, 0x1ca(r29)" },
++	{ 0x03013238, 0x899C001E, "lbz r12, 0x1e(r28)" },
++	{ 0x0301323C, 0xB19D01CE, "sth r12, 0x1ce(r29)" },
++	{ 0x03013240, 0x899C000C, "lbz r12, 0xc(r28): the SEL's specials" },
++	{ 0x03013244, 0x999D01D0, "stb r12, 0x1d0(r29)" },
++	{ 0x0301325C, 0x999D01D3, "stb r12, 0x1d3(r29)" },
++	{ 0x033F7F14, 0x81830000, "lwz r12, 0(r3): 0x033F7F14 (the table's entry)" },
++	{ 0x033F7F18, 0x1C040060, "mulli r0, r4, 0x60" },
++	{ 0x033F7F1C, 0x816C0010, "lwz r11, 0x10(r12): the entries at +0x10" },
++	{ 0x033F7EB4, 0x81830000, "lwz r12, 0(r3): 0x033F7EB4 (an entry written)" },
++	{ 0x033F7EB8, 0x810C0074, "lwz r8, 0x74(r12): the count at +0x74" },
++	{ 0x033F7ED0, 0x1C040060, "mulli r0, r4, 0x60" },
++	{ 0x033F7ED4, 0x818C0010, "lwz r12, 0x10(r12)" },
++	{ 0x0204C2F8, 0x806372DC, "lwz r3, 0x72dc(r3): the select's pick: the save's Mii Fighter records" },
++	{ 0x0204C304, 0x488EA6A5, "bl 0x29369a8: the record" },
++	{ 0x0204C31C, 0x488ED359, "bl 0x2939674: its Mii" },
++	{ 0x0204C32C, 0x49052609, "bl 0x309e934: into the table (this console's own)" },
++	{ 0x0309E950, 0x80637350, "lwz r3, 0x7350(r3): 0x0309E934" },
++	{ 0x0309E954, 0x48359561, "bl 0x33f7eb4" },
++	{ 0x029E9188, 0x48A0EDE5, "bl 0x33f7f6c: the room's station Miis: a Mii FFL accepts?" },
++	{ 0x029E918C, 0x2C030000, "cmpwi r3, 0" },
++	{ 0x029E91C4, 0x48A175BD, "bl 0x3400780: else the part cleared" },
++	{ 0x029E91E8, 0x4BFFFE39, "bl 0x29e9020: the record's part 3" },
++	{ 0x033F7FA0, 0x48385C61, "bl 0x377dc00: 0x033F7F6C asks FFL" },
++	{ 0x0377DC24, 0x48008075, "bl 0x3785c98: FFL's manager made?" },
++	{ 0x0377DC40, 0x38600004, "li r3, 4: not made: refused" },
++	{ 0x03785C9C, 0x818CD348, "lwz r12, -0x2cb8(r12): FFL's manager [0x1044D348]" },
++	{ 0x0290DFF4, 0x48AEA391, "bl 0x33f8384: the receiver's conversion of a station's Mii" },
++	{ 0x0290E00C, 0x48AE9EA9, "bl 0x33f7eb4: into its table only when it worked" },
++};
++
++struct MfBlock
++{
++	bool have = false;
++	uint8 slot = 0, flags = 0;
++	uint32 serial = 0;
++	double t = 0;
++	uint8 e[RB_PLAYERINFO_STRIDE] = {};
++};
++struct MfSaved
++{
++	bool have = false, dbHave = false;
++	uint32 id = 0;
++	uint8 pi[RB_MF_SPAN] = {};
++	uint8 db[RB_MF_MII] = {};
++};
++static bool s_mfWanted = true;                       // CEMU_SMASH4_ROOM_MII=owner (the default) / game
++static bool s_mfOn = false;
++static MfBlock s_mfOwn;                              // (the game thread) this PC's own player's entry as last made
++static MfBlock s_mfOwnL;                             // (s_fp7Mu) the same, for the senders
++static MfBlock s_mfPeer[8];                          // (s_fp7Mu) the other PC's players' entries, by slot (their last 'F')
++static MfSaved s_mfSaved[8];                         // (the game thread) what M1 replaced, put back after the battle
++static uint32 s_mfSerial = 0, s_mfSent = 0, s_mfGot = 0, s_mfBad = 0, s_mfApplied = 0, s_mfSame = 0, s_mfMismatch = 0, s_mfMissing = 0;
++static uint32 s_mfRestored = 0, s_mfLines = 0, s_mfLate = 0;
++static std::string s_mfLast;
++
++static bool MfIsMii(uint8 kind) { return kind <= 2; }
++static std::string MfKindText(uint8 kind)
++{
++	static const char* const names[] = { "the Mii Brawler", "the Mii Swordfighter", "the Mii Gunner" };
++	return kind <= 2 ? std::string(names[kind]) : kind == 0xFF ? std::string("no fighter") : fmt::format("the fighter kind {}", kind);
++}
++static void MfLog(const std::string& s)
++{
++	if (s_mfLines++ < 200)
++		Log("{}", s);
++}
++static uint64 MfHash(const uint8* p, size_t n) { return HashBytes(p, n, 0x4D49494649ull); }   // "MIIFI"
++
++// the Mii buffer table's entry for id (0 with why when it isn't there)
++static uint32 MfDbEntry(uint32 id, std::string& why)
++{
++	const uint32 t = RbFpRead32(RB_MF_DB_PTR);
++	const uint32 impl = RbFp4Mapped(t) ? memory_readU32(t) : 0;
++	if (!RbFp4Mapped(impl, RB_MF_DB_CNT + 4))
++	{
++		why = fmt::format("the Mii buffer table [0x{:08x}] isn't there ({})", RB_MF_DB_PTR, RbFp4Ptr(t));
++		return 0;
++	}
++	const uint32 n = memory_readU32(impl + RB_MF_DB_CNT), arr = memory_readU32(impl + RB_MF_DB_ARR);
++	if (id >= n || !RbFp4Mapped(arr + id * RB_MF_MII, RB_MF_MII))
++	{
++		why = fmt::format("the Mii id {} past the table's {} entries (or its entries {})", id, n, RbFp4Ptr(arr));
++		return 0;
++	}
++	return arr + id * RB_MF_MII;
++}
++
++// what a log may say about a Mii (never its name): its hash and the height / build bytes (inferred: FFLStoreData +0x2E / +0x2F)
++static std::string MfMiiText(const uint8* m)
++{
++	return fmt::format("the Mii {:016x} (+0x2E / +0x2F {:02x} / {:02x})", MfHash(m, RB_MF_MII), m[0x2E], m[0x2F]);
++}
++static std::string MfEntryText(const uint8* e)
++{
++	return fmt::format("{} (UI id 0x{:02x}, costume {}), {}, the id {}, the equipment {:04x} / {:04x} / {:04x}, the specials {}{}{}{}", MfKindText(e[1]),
++		e[0], e[6], MfMiiText(e + RB_MF_PI_MII), e[RB_MF_PI_ID] << 8 | e[RB_MF_PI_ID + 1], e[RB_MF_PI_EQUIP] << 8 | e[RB_MF_PI_EQUIP + 1],
++		e[RB_MF_PI_EQUIP + 2] << 8 | e[RB_MF_PI_EQUIP + 3], e[RB_MF_PI_EQUIP + 4] << 8 | e[RB_MF_PI_EQUIP + 5], e[RB_MF_PI_SPECIALS],
++		e[RB_MF_PI_SPECIALS + 1], e[RB_MF_PI_SPECIALS + 2], e[RB_MF_PI_SPECIALS + 3]);
++}
++
++// (s_fp7Mu held) this PC's own player's entry to the other PC
++static bool MfSendLocked(const char* when)
++{
++	if (!s_mfOn || !s_mfOwnL.have || !s_fp7Link)
++		return false;
++	std::vector<uint8> d(RB_MF_MSG_SIZE);
++	d[0] = RB_MF_MSG;
++	d[1] = RB_MF_VERSION;
++	d[2] = s_mfOwnL.slot;
++	d[3] = s_mfOwnL.flags;
++	d[4] = (uint8)(s_mfOwnL.serial >> 24), d[5] = (uint8)(s_mfOwnL.serial >> 16), d[6] = (uint8)(s_mfOwnL.serial >> 8), d[7] = (uint8)s_mfOwnL.serial;
++	memcpy(d.data() + RB_MF_HEAD, s_mfOwnL.e, RB_PLAYERINFO_STRIDE);
++	const uint64 h = MfHash(d.data(), RB_MF_HEAD + RB_PLAYERINFO_STRIDE);
++	for (int i = 0; i < 8; i++)
++		d[RB_MF_HEAD + RB_PLAYERINFO_STRIDE + i] = (uint8)(h >> (56 - 8 * i));
++	const bool sent = s_fp7Link->Send(d.data(), d.size());
++	if (sent)
++		s_mfSent++;
++	MfLog(fmt::format("[rm] 0235 +{:.1f}: this PC's player P{} ({}) {} to the other PC as 'F' ({}): {}; FFL {} here{}", RbFpSecs(), s_mfOwnL.slot + 1,
++		when, sent ? "SENT" : "NOT sent (the link's queue is full)", s_mfOwnL.serial, MfEntryText(s_mfOwnL.e), s_mfOwnL.flags & RB_MF_F_FFL ?
++		"up" : "not started (no FFL resources: the base Cemu)", MfIsMii(s_mfOwnL.e[1]) && !(s_mfOwnL.flags & RB_MF_F_DB_SAME) ? "; WARNING: "
++		"this PC's own Mii table entry isn't its PLAYERINFO +0x168 (sent as PLAYERINFO has it)" : ""));
++	return sent;
++}
++
++// (the game thread) this PC's own player's entry made again; sent when it changed
++static void MfOwnRefresh(const char* when)
++{
++	const int own = RcOwnSlot();
++	if (own < 0)
++		return;
++	const uint32 e = RB_PLAYERINFO + (uint32)own * RB_PLAYERINFO_STRIDE;
++	if (!RbFp4Mapped(e, RB_PLAYERINFO_STRIDE) || memory_readU8(e + 2) == 2)
++		return;                                    // (not built yet)
++	MfBlock b;
++	b.have = true;
++	b.slot = (uint8)own;
++	memcpy(b.e, memory_base + e, RB_PLAYERINFO_STRIDE);
++	for (const auto& r : RB_PI_TEXTS)
++		memset(b.e + r[0], 0, r[1] - r[0]);
++	b.flags = RbFpRead32(RB_MF_FFL) ? RB_MF_F_FFL : 0;
++	if (MfIsMii(b.e[1]))
++	{
++		std::string why;
++		const uint32 db = MfDbEntry((uint32)(b.e[RB_MF_PI_ID] << 8 | b.e[RB_MF_PI_ID + 1]), why);
++		if (db && !memcmp(memory_base + db, b.e + RB_MF_PI_MII, RB_MF_MII))
++			b.flags |= RB_MF_F_DB_SAME;
++	}
++	if (s_mfOwn.have && s_mfOwn.slot == b.slot && s_mfOwn.flags == b.flags && !memcmp(s_mfOwn.e, b.e, RB_PLAYERINFO_STRIDE))
++		return;
++	b.serial = ++s_mfSerial;
++	b.t = RbFpSecs();
++	s_mfOwn = b;
++	std::unique_lock _l7(s_fp7Mu);
++	s_mfOwnL = b;
++	MfSendLocked(when);
++}
++
++// before the room match's agreement message ('S' from the host, 's' from the guest; s_fp7Mu held): this PC's player's entry first
++static void MfBeforeStartLocked(const char* what)
++{
++	if (s_mfOn && s_mfOwnL.have)
++		MfSendLocked(what);
++}
++
++// the room link's 'F' (the link's thread, s_fp7Mu held)
++static void MfOnLinkMsgLocked(const std::vector<uint8>& d)
++{
++	bool ok = d.size() == RB_MF_MSG_SIZE && d[1] == RB_MF_VERSION && d[2] < 8;
++	if (ok)
++	{
++		uint64 h = 0;
++		for (int i = 0; i < 8; i++)
++			h = h << 8 | d[RB_MF_HEAD + RB_PLAYERINFO_STRIDE + i];
++		ok = h == MfHash(d.data(), RB_MF_HEAD + RB_PLAYERINFO_STRIDE);
++	}
++	if (!ok)
++	{
++		s_fp7Bad++;
++		s_mfBad++;
++		MfLog(fmt::format("[rm] 0235 +{:.1f}: an 'F' from the other PC NOT taken ({} bytes, the version {}): its player's Mii Fighter unknown",
++			RbFpSecs(), d.size(), d.size() > 1 ? d[1] : 0));
++		return;
++	}
++	if (!s_mfOn)
++		return;
++	MfBlock& b = s_mfPeer[d[2]];
++	b.have = true;
++	b.slot = d[2];
++	b.flags = d[3];
++	b.serial = (uint32)d[4] << 24 | (uint32)d[5] << 16 | (uint32)d[6] << 8 | d[7];
++	b.t = RbFpSecs();
++	memcpy(b.e, d.data() + RB_MF_HEAD, RB_PLAYERINFO_STRIDE);
++	s_mfGot++;
++	MfLog(fmt::format("[rm] 0235 +{:.1f}: 'F' from the other PC ({}): its player P{}: {}; FFL {} there{}", RbFpSecs(), b.serial, b.slot + 1,
++		MfEntryText(b.e), b.flags & RB_MF_F_FFL ? "up" : "not started", s_rmmMark.load() ? " (WARNING: after this PC's mark: taken at the input "
++		"copy if it is still to come)" : ""));
++}
++
++// the other PC left (s_fp7Mu held): its players' entries with it
++static void MfPeerGoneLocked()
++{
++	for (auto& b : s_mfPeer)
++		b.have = false;
++}
++
++// (the game thread) what M1 replaced put back: this PC's own PLAYERINFO bytes and Mii table entries
++static void MfRestore(const char* why)
++{
++	std::string text;
++	for (uint32 slot = 0; slot < 8; slot++)
++	{
++		MfSaved& s = s_mfSaved[slot];
++		if (!s.have)
++			continue;
++		const uint32 e = RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE;
++		if (RbFp4Mapped(e, RB_PLAYERINFO_STRIDE))
++			memcpy(memory_base + e + RB_MF_PI_MII, s.pi, RB_MF_SPAN);
++		std::string dbWhy;
++		const uint32 db = s.dbHave ? MfDbEntry(s.id, dbWhy) : 0;
++		if (db)
++			memcpy(memory_base + db, s.db, RB_MF_MII);
++		text += fmt::format("{}P{} (PLAYERINFO +0x168 - +0x29F{})", text.empty() ? "" : ", ", slot + 1, db ? fmt::format(", the Mii table's "
++			"entry {}", s.id) : s.dbHave ? " (WARNING: the table's entry not there: " + dbWhy + ")" : "");
++		s = MfSaved();
++		s_mfRestored++;
++	}
++	if (!text.empty())
++		MfLog(fmt::format("[rm] 0235 +{:.1f}: this PC's own data put back ({}): {}; the save never written", RbFpSecs(), why, text));
++}
++
++// M1 / P1 (the game thread): the other PC's Mii Fighters as their own PC built them
++static void MfApply(const char* when, bool late)
++{
++	if (!s_mfOn)
++		return;
++	MfOwnRefresh(late ? "the battle start's input copy (P1)" : "phase 9's enter (M1)");   // (no change: nothing sent)
++	MfBlock peer[8];
++	{
++		std::unique_lock _l7(s_fp7Mu);
++		for (uint32 i = 0; i < 8; i++)
++			peer[i] = s_mfPeer[i];
++	}
++	const int own = RcOwnSlot();
++	const bool fflHere = RbFpRead32(RB_MF_FFL) != 0;
++	std::string text, warn;
++	for (uint32 slot = 0; slot < 8; slot++)
++	{
++		const uint32 e = RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE;
++		if (!RbFp4Mapped(e, RB_PLAYERINFO_STRIDE) || memory_readU8(e + 2) == 2)
++			continue;
++		uint8* pe = memory_base + e;
++		const uint8 kind = pe[1];
++		if ((int)slot == own)
++		{
++			if (MfIsMii(kind))
++				text += fmt::format("; P{} (this PC's player): {} as this PC built it (sent as 'F')", slot + 1, MfEntryText(pe));
++			continue;
++		}
++		const MfBlock& b = peer[slot];
++		if (!b.have)
++		{
++			if (MfIsMii(kind))
++			{
++				s_mfMissing++;
++				warn += fmt::format("; WARNING: P{} is {} built from this PC's own Mii table (no 'F' from its PC: an older build, or it isn't "
++					"here): its Mii, size and specials may differ there (a desync on frame 1)", slot + 1, MfKindText(kind));
++			}
++			continue;
++		}
++		if (b.e[1] != kind)
++		{
++			s_mfMismatch++;
++			warn += fmt::format("; WARNING: P{}'s fighter differs: here {}, on its own PC {}: nothing written (a desync on frame 1 if they "
++				"really differ)", slot + 1, MfKindText(kind), MfKindText(b.e[1]));
++			continue;
++		}
++		if (!MfIsMii(kind))
++			continue;
++		const uint8* src = b.e + RB_MF_PI_MII;
++		const uint32 id = (uint32)(b.e[RB_MF_PI_ID] << 8 | b.e[RB_MF_PI_ID + 1]);
++		std::string dbWhy;
++		const uint32 db = MfDbEntry(id, dbWhy);
++		const bool piSame = !memcmp(pe + RB_MF_PI_MII, src, RB_MF_SPAN);
++		const bool dbSame = db && !memcmp(memory_base + db, src, RB_MF_MII);
++		if (piSame && (dbSame || !db))
++		{
++			s_mfSame++;
++			text += fmt::format("; P{} (the other PC's player): {} already as its own PC built it", slot + 1, MfEntryText(pe));
++			continue;
++		}
++		// which parts differed (the log: the Mii, its id, the equipment, the specials, the custom stats)
++		std::string parts;
++		auto part = [&](uint32 a, uint32 n, const char* what) {
++			if (memcmp(pe + a, b.e + a, n))
++				parts += (parts.empty() ? "" : ", ") + std::string(what);
++		};
++		part(RB_MF_PI_MII, RB_MF_MII, "the Mii");
++		part(RB_MF_PI_ID, 2, "the id");
++		part(RB_MF_PI_EQUIP, 6, "the equipment");
++		part(RB_MF_PI_SPECIALS, 8, "the specials");
++		part(0x1D8, RB_MF_PI_END - 0x1D8, "the custom stats");
++		MfSaved& s = s_mfSaved[slot];
++		const bool again = s.have;                 // (written at M1 already: the game built the entry again after it)
++		if (!s.have)
++		{
++			s.have = true;
++			memcpy(s.pi, pe + RB_MF_PI_MII, RB_MF_SPAN);
++			s.dbHave = db != 0;
++			s.id = id;
++			if (db)
++				memcpy(s.db, memory_base + db, RB_MF_MII);
++		}
++		const std::string was = MfMiiText(pe + RB_MF_PI_MII);
++		memcpy(pe + RB_MF_PI_MII, src, RB_MF_SPAN);
++		if (db)
++			memcpy(memory_base + db, src, RB_MF_MII);
++		s_mfApplied++;
++		if (late)
++			s_mfLate++;
++		// the other words of the entry (information only: the texts aside, the numbers / pads / controls are 0197 / 0198's)
++		std::string other;
++		uint32 others = 0;
++		for (uint32 o = 0; o < RB_PLAYERINFO_STRIDE; o += 4)
++		{
++			if (o >= RB_MF_PI_MII && o < RB_MF_PI_END)
++				continue;
++			bool inText = false;
++			for (const auto& r : RB_PI_TEXTS)
++				inText |= o >= r[0] && o < r[1];
++			if (inText || o == 0 || o == 8 || o == 0xC || o == 0x24 || o == 0x50)
++				continue;                          // (+3 / +0xC numbers, +9 / +0x50 pads, +0x26 controls: their own patches')
++			if (memcmp(pe + o, b.e + o, 4) && others++ < 6)
++				other += fmt::format("{}+0x{:x} here {:08x} there {:08x}", other.empty() ? "" : ", ", o, memory_readU32(e + o),
++					(uint32)b.e[o] << 24 | (uint32)b.e[o + 1] << 16 | (uint32)b.e[o + 2] << 8 | b.e[o + 3]);
++		}
++		text += fmt::format("; P{} (the other PC's player, its 'F' {}): {} as its own PC built it ({} differed here: this PC had {}){}{}{}", slot + 1,
++			b.serial, MfEntryText(pe), parts.empty() ? std::string("the table's entry") : parts, was, db ? fmt::format(", the Mii table's entry "
++			"{} written", id) : " (WARNING: the Mii table's entry not written: " + dbWhy + ")", others ? fmt::format("; other words differ "
++			"(information, not written): {}{}", other, others > 6 ? fmt::format(" (+{} more)", others - 6) : std::string()) : std::string(),
++			(b.flags & RB_MF_F_FFL) != (fflHere ? RB_MF_F_FFL : 0) ? fmt::format("; WARNING: FFL is {} here and {} there (one PC has the Mii "
++			"system files: the head drawn there only; inferred: the battle the same)", fflHere ? "up" : "not started", b.flags & RB_MF_F_FFL ?
++			"up" : "not started") : std::string());
++		if (late && again)
++			text += fmt::format(" (written at M1 too: the game built P{}'s entry again after M1; written again before the input copy)", slot + 1);
++		else if (late)
++			warn += fmt::format("; WARNING: P{}'s 'F' was taken only at the input copy (after M1: inferred, the fighters are made after the copy)",
++				slot + 1);
++	}
++	s_mfLast = fmt::format("{}: {}{}", when, text.empty() ? std::string("no Mii Fighter") : text.substr(2), warn);
++	if (!text.empty() || !warn.empty())
++		MfLog(fmt::format("[rm] 0235 +{:.1f}: the room match {}'s Mii Fighters at {}: {}{}", RbFpSecs(), s_rmmAg.k, when, text.empty() ?
++			std::string("none") : text.substr(2), warn));
++}
++
++// each lib::net update (RmmFrame, the game thread): this PC's own player's entry in the waiting stage; this PC's own data back after the battle
++static void MfFrame(uint32 phase)
++{
++	if (!s_mfOn)
++		return;
++	if ((phase == 7 || phase == 8 || phase == 9) && !s_rmmMark.load())
++		MfOwnRefresh(phase == 7 ? "the waiting stage" : phase == 8 ? "the all-ready gate" : "phase 9");
++	else if (phase != 7 && phase != 8 && phase != 9)
++	{
++		bool any = false;
++		for (const auto& s : s_mfSaved)
++			any |= s.have;
++		if (any)
++			MfRestore(fmt::format("the friend sequence left the battle: phase {}", phase).c_str());
++		s_mfOwn.have = false;                       // (the next match's entry is sent again)
++	}
++}
++
++static void MfSummary(std::ofstream& f)
++{
++	f << fmt::format("0235 (Mii Fighters in the room's battles): {} (CEMU_SMASH4_ROOM_MII={}); 'F' sent {}, taken {} (not taken {}); the other "
++		"PC's Mii Fighters written {} (at the input copy {}), already the same {}, kinds differing {}, no 'F' {}; this PC's own data put back {}{}\n",
++		s_mfOn ? "on" : "OFF", s_mfWanted ? "owner" : "game", s_mfSent, s_mfGot, s_mfBad, s_mfApplied, s_mfLate, s_mfSame, s_mfMismatch, s_mfMissing,
++		s_mfRestored, s_mfLast.empty() ? std::string() : "; the last: " + s_mfLast);
++}
++
++static void MfOff()
++{
++	if (s_mfOn)
++		MfRestore("0235 off");
++	s_mfOn = false;
++	s_mfOwn = MfBlock();
++	std::unique_lock _l7(s_fp7Mu);
++	s_mfOwnL = MfBlock();
++	for (auto& b : s_mfPeer)
++		b = MfBlock();
++}
++
++// RmmInstall's step (0189 placed): no hook, only the words read checked
++static void MfInstall()
++{
++	MfOff();
++	for (auto& s : s_mfSaved)
++		s = MfSaved();
++	s_mfSerial = s_mfSent = s_mfGot = s_mfBad = s_mfApplied = s_mfSame = s_mfMismatch = s_mfMissing = s_mfRestored = s_mfLines = s_mfLate = 0;
++	s_mfLast.clear();
++	const char* v = Setting("CEMU_SMASH4_ROOM_MII");
++	s_mfWanted = !(v && IEq(v, "game"));
++	if (v && *v && !IEq(v, "game") && !IEq(v, "owner"))
++		Log("[rm] 0235: CEMU_SMASH4_ROOM_MII={}: not owner or game: owner", v);
++	if (!s_mfWanted)
++	{
++		Log("[rm] 0235: CEMU_SMASH4_ROOM_MII=game: a Mii Fighter in a room battle is built from each PC's own Mii table (the base game's: "
++			"the other PC's Mii never arrives without FFL: a desync on frame 1)");
++		return;
++	}
++	if (!s_rmmOn)
++	{
++		Log("[rm] 0235: NOT on (0189 isn't: the room's matches aren't on the rollback session)");
++		return;
++	}
++	std::string bad;
++	if (!RbNgWordsOk(s_mfWords, std::size(s_mfWords), bad))
++	{
++		Log("[rm] 0235: NOT on ({}): a Mii Fighter in a room battle is built from each PC's own Mii table (a desync on frame 1 when one "
++			"is picked)", bad);
++		return;
++	}
++	s_mfOn = true;
++	Log("[rm] 0235: on (no hook; {} code words as read, the same in both exes; FFL {} on this PC): each PC's own player's PLAYERINFO entry "
++		"to the other PC as 'F' on the room link (in the waiting stage, and before the room match's 'S' / 's'); at phase 9's enter (M1) and "
++		"the input copy (P1) the other PC's Mii Fighter's PLAYERINFO +0x168 - +0x29F (its Mii, id, equipment, specials, custom stats) and the "
++		"Mii table's entry for its id as its own PC built them; this PC's own put back after the battle, the save never written",
++		std::size(s_mfWords), RbFpRead32(RB_MF_FFL) ? "up" : "not started (no FFL resources)");
++}
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 1b1cb60d..df82863e 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -33813,6 +33813,7 @@ namespace Smash4Probe
+ 	static void RmmSummary(std::ofstream& f);          // 0189 (Smash4RoomMatch.inl, below): the room's match on the rollback session
+ 	static void RmmOnLinkMsg(const std::vector<uint8>& d);
+ 	static void RcOnLinkMsgLocked(const std::vector<uint8>& d);   // 0197 (Smash4RoomMatch.inl): the room link's 'C'
++	static void MfOnLinkMsgLocked(const std::vector<uint8>& d);   // 0235 (Smash4MiiFighters.inl): the room link's 'F'
+ 	static void RmmPumpLocked(uint64 nowMs);
+ 	static bool RmmFastPump();
+ 	static void RmmOnLinkGone(const std::string& why);
+@@ -34447,6 +34448,8 @@ namespace Smash4Probe
+ 				ScOnPlanMsg(d);                       // 0195: the room host's stage plan
+ 			else if (!d.empty() && d[0] == 'C')
+ 				RcOnLinkMsgLocked(d);                 // 0197: the other PC's player's name tag and controls
++			else if (!d.empty() && d[0] == 'F')
++				MfOnLinkMsgLocked(d);                 // 0235: the other PC's player's PLAYERINFO entry (its Mii Fighter)
+ 			else if (!d.empty() && d[0] == 'G' && RbFp7GameRead(d, m))
+ 			{
+ 				if (s_fp7Inbox.size() >= RB_FP7_INBOX_MAX)
+@@ -38708,6 +38711,7 @@ namespace Smash4Probe
+ #include "Cafe/Smash4/Smash4Music.inl"             // patch 0209: a netplay battle's music pick the same on both PCs
+ #include "Cafe/Smash4/Smash4LobbyDelay.inl"        // patch 0227: the friend lobby's input delay setting
+ #include "Cafe/Smash4/Smash4PeerGone.inl"          // patch 0232: a player who leaves never hangs the other PC
++#include "Cafe/Smash4/Smash4MiiFighters.inl"       // patch 0235: Mii Fighters in the room's battles
+ 
+ 	// ---- 0184: the Profile screen's name editor (Online > Internet Options > Profile; docs/with-friends-piggyback.md 19) ----
+ 	// OptionViewProfileScene (its vtable 0x10029568 at +0x54, stored by the ctor at 0x021BEA4C) shows the own Mii's name in its purple oval:
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.inl b/src/Cafe/Smash4/Smash4RoomMatch.inl
+index c0b7f698..6be0efa2 100644
+--- a/src/Cafe/Smash4/Smash4RoomMatch.inl
++++ b/src/Cafe/Smash4/Smash4RoomMatch.inl
+@@ -817,6 +817,13 @@ static void RcAtCopy();
+ static void RcPeerGoneLocked();
+ static void RcSummary(std::ofstream& f);
+ static void RcEtSummary(std::ofstream& f);         // 0199 (below)
++static void MfInstall();                             // 0235 (Smash4MiiFighters.inl): Mii Fighters in the room's battles
++static void MfOff();
++static void MfApply(const char* when, bool late);
++static void MfFrame(uint32 phase);
++static void MfPeerGoneLocked();
++static void MfBeforeStartLocked(const char* what);
++static void MfSummary(std::ofstream& f);
+ static void HLE_FhHeart(PPCInterpreter_t* hCPU);
+ static void HLE_SgGate(PPCInterpreter_t* hCPU);      // 0201 G1 / T1 (below)
+ static void HLE_SgSpect(PPCInterpreter_t* hCPU);
+@@ -1097,6 +1104,7 @@ static void RmmSendStartLocked(const char* when)
+ 	st.stable = s_rmmRtt.Stable() && s_rmmPeerStable ? 1 : 0;
+ 	st.delay = RmmStartDelay(mine, theirs);        // 0227: the room's auto delay always (a fixed delay is this PC's own: the other PC's Auto isn't it)
+ 	const std::vector<uint8_t> d = StartMake(st);
++	MfBeforeStartLocked("before the room match's 'S'");   // 0235: this PC's player's entry ahead of the agreement (the link is ordered)
+ 	if (!s_fp7Link->Send(d.data(), d.size()))
+ 	{
+ 		Log("[rm] 0189 +{:.1f}: 'S' NOT sent (the link's queue is full)", RbFpSecs());
+@@ -1304,6 +1312,7 @@ static void RmmOnLinkGone(const std::string& why)
+ 	s_rmmReplyHave = false;
+ 	s_rmrReplyDue = false;
+ 	RcPeerGoneLocked();                            // 0197: its 'C' with it
++	MfPeerGoneLocked();                            // 0235: its 'F' with it
+ 	if (!s_rmmMark.load())
+ 		return;
+ 	s_rmmLostWhy = why;
+@@ -1405,6 +1414,7 @@ static void RmmFrame()
+ 	}
+ 	s_rmmPhase = phase;
+ 	RcWatchFrame();                                // 0198: PLAYERINFO's numbers / colours changing in phases 7 - 9, their writers
++	MfFrame(phase);                                // 0235: this PC's player's entry to the other PC; this PC's own data back after the battle
+ 	RoFrame(phase);                                // 0205 W: the room's select after a room match
+ 	PeRulesFrame(phase);                           // 0206 W2: the rules this PC's select shows, the host's record's
+ 	if (!s_rmmMark.load())
+@@ -1736,6 +1746,7 @@ static void RmmSummary(std::ofstream& f)
+ 		s_rmmRtt.Stable() ? "stable" : "not stable", RmmMs(s_rmmPeerMedUs), s_rmmPadFixes, s_rmmCopies, s_rmmCopyFixes, s_rmmLast.empty() ? std::string("no match yet") : s_rmmLast,
+ 		s_rmmCsText.empty() ? std::string() : "; " + s_rmmCsText);
+ 	RcSummary(f);                                  // 0197
++	MfSummary(f);                                  // 0235
+ }
+ 
+ static void RmmOff()
+@@ -1750,6 +1761,7 @@ static void RmmOff()
+ 	s_rmmArmNow = false;
+ 	s_rmmLinkLost = false;
+ 	RcOff();                                       // 0197
++	MfOff();                                       // 0235
+ }
+ 
+ // pass 7's install (after 0187's): the three hooks, all or none, when the room's netplay is set up and determinism is on
+@@ -1827,6 +1839,7 @@ static void RmmInstall()
+ 	RoInstall();                                   // 0205: the host keeps the Rules after a room match; the places' pads
+ 	PeInstall();                                   // 0206: a room match's end from the pause menu on both PCs
+ 	DsInstall();                                   // 0227: the friend lobby's input delay box
++	MfInstall();                                   // 0235: Mii Fighters in the room's battles (the owner's PLAYERINFO entry)
+ }
+ 
+ static void RmmRegisterHLE()
+@@ -1961,6 +1974,7 @@ static void RmrReplyLocked(uint8 flags, uint32 heldMs, const char* when)
+ 	rp.rulesFlags = flags;
+ 	rp.heldMs = heldMs;
+ 	const std::vector<uint8_t> a = StartReplyMake(rp);
++	MfBeforeStartLocked("before the room match's 's'");   // 0235: this PC's player's entry ahead of the agreement (the link is ordered)
+ 	const bool sent = s_fp7Link && s_fp7Link->Send(a.data(), a.size());
+ 	if (flags & RULES_TIMED_OUT)
+ 		s_rmrRulesTimedOut++;
+@@ -3363,8 +3377,13 @@ static void RcAtMark()
+ {
+ 	SgAtMark();                                    // 0201: a new room battle's stage objects
+ 	RcApply("phase 9's enter (M1)");
++	MfApply("phase 9's enter (M1)", false);        // 0235: the other PC's Mii Fighters as their own PC built them
++}
++static void RcAtCopy()
++{
++	RcApply("the battle start's input copy (P1)");
++	MfApply("the battle start's input copy (P1)", true);   // 0235
+ }
+-static void RcAtCopy() { RcApply("the battle start's input copy (P1)"); }
+ 
+ static void RcSummary(std::ofstream& f)
+ {

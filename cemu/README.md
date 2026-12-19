@@ -4,10 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0234 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0235 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
-  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143, and run 86's crash family's fix (run 72's draw path by default for host / join, NU's command manager's update nodes retired once, the faces' measurement at the DMA'd block), 0144, and run 88's countdown without lockstep (the start held until a stable round trip and agreed, the auto delay decided there), 0145, and run 89's N13C crash fix (the effect manager's end marker kept off the pending display lists, the GPU's indirect buffers checked, the GPU waits bounded), 0146, and the friend kit for run 91 (two PCs over a VPN: each side's own controller, the results screen confirming only the local player, the hello's exe and mod files check, run 90's bad GPU call cut at its list's end), 0147; 0148 - 0227 each in its own section below; and two optimizations ported from Cemu-Poyo (`AlephZeroChill/Cemu-Poyo`, MPL 2.0, credited in `THIRD_PARTY_NOTICES.txt`): more of a re-run pass's draw side skipped, 0228, and the main loop's loop-top order, 0229; and R229 run 3's fix for Sudden Death's lost effects (0182's net at a session's start skipped when the battle carries on), 0230; and the stutter at a match's start and end with the slow-pass diagnostic, 0231; and a player who leaves never hanging the other PC, 0232; and the game paced at an even 60 a second on any refresh rate, 0233).
+  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143, and run 86's crash family's fix (run 72's draw path by default for host / join, NU's command manager's update nodes retired once, the faces' measurement at the DMA'd block), 0144, and run 88's countdown without lockstep (the start held until a stable round trip and agreed, the auto delay decided there), 0145, and run 89's N13C crash fix (the effect manager's end marker kept off the pending display lists, the GPU's indirect buffers checked, the GPU waits bounded), 0146, and the friend kit for run 91 (two PCs over a VPN: each side's own controller, the results screen confirming only the local player, the hello's exe and mod files check, run 90's bad GPU call cut at its list's end), 0147; 0148 - 0227 each in its own section below; and two optimizations ported from Cemu-Poyo (`AlephZeroChill/Cemu-Poyo`, MPL 2.0, credited in `THIRD_PARTY_NOTICES.txt`): more of a re-run pass's draw side skipped, 0228, and the main loop's loop-top order, 0229; and R229 run 3's fix for Sudden Death's lost effects (0182's net at a session's start skipped when the battle carries on), 0230; and the stutter at a match's start and end with the slow-pass diagnostic, 0231; and a player who leaves never hanging the other PC, 0232; and the game paced at an even 60 a second on any refresh rate, 0233; and Cemu-Poyo's AX hold stall breaker, 0234; and Mii Fighters the same on both PCs in a room's rollback battle, 0235).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -56,6 +56,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0232-smash4-peer-gone.patch` | The user: "When a player disconnects from a lobby or closes the game when connected to a host, the host's game freezes indefinitely until closed with Task Manager." Both leaves end in the other PC's game thread calling the game's own "a player left" (NETROOM's station left 0x029EBAFC; a guest whose host left: then the network error 0x029EB730), which 0183 - 0231 called holding the probe's lock s_fpMutex; that code takes a game OSLockMutex (0x029E450C -> ... -> 0x03375FB8) while Cemu's iosu_fpd thread needs s_fpMutex to answer the game's nn_fp calls (FriendsProbeFaked): a three-way wait the game thread never leaves, and the window's close joins that thread. Now the calls are made with the lock released (L1; `CEMU_SMASH4_ROOM_LEAVE_LOCK`: free, held = 0192's), a watchdog names a leave call not back in 5 s (W1), and every netplay wait for the other side ends when its connection closes (at once) or after `CEMU_SMASH4_NET_PEER_GONE_MS` (8000; off) of nothing at all from it: the agreement, the hold and GekkoNet's start (up to the barrier's 600 s before), a stall after the start on a closed connection (GekkoNet's 5 s for the silence, as before); the mesh's agreement and hold take 0190's Abort too; the match copy's wait (0148, its rules-screen pause unbounded) ends on Cemu's shutdown and a closed connection. `[net] 0232:` / `[fp] 0232` lines. No wire or hello change (the liveness ping is 0145's 'P'), nothing in the snapshot, no game code word newly hooked or read |
 | `patches/0233-smash4-pace-any-refresh.patch` | The user: "Can you fix the refresh rate issue?" Cemu's emulated vsync came from its own 60.12 Hz timer (VSync off / double / triple buffering: LatteTiming_HandleTimedVsync) or, with "match emulated display", from a ladder over the display's vblanks (LatteTiming_NotifyHostVSync: a vblank at least 16.63 ms after the last step), which on R229's 160 Hz display made frames 12.5 / 18.75 ms apart (never 16.7; 120 Hz: a short 8.3 ms frame every ~250) and queued frames in fifo without a limit. 0233 (`CEMU_SMASH4_PACE`: `auto` the default, `timer`, `display` = 0232's) paces Smash 4 in all play, not only netplay (0186's clock widened, its new `Smash4Pace.h`): Cemu's vblank thread is started whatever the VSync setting and measures the display (120 intervals at the game's start, again when the refresh moves 1 % or the window goes to another monitor); a refresh within 0.25 % of 60 / 120 / 180 / 240 Hz locks the clock to every Nth vblank (a phase lock), anything else (144, 160, 165, a variable refresh, no vblanks) gets a steady 60.000 Hz timer with absolute deadlines (no drift; a stall skips the missed frames, no burst). The present mode: mailbox when offered, else fifo with a present waiting for the one before it (one frame in flight); Cemu's VSync off keeps immediate; netplay keeps 0212's choice, `CEMU_SMASH4_VSYNC` 0143's. `[pace] 0233:` lines (the source and why, every 600 emulated vsyncs in normal play too) and `Smash 4 (0233)` in Cemu's log. Host-side only: nothing in the snapshot, no game code word hooked, no wire or hello change |
 | `patches/0234-smash4-hold-audio-stall-breaker.patch` | Ported from Cemu-Poyo's SKIP_DSP stall breaker (MPL 2.0, commit a5ace5d; credited in `THIRD_PARTY_NOTICES.txt`). With the AX hold on (`CEMU_SMASH4_RB_HOLD_AUDIO=1`, a test setting, off by default since 0008), a re-run frame that has run `CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS` (20 ms: a vsync and an AX period; `0` = no limit, as before) gets AX frames until it ends, so a step waiting for one can't hang the batch. With the hold off (the default) nothing changes. `[rb] 0234:` at the install (and in normal play: "nothing to break"), a line per let-through (the first 8, then powers of two) and a 600-frame line with the hold on. Host-side only: no snapshot, game word, wire or hello change. Cemu-Poyo's 50956fc (aborting a restore's abandoned GPU draws) and 23e2293 (thread / alarm graveyards) were looked at and not ported: see 0234's section |
+| `patches/0235-smash4-room-mii-fighters.patch` | The user: "Can you add Mii compatibility to Rollback?" ("if a Mii Fighter is picked in rollback there's a desync on frame 1"). A Mii Fighter's PLAYERINFO entry takes its Mii from this console's own Mii table ([0x102F7350], 0x03012D34 -> 0x033F7F14); the game's own copy of the other station's Mii needs FFL (0x029E9188 -> 0x0377DC00), which never starts in Cemu (no FFLResHigh.dat), so each PC built the other player's Mii Fighter from its own stale entry. Now each PC sends its own player's PLAYERINFO entry ('F' on the room link, in the waiting stage and right before 'S' / 's'); at M1 (phase 9's enter) and the input copy (P1) the other player's Mii Fighter's PLAYERINFO +0x168 - +0x29F (the Mii, id, equipment, specials, custom stats) and the table's entry for its id become its own PC's. A fighter kind that differs: nothing written (a WARNING). This PC's own data put back when the battle ends; the save is never written. No hook (45 code words checked, all or none), nothing in a battle frame: no input delay. No online files needed. `CEMU_SMASH4_ROOM_MII`: `owner` (the default), `game` (as before). `[rm] 0235` lines (the install, each 'F' sent / taken, each match's Mii Fighters, the restore) and a summary line |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -12644,6 +12645,105 @@ Checked here (0234):
 
 Not verified (needs the game): the hold's let-through in a real re-run (no run turns the hold on; with it on, a stuck re-run frame
 should log `[rb] 0234: the AX hold let through` and the batch end). Normal play's `[rb] 0234:` install line.
+
+### 0235: Mii Fighters in the room's rollback battles (`CEMU_SMASH4_ROOM_MII`; the user: "Can you add Mii compatibility to Rollback?")
+
+The user, about today's builds: "if a Mii Fighter is picked in rollback there's a desync on frame 1. That's all." (no crash, no missing
+fighter). Constraints: no online files to dump (no otp / seeprom / certificates / keys / FFL system files), no Nintendo or Pretendo
+servers, no input delay or buffering.
+
+What was read (cross_f v288 and be400445; every word 0235 relies on is the same in both and is checked at the install, none is at an
+import relocation):
+- **What a battle's Mii Fighter is made from.** PLAYERINFO's builder 0x03012D34 (r27 the slot, r28 the select's SEL entry, r29 the
+  PLAYERINFO entry) asks 0x028E2524 (0x030130D4 / 0x030130D8: the SEL's UI id) whether the pick is a Mii Fighter. When it is: +0x65 = 1,
+  the Mii id is the slot + 1 (0x030131FC bl 0x0309EFF8: `addi r3, r3, 1`), the Mii's 0x60 bytes come from the game's Mii buffer table
+  `[0x102F7350]` (0x03013210 bl 0x033F7F14: `[[t]] + 0x10` + id x 0x60, the count at +0x74) into PLAYERINFO +0x168 (0x03013218 -
+  0x03013220), +0x1C8 = the id (0x03013224), +0x1CA / +0x1CC / +0x1CE the SEL's equipment (+0x1A / +0x1C / +0x1E), +0x1D0 - +0x1D3 its
+  specials (+0xC - +0xF), then the custom stat floats +0x1D8 - +0x29C (0x03012270 / 0x03012BE0). The fighter code reads PLAYERINFO
+  +0x1C8 - +0x1CE (0x02E4DD54 - 0x02E4DD6C, 0x02FCCE98 - 0x02FCCEBC, 0x02FCD1AC - 0x02FCD1D4, 0x02FF15DC, 0x02FF169C) and takes the Mii
+  from the same table by that id (the replay path 0x03017010 writes the table's entry from PLAYERINFO +0x168 the same way).
+- **Where the table's entries come from.** The character select's pick (0x0204C2F8 - 0x0204C32C) copies the save's Mii Fighter record
+  (`[0x102F72DC]`, 0x029369A8) and its Mii (0x02939674) into the table through 0x0309E934 -> 0x033F7EB4: a plain copy, no FFL. That's
+  this console's own player only. For the other stations, the room's own transfer (0x029E911C per local player: the record's part 3,
+  4 x 0x88 bytes, 0x029E9020 -> 0x029E3A00) sends a Mii only when FFL accepts it (0x029E9188 bl 0x033F7F6C -> 0x0377DC00), and
+  0x0377DC00 returns 4 when FFL's manager `[0x1044D348]` was never made (0x0377DC24 - 0x0377DC40): then the part is zeros
+  (0x029E91BC - 0x029E91C4). The receiver converts what arrives (0x0290DFF4 bl 0x033F8384) and writes its table only when that works
+  (0x0290E00C).
+- **Why it desyncs in Cemu.** FFL needs FFLResHigh.dat, a system title Cemu doesn't have (0184's Mii diagnosis), so its init destroys
+  the manager (0x037863B4 - 0x037863BC) and the other PC's Mii never arrives. Each PC builds the other player's Mii Fighter from
+  whatever its own table holds for that slot (a stale Mii, or its own Mii from an earlier pick): PLAYERINFO +0x168 and the table's
+  entry differ between the PCs, so the fighters (their Mii's height and build, so their size) differ at the first frame. Confirmed from
+  the code; the user's frame-1 desync fits it. Not seen in a log: neither PC logged its PLAYERINFO bytes before 0235.
+
+The rule (the owner's data is the truth for its own player, as the host's are for the rules):
+- Each PC sends its own player's PLAYERINFO entry (0x3A0 bytes, the texts zeroed as 0199's `~pi` keys) to the other PC as `'F'` on the
+  room link (`[0]` 'F', `[1]` version 1, `[2]` the slot, `[3]` flags: FFL up on the sender, its table's entry the same as its
+  +0x168; `[4, 8)` a serial; the entry; a 64-bit hash). It's sent each time the entry changes in the waiting stage, the all-ready gate
+  or phase 9 before the mark, and again right before the room match's `'S'` (the host) / `'s'` (the guest): the link is reliable and
+  ordered, so the other PC has it before the agreement M1 waits for. Before the match: no input delay, no buffering.
+- At M1 (phase 9's enter, after the agreement: 0197's RcApply runs there for the names and controls) and again at the input copy
+  (0192's P1, before 0x030195F8), for each of the other PC's players that is a Mii Fighter here and in its `'F'`: PLAYERINFO +0x168 -
+  +0x29F (the Mii, its id, the equipment, the specials, the custom stats) become its own PC's, and the table's entry for its id its own
+  PC's Mii. This PC's own player is never touched. A fighter kind that differs (here the Swordfighter, there the Gunner) is a mismatch:
+  nothing written, a WARNING. No `'F'` from the other PC (an older build, or it left): the fighter as built, a WARNING.
+- What M1 replaced is kept and put back when the friend sequence leaves the battle (the room's select after the results, or a
+  leave): this PC's PLAYERINFO bytes and its table's entry. The save's Mii Fighter records are never written: the other player's Mii
+  never goes into this PC's save.
+- The other PC leaving mid-select forgets its `'F'` (RmmOnLinkGone). A bad `'F'` (its size, version, slot or hash) isn't taken.
+- No hook, nothing written in a battle frame, no new snapshot data (PLAYERINFO and the table are game memory written before the session's
+  frames, the same bytes on both PCs). The protocol list stays `0101-0206`: an older build drops `'F'` (it counts it as a bad message)
+  and the 0235 PC logs "no 'F'" for its player.
+- `CEMU_SMASH4_ROOM_MII`: `owner` (the default), `game` (nothing sent or written: the base game's, the desync).
+
+Logs (normal play):
+- At the install: `[rm] 0235: on (no hook; 45 code words as read, the same in both exes; FFL not started (no FFL resources) on this
+  PC): ...`, or `NOT on (0x... is ..., expected ...)`, or `CEMU_SMASH4_ROOM_MII=game: ...`.
+- `[rm] 0235 +T: this PC's player P2 (the waiting stage) SENT to the other PC as 'F' (1): the Mii Brawler (UI id 0x29, costume 0),
+  the Mii 1a2b... (+0x2E / +0x2F 10 / 70), the id 2, the equipment 0005 / 0002 / 0004, the specials 1321; FFL not started ...` (a
+  Mii's hash and its height / build bytes only, never its name).
+- `[rm] 0235 +T: 'F' from the other PC (1): its player P1: the Mii Gunner ...`.
+- `[rm] 0235 +T: the room match K's Mii Fighters at phase 9's enter (M1): P1 (the other PC's player, its 'F' 1): the Mii Gunner ... as
+  its own PC built it (the Mii differed here: this PC had the Mii ...), the Mii table's entry 1 written; P2 (this PC's player): ...`,
+  with `WARNING:` parts for a mismatch, a missing `'F'`, FFL up on one PC only, other PLAYERINFO words that differ (information).
+- `[rm] 0235 +T: this PC's own data put back (the friend sequence left the battle: phase 4): P1 (PLAYERINFO +0x168 - +0x29F, the Mii
+  table's entry 1); the save never written`.
+- The probe's summary: `0235 (Mii Fighters in the room's battles): on (CEMU_SMASH4_ROOM_MII=owner); 'F' sent N, taken N (not taken
+  N); the other PC's Mii Fighters written N (at the input copy N), already the same N, kinds differing N, no 'F' N; this PC's own data
+  put back N; the last: ...`.
+
+Confirmed and inferred:
+- Confirmed from the code: the build's Mii path, the table, the select's plain copy, the FFL gate on the game's own transfer, the
+  fighters' reads of +0x1C8 - +0x1CE.
+- Inferred: the waiting stage's PLAYERINFO entry for this PC's own player has the same +0x168 - +0x29F as the battle's build (both
+  from the same SEL and table; if the game builds it again between M1 and P1, P1 writes again and logs it); M1 is before anything in the
+  battle reads the Mii (0197 relies on the same point); how the Mii's head is drawn is FFL's (the picture only, no game state); a PC with FFL working (the Mii system files) against one without differs only in the head drawn (logged as a WARNING).
+- Not covered: the Smash-mode online select path (F2's match copy, `CEMU_SMASH4_NET_FRIENDS_PROBE` off: the F3 / F4 test bats). The
+  room (With Friends, F6) is normal play.
+
+Checked here (0235):
+- The chain 0101 - 0235 (131 patches) applies at `29f2f1f` in `LC_ALL=C` order (`git apply --whitespace=nowarn`), giving the same
+  `src/` as the tree the patch was made from.
+- `Smash4Probe.cpp` compiles (g++ 13 `-fsyntax-only -std=c++20 -Wall -Wextra` with the precompiled header; no warning in 0235's lines).
+- `rollback_store_test` (TestMiiFighters0235): both PCs modelled on one probe (the guest, then the host: each PC's own Mii table with
+  its own player's Mii and a stale entry for the other's, PLAYERINFO's Mii part built as 0x03012D34 builds it, the first frame's
+  fighters as a hash of each Mii Fighter's PLAYERINFO +0x168 - +0x29F and its table entry), `'F'` over a real RoomLink: a Mii Fighter on
+  each side (the Brawler and the Gunner), the `'F'` sent once and again only on a change, its texts zeroed, the host's `'F'` ahead of its
+  `'S'` on the link, the other PC's Mii Fighter written at M1, P1 "already the same", the two PCs' first-frame fighters the same; the
+  restore after the battle (PLAYERINFO's bytes and the table's entry back, the save's bytes untouched); a kind mismatch (nothing
+  written); a non-Mii pick (nothing written); a bad `'F'` (not taken); a player who leaves mid-select (its `'F'` forgotten, a WARNING,
+  nothing written); a late `'F'` (written at P1, a WARNING) and the game's build again after M1 (written again); a code word not as
+  read (off); the summary line. Without the fix (`CEMU_SMASH4_ROOM_MII=game`) 3 expectations fail: each PC builds the other's Mii
+  Fighter from its own Mii and the two PCs' first-frame fighters differ (the user's desync on frame 1). The whole store test on the
+  fresh tree, run alone: all passed.
+- `pace_test` (1252117 checks, 0 failed), the net mapping test and the iroh link test: all passed. `tools/bat_paren_check.py cemu`:
+  311 bats, 0 ERROR (no new bat: 0235 is on in normal play; `=game` would only show the desync again).
+- `check_gameplay_sites.py` (45 new 0235 sites) on cross_f v288 and be400445: 0 of 3676 sites differ. `check_loaded_words.py` on both:
+  0 ERROR (0235's 45 words among the 3001 checked). `rpx_reloc_at.py` on the 45 words in both exes: no import relocation.
+
+Not verified (needs the game): a room match with a Mii Fighter on each PC (and one on one side only): the frame-1 checksums agree (the
+G lines / `[det]`), both PCs show the same Mii and size for each player, the `[rm] 0235` lines above on both sides, the restore line
+after the results, and the select's own Mii Fighter unchanged afterwards (the save untouched). Also a rematch with a different Mii
+Fighter, and a Mii Fighter against a non-Mii fighter.
 
 ## Updating the base
 
