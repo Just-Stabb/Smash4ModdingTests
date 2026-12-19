@@ -9,9 +9,10 @@ both); on a console, play the vanilla game, since the modpack's executable doesn
   module only (checked in the built file: no `nsysnet` import).
 - It writes no save and no game file. Its only files are under `sd:/wiiu/rb_probe/`.
 - It takes no memory of the game's and no locked cache the game holds. Its memory is Aroma's (its own heap, and, for the DMA
-  tests only, two GPU-visible buffers while 4 MiB of that heap stay free); since v0.3 the DMA tests also take 64 KiB of
-  coreinit's system heap (`OSAllocFromSystem`, not the game's heaps or its foreground bucket) for a few milliseconds, only if
-  512 KiB of it are free, and give it back at once.
+  tests only, two GPU-visible buffers while 4 MiB of that heap stay free). Since v0.4 the DMA tests also take a 4 or 16 KiB
+  block of coreinit's system heap (`OSAllocFromSystem`, which the game never calls; not the game's heaps or its foreground
+  bucket, whose free area the game takes at boot) for a few milliseconds, only while three quarters of its biggest free block
+  stay free, and give it back at once (v0.3 asked for 64 KiB with 512 KiB free and got none).
 - It changes none of the game's code. It replaces system library functions for the game's process only (WUPS function
   replacement): `VPADRead`, and since v0.2 the waits `OSWaitEvent`, `OSWaitEventWithTimeout`, `GX2WaitForVsync` and
   `GX2WaitForFlip`, which time the game's main thread and call the real function at once. It only reads the game's memory.
@@ -23,12 +24,12 @@ both); on a console, play the vanilla game, since the modpack's executable doesn
 
 | file | what |
 |---|---|
-| `rb_probe.log` | where the console's loader put the game (`[locate]`); memory (`[mem]`); the core-time calibration (`[coretime]`); the copy tests (`[bench]`); the DMA engine's tests (`[dmae]`, v0.3); every 600 battle frames the frame times, waits and busy time (`[frames]`), the waits by call site (`[waits]`) and every thread's core time (`[threads]`); every main-loop pass over 50 ms, menus and loads included (`[stall]`); the SD card's own cost at the end (`[log]`) |
+| `rb_probe.log` | where the console's loader put the game (`[locate]`); memory (`[mem]`); the core-time calibration (`[coretime]`); the copy tests (`[bench]`); the DMA engine's tests (`[dmae]`, v0.3; v0.4: the app's own range, the re-reads, `the answer`); every 600 battle frames the frame times, waits and busy time (`[frames]`), the waits by call site (`[waits]`) and every thread's core time (`[threads]`); every main-loop pass over 50 ms, menus and loads included (`[stall]`); the SD card's own cost at the end (`[log]`) |
 | `rb_frames.csv` | one line a main-loop pass in a battle (v0.2): `session, battle_frames, pass_us, wait_us, busy_us, render_wait_us, core_us, gline_us, fighters, core` |
 | `rb_checksums.log` | the Cemu probe's gameplay checksum (G lines, every field but `ground`) and V lines, numbered by the battle's own frame counter |
 | `rb_tape.bin` | (`tape=record`) the GamePad's reads of the last battle, for `tape=replay` |
 
-`python3 -I tools/wiiu_rb_probe/summarize.py FOLDER` prints a run's key numbers (v0.1, v0.2 or v0.3 logs): frame pacing, the
+`python3 -I tools/wiiu_rb_probe/summarize.py FOLDER` prints a run's key numbers (v0.1 to v0.4 logs): frame pacing, the
 main thread's waits / busy time / core time and k, the G line's cost, every copy method's speed (a wrong result has none, and
 is never "the fastest"), the DMA engine's verdict by buffer, memory, stalls.
 
@@ -110,6 +111,29 @@ How:
   - a verdict a buffer kind (`[dmae] verdict`): does the engine write it, read it, and its fastest right copy.
   Every buffer kind on core 2; on cores 0 and 1 the main ones (GPU-visible, the game's data into it, the plugin heap). The log
   is synced to the card before the first DMA of each core.
+- **Run 3 (v0.3): the engine wrote nothing anywhere.** Every fill and copy, into every buffer (GPU-visible at physical
+  0x1A12C000 / 0x1A52D000, the plugin heap at 0x2F951000 / 0x31001000, the `.bss` at 0x2F3F38E0), with dmae.rpl's translation
+  or with the plugin's physical address, on cores 2, 0 and 1, left the poison in every word; yet `DMAEWaitDone` said TRUE 525
+  times of 525, the timestamps went up one a request with no request of anyone else's in between, and the time grew with the
+  size (64 KiB 30 us, 1 MiB 0.34 ms, 4 MiB 1.33 ms: about 3.1 GB/s, fills as copies). The system heap had no 512 KiB free and
+  wasn't tried. The game's own DMAs (247 before the tests) work: they are its movable-block heap's compaction
+  (`0x032D35F8`, called from `0x032D47B8`, moves a block with `0x034007A0` when the heap's flag +0x86 is set), inside its own
+  MEM2 heap, which it then reads with the CPU. So the likeliest reading (not yet confirmed): the engine writes only inside
+  the app's own physical range (`OSGetDataPhysAddrRange`, 0x50000000 + 959 MiB), where every one of the game's destinations
+  is and none of the plugin's.
+- **The DMA engine's tests (v0.4)** test that:
+  - first on each core, the app's own range (`dmae_app_range`): after a calm menu, the system heap's biggest free block is
+    probed (256 KiB down to 8 KiB, each probe given back at once); a 16 KiB block if it is 64 KiB or more, 4 KiB if 16 KiB or
+    more, else none. Its halves are a source and a destination: a fill, a fill by physical address, and copies into it from
+    itself, the game's `.data` (read only), GPU-visible memory, the plugin heap and `.bss`; the tests don't wait for anything
+    while the block is held, and it goes back at once (`held N us` is logged);
+  - every wrong result is read again: 2 ms later after a second `DCInvalidateRange`, and on another core after its own (a
+    result the CPU's cache hid would show there);
+  - `[dmae] the app's memory, physically`: where MEM1, the foreground bucket and its free area, and the game's data are,
+    physically (read only);
+  - `[dmae] the answer, core N`: does the engine write the app's own range, and outside it;
+  - `rb_probe.log`'s second line says whether `rb_probe.ini` was read and which keys weren't taken (run 3's log showed no sign
+    of the `bench=dma` it was asked to have; the parser now also takes spaces around `=` and a byte order mark).
 
 ## Install and run (the user)
 
@@ -118,16 +142,15 @@ How:
    `sd:/wiiu/rb_probe/rb_probe.ini` and edit it (the defaults are v0.2's, run 2's: every copy method, DMA included).
 3. **Run 1 (done, v0.1, 2026-12-19).**
 4. **Run 2 (done, v0.2, 2026-12-19):** the main menu for two minutes, then two 1v1 matches against a level 9 CPU.
-5. **The DMA rerun (v0.3, about a minute in the menu).** Replace `rb_probe.wps` with v0.3's. In
-   `sd:/wiiu/rb_probe/rb_probe.ini` put `bench=dma` (only that line is needed; the rest stay at their defaults). Start Smash
-   4, go to the main menu and stay there, touching nothing, for about a minute: the DMA tests start about 20 s after the
-   title screen and take a few seconds, then `rb_probe.log` says `[bench] done`. No match is needed. Quit to the Wii U Menu,
-   and send `sd:/wiiu/rb_probe/` (zipped). Then delete the `bench=dma` line (or set `bench=1`) for the next runs.
-6. **Run 3 (the console replays itself).** In `rb_probe.ini`, set `rng_frame=1`, any 128 hex digits as `rng=`, `bench=0`
+5. **Run 3, the DMA rerun (done, v0.3, 2026-12-19):** its `bench=dma` wasn't read, so the whole bench ran (harmless).
+6. **Run 4, the app's range (v0.4, about 90 s in the menu).** Replace `rb_probe.wps` with v0.4's and delete any `rb_probe.ini`
+   (the defaults are wanted). Start Smash 4, go to the main menu and stay there, touching nothing, for about 90 s, until
+   `rb_probe.log` says `[bench] done`. No match is needed. Quit to the Wii U Menu and send `sd:/wiiu/rb_probe/` (zipped).
+7. **The replay run (the console replays itself).** In `rb_probe.ini`, set `rng_frame=1`, any 128 hex digits as `rng=`, `bench=0`
    and `tape=record`. Play one match on the GamePad against a CPU. Then set `tape=replay` and play the same match again:
    the same fighters, stage, rules and costumes, and don't touch the GamePad. Copy `rb_checksums.log` after each match:
    the plugin rewrites it at each start of the game.
-7. Send `sd:/wiiu/rb_probe/` (zipped) from each run.
+8. Send `sd:/wiiu/rb_probe/` (zipped) from each run.
 
 ## Build
 
@@ -145,8 +168,8 @@ sh tests/run_tests.sh   # on a PC: the G line against the Cemu probe's code, the
 
 The images can be pulled without Docker: each layer is a tarball from `https://ghcr.io/v2/wiiu-env/<name>/blobs/<digest>`
 with an anonymous token from `https://ghcr.io/token?scope=repository:wiiu-env/<name>:pull`; only `opt/` (devkitppc) and
-`artifacts/` (the others) are needed. This is how it was built here. v0.1, v0.2 and v0.3 built with no warning; WUPS 0.8.1
-meta, build date May 2024; every section aligned to 16 bytes or less, but v0.3's `.bss` (32: its 64 KiB DMA test buffer is
+`artifacts/` (the others) are needed. This is how it was built here. v0.1 to v0.4 built with no warning; WUPS 0.8.1
+meta, build date May 2024; every section aligned to 16 bytes or less, but the `.bss` since v0.3 (32: its 64 KiB DMA test buffer is
 aligned to a cache line; the loader places sections aligned to 64 bytes at most). Imports: `coreinit`, `dmae`,
 `homebrew_memorymapping` only.
 

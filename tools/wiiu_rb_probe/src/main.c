@@ -48,7 +48,7 @@
 
 WUPS_PLUGIN_NAME("rb_probe");
 WUPS_PLUGIN_DESCRIPTION("Smash 4 rollback measurements: frame times, copy speed, gameplay checksums (offline, SD card only)");
-WUPS_PLUGIN_VERSION("v0.3");
+WUPS_PLUGIN_VERSION("v0.4");
 WUPS_PLUGIN_AUTHOR("Smash4ModdingTests");
 WUPS_PLUGIN_LICENSE("MIT");
 
@@ -173,6 +173,20 @@ static int hexval(char c) {
     return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
 }
 
+/* what read_cfg found (v0.4: run 3's log showed no sign of its rb_probe.ini): -1 no file, else the settings it took; the keys
+ * it didn't know */
+static int sIniTaken = -1;
+static char sIniUnknown[96] = "";
+
+static char *trim(char *p) {
+    while (*p == ' ' || *p == '\t')
+        p++;
+    char *e = p + strlen(p);
+    while (e > p && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n'))
+        *--e = 0;
+    return p;
+}
+
 static void read_cfg(void) {
     sCfg.g_every = 1;
     sCfg.v_every = 60;
@@ -185,17 +199,27 @@ static void read_cfg(void) {
     sCfg.threads_every = 600;
     sCfg.tape = 0;
     sCfg.rng_frame = -1;
+    sIniTaken = -1;
+    sIniUnknown[0] = 0;
     FILE *f = fopen(DIR "/rb_probe.ini", "r");
     if (!f)
         return;
+    sIniTaken = 0;
     char line[256];
+    int first = 1;
     while (fgets(line, sizeof(line), f)) {
-        char *eq = strchr(line, '=');
-        if (!eq || line[0] == '#' || line[0] == ';')
+        char *l = line;
+        if (first && (uint8_t) l[0] == 0xEF && (uint8_t) l[1] == 0xBB && (uint8_t) l[2] == 0xBF)
+            l += 3;   /* a UTF-8 byte order mark (Notepad's) */
+        first = 0;
+        l = trim(l);
+        char *eq = strchr(l, '=');
+        if (!eq || l[0] == '#' || l[0] == ';')
             continue;
         *eq = 0;
-        const char *k = line, *v = eq + 1;
+        const char *k = trim(l), *v = trim(eq + 1);
         int n = atoi(v);
+        const int taken0 = sIniTaken++;
         if (!strcmp(k, "g_every") && n > 0) sCfg.g_every = n;
         else if (!strcmp(k, "v_every") && n >= 0) sCfg.v_every = n;
         else if (!strcmp(k, "bench")) {
@@ -219,6 +243,12 @@ static void read_cfg(void) {
             }
             if (i != 64)
                 sCfg.rng_frame = -2;   /* refused below */
+        }
+        else {
+            sIniTaken = taken0;
+            const size_t u = strlen(sIniUnknown);
+            if (u + strlen(k) + 3 < sizeof(sIniUnknown))
+                snprintf(sIniUnknown + u, sizeof(sIniUnknown) - u, "%s%s", u ? ", " : "", k);
         }
     }
     fclose(f);
@@ -759,10 +789,15 @@ ON_APPLICATION_START() {
         return;
     }
     rbp_log_set_gate(io_gate);
-    rbp_log(RBP_LOG_PROBE, "[rb_probe] v0.3, title %016llX; g_every %d, v_every %d, bench %s (after %d s, DMA engine %d, locked "
+    rbp_log(RBP_LOG_PROBE, "[rb_probe] v0.4, title %016llX; g_every %d, v_every %d, bench %s (after %d s, DMA engine %d, locked "
             "cache %d), threads_every %d, stall_ms %d, tape %d, rng_frame %d", (unsigned long long) OSGetTitleID(), sCfg.g_every,
             sCfg.v_every, sCfg.dma_only ? "dma" : sCfg.bench ? "1" : "0", sCfg.bench_delay_s, sCfg.dmae, sCfg.lc,
             sCfg.threads_every, sCfg.stall_ms, sCfg.tape, sCfg.rng_frame);
+    if (sIniTaken < 0)
+        rbp_log(RBP_LOG_PROBE, "[rb_probe] no %s/rb_probe.ini: every setting at its default", DIR);
+    else
+        rbp_log(RBP_LOG_PROBE, "[rb_probe] %s/rb_probe.ini: %d setting%s taken%s%s", DIR, sIniTaken, sIniTaken == 1 ? "" : "s",
+                sIniUnknown[0] ? "; not taken (an unknown key or a value out of range): " : "", sIniUnknown);
     rbp_log(RBP_LOG_FRAMES_CSV, "session,battle_frames,pass_us,wait_us,busy_us,render_wait_us,core_us,gline_us,fighters,core");
     rbp_log(RBP_LOG_SUMS, "# rb_probe (Wii U console): G / V lines as the Cemu probe's; frames are the battle's own counter "
             "(tools/wiiu_rb_probe/align_frames.py moves them onto a Cemu log's)");

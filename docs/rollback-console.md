@@ -2,8 +2,11 @@
 
 2026-12-19. This is research and design only. Nothing here changes the shipped executable chain or the Cemu build. One tool came out
 of it: the P0 measurement plugin, `tools/wiiu_rb_probe/` (section 8). **Runs 1 and 2 of it have been played on the user's
-console; their numbers are in "Run 1 results" and "Run 2 results" below and replace the estimates they measured.** Run 2's
-DMA engine copies were all wrong; plugin v0.3 reruns the DMA tests (a minute in the menu).
+console; their numbers are in "Run 1 results" and "Run 2 results" below and replace the estimates they measured.** Run 3
+(plugin v0.3, the DMA rerun) found that **from a plugin, the DMA engine has so far written nothing we can read**, into any
+memory a plugin has ("Run 3 results"); plugin v0.4 tests the one place left, inside the game's own physical memory. Until
+then **CPU saves, at about 150 MB/s, are the only measured way to save**. (The console's own replay, called run 3 in earlier
+versions of this study, is now "the replay run".)
 
 The user's conditions, which every section below is checked against:
 - "I'd want Wii U rollback only if we can make it cross compatible with Cemu": a console player and a Cemu player in the same 1v1
@@ -43,10 +46,13 @@ for the saves and restores they need. Four things stand in the way, and the firs
    way to find changed pages has to be built (page-table bits or copy-on-write faults). That is research-grade kernel work
    (section 2.1). **And copying is slow: about 150 MB/s for the best CPU copy** (runs 1 and 2; software prefetch makes it
    slower), so a 1 MiB save costs 6.8 ms and leaves **no rollback at all** (0 re-run frames, section 2.4). Either a frame's save
-   shrinks to about 0.25 MiB (a game-aware save: 1 re-run frame on the average, 0 - 1 at p99), or a DMA copies it. **Run 2's
-   DMA engine copies were all wrong**, most likely because the plugin's buffers sit where the GPU can't reach (Aroma's own
-   source says so); plugin v0.3 retries on GPU-visible and system memory. If the engine works there at the ~3 GB/s run 2's
-   times suggest (unconfirmed), a 1 MiB save leaves 1 - 2 re-run frames on the average, 0 - 1 at p99.
+   shrinks to about 0.25 MiB (a game-aware save: 1 re-run frame on the average, 0 - 1 at p99), or a DMA copies it. **The DMA
+   engine has written nothing a plugin can read** (runs 2 and 3: every fill and copy, into the plugin heap, Aroma's GPU-visible
+   heap and the plugin's `.bss`, on every core, though the engine reported each job done and took time in step with its
+   size). The likeliest reason is that it writes only inside the game's own physical memory, which the game takes all of at
+   boot; plugin v0.4 checks that on a few KiB of the system's heap there. **With CPU saves only, delay 2 needs a frame's save
+   of about 0.18 MiB or less for a depth of 2 on the average (0.06 if the render's work must follow), about 0.65 MiB or less
+   for a depth of 1; at p99 no save fits a depth of 2** ("Run 3 results").
 3. **Bit-for-bit agreement with Cemu: unknown.** Cemu doesn't reproduce some of the console's floating-point rounding (its
    multiply-add isn't fused; section 3.2). Whether Smash 4's simulation ever hits that difference is unknown. A comparison of
    per-frame state hashes from the same inputs, console against Cemu (P1), decides it. If they differ, cross-play is off unless
@@ -55,13 +61,15 @@ for the saves and restores they need. Four things stand in the way, and the firs
    can't be moved, and the Extended Memory pack (a console has 1 GiB, the pack 1.75 GiB). A cross-play match needs the same game
    on both sides. So either the modpack gets a console build, or cross-play is played without it.
 
-**Still unknown, and deciding:** the DMA engine's real speed and which memory it reaches (v0.3's rerun); the size of a frame's
-save on a console and what finding its pages costs (P0-Cemu, P2); the console against Cemu, frame for frame (P1).
+**Still unknown, and deciding:** whether the DMA engine writes the game's own physical range (v0.4, a minute and a half in the
+menu) and, if it does, whether memory there can be had for saves without taking the game's; the size of a frame's save on a
+console and what finding its pages costs (P0-Cemu, P2); the console against Cemu, frame for frame (P1).
 
-**Recommendation.** Finish P0: the v0.3 DMA rerun (a minute in the menu), then run 3 (the console's own replay). Then P1.
-Both are cheap, need no network and decide most of the unknowns. Go on only if **a save method that keeps a frame's save
-under about 1 - 2 ms on the main thread** is found (a DMA engine that copies correctly into memory a plugin may use, or a save
-of a few hundred KiB), and P1 shows the console and Cemu agree frame for frame. k (measured) is no longer the blocker.
+**Recommendation.** Finish P0: the v0.4 test (a minute and a half in the menu), then the replay run (the console's own
+replay). Then P1. Both are cheap, need no network and decide most of the unknowns. Go on only if **a save method that keeps a
+frame's save under about 1 - 2 ms on the main thread** is found (a DMA engine that copies correctly into memory a plugin may
+have, or a CPU save of a few hundred KiB: about 0.18 MiB for delay 2 on the average), and P1 shows the console and Cemu agree
+frame for frame. k (measured) is no longer the blocker.
 
 ## Run 1 results (2026-12-19)
 
@@ -264,6 +272,102 @@ longest 117.5 ms, held back during loads), no line dropped; the longest main-loo
   undo log's 0.66 - 4.2 MiB is Cemu's; a game-aware save's size is unmeasured) and what finding the changed pages costs (P2);
   whether two cores copying at once each keep 150 MB/s (not measured: the tests ran one core at a time).
 
+## Run 3 results: the DMA rerun (plugin v0.3, 2026-12-19)
+
+The user ran v0.3 in the main menu. Its `rb_probe.ini` wasn't read (the log's first line says `bench 1`), so the whole bench
+ran, CPU copies included, instead of the DMA tests alone: harmless, and the CPU numbers repeat run 2's (the `dcbz` copy 134 -
+158 MB/s). v0.4 logs whether the ini was read and takes spaces around `=` and a byte order mark. Every number below is from
+the run's `rb_probe.log` (read as data; `python3 -I tools/wiiu_rb_probe/summarize.py FOLDER` prints the totals).
+
+**From a plugin, the DMA engine has so far written nothing we can read. CPU saves run at about 150 MB/s.**
+
+**What the run shows:**
+- **Every DMA left the poison in every word of its destination**: 75 tests of 7 runs (525 runs), fills (`DMAEFillMem`, and
+  `DMAEFillMemPhys` with the plugin's own physical address) and copies, on cores 2, 0 and 1. Into Aroma's GPU-visible heap
+  (physical 0x1A12C000 / 0x1A52D000, the memory Aroma gives the GPU), the plugin heap (0x2F951000 / 0x31001000) and the
+  plugin's `.bss` (0x2F3F38E0); from those and from the game's `.data` (0x507F9C00). Run 2's "every word differs" was this
+  too: the destination was never written.
+- **The system heap wasn't tried**: v0.3 asked for 64 KiB only if 512 KiB were free, and less than 512 KiB were.
+- **The engine did the jobs, as far as dmae.rpl can tell.** `DMAEWaitDone` returned TRUE 525 times of 525. Each request's
+  timestamp was one above the last (0xF8 to 0x1858, 5,985 requests) and `DMAEGetRetiredTimeStamp` had caught up after each
+  wait; from one suite to the next the counter didn't move, so nothing else used the engine during the 4.5 s of tests. 247
+  jobs (0xF7) had been submitted before them, since the game started.
+- **The time grew with the size, as a real transfer's would**: the wait for one request was 28 - 40 µs at 64 KiB, 0.32 - 0.37
+  ms at 1 MiB and 1.31 - 1.57 ms at 4 MiB: about 336 µs a MiB (3.1 GB/s), the same for a fill (which reads nothing) as for a
+  copy, and the same whatever the destination. 64 requests of 64 KiB took about as long as one of 4 MiB.
+- **The game kept running normally** through and after the tests (the bench ended at 63.8 s, the log closed cleanly when the
+  game quit), so none of the jobs' writes, whatever became of them, landed in the game's memory.
+
+**The reading** (the evidence; not yet confirmed):
+- **Not the CPU's cache.** The plugin writes the poison, flushes the destination (`DCFlushRange`: written back and dropped
+  from the cache), runs the DMA, then invalidates the destination before reading it, so the read can only come from memory.
+  The game's own routine does less (it flushes both ranges before and doesn't invalidate after) and reads its results with
+  the CPU. v0.4 re-reads every wrong result 2 ms later after a second invalidate, and on another core, anyway.
+- **Not dmae.rpl's translation**: `DMAEFillMemPhys`, given the physical address by the plugin, failed the same way.
+- **Not GPU addresses that differ from the CPU's**: GX2 gives the GPU the CPU's physical addresses (Cemu's GX2, which follows
+  the console's library, calls `memory_virtualToPhysical` for surfaces and command buffers), and the GPU-visible heap failed too.
+- **Not a per-core or per-thread setting**: cores 0, 1 and 2 the same. (Something set up per process can't be excluded: the
+  plugin uses the game's own copy of dmae.rpl, which the game has used.)
+- **Not a broken engine**: the game uses it and works.
+- **The likeliest: the engine writes only inside the app's own physical memory** (`OSGetDataPhysAddrRange`: 0x50000000 +
+  959 MiB), where every one of the game's destinations is and none of the plugin's buffers. Its time says it moves the data;
+  the writes outside are dropped or go nowhere we can see.
+
+**Where the game itself DMAs** (vanilla v288's `cross_f.rpx`, read as data): its copy routine 0x034007A0 (below 64 KiB
+`OSBlockMove`; else `DCFlushRange` of the source and the destination, one `DMAECopyMem(dst, src, size / 4, 0)`, `DMAEWaitDone`,
+again while that returns 0, no invalidate after) has three callers, all in 0x032D35F8: a function of the game's movable-block
+heap that moves a block to a new place (by DMA when the heap's flag +0x86 is set, else `memcpy`), called from the heap's
+compaction loop (0x032D47B8), which then points the block's handle at the new copy. So the game DMAs inside its own MEM2 heap
+(not GX2 buffers), and it reads the results with the CPU. It imports only `DMAECopyMem` and `DMAEWaitDone` from dmae.rpl.
+
+**The next test (plugin v0.4).** The only memory inside the app's range a plugin can have without taking the game's is
+coreinit's system heap (`OSAllocFromSystem`: the game never calls it; coreinit and the system libraries do). The game takes
+everything else at boot: all of its MEM2 default heap (0x03374EC0 - 0x03374F00, after the `OSReport` "Replace coreinit.rpl's
+default heap with a minimal heap ..."), all of MEM1's frame heap (0x0337491C - 0x0337493C), and all of the foreground bucket's
+free area (`MEMGetBaseHeapHandle(8)`, `MEM_BASE_HEAP_FG`, and `MEMAllocFromFrmHeapEx` of all of it, 0x033749A8 - 0x033749CC); the
+rest of the bucket is the system's (the HOME Menu's saved screens and the copy area, Cemu's `coreinit_FG.cpp`). It calls
+`OSGetForegroundBucket` only with null pointers (0x03374EB0) and doesn't use ProcUI's bucket or MEM1 storage. So v0.4:
+- after a calm menu, it probes the system heap's biggest free block (256 KiB down to 8 KiB, each probe given back at once)
+  and takes 16 KiB if the block is 64 KiB or more, 4 KiB if 16 KiB or more, else nothing: three quarters always stay free;
+- into the block's second half: a fill, a fill by physical address, and copies from its first half, from the game's `.data`
+  (read only), the GPU-visible heap, the plugin heap and `.bss`; then the block goes back (a few ms; the time held is logged);
+- every wrong result re-read (2 ms later after a second invalidate, and on another core); the app's memory's physical places
+  logged (read only); `[dmae] the answer, core N`: does the engine write the app's own range, and outside it.
+- **Risks.** The plugin holds 16 KiB or less of the system heap for a few ms while at least 48 KiB stay free in its biggest
+  block: a system library's allocation in that window fails only if it needs more than is left (unlikely). If the engine's
+  writes went somewhere other than the block, run 3's ~6,000 jobs of up to 4 MiB did the game no harm, and v0.4 adds about
+  120 runs of 8 KiB or less (over the three cores). A crash would come in the menu, while nothing is being saved (the plugin writes only its own log; the
+  game saves only when the player changes settings or finishes a match). The game's memory is only read.
+
+**What v0.4's answer means:**
+- **The block is written:** the engine works only inside the app's range. A DMA save then needs memory there, and the
+  system heap's few KiB are far too small: it would mean taking memory from the game at boot (shrinking the default-heap
+  claim above). The game takes all of it, so first it has to be shown that it can spare some (how much of its arena it ever
+  uses, measured read-only through whole matches); a crash at boot or later is then a possible outcome of trying.
+- **It isn't:** the DMA engine is unusable from a plugin, and the CPU saves below are what there is.
+
+**What fits at delay 2 with CPU-only saves** (about 150 MB/s: 6.8 ms a MiB copied; a rollback of depth N costs N x (restore
++ re-run + save), the re-run taken as the live frame's own work, 3.86 ms on the average and 5.72 at p99; the room is the main
+thread's 12.65 ms wait, 10.76 at p99, or 9.45 / 7.56 if the render's 3.2 ms must follow in the same frame; the live frame's
+own save moved to another core during the wait; estimates from measured figures). The biggest save a frame can have:
+
+| depth | average | average, the render after | p99 | p99, the render after |
+|---|---|---|---|---|
+| 1 | **0.65 MiB** | 0.41 | **0.37** | 0.14 |
+| 2 | **0.18 MiB** | 0.06 | none | none |
+| 3 | 0.03 MiB | none | none | none |
+
+With the live save on the main thread too: 0.43 / 0.15 MiB for depths 1 / 2 on the average (0.27 / 0.05 with the render
+after), 0.25 / none at p99. So:
+- **On LAN and same-city links** (worst depth 1 - 2): a save of about 0.18 MiB a frame or less holds depth 2 on the average
+  frames, and depth 1 at p99 up to about 0.37 MiB; a depth-2 rollback on a p99 frame hitches whatever the save (two re-runs
+  at 5.72 ms already exceed the 10.76 ms). If the render's work has to follow, the sizes are a third of that.
+- **Beyond that** (100 ms links: 2.6 on the average, 5 at worst): out of reach with CPU saves, as before; only the skew
+  (section 2.5) could bring the console's own depth down to 1 - 2.
+- **The size needed is far below what Cemu's page-granular undo log saves** (0.66 - 4.2 MiB a frame, 0202): a page-granular
+  CPU save doesn't fit even depth 1 at p99. It takes a game-aware save of a few hundred KiB at most, whose real size on the
+  console is unmeasured (P0-Cemu can measure the state it would have to cover).
+
 ## 1. What a console has in place of our Cemu patches
 
 On a console, Aroma (the homebrew environment the user's Sm4shCloneTool plugin already runs on) loads WUPS plugins into the game's
@@ -319,7 +423,7 @@ Every hook address in our Cemu patches therefore moves on a console. The plugin 
 | Plugin memory free: the biggest block | **14 MiB** (14,336 KiB) with the plugin's 3 MiB of log rings taken, the user's Aroma set-up | **measured** (run 1) |
 | Plugin memory free in all | **45 MiB** (46,080 KiB in blocks of 256 KiB or more: 14,336 + 13,568 + 7,168 + 6,272 + 4,736; the 13,568 is the GPU-visible heap) | **measured** (run 2) |
 | GPU-visible plugin memory, the biggest block | **13.25 MiB** (13,568 KiB); the source gives about 14.7 MB | **measured** (runs 1, 2) |
-| Plugin memory the DMA engine can reach | the plugin heaps (physical 0x28000000 - 0x32000000): **probably none** (Aroma's source: the GPU has no access there; run 2's DMA copies into them were all wrong). The GPU-visible heap (physical 0x1A020000, 13.25 MiB) and coreinit's system heap are untried | run 2 (wrong copies), Aroma's MemoryMappingModule source; v0.3 tests it |
+| Plugin memory the DMA engine can reach | **none found**: the plugin heaps (physical 0x28000000 - 0x32000000), Aroma's GPU-visible heap (0x1A020000, 13.25 MiB) and the plugin's `.bss`: every DMA into them wrote nothing (runs 2, 3). Coreinit's system heap (in the app's own range, a few KiB free) is v0.4's test | runs 2 and 3; v0.4 tests the app's range |
 | The game's own free MEM2 (its MEM2 base heap) | **0 KiB** (vanilla): the game takes its whole base heap at start | **measured** (run 1) |
 | The game's MEM2 arena | 0x11275000 + 941 MiB | **measured** (run 1) |
 | A console game's memory | 1 GiB | Wii U hardware (copetti.org) |
@@ -332,9 +436,9 @@ What follows:
 - **An undo log fits only at its low end.** Keep, for each of the last 8 frames, the old contents of the pages it
   changed: 0.66 to 4.2 MiB a frame, so 5 to 34 MiB for 8 frames (estimate). Plugin memory has 45 MiB free in all, its biggest
   block 14 MiB (measured), shared with every Aroma module: 8 frames fit up to about 1.7 MiB a frame in one block, about 4 MiB a
-  frame across all of them. A ring the DMA engine fills would have to be in memory it reaches: if that is only the GPU-visible
-  heap (13.25 MiB, v0.3), 8 frames fit up to about 1.6 MiB a frame. And at the CPU's copy speed the size a frame can afford is
-  far below that anyway (section 2.2). Restoring frame t means copying back, newest first,
+  frame across all of them. A ring the DMA engine fills would have to be in memory it reaches: run 3 found none a plugin has
+  (if it is only the game's own range, the memory would have to come from the game; "Run 3 results"). And at the CPU's copy
+  speed the size a frame can afford is far below that anyway (section 2.4: 0.18 MiB for depth 2). Restoring frame t means copying back, newest first,
   the old pages of every frame after t. No mirror is needed if the old contents are caught **before** each page's first write in a
   frame, which is what copy-on-write does.
 - **Two ways to find the changed pages** (both research, neither tried):
@@ -349,8 +453,8 @@ What follows:
     Every cleared bit needs its TLB entry invalidated on all three cores.
 - **A game-aware save** (copy only the fighters, items and other known objects) avoids page tracking, but would need every piece
   of state found and kept in step. Cemu's region list took dozens of patches to make complete; this was not recommended. **After
-  runs 1 and 2 it may be the only CPU route**: at about 150 MB/s only a save of about 0.25 MiB a frame leaves a re-run frame
-  (section 2.4), unless the DMA engine works on memory a plugin may use (v0.3).
+  runs 1 to 3 it may be the only route**: at about 150 MB/s a save of about 0.65 MiB a frame or less leaves one re-run frame and
+  0.18 MiB two (the average frame; "Run 3 results"), unless the DMA engine works on memory a plugin can have (v0.4).
 
 ### 2.2 Time per frame
 
@@ -377,7 +481,8 @@ ms). The rest of the frame, 12.65 ms, the main thread waits for the scene render
 **Measured: about 150 MB/s for the best CPU copy of 1 - 4 MiB** (a `dcbz` copy, 118 - 160 MB/s over the two runs, 133 - 154
 from the game's MEM2; memcpy 65 - 75; a read alone 175 - 207; in the cache 1.17 GB/s), on every core: **6.5 - 7.4 ms a MiB**.
 Software prefetch (`dcbt` 2 - 16 lines ahead) makes copies and reads slower (82 - 96 / 103 - 116 MB/s). The DMA engine's run 2
-copies were all wrong, so its speed is unknown (v0.3); the locked cache's DMA wasn't measured (the game holds it in the menus).
+and run 3 (v0.3) copies and fills wrote nothing, so its speed is unknown (v0.4 tests the app's own range); the locked cache's
+DMA wasn't measured (the game holds it in the menus).
 
 Console figures built from those (average and p99 of the measured frames; each row says what is measured and what is an
 estimate; a save of 1 MiB of pages a frame, as before):
@@ -391,7 +496,7 @@ estimate; a save of 1 MiB of pages a frame, as before):
 | A save, 1 MiB of pages, CPU copy | 6.8 | 6.8 | **measured** copy (about 150 MB/s); the tracking's cost not included (P2) |
 | A save, 4 MiB of pages, CPU copy | 27 - 30 | | **measured** copy |
 | A restore (the same pages copied back; 1 MiB, CPU) | 6.8 | 6.8 | **measured** copy |
-| A save / a restore of 1 MiB by the DMA engine, on the main thread | 0.3 - 0.6 / 0.8 - 1.3 | | **unknown**: the cache work measured (on clean lines), the engine's ~3 GB/s from run 2's wrong copies, conditional on v0.3 |
+| A save / a restore of 1 MiB by the DMA engine, on the main thread | 0.3 - 0.6 / 0.8 - 1.3 | | **unknown**: the cache work measured (on clean lines), the engine's ~3 GB/s from runs 2 and 3's jobs, which wrote nothing; conditional on v0.4 and on memory in the app's range |
 | **A re-run frame with its save (1 MiB, CPU)** | **10.7** | **12.5** | estimate + measured copy (before: 9.7 / 12.1 / 14.5) |
 | Room left in the frame for restore + re-runs (16.68 - live - live save, 1 MiB, CPU) | 5.9 | 4.0 | |
 | **Re-run frames that fit a frame (CPU, 1 MiB)** | **0** | **0** | the restore alone (6.8) takes the room |
@@ -435,15 +540,20 @@ may have to fit in the same frame, which would leave 9.45 ms (7.56 at p99); the 
 | CPU copy, 1 MiB (6.8 ms a MiB) | 17.5 / 19.3 | **0** | **0** | measured copy; even with the live save moved off the main thread |
 | CPU copy, 4 MiB | 58 | **0** | **0** | measured copy |
 | CPU copy, 0.25 MiB (a game-aware save: the size an estimate) | 7.3 / 9.1 | **1** | **0 - 1** (1 only with the live save moved to another core during the wait, at the upper bound) | size estimate |
-| DMA engine, 1 MiB (the main thread pays the cache work and waits for the transfer of a restore or a re-run's save; the live save runs during the wait) | 5.3 - 6.1 / 7.2 - 7.9 | **1 - 2** | **0 - 1** | **conditional on v0.3**: the engine's ~3 GB/s and reach unconfirmed, the flush of dirty state unmeasured |
-| DMA engine, 4 MiB | 9.6 - 12.7 | **0 - 1** | **0** | conditional on v0.3 |
+| DMA engine, 1 MiB (the main thread pays the cache work and waits for the transfer of a restore or a re-run's save; the live save runs during the wait) | 5.3 - 6.1 / 7.2 - 7.9 | **1 - 2** | **0 - 1** | **conditional**: run 3's engine wrote nothing a plugin has; only if v0.4 shows it writes the app's range and memory there can be had; the flush of dirty state unmeasured |
+| DMA engine, 4 MiB | 9.6 - 12.7 | **0 - 1** | **0** | conditional, as above |
+
+**With CPU saves only** (the one measured route after run 3), the biggest save a frame for each depth is in "Run 3 results":
+0.65 MiB for depth 1 and 0.18 MiB for depth 2 on the average frame, 0.37 MiB for depth 1 at p99 and nothing for depth 2 (a
+third of that if the render's work must follow).
 
 What that means, against the depths of section 2.3 at delay 2:
 - **The CPU is not the limit; the copies are.** With free saves the idle main thread holds about 3 re-run frames (2 with the
   render's work after it), 1 at p99, and the other cores (75 % idle) could take work that doesn't need the game's state to
   stand still. But no CPU-copied save of 1 MiB or more leaves a single re-run frame.
-- **On LAN and same-city links** (worst depth 1 - 2): fits only with a small save (0.25 MiB: depth 1, not 2) or a working DMA
-  engine (depth 1 - 2 on the average, 0 - 1 at p99, so the worst frames still hitch now and then).
+- **On LAN and same-city links** (worst depth 1 - 2): fits only with a small save (0.25 MiB: depth 1, not 2; depth 2 needs
+  0.18 MiB or less) or a working DMA engine (depth 1 - 2 on the average, 0 - 1 at p99, so the worst frames still hitch now and
+  then).
 - **On a 100 ms link at delay 2** (2.6 on the average, 5 at worst): out of reach with any save method above, even resimulation
   alone (3 at best, 1 at p99). It needs the skew (section 2.5): the console's own rollbacks then come only from late inputs (1 -
   2 frames), what the DMA case could hold.
@@ -451,8 +561,9 @@ What that means, against the depths of section 2.3 at delay 2:
   background, or another core copies it (a CPU copy on core 2 at 150 MB/s moves about 1.9 MiB in 12.65 ms; whether that
   holds while the game's other threads use the bus is unmeasured). That takes the live save off the main thread. The restore
   and the re-runs' saves stay on it: they are what the depths above pay for.
-- Still unknown: the DMA engine's real speed and reach (v0.3's rerun), a frame's save size on the console, what finding the
-  changed pages costs (P2), and the cache flush of a frame's dirty state (measured only on clean lines).
+- Still unknown: whether the DMA engine writes the app's own range (v0.4) and memory there for saves, a frame's save size on
+  the console, what finding the changed pages costs (P2), and the cache flush of a frame's dirty state (measured only on clean
+  lines).
 
 The tables below are the study's earlier versions, kept for comparison. After run 1 (k still estimated, 152 MB/s CPU copies,
 1 MiB of pages a frame):
@@ -493,11 +604,12 @@ numbers above keep the second half and make the first conditional on a cheap sav
   runs 1 and 2 this is no longer an optimization: without it, or a much smaller save, nothing fits (section 2.4). **Run 2:**
   every DMA engine copy was wrong, into the plugin's heap (physical 0x2F954000 / 0x31001000), where Aroma's source says the GPU
   can't reach; its times (21 µs a 64 KiB request, "3 GB/s") are no speed; the locked cache's DMA was never free to measure.
-  **v0.3** tries the engine on the GPU-visible heap (physical 0x1A020000), coreinit's system heap (in the app's own range) and
-  the plugin's `.bss`, with fills, copies, `DMAEWaitDone`'s result and what the destination holds ("Run 2 results"). If the
-  engine reaches only the GPU-visible heap, a DMA undo log has at most its 13.25 MiB (shared with every Aroma module). The game
-  copies by DMA too, its own memory (found in the vanilla v288 executable, read as data): 0x034007A0 copies 64 KiB and up with
-  one `DMAECopyMem` (0x03400814) after flushing both ranges, and submits again while `DMAEWaitDone` returns 0; and it uses
+  **Run 3 (v0.3):** the engine wrote nothing anywhere a plugin has either: Aroma's GPU-visible heap (physical 0x1A12C000), the
+  plugin heap and `.bss`, fills and copies, on every core, though every job was reported done ("Run 3 results"). **v0.4**
+  tries the one place left, the app's own physical range (a few KiB of coreinit's system heap). The game copies by DMA too,
+  inside its own MEM2 heap (found in the vanilla v288 executable, read as data): 0x034007A0, called only by its movable-block
+  heap's move (0x032D35F8, from the compaction at 0x032D47B8), copies 64 KiB and up with one `DMAECopyMem` (0x03400814) after
+  flushing both ranges, and submits again while `DMAEWaitDone` returns 0; and it uses
   the locked cache on every core. 0x036F754C takes 14 KiB of each
   core's 16 KiB (`LCAlloc(0x3800)`, a trap if that fails) and turns on its DMA; 0x036F75FC gives it back; its jobs
   (0x0333D880 -> 0x033744AC) take whatever is left, and `LCLoadDMABlocks` / `LCStoreDMABlocks` are called from many places. So an
@@ -638,21 +750,23 @@ Each phase costs little next to the one after it. Stop at the first gate that fa
 **P0: measure the console (the plugin is built: `tools/wiiu_rb_probe/`).**
 - Runs 1 to 3 in the plugin's README: memory, copy speeds (CPU, `dcbz`, from the game's own data), the frame times and the
   main thread's core time a frame (average, 99th percentile and worst), the thread table, the G line's cost, and the console replaying
-  its own tape with the same seed. Runs 1 and 2 are done; the v0.3 DMA rerun (a minute in the menu) and run 3 are left.
+  its own tape with the same seed. Runs 1 to 3 are done (run 3: the v0.3 DMA rerun); v0.4's test of the app's range (a
+  minute and a half in the menu) and the replay run are left.
 - It works on the vanilla game: the words it checks (0x033FA7D4, 0x02FFFB5C, 0x03370860) are the same in vanilla v288's
   `cross_f.rpx` and the modpack's (checked here).
-- **Gate** (status after run 2):
+- **Gate** (status after run 3):
   - k (the console's main thread against Cemu's, same game) at 2.5 or less: **2.03 - 2.76 on the average, 3.0 - 4.1 at p99**
     (run 2): at the line on the average, above it at p99. Not a stop (below 3.5), but no margin at p99;
   - a 4 MiB copy (CPU or DMA) under 4 ms: **fails on the CPU** (27 - 30 ms at about 150 MB/s, runs 1 and 2; prefetching is
-    slower); **the DMA engine is unknown** (run 2's copies were all wrong; the v0.3 rerun). If it fails too, the gate becomes "a
-    frame's save in 2 ms", i.e. a CPU save of about 0.25 MiB;
+    slower); **the DMA engine wrote nothing** into any memory a plugin has (runs 2 and 3); v0.4 tests the app's own range.
+    If it fails there too, the gate becomes "a frame's CPU save small enough": about 0.18 MiB for depth 2 on the average
+    frame, 0.65 MiB for depth 1 ("Run 3 results");
   - room in plugin memory (or the game's free MEM2) for the undo log's ring: 5 to 34 MiB for 8 frames (section 2.1): **the game
     has none free; plugin memory has 45 MiB free in all, its biggest block 14 MiB** (runs 1, 2); memory the DMA engine reaches:
-    at most the GPU-visible heap's 13.25 MiB, if that (v0.3);
+    none a plugin has (run 3); if only the app's own range (v0.4), it would have to be taken from the game at boot;
   - core time left on core 1, or room on core 2: **yes**: the main thread waits 12.65 ms a frame, every core is about 75 %
     idle (run 2);
-  - the console's own replay (run 3) gives the same G lines both times.
+  - the console's own replay (the replay run) gives the same G lines both times.
   If k is above about 3.5, stop: the console can't afford delay 2 on more than LAN links, even with the skew. (Measured: not
   above it on the average.)
 
@@ -688,9 +802,9 @@ matches as P0 (for k), and the current re-run frame's cost with 0228. Cemu probe
 
 | phase | what |
 |---|---|
-| P0 | A Wii U with Aroma (as for Sm4shCloneTool's plugin) and an SD card. Runs 1 to 3 of the plugin's README, on the vanilla game, offline, and the `sd:/wiiu/rb_probe/` folder from each. The user's other Aroma plugins in use (they share its memory). |
+| P0 | A Wii U with Aroma (as for Sm4shCloneTool's plugin) and an SD card. The runs of the plugin's README, on the vanilla game, offline, and the `sd:/wiiu/rb_probe/` folder from each. The user's other Aroma plugins in use (they share its memory). |
 | P0-Cemu | Nothing new beyond a Cemu run of the same matches. |
-| P1 | One recorded match on the console (run 3's tape) and its replay on Cemu, both logs. |
+| P1 | One recorded match on the console (the replay run's tape) and its replay on Cemu, both logs. |
 | P2 - P4 | Console test sessions; for P3 a console and a PC on the same network; for P4 a link they really play on. |
 | Any phase | A decision: whether cross-play may change Cemu's own results (section 3.2), and whether the console version may play a smaller modpack (section 5). |
 
@@ -699,9 +813,10 @@ matches as P0 (for k), and the current re-run frame's cost with 0228. Cemu probe
 `tools/wiiu_rb_probe/` (its README has the install and run steps). v0.1 (`rb_probe.wps`, 76,385 bytes, sha256
 `c3dc24ee59130fb39dec9160da3ed2c3d7e38782f8596a84849caf8411fc1598`) ran run 1. **v0.2** (93,818 bytes, sha256
 `4744c9ecdbedd53382afd293b7f625ae4beff69983adead8133c14cac2637a42`) ran run 2. **v0.3** (103,239 bytes, sha256
-`5f75c9944e45ad52d99043a5973d7f883f23fe6f351f7ff826b7e6b051e3ee49`) is for the DMA rerun (`bench=dma`) and run 3. All: WUPS
-0.8.1 (the toolchain of Sm4shCloneTool's plugin, May 2024), no warnings; v0.3's build is reproducible (the same file twice
-from a clean tree). The plugin file isn't committed (an executable).
+`5f75c9944e45ad52d99043a5973d7f883f23fe6f351f7ff826b7e6b051e3ee49`) ran run 3 (the DMA rerun). **v0.4** (105,367 bytes, sha256
+`4452a265e0663dea4e679cb1309aaf08159b39423b910f18f23a665e59590ed8`) is for the test of the app's range and the replay run.
+All: WUPS 0.8.1 (the toolchain of Sm4shCloneTool's plugin, May 2024), no warnings; v0.3's build is reproducible (the same file
+twice from a clean tree). The plugin file isn't committed (an executable).
 
 - **No network, no saves.** It has no socket code (its imports are `coreinit`, `dmae` and Aroma's memory mapping module only),
   writes only under `sd:/wiiu/rb_probe/`, and changes none of the game's code. It writes game memory only if its ini asks (64 bytes
@@ -743,20 +858,31 @@ from a clean tree). The plugin file isn't committed (an executable).
   - `summarize.py`: the `[dmae]` lines and a DMA verdict a buffer kind; a wrong result shows `WRONG` in place of a speed and
     is never "the fastest"; a copy from the game's data that differs in more than 1 % of the words is wrong (run 2's DMA
     copies, which v0.2's summary wrongly called the fastest at 3 GB/s). It still gives runs 1's and 2's CPU numbers.
+- **v0.4's changes** (from run 3, "Run 3 results"):
+  - first on each core, the app's own physical range: a 4 or 16 KiB block of coreinit's system heap (only while three
+    quarters of its biggest free block stay free; held a few ms, the tests in between don't wait), a fill, a fill by physical
+    address and copies into it; `[dmae] the answer, core N` (does the engine write the app's range, and outside it);
+  - every wrong DMA result read again, 2 ms later after a second `DCInvalidateRange` and on another core;
+  - the app's memory's physical places logged (MEM1, the foreground bucket and its free area, the game's data; read only);
+  - `rb_probe.log`'s second line: whether `rb_probe.ini` was read and which keys weren't taken; the ini parser takes spaces
+    around `=` and a byte order mark;
+  - `summarize.py`: the re-reads, the answer lines, the engine's time on wrong DMAs (run 3: about 336 µs a MiB), and "can't
+    tell" for a buffer's reads when no DMA anywhere was right.
 - Measured on the console so far: the place of the game, the frame pacing, the G line's cost, the CPU copy speeds, the memory
-  (runs 1, 2); k, the main thread's waits, the threads' load (run 2). Not yet: the DMA engine (the v0.3 rerun), the replay
-  (run 3).
+  (runs 1, 2); k, the main thread's waits, the threads' load (run 2); the DMA engine writes nothing a plugin has (run 3). Not
+  yet: the DMA engine in the app's own range (v0.4), the replay (the replay run).
 
 ## Unknowns, in one list
 
-- **The DMA engine's real speed, and which memory it reaches**: run 2's copies were all wrong (likely the plugin heap is out of
-  the GPU's reach); the v0.3 rerun. Measured in runs 1 and 2: the frame rate (59.94 Hz), k (2.03 - 2.76, 3.0 - 4.1 at p99), the
+- **Whether the DMA engine writes the app's own physical range** (v0.4), and if so whether memory there can be had for saves
+  (the game takes all of it at boot): runs 2 and 3 found it writes nothing a plugin has, though it reports every job done and
+  takes time in step with the size. Measured in runs 1 to 3: the frame rate (59.94 Hz), k (2.03 - 2.76, 3.0 - 4.1 at p99), the
   main thread's wait (12.65 ms a frame), the per-core load (about 4 ms of 16.68 each), the CPU copy speeds (about 150 MB/s at
   best; prefetch slower), plugin memory (45 MiB free in all, 14 MiB in its biggest block), the game's free MEM2 (none), the G
   line's cost (0.17 - 0.19 ms).
 - **The size of a frame's save on a console**: the page-granular undo log's 0.66 - 4.2 MiB is Cemu's; a game-aware save's size
-  is unmeasured (P0-Cemu could measure it). It decides whether CPU copies can work at all (about 0.25 MiB a frame for one
-  re-run frame).
+  is unmeasured (P0-Cemu could measure it). It decides whether CPU copies can work at all (0.65 MiB a frame or less for one
+  re-run frame, 0.18 MiB for two, on the average frame).
 - The cache flush of a frame's dirty state before a DMA (run 2 measured it only on clean lines: 0.32 - 0.58 ms a MiB).
 - Whether two cores copying at once each keep 150 MB/s, and whether anything writes the game's state while the main thread
   waits (a save copied by another core during the wait).
@@ -785,14 +911,16 @@ from a clean tree). The plugin file isn't committed (an executable).
   console loader, the plugin toolchain), `docs/kind-expansion.md` (the modpack's heaps), `tools/exe_chain.py`.
 - The game: vanilla v288's `cross_f.rpx` and the user's modded one, read with `tools/rollback/rpx_disasm.py`.
 - Wii U hardware: Rodrigo Copetti, "Wii U Architecture" (copetti.org).
-- The user's console: rb_probe runs 1 and 2 (2026-12-19; `rb_probe.log`, `rb_frames.csv`, `rb_checksums.log`), read with
+- The user's console: rb_probe runs 1 to 3 (2026-12-19; `rb_probe.log`, `rb_frames.csv`, `rb_checksums.log`), read with
   `tools/wiiu_rb_probe/summarize.py`.
 - Aroma: wiiu-env's MemoryMappingModule (heap sizes, mapped addresses; `source/memory_mapping.h`'s note that the GPU has no
   access to physical 0x28000000 - 0x32000000, and its GPU-visible heap at physical 0x1A020000 + 14,720 KiB), libkernel (`KernelCopyData`, `KernelReadPTE` /
   `KernelWritePTE`), FunctionPatcherModule, WiiUPluginSystem 0.8.1; devkitPro's wut (`coreinit`, `dmae`, `OSThread`,
   `OSSetExceptionCallbackEx`; May 2024's `dmae/mem.h` declares `DMAECopyMem`, `DMAEFillMem`, `DMAEFillMemPhys`, and its stub
   library also links `DMAEGetLastSubmittedTimeStamp`, `DMAEGetRetiredTimeStamp`, `DMAEGetTimeout`); decaf-emu's and Cemu's
-  dmae (high-level emulations: they tell the signatures, not the hardware's reach).
+  dmae (high-level emulations: they tell the signatures, not the hardware's reach); Cemu's `coreinit_FG.cpp` (the foreground
+  bucket's areas), `coreinit_MEM.cpp` (the foreground heap on the bucket's free area) and GX2 (the GPU given CPU physical
+  addresses).
 - Cemu's source: `src/Cafe/HW/Espresso/Recompiler/PPCRecompilerImlGenFPU.cpp` and `src/Cafe/HW/Espresso/Interpreter/PPCInterpreterPS.cpp`
   / `PPCInterpreterFPU.cpp`.
 - Dolphin: the 4.0-2729 fused multiply-add change and its effect on console-matching replays (TASVideos forum; Dolphin progress

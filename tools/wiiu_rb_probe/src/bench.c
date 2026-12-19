@@ -551,8 +551,8 @@ static void run_core(int core, int full, const bufs_t *B) {
  * to the 0x28000000 - 0x32000000 area", where its plugin heaps are; its GPU-visible heap (MEMAllocFromMappedMemoryForGX2Ex)
  * is the loader's shared heap at physical 0x1A020000 instead. The DMA engine is the GPU's. So v0.3 tries every buffer a
  * plugin may use without taking it from the game, each with its physical address: this plugin's heap, the GPU-visible heap,
- * the system heap (OSAllocFromSystem: 64 KiB, coreinit's own heap at the bottom of the app's MEM2, not the game's) and
- * this plugin's .bss; the game's .data only as a source. Each test:
+ * the system heap (OSAllocFromSystem, coreinit's own heap at the bottom of the app's MEM2, not the game's: v0.4 takes a 4
+ * or 16 KiB block for a few ms, dmae_app_range) and this plugin's .bss; the game's .data only as a source. Each test:
  *   - a DMAEFillMem and a DMAEFillMemPhys (the physical address given by this plugin: the simplest "does the engine write
  *     here at all", with and without dmae.rpl's own address translation), then copies (DMAECopyMem) between every pair;
  *   - 64 KiB requests as v0.2, and one request for the whole copy (the game itself submits whole copies of 64 KiB and up in
@@ -561,7 +561,8 @@ static void run_core(int core, int full, const bufs_t *B) {
  *   - the time to submit apart from the time to wait; DMAEWaitDone's result; the timestamps (returned, last submitted, retired);
  *   - the destination's words checked (dcheck.c): right, still the poison, zero, byte-swapped, or other data (then where its
  *     first words are in the source), and the first 4 words of source and destination at the start and at the last request;
- *   - a verdict first on the line: "OK, N MB/s" or "WRONG: ...: no speed". A wrong copy's time is no speed.
+ *   - a verdict first on the line: "OK, N MB/s" or "WRONG: ...: no speed". A wrong copy's time is no speed;
+ *   - (v0.4) a wrong result read again, 2 ms later after a second DCInvalidateRange and on another core (the CPU's cache?).
  * A restore (the save copied back into a buffer standing in for the game's memory) is timed on the first kind the engine
  * writes correctly. The game's memory is never written: it is only a source. */
 DMAETimeStamp DMAEGetLastSubmittedTimeStamp(void);   /* dmae.rpl exports them, wut links them, its headers don't declare them */
@@ -571,8 +572,10 @@ uint32_t DMAEGetTimeout(void);
 #define FILL_V 0xA1B2C3D4u        /* every byte different: its swaps differ from it */
 #define FILL_VP 0x5A6B7C8Du       /* the physical-address fill's */
 #define DMAE_BSS (64u * 1024u)
-#define DMAE_SYS (64u * 1024u)
-#define DMAE_SYS_PROBE (512u * 1024u)   /* the system heap's 64 KiB are taken only if 512 KiB could be (then freed at once) */
+/* v0.4: the system heap's block (dmae_app_range): 16 KiB if its biggest free block is 64 KiB or more, 4 KiB if 16 KiB or more,
+ * else none: three quarters of the biggest block always stay free, and the block goes back within milliseconds */
+#define DMAE_SYS_BIG (16u * 1024u)
+#define DMAE_SYS_SMALL (4u * 1024u)
 static uint8_t sBss[DMAE_BSS] __attribute__((aligned(32)));   /* a cache line: the flush / invalidate stay on it (and the
                                                                     * loader places sections aligned to 64 bytes at most) */
 
@@ -583,6 +586,7 @@ typedef struct {
     uint8_t *src, *dst;       /* read from (a pattern; the game's data for K_GAME) / written (the kind's second buffer, or src) */
     uint32_t n, srcPhys, dstPhys;
     int ok;                   /* every page translated, one contiguous range: DMA allowed */
+    int gone;                 /* v0.4, the system heap's block: it was ok and its tests ran, then it was given back */
     int fill, fillPhys;       /* -1 not run, 0 wrong, 1 ok (64 KiB) */
     uint32_t inOk, inBad, outOk, outBad;   /* copies into / out of it: right / wrong */
     uint32_t bestMbps, bestKiB;
@@ -630,9 +634,27 @@ static int words4(char *o, size_t sz, const char *tag, const uint8_t *p, uint32_
                     (unsigned) w[3]);
 }
 
-/* one DMA engine test: REPS runs, the first checked. Returns 1 right, 0 wrong, -1 not run */
+static void set_core(int core);
+
+/* the checks of dst after a DMA (a copy against src, a fill against its value): 1 right; verdict's text in out */
+static int dcheck_now(dop_t op, const uint8_t *dst, const uint8_t *src, uint32_t n, int exact, rbp_dcheck *c, char *out,
+                      size_t sz) {
+    memset(c, 0, sizeof(*c));
+    if (op == D_COPY)
+        rbp_dcheck_copy((const uint32_t *) dst, (const uint32_t *) src, n / 4, c);
+    else
+        rbp_dcheck_fill((const uint32_t *) dst, op == D_FILL ? FILL_V : FILL_VP, n / 4, c);
+    return rbp_dcheck_verdict(c, exact, op != D_COPY, out, sz);
+}
+
+/* v0.4: while the system heap's block is held (dmae_app_range) the tests don't wait for a calm menu (the block goes back
+ * within milliseconds) and a wrong result isn't re-read */
+static int sDNoWait = 0;
+
+/* one DMA engine test: REPS runs, the first checked. Returns 1 right, 0 wrong, -1 not run. A wrong result is read again
+ * (v0.4: is it the CPU's cache?): 2 ms later after a second DCInvalidateRange, and on another core after its own. */
 static int dmeasure(int core, dop_t op, const char *opname, dkind_t *S, int sk, dkind_t *D, int dk, uint32_t n, uint32_t req) {
-    if (!wait_calm())
+    if (sDNoWait ? sStop : !wait_calm())
         return -1;
     uint8_t *dst = D->dst;
     const uint8_t *src = op == D_COPY ? S->src : NULL;
@@ -667,11 +689,7 @@ static int dmeasure(int core, dop_t op, const char *opname, dkind_t *S, int sk, 
         if (r)
             continue;
         first = x;
-        if (op == D_COPY)
-            rbp_dcheck_copy((const uint32_t *) dst, (const uint32_t *) src, n / 4, &c);
-        else
-            rbp_dcheck_fill((const uint32_t *) dst, op == D_FILL ? FILL_V : FILL_VP, n / 4, &c);
-        ok = rbp_dcheck_verdict(&c, exact, op != D_COPY, verdict, sizeof(verdict));
+        ok = dcheck_now(op, dst, src, n, exact, &c, verdict, sizeof(verdict));
         const uint32_t last = n > req ? n - req : (n > DMAE_REQ ? n - DMAE_REQ : 0);
         size_t o = 0;
         if (src)
@@ -693,6 +711,22 @@ static int dmeasure(int core, dop_t op, const char *opname, dkind_t *S, int sk, 
     }
     if (r < REPS)
         return -1;
+    /* a wrong result read again: every run wrote dst the same way, the last one just now */
+    char reread[420] = "";
+    if (!ok && !sDNoWait) {
+        rbp_dcheck c2;
+        char v1[160], v2[160];
+        OSSleepTicks(OSMillisecondsToTicks(2));
+        DCInvalidateRange(dst, n);
+        const int ok1 = dcheck_now(op, dst, src, n, exact, &c2, v1, sizeof(v1));
+        const int other = core == 2 ? 0 : 2;
+        set_core(other);
+        DCInvalidateRange(dst, n);
+        const int ok2 = dcheck_now(op, dst, src, n, exact, &c2, v2, sizeof(v2));
+        set_core(core);
+        snprintf(reread, sizeof(reread), "; re-read 2 ms later after a second invalidate: %s; on core %d after its own "
+                 "invalidate: %s", ok1 ? "OK" : v1, other, ok2 ? "OK" : v2);
+    }
     const uint64_t med = rbp_median_u64(tt, REPS);   /* sorts tt in place: tt[0] is then the minimum */
     const uint64_t mn = tt[0], msub = rbp_median_u64(tsub, REPS), mwait = rbp_median_u64(twait, REPS);
     char what[64], reqs[40], speed[48];
@@ -715,9 +749,9 @@ static int dmeasure(int core, dop_t op, const char *opname, dkind_t *S, int sk, 
             (unsigned long long) (flush / REPS), (unsigned long long) (inval / REPS));
     rbp_log(RBP_LOG_PROBE, "[dmae]   the first run: timestamps returned 0x%llx (the first request 0x%llx), last submitted 0x%llx, "
             "retired 0x%llx -> 0x%llx; %s; of %u words: right %u, the poison %u, zero %u, swapped 16-bit %u, 32-bit %u, 64-bit "
-            "%u%s", (unsigned long long) first.ts, (unsigned long long) first.ts0, (unsigned long long) first.lastSub,
+            "%u%s%s", (unsigned long long) first.ts, (unsigned long long) first.ts0, (unsigned long long) first.lastSub,
             (unsigned long long) first.retBefore, (unsigned long long) first.retAfter, words, (unsigned) c.words, (unsigned) c.eq,
-            (unsigned) c.poison, (unsigned) c.zero, (unsigned) c.sw16, (unsigned) c.sw32, (unsigned) c.sw64, found);
+            (unsigned) c.poison, (unsigned) c.zero, (unsigned) c.sw16, (unsigned) c.sw32, (unsigned) c.sw64, found, reread);
     if (op == D_COPY) {
         if (ok) {
             D->inOk++;
@@ -797,6 +831,83 @@ static void set_core(int core) {
     OSYieldThread();
 }
 
+/* v0.4: the app's own physical range. Run 3 (v0.3): no DMA wrote anything this plugin could read back, into any buffer it
+ * has (Aroma's GPU-visible heap at physical 0x1A12C000, its plugin heap at 0x2F951000 / 0x31001000, its .bss), with
+ * dmae.rpl's translation or with this plugin's physical address, on every core; yet DMAEWaitDone said done every time, the
+ * timestamps advanced one a request, the engine's time grew with the size (64 KiB in 30 us, 4 MiB in 1.3 ms, fills as
+ * copies) and the game's own 247 DMAs before (its movable-block heap's compaction, 0x032D35F8 -> 0x034007A0, which copies
+ * blocks of 64 KiB and up inside its MEM2 heap and reads them with the CPU) work. Every one of those destinations is outside
+ * the app's own physical range (OSGetDataPhysAddrRange: 0x50000000 + 959 MiB); the game's are inside it. So: does the engine
+ * write there? The only memory inside it this plugin can have without taking the game's is coreinit's system heap
+ * (OSAllocFromSystem; the game never calls it, coreinit and the system libraries do): a 4 or 16 KiB block (DMAE_SYS_*), its
+ * halves the source and the destination, taken after a calm menu and given back as soon as its tests are done (a few ms:
+ * they don't wait, sDNoWait). The game's memory is only read (a source), as before. */
+static void dmae_app_range(int core, int full, dkind_t *K, int res[K_N][K_N]) {
+    if (!wait_calm())
+        return;
+    static const uint32_t probes[] = {256u * 1024u, 128u * 1024u, 64u * 1024u, 32u * 1024u, 16u * 1024u, 8u * 1024u};
+    uint32_t big = 0;
+    for (unsigned i = 0; i < sizeof(probes) / sizeof(probes[0]) && !big; i++) {
+        void *q = OSAllocFromSystem(probes[i], 64);
+        if (q) {
+            OSFreeToSystem(q);
+            big = probes[i];
+        }
+    }
+    const uint32_t take = big >= 64u * 1024u ? DMAE_SYS_BIG : big >= 16u * 1024u ? DMAE_SYS_SMALL : 0;
+    if (!take) {
+        rbp_log(RBP_LOG_PROBE, "[dmae] core %d: the system heap (OSAllocFromSystem): its biggest free block %s: none taken (a "
+                "block is taken only when three quarters of the biggest stay free)", core, big ? "8 KiB" : "under 8 KiB");
+        return;
+    }
+    uint8_t *sys = (uint8_t *) OSAllocFromSystem(take, 64);
+    if (!sys) {
+        rbp_log(RBP_LOG_PROBE, "[dmae] core %d: the system heap: %u KiB refused: none", core, (unsigned) (take / 1024));
+        return;
+    }
+    const uint64_t t0 = rbp_tb();
+    const uint32_t half = take / 2;
+    fill_pattern(sys, half);
+    dkind_init(&K[K_SYS], K_SYS, sys, sys + half, half, 0);
+    sDNoWait = 1;
+    if (K[K_SYS].ok) {
+        K[K_SYS].fill = dmeasure(core, D_FILL, "fill", NULL, -1, &K[K_SYS], K_SYS, half, DMAE_REQ);
+        K[K_SYS].fillPhys = dmeasure(core, D_FILLPHYS, "fill (physical address)", NULL, -1, &K[K_SYS], K_SYS, half, DMAE_REQ);
+        static const int srcs[] = {K_SYS, K_GAME, K_GPU, K_PLUGIN, K_BSS};
+        for (unsigned i = 0; i < sizeof(srcs) / sizeof(srcs[0]) && !sStop; i++) {
+            const int s = srcs[i];
+            if (!K[s].ok || K[s].n < half || (!full && s != K_SYS && s != K_GAME && s != K_GPU))
+                continue;
+            res[s][K_SYS] = dmeasure(core, D_COPY, "copy", &K[s], s, &K[K_SYS], K_SYS, half, DMAE_REQ);
+        }
+    }
+    sDNoWait = 0;
+    K[K_SYS].gone = K[K_SYS].ok;
+    K[K_SYS].ok = 0;   /* given back: no later test uses it (its results stay for the verdict) */
+    K[K_SYS].src = K[K_SYS].dst = NULL;
+    OSFreeToSystem(sys);
+    rbp_log(RBP_LOG_PROBE, "[dmae] core %d: the system heap's %u KiB (its biggest free block %u KiB or more) held %llu us for "
+            "its tests, then given back", core, (unsigned) (take / 1024), (unsigned) (big / 1024),
+            (unsigned long long) us_since(t0));
+}
+
+/* the run's answer on one core: does the engine write inside the app's own range, and outside it */
+static void dmae_answer(int core, const dkind_t *K) {
+    const dkind_t *s = &K[K_SYS];
+    const int sysTried = s->fill >= 0 || s->fillPhys >= 0 || s->inOk || s->inBad;
+    const int sysW = s->fill == 1 || s->fillPhys == 1 || s->inOk;
+    int outT = 0, outW = 0;
+    for (int k = 0; k < K_GAME; k++) {
+        if (k == K_SYS)
+            continue;
+        outT |= K[k].fill >= 0 || K[k].fillPhys >= 0 || K[k].inOk || K[k].inBad;
+        outW |= K[k].fill == 1 || K[k].fillPhys == 1 || K[k].inOk;
+    }
+    rbp_log(RBP_LOG_PROBE, "[dmae] the answer, core %d: the engine writes the app's own range (the system heap, physical "
+            "0x%08x): %s; outside it (GPU-visible, plugin heap, .bss): %s", core, (unsigned) s->dstPhys,
+            !sysTried ? "not tried" : sysW ? "YES" : "NO", !outT ? "not tried" : outW ? "YES" : "NO");
+}
+
 /* the DMA engine's tests on one core. full: every buffer and pair (core 2); else the main ones (cores 0 and 1) */
 static void dmae_suite(int core, int full, const bufs_t *B) {
     set_core(core);
@@ -828,20 +939,9 @@ static void dmae_suite(int core, int full, const bufs_t *B) {
         if (gn)
             rbp_log(RBP_LOG_PROBE, "[dmae] core %d: GPU-visible buffers of %u KiB", core, (unsigned) (gn / 1024));
     }
-    /* the system heap (coreinit's, not the game's): 64 KiB, only if 512 KiB could be taken (and were given back at once) */
-    uint8_t *sys = NULL;
-    {
-        void *probe = OSAllocFromSystem(DMAE_SYS_PROBE, 64);
-        if (probe) {
-            OSFreeToSystem(probe);
-            sys = (uint8_t *) OSAllocFromSystem(DMAE_SYS, 64);
-        }
-        rbp_log(RBP_LOG_PROBE, "[dmae] core %d: the system heap (OSAllocFromSystem): %s", core,
-                sys ? "64 KiB taken for these tests (512 KiB were free; freed after them)" : probe ?
-                "64 KiB refused: none" : "less than 512 KiB free: none taken");
-    }
     dkind_init(&K[K_GPU], K_GPU, ga, gb, gn, 1);
-    dkind_init(&K[K_SYS], K_SYS, sys, sys, sys ? DMAE_SYS : 0, 0);
+    memset(&K[K_SYS], 0, sizeof(K[K_SYS]));   /* the system heap: dmae_app_range, below */
+    K[K_SYS].fill = K[K_SYS].fillPhys = -1;
     dkind_init(&K[K_BSS], K_BSS, sBss, sBss, DMAE_BSS, 0);
     dkind_init(&K[K_PLUGIN], K_PLUGIN, B->a, B->b, B->n, 1);
     {
@@ -851,8 +951,26 @@ static void dmae_suite(int core, int full, const bufs_t *B) {
     rbp_log(RBP_LOG_PROBE, "[dmae] core %d: the DMA engine's tests start (DMAEGetTimeout %u; last submitted 0x%llx, retired 0x%llx; "
             "OSGetTime 0x%llx)", core, (unsigned) DMAEGetTimeout(), (unsigned long long) DMAEGetLastSubmittedTimeStamp(),
             (unsigned long long) DMAEGetRetiredTimeStamp(), (unsigned long long) OSGetTime());
+    if (full) {
+        /* where the app's memory is, physically (read only): the bucket's free area is the game's (it takes all of
+         * MEM_BASE_HEAP_FG at boot, 0x033749AC), the rest of the bucket the system's (the HOME Menu's saved screens etc.) */
+        uint32_t m1 = 0, m1s = 0, ba = 0, bs = 0, fa = 0, fs = 0, da = 0, ds = 0;
+        OSGetMemBound(OS_MEM1, &m1, &m1s);
+        const BOOL fg = OSGetForegroundBucket(&ba, &bs);
+        OSGetForegroundBucketFreeArea(&fa, &fs);
+        OSGetDataPhysAddrRange(&da, &ds);
+        rbp_log(RBP_LOG_PROBE, "[dmae] the app's memory, physically (read only): the data range 0x%08x + %u KiB; MEM1 0x%08x -> "
+                "0x%08x; the foreground bucket%s 0x%08x + %u KiB -> 0x%08x, its free area (the game's) 0x%08x + %u KiB -> 0x%08x; "
+                "the game's .data 0x%08x -> 0x%08x", (unsigned) da, (unsigned) (ds / 1024), (unsigned) m1,
+                (unsigned) OSEffectiveToPhysical(m1), fg ? "" : " (not in the foreground)", (unsigned) ba, (unsigned) (bs / 1024),
+                (unsigned) (ba ? OSEffectiveToPhysical(ba) : 0), (unsigned) fa, (unsigned) (fs / 1024),
+                (unsigned) (fa ? OSEffectiveToPhysical(fa) : 0), (unsigned) (uint32_t) B->game,
+                (unsigned) (B->game ? OSEffectiveToPhysical((uint32_t) B->game) : 0));
+    }
     rbp_log_sync(1000);
     const uint32_t S64 = 64 * 1024;
+    /* 0. (v0.4) the app's own physical range: a small block of the system heap, held only for these few tests */
+    dmae_app_range(core, full, K, res);
     /* 1. fills of 64 KiB: does the engine write here at all (with dmae.rpl's translation, then with this plugin's) */
     for (int k = 0; k < K_GAME && !sStop; k++) {
         if (!K[k].ok || (!full && k != K_GPU && k != K_PLUGIN))
@@ -898,8 +1016,7 @@ static void dmae_suite(int core, int full, const bufs_t *B) {
         rbp_log(RBP_LOG_PROBE, "[dmae] core %d: a restore: not measured (no buffer pair the engine copies correctly)", core);
     } else {
         rbp_log(RBP_LOG_PROBE, "[dmae] core %d: a restore: %s's first buffer is the save, its second stands in for the game's "
-                "memory (never written)%s", core, KNAME[rk], K[K_SYS].ok && res[rk][K_SYS] == 1 ?
-                "; then the system heap's 64 KiB, in the app's own physical range as the game's memory is" : "");
+                "memory (never written)", core, KNAME[rk]);
         for (uint32_t n = S64; n <= K[rk].n && !sStop; n *= (n == S64 ? 16 : 4)) {
             if (!full && n != 1 * MB)
                 continue;
@@ -907,17 +1024,15 @@ static void dmae_suite(int core, int full, const bufs_t *B) {
                 dmeasure(core, D_COPY, "restore", &K[rk], rk, &K[rk], rk, n, DMAE_REQ);
             dmeasure(core, D_COPY, "restore", &K[rk], rk, &K[rk], rk, n, n);
         }
-        if (K[K_SYS].ok && res[rk][K_SYS] == 1)
-            dmeasure(core, D_COPY, "restore", &K[rk], rk, &K[K_SYS], K_SYS, S64, S64);
     }
     /* 5. the verdict, by buffer */
     for (int k = 0; k < K_N; k++) {
         dkind_t *x = &K[k];
-        if (!x->src || !x->n) {
+        if (!x->n) {
             rbp_log(RBP_LOG_PROBE, "[dmae] verdict core %d: %s: not tried (no memory)", core, KNAME[k]);
             continue;
         }
-        if (!x->ok) {
+        if (!x->ok && !x->gone) {
             rbp_log(RBP_LOG_PROBE, "[dmae] verdict core %d: %s: not tried (not one contiguous physical range)", core, KNAME[k]);
             continue;
         }
@@ -940,8 +1055,7 @@ static void dmae_suite(int core, int full, const bufs_t *B) {
                 x->fill < 0 ? "not run" : x->fill ? "ok" : "WRONG", x->fillPhys < 0 ? "not run" : x->fillPhys ? "ok" : "WRONG",
                 (unsigned) x->inOk, (unsigned) x->inBad, (unsigned) x->outOk, (unsigned) x->outBad, best);
     }
-    if (sys)
-        OSFreeToSystem(sys);
+    dmae_answer(core, K);
     if (ga)
         MEMFreeToMappedMemory(ga);
     if (gb)
