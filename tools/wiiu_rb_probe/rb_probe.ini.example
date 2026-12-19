@@ -1,14 +1,16 @@
-# rb_probe settings (v0.2): copy to sd:/wiiu/rb_probe/rb_probe.ini (optional; without it the defaults below apply).
+# rb_probe settings (v0.3): copy to sd:/wiiu/rb_probe/rb_probe.ini (optional; without it the defaults below apply).
 # A G line (the gameplay checksum) every N battle frames
 g_every=1
 # V lines of the fighters every N battle frames (0: none)
 v_every=60
 # the copy tests, once, this many seconds after the game starts; they run only while the game sits in a menu (no load, no
-# battle) and pause otherwise. Stay in the menus until rb_probe.log says "[bench] done" (about 1 to 2 minutes)
+# battle) and pause otherwise. Stay in the menus until rb_probe.log says "[bench] done" (about 1 to 2 minutes).
+# bench=dma (v0.3): the DMA engine's tests only (no CPU copy, no locked cache): the short DMA rerun, about a minute in the
+# main menu; bench=0: none (run 3)
 bench=1
 bench_delay_s=20
-# the DMA engine's copies (on since v0.2: run 1 went through cleanly). They run only on buffers the system translates to one
-# contiguous physical range, page by page; 0 turns them off
+# the DMA engine's tests (on since v0.2; v0.3: fills and copies on every buffer kind a plugin may use, the game's data read
+# only). They run only on buffers the system translates to one contiguous physical range, page by page; 0 turns them off
 dmae=1
 # the locked cache's DMA copies (coreinit's LC API), with the same check; 0 turns them off
 lc=1

@@ -10,7 +10,8 @@ typedef struct {
     uint32_t game_src;      /* a range of the game's own MEM2 to read from (its .data / .bss), 0: none */
     uint32_t game_src_size;
     int bench;              /* 1: the copy tests (else only the core-time calibration) */
-    int dmae;               /* 1: the DMA engine's copies too (rb_probe.ini dmae=1, the default since v0.2) */
+    int dma_only;           /* 1 (rb_probe.ini bench=dma, v0.3): the DMA engine's tests only, no CPU copy, no locked cache */
+    int dmae;               /* 1: the DMA engine's tests too (rb_probe.ini dmae=1, the default since v0.2; v0.3: dmae_suite) */
     int lc;                 /* 1: the locked cache's DMA (rb_probe.ini lc=1, the default) */
     int delay_s;            /* seconds to wait first (the game in its menus) */
     int (*calm)(void);      /* 1 while the game sits in a menu with no load (main.c): the tests run only then */

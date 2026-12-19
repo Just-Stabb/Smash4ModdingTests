@@ -1,8 +1,9 @@
 # Rollback on a real Wii U, cross-compatible with Cemu (a study)
 
 2026-12-19. This is research and design only. Nothing here changes the shipped executable chain or the Cemu build. One tool came out
-of it: the P0 measurement plugin, `tools/wiiu_rb_probe/` (section 8). **Run 1 of it has been played on the user's console; its
-numbers are in "Run 1 results" below and replace the estimates they measured.**
+of it: the P0 measurement plugin, `tools/wiiu_rb_probe/` (section 8). **Runs 1 and 2 of it have been played on the user's
+console; their numbers are in "Run 1 results" and "Run 2 results" below and replace the estimates they measured.** Run 2's
+DMA engine copies were all wrong; plugin v0.3 reruns the DMA tests (a minute in the menu).
 
 The user's conditions, which every section below is checked against:
 - "I'd want Wii U rollback only if we can make it cross compatible with Cemu": a console player and a Cemu player in the same 1v1
@@ -21,27 +22,31 @@ marks something nobody has measured or found; the plan in section 6 says which s
 
 ## The answer in short
 
-**Feasible with conditions, and on today's estimates only on short links; after run 1, only if saving state can be made much
-cheaper than a CPU copy.** Nothing found makes it impossible. But four things stand in the way, and the first one is about the
-delay the user asked for:
+**Feasible with conditions, on short links only, and only if saving state is made much cheaper than a CPU copy.** Nothing
+found makes it impossible. Runs 1 and 2 measured the console: it has the CPU time for re-run frames, but not the copy speed
+for the saves and restores they need. Four things stand in the way, and the first one is about the delay the user asked for:
 
-1. **Speed, at delay 2.** A console has much less CPU than a PC running Cemu. On the estimates in section 2, its spare time in a
-   frame covers about **0 to 2 re-run frames** (central estimate: 0 to 1). At delay 2, the rollbacks Cemu measured on a ~100 ms
-   round trip were 2.6 frames deep on average and **5 at worst** (run 88, N12C). On those links, a console's worst frames would
-   take 26 to 50 ms instead of 16.7 (estimate): one to three missed vsyncs each time, which is the jitter the user sees. **So, with
-   symmetric rollback, a console holds delay 2 smoothly only on LAN and same-city links (round trips up to about 30 ms, maybe 60),
-   and only if it is at the fast end of the estimates.** Beyond that it would drop frames, or need a delay of 3 or more, which the
-   user rejects.
+1. **Speed, at delay 2.** Measured (run 2): the game's main thread works **3.86 ms** of each 16.68 ms frame (p99 5.72) and
+   **waits 12.65 ms** for the vsync; every core is about 75 % idle. k against Cemu is **2.03 - 2.76 on the average** (3.0 - 4.1
+   at p99), the fast end of the study's guess. So resimulation alone would fit **about 3 re-run frames on the average and 1 at
+   p99** in the idle time (2 and 1 if the render's own work must follow the step in the same frame; section 2.4). That is only
+   if saving and restoring cost nothing, and they don't (point 2). At delay 2 the rollbacks Cemu measured on a ~100 ms round
+   trip were 2.6 frames deep on average and **5 at worst** (run 88, N12C). **So, with symmetric rollback, a console holds delay
+   2 smoothly only on LAN and same-city links (worst depth 1 - 2), and only with a cheap save.** Beyond that it would drop
+   frames, or need a delay of 3 or more, which the user rejects.
    - One way around this keeps delay 2: let the Cemu side take most of the rollback (a skewed frame advantage, section 2.5). The
      PC has the power to spare. The cost is that the Cemu player sees more corrections of the console player's fighter. It needs
      testing (P3).
 2. **Saving state.** Our snapshot relies on Cemu-only tools: Windows' write watch to find the changed pages, and a 270 MiB mirror
-   in PC memory (778 MiB with the Extended Memory pack). A console has neither: no write watch, and plugin memory whose biggest
-   free block was **14 MiB** in run 1 (measured), shared by every Aroma module; the game's own heap has nothing free. A new way to
-   find changed pages has to be built (page-table bits or copy-on-write faults). That is research-grade kernel work (section 2.1).
-   **And copying is slow: run 1 measured 152 MB/s for the best CPU copy of 1 - 4 MiB** (the estimate was 0.4 - 0.8 GB/s), so the
-   undo log's 0.66 - 4.2 MiB a frame would cost 4.3 - 29 ms to save alone. Either a frame's save shrinks to about 0.2 - 0.5 MiB
-   (a game-aware save), or a DMA copies it alongside the game; run 2 measures the DMA and prefetch methods.
+   in PC memory (778 MiB with the Extended Memory pack). A console has neither: no write watch, and plugin memory of **45 MiB
+   free in all** (run 2; its biggest block 14 MiB), shared by every Aroma module; the game's own heap has nothing free. A new
+   way to find changed pages has to be built (page-table bits or copy-on-write faults). That is research-grade kernel work
+   (section 2.1). **And copying is slow: about 150 MB/s for the best CPU copy** (runs 1 and 2; software prefetch makes it
+   slower), so a 1 MiB save costs 6.8 ms and leaves **no rollback at all** (0 re-run frames, section 2.4). Either a frame's save
+   shrinks to about 0.25 MiB (a game-aware save: 1 re-run frame on the average, 0 - 1 at p99), or a DMA copies it. **Run 2's
+   DMA engine copies were all wrong**, most likely because the plugin's buffers sit where the GPU can't reach (Aroma's own
+   source says so); plugin v0.3 retries on GPU-visible and system memory. If the engine works there at the ~3 GB/s run 2's
+   times suggest (unconfirmed), a 1 MiB save leaves 1 - 2 re-run frames on the average, 0 - 1 at p99.
 3. **Bit-for-bit agreement with Cemu: unknown.** Cemu doesn't reproduce some of the console's floating-point rounding (its
    multiply-add isn't fused; section 3.2). Whether Smash 4's simulation ever hits that difference is unknown. A comparison of
    per-frame state hashes from the same inputs, console against Cemu (P1), decides it. If they differ, cross-play is off unless
@@ -50,10 +55,13 @@ delay the user asked for:
    can't be moved, and the Extended Memory pack (a console has 1 GiB, the pack 1.75 GiB). A cross-play match needs the same game
    on both sides. So either the modpack gets a console build, or cross-play is played without it.
 
-**Recommendation.** Finish P0 (run 1 done; run 2 with plugin v0.2 measures k, the DMA copies and the prefetching copies; run 3
-the console's own replay) and P1 before anything else. Both are cheap, need no network and decide most of the unknowns. Go on
-only if P0 shows the console is at the fast end of the estimates **and a save method several times faster than run 1's 152
-MB/s, or a save of a few hundred KiB**, and P1 shows the console and Cemu agree frame for frame.
+**Still unknown, and deciding:** the DMA engine's real speed and which memory it reaches (v0.3's rerun); the size of a frame's
+save on a console and what finding its pages costs (P0-Cemu, P2); the console against Cemu, frame for frame (P1).
+
+**Recommendation.** Finish P0: the v0.3 DMA rerun (a minute in the menu), then run 3 (the console's own replay). Then P1.
+Both are cheap, need no network and decide most of the unknowns. Go on only if **a save method that keeps a frame's save
+under about 1 - 2 ms on the main thread** is found (a DMA engine that copies correctly into memory a plugin may use, or a save
+of a few hundred KiB), and P1 shows the console and Cemu agree frame for frame. k (measured) is no longer the blocker.
 
 ## Run 1 results (2026-12-19)
 
@@ -147,6 +155,115 @@ be one of these:
 The P0 gate "a 4 MiB copy under 4 ms" (1 GB/s) **fails by about 7 times on the CPU methods measured so far**; it stays open for
 run 2's.
 
+**Run 2 answered these** ("Run 2 results"): k is 2.03 - 2.76 on the average; prefetching makes the CPU copies slower; the DMA
+engine's copies were all wrong (plugin v0.3 reruns them on other memory); the locked cache's DMA couldn't be measured (the
+game holds it in the menus).
+
+## Run 2 results (2026-12-19)
+
+The user ran run 2 (plugin v0.2) on their console: the vanilla game, about two minutes in the main menu (the copy tests), then
+two 1v1 matches against a level 9 CPU. Every number below is **measured** on that console unless it says otherwise;
+`python3 -I tools/wiiu_rb_probe/summarize.py FOLDER` prints them from the three files. Mid-match means battle frames 600 to
+7000 (12,802 passes in the two matches).
+
+**Frame pacing and loads:**
+- **59.941 Hz**: a pass takes 16.683 ms on average, p50 16.674, p99 17.448, p99.9 18.13, max 19.0; none over 25 ms (no missed
+  vsync mid-match), 104 over 17.5 ms. The same as run 1.
+- The loads are run 1's: a match's start 423.7 / 421.8 ms (run 1: 424 / 422), its end 34.2 / 33.8 ms, the results' load
+  973 / 994 ms (967 / 994). The copy tests ran from 30.6 s to 64.3 s, 17 s of it paused while the game loaded.
+
+**The main thread (core 1 in every pass):**
+- **It waits 12.65 ms a pass** (p50 12.76, p99 13.42, max 13.73), all of it in one wait: `OSWaitEvent` on the scene render's
+  done event, called from 0x033026EC (the return address 0x033026F0). It calls no other wait in a battle.
+- **It is busy 4.03 ms a pass** (the pass less its waits; p50 3.90, p99 5.92, p99.9 7.13, max 8.66). Less this plugin's G line
+  (0.172 ms on average, max 0.274), **the game's own work is 3.86 ms** (p99 5.72, max 8.44).
+- Its core time (the system's context counters, `OSContext::coretime[]` + the time since its last switch-in, in timebase
+  ticks: the calibration picked them and they moved) is **3.69 ms** a pass (p99 5.46, max 8.03): a little less than the busy
+  time, as it should be (what preempts it on its core counts as busy).
+- **k** (the game's own 3.86 ms against Cemu's main thread, 1.4 - 1.9 ms a frame in phase 0): **2.03 - 2.76 on the average,
+  3.0 - 4.1 at p99.** The study's guess was 2.5 - 5 (central 3.5): the console is at the fast end on the average.
+- NU's command manager (core 0) waits 13.1 ms a frame in `GX2WaitForVsync`: the render side too is paced by the vsync, not by
+  its own work. The game is vsync-bound: it finishes a frame's CPU work in about a quarter of the frame and waits.
+
+**The cores (27 `[threads]` tables, battles):**
+- **Every core is busy about 4 ms of the 16.68**: by the core each thread last ran on, core 0 3.2 - 4.2 ms a tick, core 1
+  3.9 - 4.6, core 2 4.1 - 4.4 (one table each during a load: 10.0 / 5.3). **About 75 % of each core is idle.**
+- The threads (the median of the tables, ms a tick): the main thread 3.70 (core 1), `nus::DeviceUpdateThread` 3.24 (core 2),
+  `NU::CommandManager` 1.77 and `core0_scene_render` 1.44 (core 0), the sound (`{SYS AX IST}`, core 2) 0.87; every other
+  thread 0.33 or less.
+
+**Copies (the CPU), 7 runs each, the median, 1 - 4 MiB, over cores 0 / 1 / 2:**
+
+| | plugin -> plugin | the game's MEM2 -> plugin (a save) | run 1 |
+|---|---|---|---|
+| memcpy | 65 - 72 MB/s | 66 - 71 | 64 - 75 |
+| `dcbz` copy | 118 - 126 | **133 - 154** | 133 - 160 |
+| `dcbz` copy with `dcbt` 2 / 4 / 8 / 16 lines ahead | 82 - 94 | 86 - 96 | - |
+| read only (a word a line) | 180 - 193 | 186 - 191 | 174 - 207 |
+| read with `dcbt` ahead | 103 - 116 | 107 - 113 | - |
+| write only (`dcbz` + stores) | 750 (4 MiB) - 1054 (1 MiB) | - | - |
+| the G line's hash | 74 - 84 | - | 75 - 83 |
+| memcmp | 88 - 100 | - | 87 - 99 |
+
+- **Software prefetch makes it worse**: `dcbt` ahead slows a copy from about 150 to about 90 MB/s and a read from 190 to 110,
+  whatever the distance. The best CPU copy is still the plain `dcbz` copy: **about 150 MB/s, 6.5 - 7.4 ms a MiB**.
+- Writing is cheap (750 - 1054 MB/s with `dcbz`); the reads are the cost (one 32-byte line at a time, about 160 ns each).
+- The cache work a DMA would need, as measured around the DMA runs: the source's and the destination's `DCFlushRange`
+  together 0.32 - 0.58 ms a MiB copied, the destination's `DCInvalidateRange` 0.17 - 0.38 ms a MiB. These ran on lines the
+  run before had already flushed (none dirty), so a frame's dirty state would cost more (unknown).
+
+**The DMA engine: every copy wrong.**
+- Run 2 copied with `DMAECopyMem` in 64 KiB requests, then `DMAEWaitDone(last)`, between two of the plugin's heap buffers
+  (virtual 0x81094000 / 0x816C1000, **physical 0x2F954000 / 0x31001000**: the system's translation and Aroma's agreed, every
+  page contiguous) and from the game's `.data` (physical 0x507F9C00) into them. **Every check was wrong**: all 16,384 of
+  16,384 words differed at 64 KiB (log line 60, "check WRONG: 16384 of 16384 words differ"), all of them at 1 and 4 MiB, and
+  the copies from the game's data differed in 1,048,575 of 1,048,576 words (the CPU's copies of the same data differ in at
+  most 288 words, which the game wrote meanwhile).
+- The times (about 21 µs a 64 KiB request: 32 µs for 64 KiB, 338 µs for 1 MiB, 1354 µs for 4 MiB, "about 3 GB/s") are **no
+  speed**: they can't tell an engine that copied at 3 GB/s from one that paid a cost per request and wrote nothing.
+- Run 2 logged neither `DMAEWaitDone`'s result (the game itself submits again while it returns 0, 0x0340081C) nor what the
+  destination held (the poison, zeros, a byte-swapped copy).
+- **The likeliest cause** (not confirmed): the GPU's DMA engine can't reach those buffers. Aroma's MemoryMappingModule says
+  so in its source (`source/memory_mapping.h`, its GPU-visible heap's table): "The GPU doesn't have access to the 0x28000000 -
+  0x32000000 area, so we need memory from somewhere else", and it takes its GPU-visible heap (`MEMAllocFromMappedMemoryForGX2Ex`,
+  13.25 MiB free) from the loader's shared heap at physical 0x1A020000. Run 2's buffers were inside that area. The game uses
+  the engine on its own memory (0x034007A0: whole copies of 64 KiB and up in one `DMAECopyMem`, in the app's range,
+  physical 0x50000000 + 982,656 KiB). The GPU-visible buffers were never tried: v0.2 used them only if the plugin's heap
+  failed its page check, which it passed.
+- **v0.3** (`tools/wiiu_rb_probe/`, the short rerun `bench=dma`) tests the engine on every buffer a plugin may use without
+  taking it from the game, each with its physical address (the plugin heap, the GPU-visible heap, 64 KiB of coreinit's
+  system heap in the app's own range, the plugin's `.bss`; the game's data as a source only): a `DMAEFillMem` and a
+  `DMAEFillMemPhys` first, then copies, in 64 KiB requests and in one; `DMAEWaitDone`'s result, the timestamps, the time to
+  submit apart from the wait, what the destination holds; and a restore into a buffer standing in for the game's memory.
+  Until it runs, **the DMA engine's real speed, and whether it reaches any buffer a save could use, are unknown.**
+
+**The locked cache's DMA: not measured.** Every LC test was skipped: in the menus the game holds 14 KiB of each core's 16 KiB
+the whole time ("2048 of 16384 bytes unallocated, DMA on"), and the plugin takes the locked cache only when nobody holds any
+of it, which never happened. As designed; the game's locked cache stays the game's.
+
+**Memory:** Aroma's mapped memory has **45 MiB free in all** (46,080 KiB in blocks of 256 KiB or more: 14,336 + 13,568 +
+7,168 + 6,272 + 4,736; the 13,568 is its GPU-visible heap), with the plugin's log rings taken. The biggest block is 14 MiB, the
+GPU-visible one 13.25 MiB, as in run 1. The game's MEM2 base heap: 0 KiB free.
+
+**Other:** 16,107 G lines and 16,647 V lines (two sessions); the SD card took 5,434 writes, 6,776 KiB, 1.24 s in all (the
+longest 117.5 ms, held back during loads), no line dropped; the longest main-loop pass outside a battle 1,224 ms (a load).
+
+**What it means** (sections 2.2 and 2.4 have the arithmetic):
+- **The main thread has the time; the copies don't.** It is idle 12.65 ms of each 16.68 ms frame, waiting for the vsync, and
+  every core is about 75 % idle. If saving and restoring cost nothing, that idle time would hold about **3 re-run frames on
+  the average and 1 at p99** (a re-run frame costing what a live frame's own work costs, 3.86 / 5.72 ms; estimate, an upper
+  bound: the render's own work after the step, about 3.2 ms on core 0, may have to fit in the same frame, which leaves 2 and 1).
+- **A CPU-copied save takes it all.** At about 150 MB/s a 1 MiB save costs 6.8 ms, and a restore as much: with 1 MiB a
+  frame, **no rollback fits** (0 re-run frames, average and p99). A save of about 0.25 MiB a frame (a game-aware save; the
+  size is an estimate) leaves **1 re-run frame on the average, 0 - 1 at p99**.
+- **A DMA save could give back most of it, if the engine works.** If v0.3 finds a buffer the engine writes correctly and the
+  engine really copies near 3 GB/s (unconfirmed), a 1 MiB save costs the main thread only its cache work, and the save can
+  run during the 12.65 ms wait: **1 - 2 re-run frames on the average, 0 - 1 at p99** (conditional on v0.3; the flush of a
+  dirty frame's state is unmeasured). At 4 MiB a frame, 0 - 1.
+- **Still unknown:** the DMA engine's real speed and reach (v0.3); how big a frame's save is on the console (the page-granular
+  undo log's 0.66 - 4.2 MiB is Cemu's; a game-aware save's size is unmeasured) and what finding the changed pages costs (P2);
+  whether two cores copying at once each keep 150 MB/s (not measured: the tests ran one core at a time).
+
 ## 1. What a console has in place of our Cemu patches
 
 On a console, Aroma (the homebrew environment the user's Sm4shCloneTool plugin already runs on) loads WUPS plugins into the game's
@@ -185,8 +302,8 @@ Every hook address in our Cemu patches therefore moves on a console. The plugin 
 
 - **GPU readback and write attribution:** nothing on a console. The lists Cemu learned are carried over by address.
 - **Single-core mode:** nothing. The loop-top order (0229) and the exclusion lists have to make the cores' work safe instead.
-- **Host threads that cost the game nothing:** nothing. On a console every helper thread costs a core's time. Core 2 looks the
-  likeliest to have room (unknown; rb_probe's thread table measures it from v0.2: v0.1's printed nothing).
+- **Host threads that cost the game nothing:** nothing. On a console every helper thread costs a core's time. But every core
+  has room: run 2 measured about 4 ms busy of 16.68 on each (core 2: `nus::DeviceUpdateThread` 3.24 ms and the sound 0.87).
 - **The mirror in PC memory:** nothing that size. An undo log in plugin memory instead (section 2.1).
 - **0182's NU scene net and the other host-side repairs:** plugin code, on the console's CPU.
 - **Write watch:** nothing ready (section 2.1).
@@ -200,8 +317,9 @@ Every hook address in our Cemu patches therefore moves on a console. The plugin 
 |---|---|---|
 | Plugin memory (Aroma's memory mapping module), its heaps | about 49 MiB in all (heaps of 23296 + 14464 + 7296 + 4864 KiB), shared by every Aroma module and plugin | wiiu-env MemoryMappingModule source |
 | Plugin memory free: the biggest block | **14 MiB** (14,336 KiB) with the plugin's 3 MiB of log rings taken, the user's Aroma set-up | **measured** (run 1) |
-| Plugin memory free in all | unknown | run 2 (v0.2 takes the biggest block again and again) |
-| GPU-visible plugin memory, the biggest block | **13.25 MiB** (13,568 KiB); the source gives about 14.7 MB | **measured** (run 1) |
+| Plugin memory free in all | **45 MiB** (46,080 KiB in blocks of 256 KiB or more: 14,336 + 13,568 + 7,168 + 6,272 + 4,736; the 13,568 is the GPU-visible heap) | **measured** (run 2) |
+| GPU-visible plugin memory, the biggest block | **13.25 MiB** (13,568 KiB); the source gives about 14.7 MB | **measured** (runs 1, 2) |
+| Plugin memory the DMA engine can reach | the plugin heaps (physical 0x28000000 - 0x32000000): **probably none** (Aroma's source: the GPU has no access there; run 2's DMA copies into them were all wrong). The GPU-visible heap (physical 0x1A020000, 13.25 MiB) and coreinit's system heap are untried | run 2 (wrong copies), Aroma's MemoryMappingModule source; v0.3 tests it |
 | The game's own free MEM2 (its MEM2 base heap) | **0 KiB** (vanilla): the game takes its whole base heap at start | **measured** (run 1) |
 | The game's MEM2 arena | 0x11275000 + 941 MiB | **measured** (run 1) |
 | A console game's memory | 1 GiB | Wii U hardware (copetti.org) |
@@ -212,9 +330,11 @@ Every hook address in our Cemu patches therefore moves on a console. The plugin 
 What follows:
 - **A full mirror is out.** 270 MiB doesn't fit in 49 MiB, nor in the game's own spare memory (none: measured).
 - **An undo log fits only at its low end.** Keep, for each of the last 8 frames, the old contents of the pages it
-  changed: 0.66 to 4.2 MiB a frame, so 5 to 34 MiB for 8 frames (estimate). Run 1's biggest free block was 14 MiB (measured),
-  so 8 frames fit only up to about 1.7 MiB a frame, or fewer frames (a depth cap); what is free in all is run 2. And at run 1's
-  copy speed the size a frame can afford is far below that anyway (section 2.2). Restoring frame t means copying back, newest first,
+  changed: 0.66 to 4.2 MiB a frame, so 5 to 34 MiB for 8 frames (estimate). Plugin memory has 45 MiB free in all, its biggest
+  block 14 MiB (measured), shared with every Aroma module: 8 frames fit up to about 1.7 MiB a frame in one block, about 4 MiB a
+  frame across all of them. A ring the DMA engine fills would have to be in memory it reaches: if that is only the GPU-visible
+  heap (13.25 MiB, v0.3), 8 frames fit up to about 1.6 MiB a frame. And at the CPU's copy speed the size a frame can afford is
+  far below that anyway (section 2.2). Restoring frame t means copying back, newest first,
   the old pages of every frame after t. No mirror is needed if the old contents are caught **before** each page's first write in a
   frame, which is what copy-on-write does.
 - **Two ways to find the changed pages** (both research, neither tried):
@@ -229,8 +349,8 @@ What follows:
     Every cleared bit needs its TLB entry invalidated on all three cores.
 - **A game-aware save** (copy only the fighters, items and other known objects) avoids page tracking, but would need every piece
   of state found and kept in step. Cemu's region list took dozens of patches to make complete; this was not recommended. **After
-  run 1 it may be the only CPU route**: at 152 MB/s only a save of a few hundred KiB a frame fits ("Run 1 results"), unless run
-  2's DMA copies are much faster.
+  runs 1 and 2 it may be the only CPU route**: at about 150 MB/s only a save of about 0.25 MiB a frame leaves a re-run frame
+  (section 2.4), unless the DMA engine works on memory a plugin may use (v0.3).
 
 ### 2.2 Time per frame
 
@@ -247,34 +367,37 @@ Measured on Cemu (a PC host's time for guest code):
 | A restore | about 1.5 | run 88 |
 | Write watch, a save | 0.45 - 0.76 | 0202 |
 
-**The console's speed against Cemu's host (k)** is unknown. A guess: one console core runs the game's code 2.5 to 5 times slower than
-Cemu's recompiler on a modern PC (estimate; the Espresso is a 1.24 GHz three-core chip with a 2 MiB L2 on core 1 and 512 KiB on the
-other two, copetti.org). rb_probe measures the main thread's real time a frame, which gives k against the same game on Cemu.
+**The console's speed against Cemu's host (k), measured (run 2).** The guess was 2.5 to 5 (the Espresso is a 1.24 GHz three-core
+chip with a 2 MiB L2 on core 1 and 512 KiB on the other two, copetti.org). **Measured: the game's own work on the main thread
+is 3.86 ms a frame mid-match (p99 5.72), so k = 2.03 - 2.76 on the average and 3.0 - 4.1 at p99** against Cemu's 1.4 - 1.9 ms.
+Two independent measures agree: the pass less its waits (4.03 ms with the G line) and the system's core-time counters (3.69
+ms). The rest of the frame, 12.65 ms, the main thread waits for the scene render's done event, paced by the vsync.
 
-**Copy speed, measured (run 1).** The estimate was at most about 1 GB/s for a CPU copy, realistically 0.4 - 0.8 GB/s. **Measured:
-152 MB/s for the best CPU copy of 1 - 4 MiB** (a `dcbz` copy; memcpy 72 MB/s; a read alone 200 MB/s; in the cache 1.17 GB/s), from
-the game's MEM2 as from plugin memory, on every core: 6.5 ms a MiB. The DMA engine (`dmae.rpl`, `DMAECopyMem`), the locked cache's
-DMA and software-prefetching copies are run 2 (plugin v0.2). **k** (the console's main thread against Cemu's) wasn't measured
-(the core-time counter v0.1 read never moved); v0.2 measures it twice: the context counters and the main thread's waits.
+**Copy speed, measured (runs 1 and 2).** The estimate was at most about 1 GB/s for a CPU copy, realistically 0.4 - 0.8 GB/s.
+**Measured: about 150 MB/s for the best CPU copy of 1 - 4 MiB** (a `dcbz` copy, 118 - 160 MB/s over the two runs, 133 - 154
+from the game's MEM2; memcpy 65 - 75; a read alone 175 - 207; in the cache 1.17 GB/s), on every core: **6.5 - 7.4 ms a MiB**.
+Software prefetch (`dcbt` 2 - 16 lines ahead) makes copies and reads slower (82 - 96 / 103 - 116 MB/s). The DMA engine's run 2
+copies were all wrong, so its speed is unknown (v0.3); the locked cache's DMA wasn't measured (the game holds it in the menus).
 
-Console figures built from those (the three columns are k = 2, 3.5, 5; each row says what is measured and what is still an
-estimate):
+Console figures built from those (average and p99 of the measured frames; each row says what is measured and what is an
+estimate; a save of 1 MiB of pages a frame, as before):
 
-| | optimistic | central | pessimistic | status |
-|---|---|---|---|---|
-| The frame (the display's period) | 16.683 | 16.683 | 16.683 | **measured** (59.94 Hz; was 16.67) |
-| The live main thread, a frame (k x 1.65 ms) | 3.3 | 5.8 | 8.3 | estimate (k: run 2) |
-| A re-run frame's step and display lists (k x 1.6 ms) | 3.2 | 5.6 | 8.0 | estimate (k: run 2) |
-| A save, 1 MiB of pages (before: 1 to 4 MiB at 0.5 - 1 GB/s: 1.0 / 1.5 - 2.5 / 5) | 6.5 | 6.5 | 6.5 | **measured** copy (152 MB/s, CPU); the tracking's cost not included (estimate: P2) |
-| A save, 4 MiB of pages | 27 | 27 | 27 | **measured** copy |
-| A restore (the same pages copied back; 1 MiB) | 6.5 | 6.5 | 6.5 | **measured** copy |
-| **A re-run frame with its save (1 MiB)** | **9.7** | **12.1** | **14.5** | k estimate + measured copy (before: 4.2 / 7.1 - 8.1 / 13) |
-| Room left in the frame for restore + re-runs (16.68 - live - live save, 1 MiB) | 6.9 | 4.4 | 1.9 | (before: 12.4 / 8.4 - 9.4 / 3.4) |
-| **Re-run frames that fit a frame** | **0** | **0** | **0** | the restore alone (6.5) takes the room (before: 2 / 0 - 1 / 0) |
+| | average | p99 | status |
+|---|---|---|---|
+| The frame (the display's period) | 16.683 | 16.683 (a pass's p99: 17.45) | **measured** (59.94 Hz) |
+| The live main thread, a frame (busy: the pass less its waits, the G line included) | 4.03 | 5.92 | **measured** (run 2; was k x 1.65: 3.3 / 5.8 / 8.3) |
+| The main thread's wait for the vsync (the render's done event) | 12.65 | 13.42 (of the wait) | **measured** |
+| A re-run frame's step and display lists (taken as the live frame's own work, 3.86 / 5.72) | 3.9 | 5.7 | estimate from a measured figure (0228's skips may cut it; was k x 1.6) |
+| A save, 1 MiB of pages, CPU copy | 6.8 | 6.8 | **measured** copy (about 150 MB/s); the tracking's cost not included (P2) |
+| A save, 4 MiB of pages, CPU copy | 27 - 30 | | **measured** copy |
+| A restore (the same pages copied back; 1 MiB, CPU) | 6.8 | 6.8 | **measured** copy |
+| A save / a restore of 1 MiB by the DMA engine, on the main thread | 0.3 - 0.6 / 0.8 - 1.3 | | **unknown**: the cache work measured (on clean lines), the engine's ~3 GB/s from run 2's wrong copies, conditional on v0.3 |
+| **A re-run frame with its save (1 MiB, CPU)** | **10.7** | **12.5** | estimate + measured copy (before: 9.7 / 12.1 / 14.5) |
+| Room left in the frame for restore + re-runs (16.68 - live - live save, 1 MiB, CPU) | 5.9 | 4.0 | |
+| **Re-run frames that fit a frame (CPU, 1 MiB)** | **0** | **0** | the restore alone (6.8) takes the room |
 
-At run 1's copy speed nothing fits: the verdict of this table changes from "2 at the optimistic end" to **0 in every column**,
-unless run 2's DMA or prefetching copies are several times faster, or a frame's save is much smaller (about 0.5 MiB for depth 1
-at k = 2, 0.2 MiB for depth 2; "Run 1 results").
+With CPU copies nothing fits at 1 MiB a frame, as after run 1, and k doesn't change that: **the copies are the cost, not the
+simulation.** The main thread's 12.65 ms wait is the room; section 2.4 works out what fits in it for each save method.
 
 ### 2.3 Delay 2: how deep the console must roll back
 
@@ -298,8 +421,41 @@ run 88's 4- to 6-frame batches took 16 ms or more (N12B: 21 of 64 batches) with 
 
 ### 2.4 Can a console afford it at 60 fps?
 
-**Run 1 changes this section's numbers** (the copy speed, section 2.2). With an undo log, a restore of depth N copies back the
-pages of N frames. At run 1's 152 MB/s and 1 MiB of pages a frame (the k columns still estimates):
+**Runs 1 and 2 change this section's numbers**: the main thread's time is measured (section 2.2), and so is the CPU's copy
+speed. A frame with a rollback of depth N costs, on the main thread: the live frame (L), its save (S), and for each of the N
+re-run frames a restore of its pages, the re-run (F) and its save again: **L + S + N x (restore + F + S)**. It has to fit what
+the main thread has: the frame less the live frame, i.e. **its 12.65 ms wait** (10.76 at p99). That is an upper bound: the
+render's own work after the step (about 3.2 ms a frame on core 0: `core0_scene_render` 1.44 + `NU::CommandManager` 1.77 ms)
+may have to fit in the same frame, which would leave 9.45 ms (7.56 at p99); the GPU's own time is unknown. Both bounds below
+(estimate; F = the live frame's own work, 3.86 ms / 5.72 at p99):
+
+| save method, pages a frame | per re-run frame (restore + F + save) | re-run frames that fit, average | at p99 | status |
+|---|---|---|---|---|
+| none (if saving and restoring cost nothing) | 3.86 / 5.72 | **3** (2 if the render must follow) | **1** | measured figures; the ceiling resimulation sets |
+| CPU copy, 1 MiB (6.8 ms a MiB) | 17.5 / 19.3 | **0** | **0** | measured copy; even with the live save moved off the main thread |
+| CPU copy, 4 MiB | 58 | **0** | **0** | measured copy |
+| CPU copy, 0.25 MiB (a game-aware save: the size an estimate) | 7.3 / 9.1 | **1** | **0 - 1** (1 only with the live save moved to another core during the wait, at the upper bound) | size estimate |
+| DMA engine, 1 MiB (the main thread pays the cache work and waits for the transfer of a restore or a re-run's save; the live save runs during the wait) | 5.3 - 6.1 / 7.2 - 7.9 | **1 - 2** | **0 - 1** | **conditional on v0.3**: the engine's ~3 GB/s and reach unconfirmed, the flush of dirty state unmeasured |
+| DMA engine, 4 MiB | 9.6 - 12.7 | **0 - 1** | **0** | conditional on v0.3 |
+
+What that means, against the depths of section 2.3 at delay 2:
+- **The CPU is not the limit; the copies are.** With free saves the idle main thread holds about 3 re-run frames (2 with the
+  render's work after it), 1 at p99, and the other cores (75 % idle) could take work that doesn't need the game's state to
+  stand still. But no CPU-copied save of 1 MiB or more leaves a single re-run frame.
+- **On LAN and same-city links** (worst depth 1 - 2): fits only with a small save (0.25 MiB: depth 1, not 2) or a working DMA
+  engine (depth 1 - 2 on the average, 0 - 1 at p99, so the worst frames still hitch now and then).
+- **On a 100 ms link at delay 2** (2.6 on the average, 5 at worst): out of reach with any save method above, even resimulation
+  alone (3 at best, 1 at p99). It needs the skew (section 2.5): the console's own rollbacks then come only from late inputs (1 -
+  2 frames), what the DMA case could hold.
+- The save can run while the main thread waits (the game's state stands still then): the DMA engine copies it in the
+  background, or another core copies it (a CPU copy on core 2 at 150 MB/s moves about 1.9 MiB in 12.65 ms; whether that
+  holds while the game's other threads use the bus is unmeasured). That takes the live save off the main thread. The restore
+  and the re-runs' saves stay on it: they are what the depths above pay for.
+- Still unknown: the DMA engine's real speed and reach (v0.3's rerun), a frame's save size on the console, what finding the
+  changed pages costs (P2), and the cache flush of a frame's dirty state (measured only on clean lines).
+
+The tables below are the study's earlier versions, kept for comparison. After run 1 (k still estimated, 152 MB/s CPU copies,
+1 MiB of pages a frame):
 
 | depth N | optimistic (k = 2) | central (k = 3.5) | pessimistic (k = 5) |
 |---|---|---|---|
@@ -308,12 +464,8 @@ pages of N frames. At run 1's 152 MB/s and 1 MiB of pages a frame (the k columns
 | 2 | **42 ms** | **50 ms** | **57 ms** |
 | 5 | **91 ms** | **105 ms** | **120 ms** |
 
-So with CPU copies at the measured speed, **saving every frame fits, but no rollback does**, at any depth or k, unless a frame's
-save is about 0.5 MiB or less (depth 1, k = 2) or the copy is done by DMA beside the game. The table below is the study's first
-version, with the estimated copy speed (0.5 - 1 GB/s), kept for comparison.
-
-A frame with a rollback of depth N costs the live frame, its save, one restore and N re-run frames with their saves. From the
-tables above (all estimates, before run 1):
+The first version, with the estimated copy speed (0.5 - 1 GB/s): a frame with a rollback of depth N costs the live frame, its
+save, one restore and N re-run frames with their saves (all estimates, before run 1):
 
 | depth N | optimistic | central | pessimistic |
 |---|---|---|---|
@@ -322,16 +474,8 @@ tables above (all estimates, before run 1):
 | 5 (100 ms worst) | **26 ms** | **44 - 51 ms** | **83 ms** |
 | 6 (146.7 ms worst) | **31 ms** | **51 - 59 ms** | **96 ms** |
 
-So, plainly:
-- **On LAN and same-city links** (worst depth 1 to 2), the console fits at the optimistic end. At the central one a depth of 1 is
-  borderline and 2 misses the vsync.
-- **On a 100 ms link at delay 2**, the worst frames take 26 to 50 ms: one to two missed vsyncs each time, a visible hitch. The
-  average frame (depth 2.5) doesn't fit either, except at the optimistic end.
-- **A console can't afford delay 2 with symmetric rollback past about 30 to 60 ms round trips** (estimate): at 60 ms the worst
-  depth of about 3 already misses the vsync even at the optimistic end. To stay smooth on longer links it would need delay 3 to 5,
-  which the user doesn't accept.
-- These are estimates with a wide spread. P0 replaces k and the copy speeds with the console's own numbers. P0 must report the
-  **worst** frame times (the 99th percentile and the maximum), not just the average: those are the hitches the user sees.
+Its verdict then was: the optimistic end fits LAN links, nothing fits delay 2 past 30 - 60 ms round trips. The measured
+numbers above keep the second half and make the first conditional on a cheap save.
 
 ### 2.5 Ways to make it fit, without more delay
 
@@ -344,22 +488,32 @@ So, plainly:
   - it isn't evenly fair: the console player sees the opponent's actions sooner;
   - GekkoNet's frame-advantage balance aims at an even share, so it would aim at X instead (0186 already balances it).
   This is the one route that keeps delay 2 on mid-range links. It needs measuring in P3.
-- **Copy with a DMA.** If `DMAECopyMem` or the locked cache's DMA runs much faster than run 1's 152 MB/s CPU copy, or alongside the
-  game (while the main thread waits for the render, or steps), the save's cost on the main thread falls to its cache flush (P0
-  run 2 measures both and the flush). After run 1 this is no longer an optimization: without it, or a much smaller save, nothing
-  fits (section 2.2). Both are the game's own tools as well (found in the vanilla v288 executable, read as data): it imports
-  `DMAECopyMem` / `DMAEWaitDone` (0x03400814), and it uses the locked cache on every core. 0x036F754C takes 14 KiB of each
+- **Copy with a DMA.** If `DMAECopyMem` or the locked cache's DMA runs much faster than the CPU's 150 MB/s, or alongside the game
+  (while the main thread waits for the render, or steps), the save's cost on the main thread falls to its cache work. After
+  runs 1 and 2 this is no longer an optimization: without it, or a much smaller save, nothing fits (section 2.4). **Run 2:**
+  every DMA engine copy was wrong, into the plugin's heap (physical 0x2F954000 / 0x31001000), where Aroma's source says the GPU
+  can't reach; its times (21 µs a 64 KiB request, "3 GB/s") are no speed; the locked cache's DMA was never free to measure.
+  **v0.3** tries the engine on the GPU-visible heap (physical 0x1A020000), coreinit's system heap (in the app's own range) and
+  the plugin's `.bss`, with fills, copies, `DMAEWaitDone`'s result and what the destination holds ("Run 2 results"). If the
+  engine reaches only the GPU-visible heap, a DMA undo log has at most its 13.25 MiB (shared with every Aroma module). The game
+  copies by DMA too, its own memory (found in the vanilla v288 executable, read as data): 0x034007A0 copies 64 KiB and up with
+  one `DMAECopyMem` (0x03400814) after flushing both ranges, and submits again while `DMAEWaitDone` returns 0; and it uses
+  the locked cache on every core. 0x036F754C takes 14 KiB of each
   core's 16 KiB (`LCAlloc(0x3800)`, a trap if that fails) and turns on its DMA; 0x036F75FC gives it back; its jobs
   (0x0333D880 -> 0x033744AC) take whatever is left, and `LCLoadDMABlocks` / `LCStoreDMABlocks` are called from many places. So an
   LC-DMA save would share the locked cache with the game: 2 KiB a core is free while the game holds its 14 KiB, the rest only
   between its uses, and taking more at the wrong moment crashes the game. rb_probe v0.2 takes 2 KiB only while nobody holds any
-  of it (section 8). The DMA engine has no such sharing problem that the executable shows, beyond its queue.
-- **Prefetch.** Run 1's reads are latency-bound (200 MB/s, about 160 ns a 32-byte line); `dcbt` a few lines ahead may lift a CPU
-  copy (run 2).
+  of it (section 8); in run 2's menus that never happened (the game held its 14 KiB throughout), so the LC DMA is unmeasured. The DMA engine has no such sharing problem that the executable shows, beyond its queue.
+- **Prefetch: no.** Run 1's reads are latency-bound (200 MB/s, about 160 ns a 32-byte line); run 2 measured `dcbt` 2, 4, 8 and 16
+  lines ahead: it makes copies and reads slower (about 90 and 110 MB/s against 150 and 190), whatever the distance.
 - **Smaller re-run frames.** 0228's skips (section 4) cut the display-list half of a re-run frame. The console benefits more than
   Cemu does, because the console pays for every display list in real CPU time.
-- **Use another core.** A re-run step can't run alongside the live step: they share the game's state. But the save's copy and the
-  desync hash could run on core 2 while core 1 steps (unknown whether core 2 has room; P0's thread table).
+- **Use another core.** A re-run step can't run alongside the live step: they share the game's state. But every core is about
+  75 % idle (run 2: about 4 ms busy of 16.68 on each), so the live frame's save (and the desync hash) could run on core 2 or 0
+  while the main thread waits for the vsync, when the game's state stands still: at 150 MB/s about 1.9 MiB in the 12.65 ms
+  wait (estimate). That takes the live save off the main thread; the restore and the re-runs' saves stay on it. Whether two
+  cores copying at once each keep 150 MB/s is unmeasured (the copy tests ran one core at a time), and so is whether nothing
+  else writes the game's state during that wait (the sound thread runs on core 2).
 - **A depth cap** stops the console from re-running more than N frames by waiting instead. That's a stall, i.e. also jitter: no
   better than a dropped frame.
 
@@ -445,9 +599,10 @@ The user asked for both to be kept portable. They carry over; the parts that wer
 - The gate on BattleUiManager::update (the wrapped vtable slot 0x100B1D74, moved by 0x00503000) becomes a word the plugin writes,
   with its flag in plugin memory: outside the snapshot, as the rule requires.
 - **A cost Cemu doesn't show.** 0229 makes the step wait for the render. On Cemu the render is about 0.28 ms of host time (phase
-  0); on a console it's real GPU and core 0 work, unknown. If it is several milliseconds, 0229 takes them out of the rollback's
-  budget. Measure it on a console (rb_probe v0.2's thread table shows the render thread's time, and its `[waits]` lines the main
-  thread's wait for the render in the game's order) before deciding.
+  0); on a console it's real GPU and core 0 work. Run 2 measured its CPU side: `core0_scene_render` 1.44 ms and
+  `NU::CommandManager` 1.77 ms a frame on core 0, and the main thread waits 12.65 ms a frame for the render's done event in the
+  game's order (paced by the vsync). The GPU's own time is still unknown. If 0229's wait takes several milliseconds, it comes
+  out of the rollback's budget (section 2.4's lower bound assumes about 3.2 ms).
 - **Cross-play:** 0229's hello refuses a mix of on and off. Both sides would run it, or the key is relaxed once P1 shows that a mix
   stays in step (0229 changes timing, not game state).
 
@@ -483,19 +638,23 @@ Each phase costs little next to the one after it. Stop at the first gate that fa
 **P0: measure the console (the plugin is built: `tools/wiiu_rb_probe/`).**
 - Runs 1 to 3 in the plugin's README: memory, copy speeds (CPU, `dcbz`, from the game's own data), the frame times and the
   main thread's core time a frame (average, 99th percentile and worst), the thread table, the G line's cost, and the console replaying
-  its own tape with the same seed.
+  its own tape with the same seed. Runs 1 and 2 are done; the v0.3 DMA rerun (a minute in the menu) and run 3 are left.
 - It works on the vanilla game: the words it checks (0x033FA7D4, 0x02FFFB5C, 0x03370860) are the same in vanilla v288's
   `cross_f.rpx` and the modpack's (checked here).
-- **Gate** (status after run 1):
-  - k (the console's main thread against Cemu's, same game) at 2.5 or less: **not measured yet** (run 2: v0.2's busy time and
-    core time);
-  - a 4 MiB copy (CPU or DMA) under 4 ms: **fails on the CPU so far** (27 ms at 152 MB/s, run 1); the DMA and prefetching copies
-    are run 2. If they fail too, the gate becomes "a frame's save in 2 ms", i.e. a save of a few hundred KiB;
+- **Gate** (status after run 2):
+  - k (the console's main thread against Cemu's, same game) at 2.5 or less: **2.03 - 2.76 on the average, 3.0 - 4.1 at p99**
+    (run 2): at the line on the average, above it at p99. Not a stop (below 3.5), but no margin at p99;
+  - a 4 MiB copy (CPU or DMA) under 4 ms: **fails on the CPU** (27 - 30 ms at about 150 MB/s, runs 1 and 2; prefetching is
+    slower); **the DMA engine is unknown** (run 2's copies were all wrong; the v0.3 rerun). If it fails too, the gate becomes "a
+    frame's save in 2 ms", i.e. a CPU save of about 0.25 MiB;
   - room in plugin memory (or the game's free MEM2) for the undo log's ring: 5 to 34 MiB for 8 frames (section 2.1): **the game
-    has none free; plugin memory's biggest block is 14 MiB** (run 1); the total is run 2;
-  - core time left on core 1, or room on core 2: run 2 (the `[threads]` table works in v0.2);
+    has none free; plugin memory has 45 MiB free in all, its biggest block 14 MiB** (runs 1, 2); memory the DMA engine reaches:
+    at most the GPU-visible heap's 13.25 MiB, if that (v0.3);
+  - core time left on core 1, or room on core 2: **yes**: the main thread waits 12.65 ms a frame, every core is about 75 %
+    idle (run 2);
   - the console's own replay (run 3) gives the same G lines both times.
-  If k is above about 3.5, stop: the console can't afford delay 2 on more than LAN links, even with the skew.
+  If k is above about 3.5, stop: the console can't afford delay 2 on more than LAN links, even with the skew. (Measured: not
+  above it on the average.)
 
 **P0-Cemu (on a PC, no console needed).** Measure on Cemu what the console design needs: the union of pages a battle changes (the
 mirror the page-table design would need), the pages changed a frame on the vanilla game, the logic thread's time on the same
@@ -539,8 +698,10 @@ matches as P0 (for k), and the current re-run frame's cost with 0228. Cemu probe
 
 `tools/wiiu_rb_probe/` (its README has the install and run steps). v0.1 (`rb_probe.wps`, 76,385 bytes, sha256
 `c3dc24ee59130fb39dec9160da3ed2c3d7e38782f8596a84849caf8411fc1598`) ran run 1. **v0.2** (93,818 bytes, sha256
-`4744c9ecdbedd53382afd293b7f625ae4beff69983adead8133c14cac2637a42`) is for runs 2 and 3. Both: WUPS 0.8.1 (the toolchain of
-Sm4shCloneTool's plugin, May 2024), no warnings. The plugin file isn't committed (an executable).
+`4744c9ecdbedd53382afd293b7f625ae4beff69983adead8133c14cac2637a42`) ran run 2. **v0.3** (103,239 bytes, sha256
+`5f75c9944e45ad52d99043a5973d7f883f23fe6f351f7ff826b7e6b051e3ee49`) is for the DMA rerun (`bench=dma`) and run 3. All: WUPS
+0.8.1 (the toolchain of Sm4shCloneTool's plugin, May 2024), no warnings; v0.3's build is reproducible (the same file twice
+from a clean tree). The plugin file isn't committed (an executable).
 
 - **No network, no saves.** It has no socket code (its imports are `coreinit`, `dmae` and Aroma's memory mapping module only),
   writes only under `sd:/wiiu/rb_probe/`, and changes none of the game's code. It writes game memory only if its ini asks (64 bytes
@@ -551,8 +712,8 @@ Sm4shCloneTool's plugin, May 2024), no warnings. The plugin file isn't committed
   `VPADRead` replacement recognises that call by its buffer and measures there.
 - **The G line** is `src/ghash.c`, 0105's checksum made independent of byte order. `tests/ghash_test.cpp` runs 0105's own code over
   a synthetic big-endian game image: 2000 hash inputs and 200 random battles (half with broken pointers) give the same hashes and
-  lines. `tests/run_tests.sh` runs it, the statistics' test (`tests/fstats_test.c`), and the `align_frames.py` and `summarize.py`
-  tests (all passed here).
+  lines. `tests/run_tests.sh` runs it, the statistics' test (`tests/fstats_test.c`), the DMA checks' test
+  (`tests/dcheck_test.c`, v0.3), and the `align_frames.py` and `summarize.py` tests (all passed here).
 - **v0.2's changes** (from run 1, "Run 1 results"):
   - the main thread's core time from the system's context counters, after a calibration (v0.1's counter never moved), and the
     `[threads]` table that depended on it;
@@ -569,15 +730,38 @@ Sm4shCloneTool's plugin, May 2024), no warnings. The plugin file isn't committed
     after a second of normal passes, in 64 KiB writes, the big files flushed every 10 s; no G line hashing outside a battle;
     `[stall]` lines time every pass over 50 ms (the loads);
   - `summarize.py` prints a run's key numbers (it gives run 1's above).
-- Run 1 measured on a console: the place of the game, the frame pacing, the G line's cost, the copy speed and the memory.
-  Not yet: k, the DMA copies, the threads' load, the replay (runs 2 and 3).
+- **v0.3's changes** (from run 2, "Run 2 results"):
+  - the DMA engine's tests are a suite of their own (`[dmae]` lines): every buffer a plugin may use without taking it from the
+    game, each with its physical address and where that lands (the plugin heap; Aroma's GPU-visible heap, two buffers only
+    while 4 MiB of it stay free; 64 KiB of coreinit's system heap, only if 512 KiB are free, for a few milliseconds; 64 KiB of
+    the plugin's `.bss`; the game's `.data` read only); `DMAEFillMem` and `DMAEFillMemPhys` first, then copies between every
+    pair, in 64 KiB requests and in one; `DMAEWaitDone`'s result, the timestamps, the time to submit apart from the wait, the
+    first words of source and destination, what the destination holds (`src/dcheck.c`: right, the poison, zeros, byte-swapped,
+    partly written, other data and where it came from); the verdict first on each line, no speed for a wrong result; a
+    restore into a buffer standing in for the game's memory; a verdict a buffer kind;
+  - `bench=dma` in `rb_probe.ini`: the DMA engine's tests only (no CPU copy, no locked cache), a minute in the menu;
+  - `summarize.py`: the `[dmae]` lines and a DMA verdict a buffer kind; a wrong result shows `WRONG` in place of a speed and
+    is never "the fastest"; a copy from the game's data that differs in more than 1 % of the words is wrong (run 2's DMA
+    copies, which v0.2's summary wrongly called the fastest at 3 GB/s). It still gives runs 1's and 2's CPU numbers.
+- Measured on the console so far: the place of the game, the frame pacing, the G line's cost, the CPU copy speeds, the memory
+  (runs 1, 2); k, the main thread's waits, the threads' load (run 2). Not yet: the DMA engine (the v0.3 rerun), the replay
+  (run 3).
 
 ## Unknowns, in one list
 
-- The console's speed against Cemu's host (k), its DMA and prefetching copy speeds, plugin memory's free total and the per-core
-  load: P0 run 2. Measured in run 1: the frame rate (59.94 Hz), the CPU copy speed (152 MB/s at best), plugin memory's biggest
-  block (14 MiB), the game's free MEM2 (none), the G line's cost (0.17 - 0.19 ms).
-- The size of a game-aware save (the gameplay state only), if the copy speed forces one: P0-Cemu could measure it.
+- **The DMA engine's real speed, and which memory it reaches**: run 2's copies were all wrong (likely the plugin heap is out of
+  the GPU's reach); the v0.3 rerun. Measured in runs 1 and 2: the frame rate (59.94 Hz), k (2.03 - 2.76, 3.0 - 4.1 at p99), the
+  main thread's wait (12.65 ms a frame), the per-core load (about 4 ms of 16.68 each), the CPU copy speeds (about 150 MB/s at
+  best; prefetch slower), plugin memory (45 MiB free in all, 14 MiB in its biggest block), the game's free MEM2 (none), the G
+  line's cost (0.17 - 0.19 ms).
+- **The size of a frame's save on a console**: the page-granular undo log's 0.66 - 4.2 MiB is Cemu's; a game-aware save's size
+  is unmeasured (P0-Cemu could measure it). It decides whether CPU copies can work at all (about 0.25 MiB a frame for one
+  re-run frame).
+- The cache flush of a frame's dirty state before a DMA (run 2 measured it only on clean lines: 0.32 - 0.58 ms a MiB).
+- Whether two cores copying at once each keep 150 MB/s, and whether anything writes the game's state while the main thread
+  waits (a save copied by another core during the wait).
+- How much of its 12.65 ms wait the main thread can give rollback: the render's work after the step (about 3.2 ms on core 0)
+  and the GPU's time per frame (unknown) may have to fit in the same frame.
 - The cost of copy-on-write faults or page-table scans on the Espresso: P2.
 - The union of pages a battle changes: P0-Cemu.
 - Whether Smash 4 hits Cemu's floating-point differences: P1.
@@ -588,8 +772,10 @@ Sm4shCloneTool's plugin, May 2024), no warnings. The plugin file isn't committed
 - Whether update v304's content files differ from v288's.
 - What 0229's render wait costs on a console (v0.2's `[waits]` lines give the game order's render wait).
 - How much of each core's locked cache the game leaves free in a match (it takes 14 KiB a core at times, and its jobs take the
-  rest): run 2's `[bench] core N: the locked cache` lines show it in the menus only; an LC-DMA save needs it during battles.
-- Why loads felt slightly longer in run 1 (run 2's `[stall]` and `[log]` lines, with v0.2's quieter SD card and copy tests).
+  rest): in run 2's menus it held 14 KiB of each core's 16 KiB the whole time, so the LC DMA couldn't be measured; an LC-DMA
+  save would need it during battles.
+- Why loads felt slightly longer in run 1: run 2's loads measured the same as run 1's (423.7 / 421.8 ms at a match's start, 973
+  / 994 ms after it), so if anything was slower it wasn't the match loads.
 
 ## Sources
 
@@ -599,11 +785,14 @@ Sm4shCloneTool's plugin, May 2024), no warnings. The plugin file isn't committed
   console loader, the plugin toolchain), `docs/kind-expansion.md` (the modpack's heaps), `tools/exe_chain.py`.
 - The game: vanilla v288's `cross_f.rpx` and the user's modded one, read with `tools/rollback/rpx_disasm.py`.
 - Wii U hardware: Rodrigo Copetti, "Wii U Architecture" (copetti.org).
-- The user's console: rb_probe run 1 (2026-12-19; `rb_probe.log`, `rb_frames.csv`, `rb_checksums.log`), read with
+- The user's console: rb_probe runs 1 and 2 (2026-12-19; `rb_probe.log`, `rb_frames.csv`, `rb_checksums.log`), read with
   `tools/wiiu_rb_probe/summarize.py`.
-- Aroma: wiiu-env's MemoryMappingModule (heap sizes, mapped addresses), libkernel (`KernelCopyData`, `KernelReadPTE` /
+- Aroma: wiiu-env's MemoryMappingModule (heap sizes, mapped addresses; `source/memory_mapping.h`'s note that the GPU has no
+  access to physical 0x28000000 - 0x32000000, and its GPU-visible heap at physical 0x1A020000 + 14,720 KiB), libkernel (`KernelCopyData`, `KernelReadPTE` /
   `KernelWritePTE`), FunctionPatcherModule, WiiUPluginSystem 0.8.1; devkitPro's wut (`coreinit`, `dmae`, `OSThread`,
-  `OSSetExceptionCallbackEx`).
+  `OSSetExceptionCallbackEx`; May 2024's `dmae/mem.h` declares `DMAECopyMem`, `DMAEFillMem`, `DMAEFillMemPhys`, and its stub
+  library also links `DMAEGetLastSubmittedTimeStamp`, `DMAEGetRetiredTimeStamp`, `DMAEGetTimeout`); decaf-emu's and Cemu's
+  dmae (high-level emulations: they tell the signatures, not the hardware's reach).
 - Cemu's source: `src/Cafe/HW/Espresso/Recompiler/PPCRecompilerImlGenFPU.cpp` and `src/Cafe/HW/Espresso/Interpreter/PPCInterpreterPS.cpp`
   / `PPCInterpreterFPU.cpp`.
 - Dolphin: the 4.0-2729 fused multiply-add change and its effect on console-matching replays (TASVideos forum; Dolphin progress

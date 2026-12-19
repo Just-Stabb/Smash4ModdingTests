@@ -1,6 +1,8 @@
-"""summarize.py on small synthetic runs: v0.1's format (its "first" column bug, no waits) and v0.2's."""
+"""summarize.py on small synthetic runs: v0.1's format (its "first" column bug, no waits), v0.2's and v0.3's (the DMA
+engine's [dmae] lines, written here with the format strings of src/bench.c itself)."""
 import io
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -98,11 +100,132 @@ class V2Test(unittest.TestCase):
         self.assertIn("core 1: 401 passes", out)
         self.assertIn("k against Cemu's main thread (1.4 - 1.9 ms a frame): 1.48 - 2.01", out)
         self.assertIn("381-419", out)
-        self.assertIn("838!", out)              # a wrong result is marked and never the fastest
+        self.assertNotIn("838", out)            # a wrong result has no speed and is never the fastest
+        self.assertRegex(out, r"LC DMA copy +DMA-able -> LC -> DMA-able +WRONG\n")
         self.assertIn("results checked: 3, wrong: 1", out)
         self.assertIn("the fastest at 4096 KiB, any copy: dcbt+dcbz copy, 8 ahead (plugin -> plugin), 419 MB/s: 4 MiB in 10.0 ms",
                       out)
         self.assertIn("[stall] lines: 2; the longest: [stall] a main-loop pass of 424.4 ms", out)
+
+
+    def test_game_copy_differing(self):
+        # v0.2 only counted a game-source copy's differing words: all of them (run 2's DMA engine) is wrong, a few is not
+        with open(os.path.join(self.d, "rb_probe.log"), "a") as f:
+            f.write("[bench] core 2 | DMA engine | game MEM2 -> DMA-able (a save) | 4096 KiB: median 1402 us (2991 MB/s), "
+                    "min 1250, first 1715; a run's cache work apart: flush 1800 us, invalidate 669 us; 1048575 of 1048576 words "
+                    "differ from the source after the copy (the game writes its data meanwhile)\n")
+            f.write("[bench] core 2 | dcbz copy | game MEM2 -> plugin (a save) | 4096 KiB: median 30000 us (139 MB/s), min 29000, "
+                    "first 31000; 283 of 1048576 words differ from the source after the copy (the game writes its data "
+                    "meanwhile)\n")
+            f.write("[bench] plugin buffer a 0x81094000 + 4096 KiB: physical 0x2f954000 (the system's), 0x2f954000 (Aroma's); "
+                    "every 4 KiB page contiguous: DMA allowed\n")
+        rc, out = run(self.d, "--mid", "600", "1000")
+        self.assertNotIn("2991", out)
+        self.assertIn("from the game's MEM2 (a save): dcbz copy (game MEM2 -> plugin (a save)), 139 MB/s", out)
+        self.assertIn("game MEM2 -> DMA-able (a save): WRONG in all 1 results: no speed", out)
+        self.assertIn("physical 0x2f954000", out)
+        self.assertIn("the GPU (whose engine this is) has no access", out)
+
+
+# ---- v0.3: the [dmae] lines, made with bench.c's own format strings (so a change there that summarize.py doesn't follow
+# fails here)
+BENCH_C = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "bench.c")
+
+
+def c_format(start):
+    """the C string literal (adjacent literals joined) of the rbp_log call whose format starts with `start`, as a Python
+    format"""
+    with open(BENCH_C) as f:
+        src = f.read()
+    i = src.index('"' + start)
+    lits = []
+    while i < len(src) and src[i] == '"':
+        j = i + 1
+        while src[j] != '"':
+            j += 2 if src[j] == "\\" else 1
+        lits.append(src[i + 1:j])
+        i = j + 1
+        while src[i] in " \t\n":
+            i += 1
+    fmt = "".join(lits).replace("%llu", "%d").replace("%llx", "%x").replace("%u", "%d")
+    return fmt.replace("%p", "0x%x")
+
+
+def dline(core, op, what, kib, reqs, verdict, mbps, med, sub, wait, done=7):
+    fmt = c_format("[dmae] core %d | %s | %s |")
+    speed = (", %d MB/s" % mbps) if verdict.startswith("OK") else ": no speed"
+    return fmt % (core, op, what, kib, reqs, verdict, speed, med, sub, wait, med - 5, med + 20, done, 7, 300, 150)
+
+
+class V3Test(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        buf = c_format("[dmae] buffer %s%s %p")
+        log = [
+            "[rb_probe] v0.3, title 0005000010144F00; g_every 1, v_every 60, bench dma (after 20 s, DMA engine 1, locked cache 1)",
+            buf % ("GPU-visible", " (source)", 0x88000000, 4096, 0x1a020000, 0x1a020000,
+                   "Aroma's GPU-visible heap", "every 4 KiB page contiguous: DMA tests run"),
+            buf % ("plugin heap", " (source)", 0x81094000, 4096, 0x2f954000, 0x2f954000, "Aroma's heaps",
+                   "every 4 KiB page contiguous: DMA tests run"),
+            dline(2, "fill", "GPU-visible", 64, "1 request", "OK", 2048, 32, 2, 30),
+            dline(2, "fill", "plugin heap", 64, "1 request", "WRONG: not written (the poison in every word)", 0, 32, 2, 30),
+            dline(2, "copy", "GPU-visible -> GPU-visible", 64, "1 request", "OK", 2048, 32, 2, 30),
+            dline(2, "copy", "plugin heap -> GPU-visible", 64, "1 request", "WRONG: zeros in every word", 0, 32, 2, 30),
+            dline(2, "copy", "plugin heap -> plugin heap", 4096, "64 x 64 KiB", "WRONG: not written (the poison in every word)",
+                  0, 1354, 300, 1054),
+            dline(2, "copy", "GPU-visible -> GPU-visible", 4096, "64 x 64 KiB", "OK", 3000, 1398, 330, 1068),
+            dline(2, "copy", "GPU-visible -> GPU-visible", 4096, "1 request", "OK", 3200, 1310, 5, 1305),
+            dline(2, "copy", "game .data -> GPU-visible", 4096, "1 request",
+                  "OK (12 of 1048576 words differ: the game's writes meanwhile)", 3100, 1353, 5, 1348),
+            dline(2, "copy", "game .data -> plugin heap", 4096, "1 request", "WRONG: not written (the poison in every word)",
+                  0, 1250, 5, 1245, done=6),
+            dline(2, "restore", "GPU-visible -> GPU-visible", 4096, "1 request", "OK", 3150, 1331, 5, 1326),
+            "[dmae] verdict core 2: plugin heap (physical 0x2f954000): the engine writes it: NO (every DMA into it wrong); ...",
+            "[bench] core 2 | dcbz copy | game MEM2 -> plugin (a save) | 4096 KiB: median 30000 us (139 MB/s), min 29000, "
+            "first 31000; 283 of 1048576 words differ from the source after the copy (the game writes its data meanwhile)",
+        ]
+        write(self.d, "rb_probe.log", "\n".join(log) + "\n")
+
+    def test_parse(self):
+        with open(os.path.join(self.d, "rb_probe.log")) as f:
+            dm = sm.parse_dmae(f.read().splitlines())
+        self.assertEqual(len(dm), 10)
+        self.assertEqual((dm[0]["op"], dm[0]["src"], dm[0]["dst"], dm[0]["ok"], dm[0]["mbps"]), ("fill", None, "GPU-visible", True,
+                                                                                                 2048))
+        r = dm[4]
+        self.assertEqual((r["src"], r["dst"], r["kib"], r["nreq"], r["req_kib"], r["ok"], r["median"], r["submit"], r["wait"]),
+                         ("plugin heap", "plugin heap", 4096, 64, 64, False, 1354, 300, 1054))
+        self.assertTrue(dm[7]["ok"])
+        self.assertEqual(dm[8]["done"], 6)
+
+    def test_report(self):
+        rc, out = run(self.d)
+        self.assertEqual(rc, 0)
+        self.assertIn("(v0.3)", out)
+        # the table: a wrong result has no speed
+        self.assertRegex(out, r"DMA engine copy, 64 KiB requests +plugin heap -> plugin heap +- +WRONG\n")
+        self.assertRegex(out, r"DMA engine copy, one request +GPU-visible -> GPU-visible +2048 +3200\n")
+        self.assertRegex(out, r"DMA engine fill, one request +plugin heap +WRONG +-\n")
+        self.assertNotIn("1354", out.split("The DMA engine (v0.3")[0])
+        # the fastest: right ones only
+        self.assertIn("the fastest at 4096 KiB, any copy: DMA engine copy, one request (GPU-visible -> GPU-visible), 3200 MB/s", out)
+        self.assertIn("the fastest at 4096 KiB, from the game's MEM2 (a save): DMA engine copy, one request (game .data -> "
+                      "GPU-visible), 3100 MB/s: 4 MiB in 1.4 ms", out)
+        # the verdict by buffer
+        self.assertIn("GPU-visible (physical 0x1a020000):", out)
+        self.assertIn("plugin heap (physical 0x2f954000):", out)
+        v = out.split("The DMA engine (v0.3")[1]
+        self.assertIn("the engine writes it: YES (6 of 7 DMAs into it right)", v)
+        self.assertIn("the engine writes it: NO (all 3 DMAs into it wrong: WRONG: not written x3)", v)
+        self.assertIn("the engine reads it:  NO (all 2 copies out of it wrong: WRONG: not written x1, WRONG: zeros in every word x1)",
+                      v)
+        self.assertIn("the fastest right copy into it (the biggest size): 3200 MB/s, copy GPU-visible -> GPU-visible, 4096 KiB in "
+                      "1 request (core 2): 1.31 ms, of it submit 0.01, wait 1.30", v)
+        self.assertIn("a request's own cost (the same right copy in 64 KiB requests less in one, a request): median 1.4 us", v)
+        self.assertIn("a save (the game's .data -> GPU-visible, right): 4096 KiB in 1.35 ms (3100 MB/s, 1 request, core 2)", v)
+        self.assertIn("a restore (the save -> a buffer standing in for the game's memory): 4096 KiB in 1.33 ms (3150 MB/s", v)
+        self.assertIn("DMAEWaitDone returned FALSE 1 times in 70 runs", v)
+        self.assertIn("[dmae] verdict core 2: plugin heap", v)
 
 
 if __name__ == "__main__":
