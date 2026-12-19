@@ -3,7 +3,7 @@
 tools/rolloff_hold_test.py with the game's modules mocked:
 
   python3 tools/yuya_msc_test.py YUYA.mscsb TICO.mscsb [fighters/yuya/yuya.c] [fighters/yuya/weapons/tico.c]
-      [--vl fighter_param_vl_yuya.bin] [--base OLD_YUYA.mscsb OLD_TICO.mscsb OLD_yuya.c OLD_tico.c]
+      [--vl fighter_param_vl_yuya.bin] [--acmd BODY_GAME_BIN] [--base OLD_YUYA.mscsb OLD_TICO.mscsb OLD_yuya.c OLD_tico.c]
 
 --vl: the param file the WorkModule reads of categories 4 - 8 are served from (custom slot 0); default the repo's dump of
 the shipped one (reference/params/vl/Yuya_and_Highway_Star.csv, Default column).
@@ -87,6 +87,12 @@ The Stand-off specials (README "Stand-off specials"):
      a whiff; the buffer (a press in the startup or hitlag fires on the first open frame, hitlag doesn't age it, 10
      frames, older dropped, no delay once open); the chained normals' VAR_20 0.6 (Highway Star's VAR_3), a chained
      smash's no charge, chained specials full knockback
+  SJ the single jab (README "Single jab"): the jab (Stand on and off, every jab type, any combo count before, every jab
+     flag on, attack pressed / held, hits) plays jab 1 only and asks no jab (0x25) or rapid jab (0x26) before its
+     cancel frame; a new jab from the cancel frame is jab 1 again; the ground attack never asks the rapid jab; yuya.c
+     asks 0x26 nowhere; Stand off the dash attack plays Attack11 (jab 1: --acmd BODY_GAME_BIN checks its script has
+     the hit), keeps his speed (no stop) and cancels on the motion's frame; Stand on it is StandOnAttackDash as before;
+     the up smash term's latch in it whatever jab 1's script did to flag 0x2100000D
   UL the Stand-off up special's hits link (report 2026-12-19; upb_sim, also `--upb-trace OUT` for the frame-by-frame
      table): in his hitlag (StopModule 1) he stands still (no step, no distance used, no frame counted); his flight
      waits at its end until hit 3's window is over (motion frame 56); a fighter in hitstop / hitstun at hit 1 / hit 2
@@ -1620,9 +1626,13 @@ def special_checks(path, cpath):
         y.mframe = 5.0
         y.run('func_271')
         clr5 = y.count(0x10, (0x11, 3, 0, 0))
-        check('Q dash attack, Stand %s: kinetic 0x6, energies 3 and 2 X cleared at its start and frames < 3 only'
-              % ('on' if on else 'off'), pre and pre[0][2] == 6 and min(clr) >= 1 and clr1 == 1 and clr5 == 0,
-              str((pre, clr, clr1, clr5)))
+        if on:
+            check('Q dash attack, Stand on: kinetic 0x6, energies 3 and 2 X cleared at its start and frames < 3 only',
+                  pre and pre[0][2] == 6 and min(clr) >= 1 and clr1 == 1 and clr5 == 0, str((pre, clr, clr1, clr5)))
+        else:
+            check('Q dash attack, Stand off (single jab: jab 1, his run\'s speed kept): kinetic 0x6, no energy cleared '
+                  'at its start or on frames 1 / 5', pre and pre[0][2] == 6 and clr == (0, 0) and clr1 == 0 and
+                  clr5 == 0, str((pre, clr, clr1, clr5)))
 
     # Q: no answer: Yuya goes on after yy_rush_wait() frames (3)
     y = spec_yuya(path, cpath, air=True)
@@ -3238,6 +3248,203 @@ def standoff_hs_checks(path, cpath):
 CH_KB, CH_BUF = 0.6, 10                              # yy_chain_kb / yy_chain_buf
 
 
+class YuyaJab(YuyaSp):
+    """Yuya with the modules the jab uses: ComboModule (0x26: 0 the count, (1, 0) one more, 2 start over),
+    FighterUtil(0x1E) = Attack11 (jab 1's motion), StatusModule(6) (the status's own start), CancelModule(0x2713) (the
+    cancel frame), AttackModule(0x2727) (his attack hit)"""
+    def __init__(self, path, cpath):
+        YuyaSp.__init__(self, path, cpath)
+        self.combo, self.start, self.cancel, self.ahit = 0, 0, 0, 0
+
+    def sys(self, sid, a):
+        op = a[0] if a else None
+        if sid == 0x26:
+            self.calls.append((sid, tuple(a)))
+            if op == 0:
+                return self.combo
+            if op == 0x1:
+                self.combo += 1
+            if op == 0x2:
+                self.combo = 0
+            return 0
+        if sid == 0xC and op == 0x1E:
+            self.calls.append((sid, tuple(a)))
+            return 0x50
+        if sid == 0x18 and op == 0x6:
+            self.calls.append((sid, tuple(a)))
+            return self.start
+        if sid == 0x23 and op == 0x2713:
+            self.calls.append((sid, tuple(a)))
+            return self.cancel
+        if sid == 0x2E and op == 0x2727:
+            self.calls.append((sid, tuple(a)))
+            return self.ahit
+        return YuyaSp.sys(self, sid, a)
+
+
+JAB_FLAGS = {0x2100000D, 0x2100000E, 0x21000010, 0x21000011, 0x21000012, 0x21000013, 0x2100001A, 0x2100001D,
+             0x2100001E, 0x2100001F}   # the jab's flags (jab on, rapid, next jab asked, ...): all on, every frame
+
+
+def jab_yuya(path, cpath, on=1.0, jab_type=2, combo=0):
+    y = YuyaJab(path, cpath)
+    y.gset('global1', 0x4A)
+    y.shift(0x14F)
+    y.shift(0)
+    y.floats[VAR], y.floats[VAR + 1] = on, 0.0
+    y.floats[VAR + 5] = 1.0
+    y.gset('global21', y.fn['func_107'].bounds[0])
+    y.gset('global51', 0xFFFFFFFF)
+    y.gset('global18', 0)
+    y.sit = 0
+    # Rosalina's row (reference/fighter_param_attributes.csv): jab type 2, 3 jabs, a rapid jab, 6 presses for it
+    y.ints.update({0x13000106: jab_type, 0x13000107: 3, 0x13000108: 1, 0x13000056: 6})
+    y.combo = combo
+    return y
+
+
+def single_jab_acmd(game):
+    """SJ with --acmd (the installed body game.bin): the Stand-off dash attack's motion (Attack11) has jab 1's hit"""
+    import acmd
+    f = acmd.ACMDFile.load(game)
+    sc = f.script('attack11')
+    names = [c.name for c in sc] if sc else []
+    hits = [c for c in (sc or []) if 'Hitbox' in c.name and 'Remove' not in c.name and 'Change' not in c.name]
+    check('SJ the Stand-off dash attack (Attack11\'s script, %s): jab 1\'s hit (%d hitbox(es)), removed after'
+          % (os.path.basename(game), len(hits)), len(hits) >= 1 and 'Remove_All_Hitboxes' in names, str(names))
+
+
+def single_jab_checks(path, cpath):
+    """SJ: the single jab (README "Single jab"): jab 1 only, no rapid jab, Stand off the dash attack is jab 1"""
+    JAB = {0.0: 0x50, 1.0: 0x253}
+    BAD = {0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x254, 0x266}   # jab 2 / 3, the rapid jab (+ end), the old dash attack
+    for on in (0.0, 1.0):
+        for jt in (0, 1, 2):
+            for combo in (0, 1, 2):
+                y = jab_yuya(path, cpath, on=on, jab_type=jt, combo=combo)
+                y.shift(0x25)
+                y.start = 1
+                y.requests = []
+                y.run('func_263')
+                m0 = y.motion
+                y.start = 0
+                y.flags = set(JAB_FLAGS)
+                y.held, y.pressed, y.ahit, y.hit = {0, 1}, {0, 1}, 1, 1
+                y.trans = True
+                y.ints[0x11000003] = 20                       # every press counted for the rapid jab
+                motions, reqs = {m0}, []
+                for t in range(1, 30):
+                    y.requests = []
+                    y.mframe = float(t)
+                    y.run('func_268')                         # global15: the in-status next jab
+                    y.run('func_267' if jt else 'func_266')   # global16
+                    y.run('func_270')                         # the loop (before the cancel frame)
+                    motions.add(y.motion)
+                    reqs += y.requests
+                y.ended = True
+                y.requests = []
+                y.run('func_270')
+                end = list(y.requests)
+                check('SJ jab, Stand %s, jab type %d, combo count %d before: plays 0x%X only, every jab flag on and '
+                      'attack pressed / held with hits for 29 frames: no 0x25 / 0x26 asked, no jab 2 / 3 / rapid '
+                      'motion; its end -> Wait' % ('on' if on else 'off', jt, combo, JAB[on]),
+                      m0 == JAB[on] and motions == {JAB[on]} and not reqs and end == [(0, 0)] and y.combo == 1,
+                      str((hex(m0), [hex(m) for m in motions], reqs, end, y.combo)))
+    # a new jab from the cancel frame (func_39, the ground attack term 0x1e000052): 0x25 again, which is jab 1 again
+    for on in (0.0, 1.0):
+        y = jab_yuya(path, cpath, on=on)
+        y.shift(0x25)
+        y.start = 1
+        y.run('func_263')
+        y.start = 0
+        y.cancel = 1
+        y.trans = {0x1E000052, 0x1E000053}
+        y.gset('global24', 0x1)
+        y.requests = []
+        y.run('func_270')
+        r = list(y.requests)
+        y.shift(0x25)
+        y.start = 1
+        y.run('func_263')
+        check('SJ Stand %s: jab 1 past its cancel frame, attack pressed -> the jab again (0x25), which plays 0x%X '
+              '(jab 1, the count started over)' % ('on' if on else 'off', JAB[on]),
+              r == [(0x25, 1)] and y.motion == JAB[on] and y.combo == 1, str((r, hex(y.motion), y.combo)))
+    # the ground attack (func_47) with every jab type: never the rapid jab first (jab type 3 asked 0x26 before)
+    got = []
+    for jt in (0, 1, 2, 3):
+        y = jab_yuya(path, cpath, jab_type=jt)
+        y.trans = {0x1E000052, 0x1E000053}
+        y.gset('global24', 0x1)
+        y.requests = []
+        y.run('func_47')
+        got.append(list(y.requests))
+    check('SJ the ground attack: jab types 0 - 3 all ask the jab 0x25, never the rapid jab 0x26',
+          got == [[(0x25, 1)]] * 4, str(got))
+    # the source: no request of the rapid jab anywhere, and the jab's loop asks no jab
+    src = open(cpath).read()
+    check('SJ yuya.c asks status 0x26 (the rapid jab) nowhere', not re.search(r'func_16\(0x26\b', src),
+          str(re.findall(r'.*func_16\(0x26\b.*', src)))
+    # the dash attack: Stand off jab 1 (Attack11 0x50: its hits, cancel frame, effects, sounds), its own status (0x27:
+    # kinetic GROUND_STOP 0x6, no stop: the run's speed kept); Stand on Highway Star's lunge (StandOnAttackDash 0x254)
+    # as it was, with its stop
+    for on in (0.0, 1.0):
+        y = jab_yuya(path, cpath, on=on)
+        y.shift(0x27)
+        y.calls = []
+        y.run('func_245')
+        pre = [c[1] for c in y.calls if c[0] == 0x18 and c[1][0] == 5]
+        y.calls = []
+        y.run('func_272')
+        m0 = y.motion
+        stops = y.count(0x10, (0x11,))
+        motions, asked = {m0}, []
+        for t in range(1, 30):
+            y.calls, y.requests = [], []
+            y.mframe = float(t)
+            y.run('func_271')
+            y.run('func_273')
+            stops += y.count(0x10, (0x11,))
+            motions.add(y.motion)
+            asked += y.requests
+        if on:
+            check('SJ dash attack, Stand on: StandOnAttackDash 0x254 as before (kinetic 0x6, the stop in its main, its '
+                  'first per-frame run and frames 1 - 2)', m0 == 0x254 and motions == {0x254} and pre and
+                  pre[0][2] == 6 and stops == 8
+                  and not asked, str((hex(m0), [hex(m) for m in motions], pre, stops, asked)))
+        else:
+            check('SJ dash attack, Stand off: plays Attack11 0x50 (jab 1), only it; kinetic 0x6; no speed set (no '
+                  'dash stop); nothing asked before its cancel frame', m0 == 0x50 and motions == {0x50} and pre and
+                  pre[0][2] == 6 and stops == 0 and not asked,
+                  str((hex(m0), [hex(m) for m in motions], pre, stops, asked)))
+        y.cancel = 1
+        y.calls = []
+        y.run('func_273')
+        check('SJ dash attack, Stand %s: from the cancel frame (CancelModule 0x2713: the motion\'s vl cancel frame, '
+              'Attack11\'s 23 Stand off, StandOnAttackDash\'s 72 Stand on) its loop takes the game\'s transitions (func_39)' % ('on' if on else 'off'),
+              y.count(0x23, (0x2713,)) == 1, str([c for c in y.calls if c[0] == 0x23]))
+    y = jab_yuya(path, cpath, on=1.0)
+    y.shift(0x27)
+    y.floats[VAR + 1] = 1.0
+    y.run('func_272')
+    check('SJ dash attack, Stand on but Highway Star hidden: Attack11 0x50 (the Stand-off move)', y.motion == 0x50,
+          hex(y.motion))
+    # the up smash term's latch in the dash attack: the term itself, whatever jab 1's script did to flag 0x2100000D
+    for flag in (False, True):
+        y = jab_yuya(path, cpath)
+        y.shift(0x27)
+        y.run('func_272')
+        y.trans = {0x1E00005C}
+        if flag:
+            y.flags.add(0x2100000D)                       # jab 1's ON_FLAG (StandOnAttack11 frame 5, Attack11 8)
+        y.ints[0x11000003] = 5
+        y.ints[0x1300000C] = 5
+        y.calls = []
+        y.run('func_271')
+        check('SJ dash attack: the up smash term (0x1e00005c) closed on the jump-squat frame, flag 0x2100000D %s'
+              % ('already on (jab 1\'s script)' if flag else 'off'), y.count(0x16, (0x17, 0x1E00005C)) == 1,
+              str([c for c in y.calls if c[0] == 0x16]))
+
+
 def chain_checks(path, cpath, tpath, tcpath):
     """Z: the cancel chain"""
     def mk(air=False, s=0x25, on=1.0):
@@ -3260,14 +3467,15 @@ def chain_checks(path, cpath, tpath, tcpath):
           abs(i2f(LumaSp(tpath, tcpath).run('yy_chain_kb')) - CH_KB) < 1e-6)
     # the steps: from (status, air) a press of (command flag) -> the status asked (None: nothing)
     S3, HI3, LW3, S4, HI4, LW4, SN, SS, SH, SL = 0x2, 0x4, 0x8, 0x10, 0x20, 0x40, 0x1000, 0x2000, 0x4000, 0x8000
-    rows = [('jab', 0x25, False, LW3, 0x2A), ('jab (rapid)', 0x26, False, S3, 0x28), ('jab', 0x25, False, S4, 0x2B),
+    rows = [('jab', 0x25, False, LW3, 0x2A), ('rapid jab (unreachable: no step)', 0x26, False, S3, None),
+            ('jab', 0x25, False, S4, 0x2B),
             ('jab, skipping', 0x25, False, SH, 0x154), ('jab', 0x25, False, 0x1, None),
             ('forward tilt', 0x28, False, HI3, None), ('up tilt', 0x29, False, LW4, 0x2E),
             ('down tilt, skipping', 0x2A, False, SN, 0x152), ('side smash', 0x2D, False, HI4, None),
             ('side smash', 0x2D, False, S3, None), ('up smash', 0x33, False, SL, 0x155),
             ('down smash', 0x30, False, SS, 0x153), ('side special', 0x153, False, SH, None),
             ('up special', 0x154, False, S4, None), ('aerial', 0x34, True, S3, None), ('aerial', 0x34, True, HI4, None),
-            ('aerial', 0x34, True, SL, 0x155), ('dash attack (no step)', 0x27, False, S3, None),
+            ('aerial', 0x34, True, SL, 0x155), ('Stand-on dash attack (no step)', 0x27, False, S3, None),
             ('grab (no step)', 0x37, False, SS, None)]
     for what, st, air, cmd, want in rows:
         y = mk(air, st)
@@ -3295,6 +3503,22 @@ def chain_checks(path, cpath, tpath, tcpath):
     y = mk(on=0.0)
     fr(y, hit=1)
     check('Z Stand off: jab hit, up smash pressed -> up smash', fr(y, HI4) == [(0x31, 1)])
+    # single jab: the Stand-off dash attack is jab 1 (Attack11): a jab step
+    for cmd, want in ((S3, 0x28), (SS, 0x153), (0x1, None)):
+        y = mk(s=0x27, on=0.0)
+        fr(y)
+        a = fr(y, hit=1)
+        b = fr(y, cmd)
+        check('Z single jab: Stand-off dash attack (jab 1) hit, then 0x%X pressed -> %s'
+              % (cmd, 'status 0x%X' % want if want else 'nothing'), a == [] and b == ([(want, 1)] if want else []),
+              str((a, b)))
+    # single jab: each jab is its own move: a jab that hit, then a new jab (0x25 again, from the cancel frame) whiffs ->
+    # the chain shut (the old jab-combo rule kept the hit through 0x25 -> 0x25)
+    y = mk()
+    fr(y, hit=1)
+    y.shift(0x25)
+    check('Z single jab: a jab hit, a new jab (0x25 again) whiffs, tilt pressed -> nothing', fr(y) == [] and
+          fr(y, S3) == [] and var(y, 0x0F000317) == 1.0, str(var(y, 0x0F000317)))
     # the Stand toggle is a special (the user, 2026-12-19): its press (special with shield held) is buffered like a
     # special's and the chain cancels into it (ground: GuardOff 0x1D; air: the air switch's held Fall), ending the chain
     def tog(y, cmd=0, stop=0, hit=0):
@@ -3749,11 +3973,11 @@ def followup_checks(ypath, ycpath, tpath, tcpath):
     check('FU G7 its last frame held until the last bullet (frame %d), then Wait' % DH_FRAMES[-1],
           first and first[0] == DH_FRAMES[-1] + 1 and reqs[first[0] - 1][1] == [(0, 0)], str(reqs[25:33]))
     for k26, on, what in ((3.0, 1.0, 'VAR_26 3 (his hit shielded / no fighter found)'),
-                          (27.0, 0.0, 'Stand off (AttackDash 0x56)')):
+                          (27.0, 0.0, 'Stand off (single jab: Attack11 0x50)')):
         y = dash(k26, on=on)
         y.mframe = 20.0
         y.run('func_273')
-        check('FU G7 %s: no follow-up' % what, y.motion in (0x254, 0x56) and y.motion != 0x266, hex(y.motion))
+        check('FU G7 %s: no follow-up' % what, y.motion == (0x254 if on else 0x50), hex(y.motion))
     y = dash(27.0)
     y.run('func_273')
     y.gset('global18', 2)
@@ -4553,6 +4777,10 @@ def main():
         i = a.index('--vl')
         vl, a = a[i + 1], a[:i] + a[i + 2:]
     load_vl(vl)
+    acmd_game = None
+    if '--acmd' in a:
+        i = a.index('--acmd')
+        acmd_game, a = a[i + 1], a[:i] + a[i + 2:]
     upb_trace = None
     if '--upb-trace' in a:
         i = a.index('--upb-trace')
@@ -4584,6 +4812,9 @@ def main():
     else:
         print('--   X skipped: this tico.c has no yy_vl (a build from before the vl params)')
     chain_checks(a[0], yc, a[1], tc)
+    single_jab_checks(a[0], yc)
+    if acmd_game:
+        single_jab_acmd(acmd_game)
     if 'yy_gb_step' in open(tc).read():
         glide_checks(a[1], tc)
         followup_checks(a[0], yc, a[1], tc)
