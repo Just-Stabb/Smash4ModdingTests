@@ -5614,11 +5614,70 @@ float yy_chain_kb()
     return 0.6f;
 }
 
+// The autocombo (yuya.c yy_ac_*, README "Autocombo"): Yuya's VAR_26 + 128 while his move is an autocombo tilt / smash:
+// his VAR_3 = yy_ac_kb(), his damage x yy_ac_dmg() (POWER_MUL_5TH, power_mul), his paired motion at yy_ac_rate()
+// (Yuya's own rate then). Damage and rate yuya.c's (the test checks they are the same); his knockback cut smaller
+// than Yuya's 0.5: Yuya's own steps also get x 2.4 hitstun (LASTHIT_HITSTUN_MUL, tools/yuya_autocombo_acmd.py), which
+// counts fighters' hits only, so Highway Star's keep enough hitstun from the knockback itself (0.75: his down tilt
+// 24+ frames of hitstun before the smash's 7, his forward smash 19+ before the side special's first hit on 16)
+float yy_ac_dmg()
+{
+    return 0.4f;
+}
+
+float yy_ac_kb()
+{
+    return 0.75f;
+}
+
+float yy_ac_rate()
+{
+    return 1.5f;
+}
+
+// Yuya's move is an autocombo tilt / smash (VAR_26 + 128)
+int yy_ac_on()
+{
+    if (yy_slot < 0 || yy_slot > 7)
+    {
+        return 0;
+    }
+    return (int)(yy_shared(yy_slot, 2) + 0.5f) / 0x80 % 0x2;
+}
+
+// his move's hit kinds this frame (his own AttackModule, the same class as a fighter's: 0x2726 mask 2 a hurtbox, 4 a
+// shield; docs/native-notes.md "What an attack connected with"): 0x100 a hurtbox, 0x200 a shield (Yuya's VAR_26 bits,
+// yuya.c yy_hit_kinds, one reader for his chain and his autocombo)
+int yy_hit_kinds()
+{
+    int h;
+    h = 0;
+    if (AttackModule(0x2726, 0x2))
+    {
+        h = 0x100;
+    }
+    if (AttackModule(0x2726, 0x4))
+    {
+        h = h | 0x200;
+    }
+    return h;
+}
+
 void yy_chain_report()
 {
     int k;
+    int c;
+    int h;
+    float mul;
     k = (int)(yy_shared(yy_slot, 2) + 0.5f);
-    if (k % 0x8 >= 0x6)
+    c = k % 0x8;
+    mul = 1.0f;
+    if (k / 0x80 % 0x2)
+    {
+        WorkModule(0, yy_ac_kb(), 0x0f000303);
+        mul = yy_ac_dmg();
+    }
+    else if (c >= 0x6)
     {
         WorkModule(0, yy_chain_kb(), 0x0f000303);
     }
@@ -5626,10 +5685,25 @@ void yy_chain_report()
     {
         WorkModule(0, 0.0f, 0x0f000303);
     }
-    if ((k == 0x2 || k == 0x6) && AttackModule(0x2726, 0x6))
+    if (WorkModuleF(0, 0x0f0003fa) != mul)
     {
-        k += 0x1;
-        yy_share(yy_slot, 2, (float)k);
+        WorkModule(0, mul, 0x0f0003fa);     // POWER_MUL_5TH: the autocombo's damage, 1 otherwise
+    }
+    if (c >= 0x2)
+    {
+        h = yy_hit_kinds();
+        if (h)
+        {
+            if (c == 0x2 || c == 0x6)
+            {
+                k += 0x1;                   // his hit (a hurtbox or a shield): Yuya's chain opens
+            }
+            k = k | h;                      // ... and its kinds, kept for the move (Yuya's autocombo: a hurtbox only)
+            if ((float)k != yy_shared(yy_slot, 2))
+            {
+                yy_share(yy_slot, 2, (float)k);
+            }
+        }
     }
     yy_dh_report(k);
 }
@@ -5699,7 +5773,7 @@ void yy_dh_report(int k)
         return;
     }
     yy_dh_yf = yy_shared(yy_slot, 4);
-    if (k >= 0x8 || yy_dh_c > yy_dh_look())
+    if (k % 0x80 >= 0x8 || yy_dh_c > yy_dh_look())
     {
         return;
     }
@@ -5746,6 +5820,7 @@ void yy_follow()
     float yf;
     float yr;
     float cap;
+    float rate;
     ym = (int)yy_shared(yy_slot, 3);
     yf = yy_shared(yy_slot, 4);
     yr = yy_shared(yy_slot, 3) - (float)ym;  // phase 4: Yuya's smash charge (his AttackModule power - 1) in the fraction
@@ -5771,11 +5846,16 @@ void yy_follow()
     {
         yf = cap;
     }
+    rate = 1.0f;
+    if (yy_ac_on())
+    {
+        rate = yy_ac_rate();                // an autocombo tilt / smash: Yuya's motion is faster, his with it
+    }
     if (MotionModule(0x7) != hm)
     {
         yy_cut(hm);                         // the move cut short (or another started): its hitboxes with it
         AttackModule(0x272e, 1.0f);         // REACTION_MUL back to 1: a chained normal's script sets its own (G9)
-        MotionModule(0x1, hm, yf, 1.0f);
+        MotionModule(0x1, hm, yf, rate);
         yy_last_yf = yf;
         yy_pre_clamp(cap);
         return;
@@ -5792,7 +5872,7 @@ void yy_follow()
     }
     else
     {
-        MotionModule(0x4, 1.0f);
+        MotionModule(0x4, rate);
         if (MotionModuleF(0x1) - yf > 1.5f || yf - MotionModuleF(0x1) > 1.5f)
         {
             MotionModule(0x2713, yf);

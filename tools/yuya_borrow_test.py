@@ -152,15 +152,15 @@ def hit_frames(a, tgts, pacs, report):
         # the source's values
         bad = []
         for (f, c), h in zip(src, hits):
-            p = dict(zip(Y.syn(c), c.params))
+            p = Y.retuned(spec, dict(zip(Y.syn(c), c.params)))     # (the source's, with the move's retune)
             ang = int(p['Angle'])
             if spec.get('flip') and ang < 360:
                 ang = (360 - ang) % 360
             if (float(p['Damage']), int(p['KBG']), int(p['BKB']), int(p['FKB']), ang) != \
                     (h['dmg'], h['kbg'], h['bkb'], h['fkb'], h['angle']):
                 bad.append((h['frame'], h['id']))
-        check('%s: damage / knockback / angle the source\'s (%d hits)' % (key, len(hits)), not bad and len(src) ==
-              len(hits), bad)
+        check('%s: damage / knockback / angle the source\'s, with the move\'s retune (%d hits)' % (key, len(hits)),
+              not bad and len(src) == len(hits), bad)
         # where: each bone-anchored hit's direction from the hips, the source's and ours
         if kind == 'tico':
             # Yuya's StandOn body: re-timed so his own hit pose lands on Highway Star's first hit

@@ -2101,7 +2101,9 @@ docs/yuya-moveset-plan.md "Cancel chain", Stand on and off: **jab > tilt > smash
 | special 0x152 - 0x155 | nothing | |
 | aerial 0x34 | special | aerial, tilt, smash |
 
-- **Opens** on a hit or a shield hit, from the hit's frame (Yuya's: `AttackModule(0x2726, 6)`, latched for the move;
+- **Opens** on a hit or a shield hit, from the hit's frame (since 1219n read by one reader, `yy_hit_kinds()`: Yuya's
+  `AttackModule(0x2726, 2)` hurtbox / `(0x2726, 4)` shield, Highway Star's the same through VAR_26 + 256 / + 512;
+  "Autocombo, shield chains, Mario's jab, the dash" below; before: `AttackModule(0x2726, 6)`, latched for the move;
   Highway Star's: his `yy_chain_report` adds 1 to Yuya's VAR_26, 2 -> 3 / 6 -> 7, while Yuya's VAR_26 says he has
   claimed it). A whiff never opens it. The cancel is a status request (`func_16`) on the first frame the game runs
   Yuya's status (`global3` 0: not in hitlag).
@@ -4197,3 +4199,161 @@ own on either), then left to run. A mark ends when the fighter leaves GuardDamag
 - The up special's QUAKE(3) from the dropped polls is not played (no MSC call found for it). The victim's body box for
   its hit effect is 1219o's one size (3.5 wide, 2 - 13 up).
 - The way back flies straight through the stage (a Stand), at a picked 4 a frame.
+
+## Autocombo, shield chains, Mario's jab, the dash (requests 2026-12-19; package `yuya_standoff_autocombo_1219n`)
+
+The user: "Please make Yuya's up air not have the sideways hitting sourspot. ... Please make up smash have slightly
+less recovery. Please add Yuya's dash animation from ASBR for his initial dash, keep his run for his run. Please make
+back air slightly weaker. Add autocombos to Yuya and Stand on Yuya. Autocombos should only happen if jab hits an
+opponent's hurtbox and the attack button is being pressed continuously. Yuya: Jab 1 -> Forward tilt -> uncharged
+Fsmash -> Uncharged neutral special. Stand on: Jab 1 -> Down tilt -> uncharged Fsmash -> Side special"; then "make
+sure Yuya's chains in both stand on and stand off can happen on shield", "the moves in them should be faster and have
+lower knockback and 40% of their original damage other than jab and the ending special", "Autocombos shouldn't be
+doable on shield", "make Yuya and Highway Star's jabs similar in knockback to Mario's jab 1". (The Stand-off up
+special's cap from the same message is 1219l's.) Install after `yuya_standon_tuning_1219m`.
+
+### The autocombo (yuya.c `yy_ac_*`, `yy_chain_shift`, `yy_chain_frame`; tico.c `yy_ac_*`, `yy_chain_report`)
+
+Built on the cancel chain (G9): it is the chain's held-attack path.
+- **Start:** jab 1 (status 0x25, on the ground), attack held when it starts. The Stand-off dash attack (0x27, jab 1's
+  clip) doesn't start one.
+- **Each step** goes on on the chain's first open frame (after hitlag, `global3` 0) only while attack has been held
+  every frame since the jab (`ControlModule(0x2712, 0)`; released once: over), on the ground (`global18` 0), and the
+  step just made hit a hurtbox and touched no shield. Stand off: jab 1 -> forward tilt 0x28 -> forward smash 0x2B
+  (its hold skipped: a chained smash never charges) -> neutral special 0x152. Stand on (Highway Star's jab,
+  `yy_standon_motion(0x50) == 0x253`): jab 1 -> down tilt 0x2A -> forward smash -> side special 0x153. The Stand is read
+  at each step. "Uncharged": the smash's hold is skipped; the neutral special releases at once when special isn't held
+  (`yy_fn_loop`), the side special charges only while special is held (`yy_s_charge`).
+- **A press goes first:** any new input the chain takes (`yy_chain_pick`: a tilt, a smash, a special, the Stand toggle)
+  fires as before and ends the autocombo. Stand Rush (G8): no special, so the autocombo stops after the smash.
+- **Shield:** never. A jab, tilt or smash that touched a shield gives no next step; a move that hit a hurtbox and a
+  shield (two fighters, or two frames) counts as shielded (the shield wins). The normal chain still opens on a shield.
+- **Its tilt and smash** (not jab 1, not the special): damage x 0.4 (`yy_ac_dmg`, POWER_MUL_5TH 0x0F0003FA: the knockback
+  figured from the full damage), motion x 1.5 (`yy_ac_rate`, `MotionModule(4, rate)` outside hitlag; the hitboxes follow
+  the motion's frames; Highway Star's paired motion at the same rate through VAR_26 + 128), knockback lower: Yuya's own
+  x 0.5 (`yy_ac_kb`, VAR_20 -> REACTION_MUL through the chain's prologue, in place of the chain's 0.6) with x 2.4
+  hitstun (`tools/yuya_autocombo_acmd.py`: body attacks3 / attacks4 set LASTHIT_HITSTUN_MUL 0x0F000052 right after their
+  boxes when VAR_20 is 0.5), so half the launch and 1.2 x the hitstun; Highway Star's x 0.75 (tico.c `yy_ac_kb`: the
+  hitstun multiplier counts fighters' hits only, the hook looks for the attacker among the fighters' attack records,
+  so his steps keep their hitstun from the knockback). Outside the autocombo nothing changes (the chain's own 0.6
+  included).
+- Estimates on a 100-weight fighter (knockback; hitstun = knockback x 0.4, frames), the move's own -> the autocombo's:
+
+  | victim % before jab | Stand off forward tilt | Stand off forward smash | Stand on down tilt | Stand on forward smash |
+  |---|---|---|---|---|
+  | 0 | 27 -> 13 (hitstun 10 -> 12) | 73 -> 32 (29 -> 31) | 90 -> 65 (36 -> 25) | 75 -> 49 (30 -> 19) |
+  | 30 | 33 -> 17 (13 -> 15) | 107 -> 49 (42 -> 47) | 112 -> 81 (44 -> 32) | 109 -> 75 (43 -> 30) |
+  | 60 | 40 -> 20 (16 -> 19) | 140 -> 66 (55 -> 62) | 134 -> 98 (53 -> 39) | 144 -> 101 (57 -> 40) |
+  | 100 | 49 -> 24 (19 -> 23) | 184 -> 88 (73 -> 84) | 163 -> 119 (65 -> 47) | 189 -> 135 (75 -> 53) |
+
+  Next step's first hit after the fire: forward smash about 7 frames at x 1.5 (motion frame 11), neutral special 18 / 24
+  (up, low / forward; README "Neutral"), side special Highway Star's frame 16, down tilt 3.
+- **VAR bits.** VAR_23 (0x0F000317): + 256 the move hit a hurtbox, + 512 a shield, + 1024 the autocombo is live, + 2048
+  the move is an autocombo tilt / smash, + 4096 the step asked is the autocombo's. VAR_26 (Yuya's yy_var(2), Highway
+  Star's shared slot 2): + 128 the move is an autocombo tilt / smash, + 256 / + 512 Highway Star's hit was on a hurtbox
+  / a shield. `yy_dh_loop` / `yy_dh_report` read the dash follow-up bits below 128 only.
+
+### Chains on shield (checked in the executable)
+
+`AttackModule(0x2726, mask)` (MSC handler, `0x02C09C0C`) clears AttackModule +0xC4 on each call and ORs `1 << kind` of
+each pending hit record (record byte +0x23; kind 5, search boxes, skipped; kind 1 with +0x2B set skipped) into it, and
++0xC4 into +0xC8 (since the move started). Bit 2 (kind 1) is a hurtbox, bit 4 (kind 2) a shield (vanilla: Ryu's
+specials cancel on 6, hit or shield; Kirby's star missile checks 2). Records are written by the module's event
+handlers (`0x02C0F0A4`, `0x02C0F658`, `0x02C0FA8C`, `0x02C0FB60`) from the event's +0x14 kind. There is one
+AttackModule vtable (`0x10103524`, +0x334 = `0x02C0ACFC`), so fighters and weapons (Highway Star) share it, and its
+per-frame step is called from the fighters' post-collision phase (`0x02E41114`) and the weapons' (`0x02BBF060`,
+`0x02BBF400`, `0x02BC02B4`) with no hitlag test. So: Yuya's own shield contact sets mask 4 the same way a hit sets 2;
+Highway Star's report (`yy_frame -> yy_pin -> yy_follow -> yy_chain_report`, every frame, hitlag too) sees his; the
+attacker's shield hitlag is the same StopModule hitlag (`global3`), so the chain waits it out as for a hit. No path
+missed a shield: the change is that the hit kinds are now told apart (`yy_hit_kinds`, one reader for the chain and
+the autocombo), so the autocombo can refuse a shield while the chain opens on both.
+
+### Mario's jab 1 (`tools/yuya_autocombo_acmd.py`)
+
+Smash 4's vanilla Mario `attack11` (body game.bin): three boxes, 2.5 %, angle 361 / 361 / 80, KBG 100, FKB 15 / 10 /
+15, BKB 0, frames 2 - 4: set knockback 15, about 30 knockback at any % (hitstun 11 - 12). Ours take his main box's
+angle 361, KBG 100, FKB 15, BKB 0 and keep their damage:
+
+| | before | after | knockback 0 / 50 / 100 % before -> after |
+|---|---|---|---|
+| Yuya attack11 (Stand off; the Stand-off dash attack plays it) | 8.5 %, 361, KBG 95, FKB 0, BKB 30 | 8.5 %, 361, KBG 100, FKB 15, BKB 0 | 53 / 88 / 123 -> 30 |
+| Highway Star attack11 (Stand on) | 6 %, 361, KBG 80, FKB 0, BKB 30 | 6 %, 361, KBG 100, FKB 15, BKB 0 | 47 / 69 / 92 -> 30 |
+
+Jab -> tilt: about 12 frames of hitstun after the hitlag. The autocombo's tilts hit on their first frame (Yuya's
+forward tilt, game frame 2) or about 3 frames in at x 1.5 (Highway Star's down tilt, 5): they connect. Through the
+normal chain (x 1): Yuya's forward / down tilt (2 / 6) and Highway Star's down / forward / up tilt (5 / 8 / 10)
+connect; Yuya's up tilt (12) and the smashes (9 - 22) no longer do from the jab at any % (Mario's jab 1 doesn't link
+into his smashes either). The hit effect stays the shipped one (not rebuilt; `yuya_fx.py` would read FKB 15 as a rush
+hit).
+
+### Up air, back air, up smash (Stand off)
+
+- **Up air** (body attackairhi, Captain Falcon's down air flipped): the sideways sourspot (box 1, bone 9: 14 %, angle
+  361, KBG 100, BKB 40) takes box 0's angle and BKB (90, BKB 10): the move sends up wherever it hits. Both boxes keep
+  their places and sizes (the reach). Box 1's knockback at 0 / 50 / 100 %: 74 / 130 / 186 sideways -> 44 / 100 / 156 up.
+- **Back air** (body attackairb, DK's): clean (frame 7, three boxes) 13 % KBG 97 -> 12 % KBG 92; late (frame 9) 8 % KBG
+  100 -> 7 % KBG 95; BKB, angles, sizes kept. Knockback at 0 / 50 / 100 %: clean 51 / 102 / 153 -> 47 / 92 / 138, late
+  34 / 69 / 104 -> 31 / 61 / 91.
+- **Up smash** (Fox's): cancel frame (vl group 1 row 0x63 byte 2) 56 -> 50, 6 frames less recovery. No MSC test of it
+  (the up smash's status loops take the game's cancel).
+- `tools/yuya_borrow.py` MOVES carries the same: `retune` on body_uair / body_bair (applied to the source's boxes in
+  `Mover.hit`, `retuned()`), body_usmash `cancel=50`; `build_scripts` adds the autocombo hitstun to attacks3. A full
+  `scripts` run over the installed files gives the shipped game.bins byte for byte (body and Highway Star).
+
+### The initial dash (ASBR's step)
+
+A02Dash (Stand off and on: one motion) is ASBR's dash, `PL_ANM_BAS_STEP_FRONT` `bas_step_front_st` (7 anm frames)
+joined with `PL_ANM_BAS_STEP_FRONT_END` `bas_step_front_ed` (6): 29 game frames (was 31, `bas_dash_front[0-15]`), in
+place, not looping (Rosalina's flags), so the dash still goes to Run from frame 16 (its STRANS_ON) and to Wait at its
+end on its last frame's standing pose. A02Run keeps `bas_dash_front`. The rules (`tools/MovesetMapper/rules/
+asbr_4fgm01.json`): a main-set Dash pick and the stand_on Dash pick, both `bas_step_front_st` + join
+`bas_step_front_ed`. Built with `yuya_motions.py --only 'Dash$'` and only A02Dash spliced into the shipped body
+main.pac (its other 328 entries kept). Highway Star keeps his shipped A02Dash (`bas_s_dash_front`): the mapper would
+pair him with his own step (`4hws01_bas_s_step_front_st`, 15 frames) through the entry map; not shipped, as asked. The
+proxies HS_TrallN / NeckN / SpineN in Yuya's new A02Dash come from that step clip (nothing in the dash uses them).
+Preview `previews/dash_before_after.png`.
+
+### Checks
+
+- `tools/yuya_msc_test.py --vl (this vl) --acmd (this body game.bin)`: 677 ok, 0 failed (with 1219m's ST checks; the
+  mocks' AttackModule(0x2726, mask) answers from the move's hit kinds, `hit_answer`). New: AC (each step on its
+  first open frame, Stand off / on, held / released, the press first, the air, hitlag, the rate, 40 % / knockback only
+  in the autocombo, jab and special untouched, Highway Star's 0.75 / 0.4 / x 1.5) and SH (a shield and a hurtbox told
+  apart: the chain opens on a shield on both Stands, the autocombo doesn't: a shielded jab with attack held gives no
+  tilt, a shielded tilt mid-combo no smash; both in one move: none); FU / Z / RS updated for the kind bits.
+- `tools/msc_stack_check.py`: yuya 0 of 2501 scripts with problems, globals 119 / 128; tico 0 of 508, 119 / 128 (no
+  new globals: the autocombo lives in VAR_23 / VAR_26 bits).
+- `tools/yuya_autocombo_acmd.py --check`: 6 ok (the shipped 1219m files: the first three fail, as they should).
+  `tools/yuya_standon_tuning_acmd.py --check` and `tools/yuya_upb_cap.py --check` on this package's files: 1219m's and
+  1219l's changes there.
+- `tools/yuya_fx_test.py`: pure 0 failed; `--hitfx --msc` over the install with this package 106 ok, 0 failed.
+- `tools/yuya_borrow_test.py --vl`: 186 checks, 0 failed (over the installed scripts; the hits' values checked
+  against the source's with the retune). `tools/hitbox_plane_test.py --vanilla`: 0 failed.
+  `tools/yuya_motions_test.py`: 0 failed.
+- Sm4shCommand round trip (SALT): body game.bin 198 / 199, Highway Star's 39 / 41, every file rebuilt byte-identical;
+  the failures are the shipped files' own (0x6F900DBB back air, 0xBF7EF5B8 / 0xD61B0C1F: -0.0 offsets come back +0.0).
+  The changed scripts round-trip (the back air's -0.0 as before).
+- `tools/port_check.py` over the install through 1219m: 0 errors, 62 warnings, 20 notes; with this package the same.
+- Against the installed files: body game.bin 5 scripts (attack11, attackairhi, attackairb, attacks3, attacks4), Highway
+  Star's 1 (attack11), body main.pac 1 entry (A02Dash), the vl 1 byte; the MSC sources before this change compile to
+  1219m's shipped yuya.mscsb / tico.mscsb byte for byte.
+
+### Build
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o yuya.mscsb
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb
+    python3 -I tools/yuya_autocombo_acmd.py INSTALLED/body/game.bin INSTALLED/weapon/tico/game.bin OUT/body/game.bin \
+        OUT/weapon/tico/game.bin
+    python3 -I tools/yuya_borrow.py vl INSTALLED_VL OUT_VL
+    python3 -I tools/yuya_motions.py ... --only 'Dash$' (the usual inputs, "Rebuilding" above), then A02Dash spliced
+        into the installed motion/body/main.pac
+
+### Unconfirmed / approximated
+
+- Not seen in game. LASTHIT_HITSTUN_MUL from Yuya's ACMD on his own hits is the documented hook
+  (docs/native-notes.md "Hitstun x for a move's hits"); writing it also multiplies the hitstun left of the last fighter
+  hit (the previous step's victim): on a hit the same frame the new hitstun replaces it; if the step whiffs, that
+  victim's few frames left are x 2.4.
+- The link estimates are the knockback formula on a 100-weight fighter on the ground, with no DI, rage or stale moves;
+  the victim's travel (a 32-knockback launch slides about 9 units) and Highway Star's reach are not modelled.
+- The vl is 1219m's (`yuya_standon_tuning_1219m`: group 16 fields 6 / 8) with group 1 row 0x63 byte 2 56 -> 50 on top.
