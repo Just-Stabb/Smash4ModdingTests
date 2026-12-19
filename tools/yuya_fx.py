@@ -2302,7 +2302,7 @@ GIONS = [
 ]
 ARM_CLIP = '4hws01_spa_05'
 ARM_FRAMES = range(16, 39, ARM_EVERY)    # the punches' frames (ACMD), a copy of each arm every ASBR frame
-ARM_BONES = {'l': 0x7DC, 'r': 0x7DE}     # his LHandN / RHandN (2001 + jtb entry)
+ARM_BONES = {'l': 0x7DB, 'r': 0x7DD}     # his LHandN / RHandN (0x7D0 + jtb entry; 0x7DC / 0x7DE up to 1219e)
 BULLET_WINDOW = (16, 31)                 # body 0x266: the bullets' MSC hits (tools/yuya_followups_acmd.py: 16 - 30)
 BULLET_SLOT = 0x266
 

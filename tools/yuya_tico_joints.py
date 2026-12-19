@@ -18,9 +18,11 @@ command with a Bone parameter (hitboxes, grabs, bone intangibility; `--all-comma
 commands that are Luma's own, unchanged from Rosalina's vanilla tico scripts (same script, command and parameters:
 those were always in the game's numbering). The generators now write 2000 + entry, so a rebuild gives the same.
 
-Run once on a file in the old numbering: it refuses a file that already has a non-vanilla joint 2000 (TransN: only the
-new numbering can write it) unless --force, so a second run can't shift the boxes again (port_check S42 would also
-flag a joint under 2000).
+Run once on a file in the old numbering. It shifts only a file it can tell is in it: a non-vanilla joint 2014 (RHandN,
+past his 14 entries in the game's numbering) and no non-vanilla 2000 (TransN, which only the new numbering writes);
+a file with a 2000 is refused (already shifted), one with neither needs --assume-old, so a second run can't shift
+again (port_check S42 would also flag a joint under 2000 or past his jtb). Highway Star's effect.bin (1219f):
+`--all-commands` (Graphic_Effect2's Bone, Sword_Glow's Bone1 - 3 ...).
 
     python3 -I tools/yuya_tico_joints.py IN_GAME_BIN VANILLA_TICO_GAME_BIN OUT [--all-commands] [--report]
 """
@@ -63,16 +65,30 @@ def convert(f, van, all_commands=False):
     return out
 
 
-def already_new(f, van, all_commands=False):
-    """non-vanilla commands on joint 2000 (the new numbering's TransN)"""
+def own_ids(f, van, all_commands=False, ids=(2000,)):
+    """[(script crc, command name, id)]: non-vanilla commands on one of `ids`"""
     hits = []
     for crc, sc in f.scripts.items():
         vset = [(x.ident, list(x.params)) for x in van.scripts.get(crc, [])]
         for c in sc:
-            if wanted(c, all_commands) and (c.ident, list(c.params)) not in vset and \
-                    any(int(c.params[i]) == 2000 for i in bone_slots(c)):
-                hits.append((crc, c.name))
+            if not wanted(c, all_commands) or (c.ident, list(c.params)) in vset:
+                continue
+            for i in bone_slots(c):
+                if int(c.params[i]) in ids:
+                    hits.append((crc, c.name, int(c.params[i])))
     return hits
+
+
+def already_new(f, van, all_commands=False):
+    """non-vanilla commands on joint 2000 (TransN: only the new numbering can write it)"""
+    return own_ids(f, van, all_commands, (2000,))
+
+
+def numbering(f, van, all_commands=False):
+    """'old' (a non-vanilla joint 2014: RHandN, only the old numbering's), 'new' (a non-vanilla 2000: TransN, only
+    the new one's), 'mixed' (both) or None (neither: can't tell)"""
+    new, old = bool(already_new(f, van, all_commands)), bool(own_ids(f, van, all_commands, (OLD_HI,)))
+    return 'mixed' if new and old else 'new' if new else 'old' if old else None
 
 
 def main():
@@ -82,14 +98,18 @@ def main():
     ap.add_argument('out')
     ap.add_argument('--all-commands', action='store_true', help='every command with a Bone (effects too)')
     ap.add_argument('--force', action='store_true')
+    ap.add_argument('--assume-old', action='store_true')
     ap.add_argument('--report', action='store_true')
     a = ap.parse_args()
     f = acmd.ACMDFile.load(a.src)
     van = acmd.ACMDFile.load(a.vanilla)
-    done = already_new(f, van, a.all_commands)
-    if done and not a.force:
-        sys.exit('%s: already in the new numbering (non-vanilla joint 2000 in %d commands, e.g. %08x %s); not '
-                 'shifted again (--force to)' % (a.src, len(done), done[0][0], done[0][1]))
+    kind = numbering(f, van, a.all_commands)
+    if kind != 'old' and not (a.force or (kind is None and a.assume_old)):
+        sys.exit('%s: %s; not shifted (--assume-old when it has neither 2000 nor 2014 and you know it is in the old '
+                 'numbering, --force to shift anyway)' % (a.src, {
+                     'new': 'already in the new numbering (a non-vanilla joint 2000, TransN)',
+                     'mixed': 'both numberings in it (a non-vanilla 2000 and a 2014)',
+                     None: 'can\'t tell its numbering (no non-vanilla 2000 or 2014)'}[kind]))
     moved = convert(f, van, a.all_commands)
     f.save(a.out)
     by = {}

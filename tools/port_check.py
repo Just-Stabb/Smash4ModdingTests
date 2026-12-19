@@ -3569,7 +3569,8 @@ def check_hitbox_plane(inst, name, rep):
     A body joint n is jtb table 0 entry n - 1 (1000 + k table 1); a weapon's is 2000 + its jtb entry (the exe's
     converter 0x030B63A0, no count check). Yuya's Highway Star boxes were written at 2000 + entry + 1, each on the
     next bone: TransN's on RotN (forward smash 11.5 units into the screen), RHandN's at 2014, past his 14 entries.
-    ERROR: a joint the converter can't resolve (a weapon id under 2000 or past its jtb, a body id past its tables),
+    ERROR: a joint the converter can't resolve (a weapon id under 2000 or past its jtb, a body id past its tables;
+    for a weapon also any other command's joint in its game / effect / sound / expression.bin: effects, Sword_Glow),
     or a sphere more than 6 units off the plane on every frame it is out; WARN 4 - 6 (vanilla moves reach 5.6: DK's
     up special, ZSS's down forward tilt: check them in the Hitbox Viewer)"""
     import tempfile
@@ -3597,6 +3598,18 @@ def check_hitbox_plane(inst, name, rep):
                 rep.add('NOTE', 'S42 hitbox-plane', '%s: not evaluated (%s: %s)' % (label, type(e).__name__, e))
                 continue
         total += len(rows)
+        if weapon:
+            # every other joint his ACMD names (effects: Graphic_Effect2, Sword_Glow ...; Set_Bone_Intangibility): Yuya's
+            # Highway Star had 51 effects on 2014, past his 14 entries, and the rest one bone down (1219f)
+            for fn in ('game', 'effect', 'sound', 'expression'):
+                rel = 'fighter/%s/script/animcmd/%s/%s.bin' % (name, sdir, fn)
+                sc = scripts(inst, rel)
+                if not sc:
+                    continue
+                t0s, t1s = HP.read_jtb(jtb, weapon)
+                for h, _t, c, slot, j, _o in HP.command_joints(acmd.ACMDFile(sc)):
+                    if HP.joint_bone(j, t0s, t1s, weapon) is None and not (fn == 'game' and HP.is_box(c)):
+                        bad.append('%s %s.bin %08X %s %s %d' % (label, fn, h, c.name, slot, j))
         for r in rows:
             where = '%s %s %s id %s f%g joint %d' % (label, r['script'], r['cmd'], r['id'], r['t0'], r['bone'])
             if r['bad_joint']:
@@ -3605,6 +3618,7 @@ def check_hitbox_plane(inst, name, rep):
                 far.append('%s (%s): %.1f off, depth %.1f' % (where, r['bone_name'], r['gap'], r['depth']))
             elif r['gap'] is not None and r['gap'] > PLANE_WARN:
                 near.append('%s (%s): %.1f off, depth %.1f' % (where, r['bone_name'], r['gap'], r['depth']))
+    bad = list(dict.fromkeys(bad))              # a JUMPed-to script's commands come up once per script reaching them
     if bad:
         rep.add('ERROR', 'S42 hitbox-plane', 'hitbox joints the game can\'t resolve to a bone (a weapon\'s joint is '
                 '2000 + its jtb entry, a body\'s n = table 0 entry n - 1; past the table the exe reads a garbage bone): '

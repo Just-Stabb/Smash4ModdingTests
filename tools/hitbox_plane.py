@@ -152,6 +152,31 @@ class Skeleton:
         return self._c[k]
 
 
+BONE_SLOTS = ('Bone', 'Bone1', 'Bone2', 'Bone3')
+
+
+def command_joints(f):
+    """[(script crc, frame, command, slot name, joint id, (x, y, z) offset)]: every joint any command names (hitboxes,
+    effects: Graphic_Effect2's Bone, Sword_Glow's Bone1 - 3 ...), its offset the three parameters after it"""
+    out = []
+    for crc, sc in f.scripts.items():
+        for t, c in walk(f, sc):
+            syn = c.info.get('syntax') or []
+            for i, n in enumerate(syn):
+                if n in BONE_SLOTS and i < len(c.params):
+                    off = tuple(float(v) for v in c.params[i + 1:i + 4]) if i + 3 < len(c.params) and all(
+                        c.kind(j) == 1 for j in range(i + 1, i + 4)) else None
+                    out.append((crc, t, c, n, int(c.params[i]), off))
+    return out
+
+
+def unresolved_joints(f, jtb_data, weapon):
+    """[(script crc, command name, slot, joint id)] of any command whose joint the converter can't resolve"""
+    t0, t1 = read_jtb(jtb_data, weapon)
+    return [(crc, c.name, n, j) for crc, _t, c, n, j, _o in command_joints(f)
+            if joint_bone(j, t0, t1, weapon) is None]
+
+
 def seg_gap(depths, size):
     """the sphere-swept segment's nearest distance to the plane: 0 when its ends are on both sides"""
     if min(depths) <= 0 <= max(depths):

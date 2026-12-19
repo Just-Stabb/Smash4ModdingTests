@@ -3280,7 +3280,7 @@ empty). `--check` replays the Stand on / off on each. Which one stops the hang s
 ## Hitbox plane: Highway Star's joints (report 2026-12-19: "hitboxes being in the camera's back axis")
 
 The user: "Can you fix Yuya's hitboxes being in the camera's back axis (and not hitting opponents)". Package
-`yuya_hitbox_plane_1219f` (Highway Star's game.bin only), installed after `yuya_borrowed_moves_1219d`.
+`yuya_hitbox_plane_1219f` (Highway Star's game.bin and effect.bin), installed after `yuya_borrowed_moves_1219d`.
 
 **The cause.** A weapon's (article's) joint id is **0x7D0 + its model.jtb entry**, in ACMD as in MSC: the exe's weapon
 joint converter `0x030B63A0` (stored for the weapon's MotionModule at `0x02BCBB2C` / `0x02BCBBC4`, called from
@@ -3332,12 +3332,23 @@ angles, knockback, frames, sizes and offsets unchanged. Every box now sits where
 read with entry + 1 and the new one with the game's rule: 0.000000 apart over 404 centres); `yuya_borrow.py scripts`
 rebuilt with TICO_ID0 2000 on the remapped 1219c state gives the shipped game.bin byte for byte.
 
-**Not in this package (effects).** Highway Star's effect.bin was written with the same `acmd_joint` and uses the old
+**Effects (same package).** Highway Star's effect.bin was written with the same `acmd_joint` and had the old
 numbering: 105 joint ids (Graphic_Effect2 73, Sword_Glow 32: 2005 x1, 2011 x1, 2012 x49, 2013 x3, 2014 x51), so his
-hand glows / smears and the hit effects placed on a joint follow the next bone, and the 51 on 2014 a garbage one.
-`tools/yuya_tico_joints.py --all-commands EFFECT_BIN VANILLA_EFFECT_BIN OUT` moves them the same way (Luma's own 2000s
-kept), and `tools/yuya_fx.py` now writes the new numbering; `tools/yuya_fx_test.py --hitfx` still expects the side
-special's after-images on 0x7DC / 0x7DE (the old ids) until then.
+fist after-images and swing trails followed the next bone, and the 51 on 2014 (every right-hand one: Sword_Glow in
+AttackAirF, AttackS4, HsOffSpecialHi / AirHi, SpecialLw, HsSpecialAirLw and script 259ab4bb; Graphic_Effect2 in
+SpecialS, HsSpecialAirS and script dcb0133d) a garbage bone. `tools/yuya_tico_joints.py --all-commands` moved them
+one down on 1219d's file (Luma's own 2000s kept; only Bone / Bone1 / Bone2 / Bone3 changed, each by -1): 79 of them
+compared by FK, 0.000000 from where the old file's entry + 1 meant them; the 26 in 259ab4bb / dcb0133d (JUMP targets
+with no motion of their name) by id only. Not rebuilt with `yuya_fx.py`: that file is the end of a chain of steps
+over several phases (scripts, hitfx, MSC feet, drop lines / ink, borrow) that needs their intermediate files, so the
+remap is the reproducible step. `tools/yuya_fx.py` now writes the side special's after-images on 0x7DB / 0x7DD
+(LHandN / RHandN), and `tools/yuya_fx_test.py --hitfx` expects those and checks every effect joint is 0 or 2000 -
+2013 (1219d's file: 2 FAIL; the new one: 0 failed). `yuya_tico_joints.py` now refuses a file already in the game's
+numbering (a non-Luma 2000) or one it can't tell (`--assume-old`).
+
+Highway Star's MSC effects (tico.c) were already in the game's numbering (flames 0x7D0, aura 0x7D1, move aura 0x7D3 /
+0x7D5; the Stand on / off flashes and gion are placed by position), his sound.bin has no joint and he has no
+expression.bin.
 
 **Checks.**
 - `tools/hitbox_plane.py` (new): places every hitbox / grab as the game does (the joint's bone by the exe's
@@ -3345,18 +3356,21 @@ special's after-images on 0x7DC / 0x7DE (the old ids) until then.
   matrix); `tools/hitbox_plane_test.py` (new): the numbering, the jtb layouts, live windows, the plane gap, the remap
   (Luma's commands kept, a second run refused), vanilla Rosalina / Luma on the plane, the installed file's two
   unresolved joints and 7.5-off box, the fixed file's none, every fixed box where its generator meant it, port_check
-  S42 2 ERROR / 0: 23 checks, 0 failed.
+  S42 2 ERROR / 0, the effect.bin's 51 unresolved joints and the fixed one's none, its only change the joint ids, each
+  effect where its generator meant it: 23 checks (with `--fixed-effect`), 0 failed.
 - `tools/port_check.py` S42 hitbox-plane (new): ERROR for a joint the converter can't resolve or a box more than 6
-  units off the plane on every live frame (WARN 4 - 6: vanilla DK / ZSS moves reach 5.6). Over the install as it was:
-  2 errors (AttackLw4's 2014, AttackS4Lw 7.5 off), 62 warnings, 20 notes; with this package: 0 errors, 62 warnings,
+  units off the plane on every live frame (WARN 4 - 6: vanilla DK / ZSS moves reach 5.6); for a weapon also any
+  unresolvable joint in its effect / sound / expression.bin. Over the install as it was:
+  2 errors (AttackLw4's and the effect.bin's 2014s, AttackS4Lw 7.5 off), 62 warnings, 20 notes; with this package: 0 errors, 62 warnings,
   20 notes.
 - `tools/yuya_borrow_test.py`: new check, every borrowed hit on the joint id the game reads for its bone: 1219d's
   output fails it (Highway Star's three borrowed moves), with this game.bin 186 checks, 0 failed.
 - `tools/yuya_msc_test.py` 0 failed; `tools/msc_stack_check.py` 0 problems (MSC unchanged); `tools/yuya_fx_test.py`
   and `--hitfx` 0 failed; `tools/yuya_upb_link_acmd.py` on the new file: the same bytes.
-- Sm4shCommand round trip (SALT, the Dec 18 build): 39 of 41 scripts, the same two as before (bf7ef5b8 up smash and
+- Sm4shCommand round trip (SALT, the Dec 18 build): effect.bin 56 of 56 (old and new); game.bin 39 of 41 scripts, the same two as before (bf7ef5b8 up smash and
   d61b0c1f back air: the borrowed boxes' -0.0 offsets come back +0.0; values equal).
 - Not checked in game.
 
     python3 -I tools/yuya_tico_joints.py OLD/tico/game.bin VANILLA/rosetta/.../tico/game.bin OUT/game.bin --report
+    python3 -I tools/yuya_tico_joints.py --all-commands OLD/tico/effect.bin VANILLA/.../tico/effect.bin OUT/effect.bin
     python3 -I tools/hitbox_plane.py MODEL/tico/c00 MOTION/tico/main.pac OUT/game.bin --weapon
