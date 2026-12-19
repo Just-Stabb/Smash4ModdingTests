@@ -306,13 +306,22 @@ game's own With Friends.
    you installed the earlier Add Friend package, keep it or remove it, either works. The button's text is in English in every
    language for now. A player who added your code but whom you haven't added yet shows only as a count ("1 player added your
    Friend Code: add theirs to see each other"): ask them for their code.
-2. **To host**: Online > With Friends > **Create Room**. You are the host: you choose the rules, and your guest plays by them every
-   match. Your friends' game shows you "in a room" in their With Friends list.
+2. **To host**: Online > With Friends > **Create Room**. You are the host: you choose the rules, and your guests play by them every
+   match. Your friends' game shows you "in a room" in their With Friends list. **Up to 4 players** (patch 0237): you and three
+   friends; each of them has to be your friend (they don't need to be each other's). The room shows as full in your friends' lists
+   at 4.
 3. **To join**: Online > With Friends, pick the friend who is in a room, **Join**. Nothing to type: the room's code comes with your
-   friend's status (only friends who added each other get it). If the game says it couldn't join, your friend's room already has a
-   guest, or it didn't answer in 30 seconds: try again, or ask them to make a new room.
+   friend's status (only friends who added each other get it). If the game says it couldn't join, your friend's room is full, or it
+   didn't answer in 30 seconds: try again, or ask them to make a new room. If the room is in a match when you join, you wait in the
+   room ("the room's match is under way: you join when it ends") and join when it ends. Everyone in a room of 3 - 4 needs this build
+   (0237 or later): a friend with an older build can only join a room where they are the only guest (otherwise their game can't join, and the
+   host's screen says why).
 4. Your friends in the list have their own names, Miis and greetings (the greeting from their save's profile). Only friends who are
    online show there.
+5. **A room of 3 - 4 players** (patch 0237) is a free-for-all: each player picks their own fighter, the host's rules for everyone.
+   Each PC has its own input delay (the lowest its connections allow; your lobby setting still works for your PC). A player who leaves
+   during a match stands still until it ends; when the host leaves, the room closes. `CEMU_SMASH4_ROOM_SIZE=2` in
+   `smash4_rollback.ini` makes your rooms take one guest, as before 0237 (3 or 4: up to 3 or 4 players).
 
 The settings the F6 bats used to set (the rollback netplay, the checksums, the controllers, the guards) are now Cemu's defaults
 (the "preset"). To change one, put it in `smash4_rollback.ini` next to `Cemu.exe` as before; `NAME=` with nothing after it switches
@@ -354,12 +363,13 @@ bar: **Delay** and its value, with **ZL ZR** next to it.
 
 A test of matches with **3 or 4 players**, each on their own PC (a free-for-all: every player for themselves). It works like the F4
 bats (section 6c: an invite code, no VPN, one controller per PC), with every PC connected to every other one. It is a test: one
-player, the host, sets the whole match up, and the With Friends room is still for 2 players.
+player, the host, sets the whole match up. (Since patch 0237 the With Friends room itself takes 3 - 4 players without a bat:
+section 6h; F7 stays a test.)
 
 **What you need:** the build with patch 0220 on every PC; Controller 1 a "Wii U Pro Controller" on your own controller; **Controllers
 2 - 4 not set** in Cemu's input settings (Cemu makes them itself for the other players; nobody plays them). Every player uses an F7
 bat: one **`F7_host.bat`**, the others **`F7_join.bat`**. Each bat first asks **how many players** (3 or 4): press the same number on
-every PC. Rooms of 3 - 4 need the F7 bats: a start without a bat (section 6h) plays the With Friends room, 2 players.
+every PC. A start without a bat (section 6h) plays the With Friends room instead (up to 4 players since 0237).
 
 1. **The host** starts `F7_host.bat`, starts Smash 4 and presses **Online** on the main menu. The "Netplay room (host)" window shows the
    invite code, already copied: send it to **every** other player.

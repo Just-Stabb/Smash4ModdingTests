@@ -1,0 +1,2497 @@
+diff --git a/src/Cafe/CMakeLists.txt b/src/Cafe/CMakeLists.txt
+index 7f006bde..c942b096 100644
+--- a/src/Cafe/CMakeLists.txt
++++ b/src/Cafe/CMakeLists.txt
+@@ -38,6 +38,7 @@ add_library(CemuCafe
+   Smash4/Smash4SlowPass.inl
+   Smash4/Smash4PeerGone.inl
+   Smash4/Smash4RoomCheck.inl
++  Smash4/Smash4RoomN.inl
+   Smash4/Smash4CpuMode.h
+   Smash4/Smash4Net.cpp
+   Smash4/Smash4Net.h
+diff --git a/src/Cafe/Smash4/Smash4FriendRooms.inl b/src/Cafe/Smash4/Smash4FriendRooms.inl
+index ce073bad..93829595 100644
+--- a/src/Cafe/Smash4/Smash4FriendRooms.inl
++++ b/src/Cafe/Smash4/Smash4FriendRooms.inl
+@@ -269,6 +269,8 @@ static bool RbFrRoomStart(bool host, const std::string& code, std::string& why)
+ {
+ 	if (s_frRoomTest && s_frRoomTest->open)
+ 		return s_frRoomTest->open(host, code, why);
++	if (RrOn())
++		s_irohOpt.maxPeers = RrIrohPeers();       // 0237: the room for 3 - 4: iroh's mesh mode (every PC connected to every other)
+ 	auto room = RbIrohMake();
+ 	std::shared_ptr<Smash4Net::IrohRoom> old;
+ 	{
+@@ -276,13 +278,18 @@ static bool RbFrRoomStart(bool host, const std::string& code, std::string& why)
+ 		old.swap(s_iroh);
+ 		s_iroh = room;
+ 	}
++	RrRoomGoing();                                 // 0237: the old room's mesh and links first
+ 	old.reset();                                   // (its watch thread joined, its connection closed)
+ 	if (!room->Start(why))
+ 		return false;
+-	return host || room->Join(code, why);
++	if (!host && !room->Join(code, why))
++		return false;
++	RrRoomOpened(room, host);                      // 0237: the room's mesh (when it is a room for 3 - 4)
++	return true;
+ }
+ static void RbFrRoomClose()                        // under s_frMu
+ {
++	RrRoomGoing();                                 // 0237: the room's mesh and links first
+ 	if (s_frRoomTest && s_frRoomTest->close)
+ 	{
+ 		s_frRoomTest->close();
+@@ -397,6 +404,8 @@ static bool RbFp7JoinGive(uint32 task, RbFpTask& t, std::string& why, uint32 wan
+ 			bad = fmt::format("the room link's other PC is 0x{:08x}, not the friend joined (0x{:08x})", s_fp7Peer.pid, wantPid);
+ 		else if (s_fp7Peer.state != 1)
+ 			bad = "the other PC isn't hosting a room (" + RbFp7StateName(s_fp7Peer.state, s_fp7Peer.roomHost) + ")";
++		else if (std::string rw; [&] { bool busy; return RrJoinWordLocked(rw, busy) == 2; }())
++			bad = "the room's host refused this PC (0237: " + rw + ")";
+ 		else if (s_fp6Room)
+ 			bad = "this PC's block is already on";
+ 		else
+@@ -512,10 +521,29 @@ static void RbFrJoin(uint32 task, RbFpTask& t, std::string& why)
+ 	}
+ 	const uint32 pid = target->f.pid;
+ 	const std::string name = target->f.name;
+-	bool linked;
++	bool linked, busy = false;
+ 	{
+ 		std::unique_lock _l7(s_fp7Mu);
++		RrJoinStartLocked();                       // 0237: the last Join's refusal forgotten
+ 		linked = s_fp7Alive && s_fp7Peer.hello && s_fp7Peer.pid == pid && s_fp7Peer.state == 1;
++		std::string rw;
++		if (linked && RrJoinWordLocked(rw, busy) == 0 && busy)
++			linked = false;                        // (0237: its room's match under way: the pending Join below waits for it)
++		if (busy)
++			s_frJoinPid = pid;
++	}
++	if (busy)
++	{
++		t.forced = 0;
++		t.stop = false;
++		t.pending = true;
++		t.pendingPid = pid;
++		t.pendingT0 = RbFrNowMs();
++		why = fmt::format("0237: Join (the kind 5) waits: the room of 0x{:08x} (\"{}\") is in a match; this PC joins it when the match ends", pid,
++			name);
++		Log("[rn] 0237 +{:.1f}: Join's TaskMatching (0x{:08x}, the kind 5): the friend's room is in a match: this PC waits in the room until "
++			"it ends", RbFpSecs(), task);
++		return;
+ 	}
+ 	if (linked)
+ 	{
+@@ -575,12 +603,36 @@ static void RbFrJoin(uint32 task, RbFpTask& t, std::string& why)
+ static bool RbFrPendingStep(uint32 task, RbFpTask& t)
+ {
+ 	bool ready;
++	int word = 1;
++	bool busy = false, sayWait = false;
++	std::string rw;
+ 	{
+ 		std::unique_lock _l7(s_fp7Mu);
+ 		ready = s_fp7Alive && s_fp7Peer.hello && s_fp7Peer.pid == t.pendingPid && s_fp7Peer.state == 1;
++		if (ready)
++			word = RrJoinWordLocked(rw, busy);     // 0237: the host's word on this PC (a room of 3 - 4)
++		if (ready && word == 0 && busy)
++			sayWait = RrWaitSayLocked();
++	}
++	if (ready && word == 0 && busy)
++	{
++		t.pendingT0 = RbFrNowMs();                 // (no time limit while the room's match plays: the Join waits for its end)
++		if (sayWait)
++		{
++			Log("[rn] 0237 +{:.1f}: the Join of 0x{:08x} waits: the friend's room is in a match (this PC joins when it ends)", RbFpSecs(),
++				t.pendingPid);
++			RbRoomTell("the room's match is under way: you join when it ends", 8000);
++		}
++		return true;
+ 	}
+ 	std::string fail;
+-	if (ready)
++	if (ready && word == 2)
++	{
++		fail = "the room's host refused this PC (" + rw + ")";
++		t.pending = false;
++		s_frJoinPid = 0;
++	}
++	else if (ready)
+ 	{
+ 		std::string why, bad;
+ 		const bool given = RbFp7JoinGive(task, t, why, t.pendingPid, bad);
+@@ -654,6 +706,8 @@ static void RbFrTick(uint64 nowMs)
+ 		s_frRestartAt = nowMs;
+ 		std::string why;
+ 		bool ok = RbFrRoomRestart(why);
++		if (ok)
++			RrRoomOpened(RbIrohRoom(), true);      // 0237: the same room, a new code: its mesh made again
+ 		if (!ok && st == Smash4Net::RoomState::Failed)
+ 			ok = RbFrRoomStart(true, std::string(), why);   // (a room whose network never started: made again)
+ 		s_frRestarts++;
+@@ -717,7 +771,15 @@ std::string FriendsRoomInvite()
+ 	std::unique_lock _f(s_frMu);
+ 	Smash4Net::RoomState st = Smash4Net::RoomState::Off;
+ 	std::string code;
+-	if (!s_frHaveRoom || !s_frRoomHost || !RbFrRoomState(st, &code) || st != Smash4Net::RoomState::Waiting)
++	if (!s_frHaveRoom || !s_frRoomHost || !RbFrRoomState(st, &code))
++		return {};
++	if (RrOn())
++	{
++		std::unique_lock _l7(s_fp7Mu);
++		bool full = false;
++		return RrInviteLocked(st, full) ? code : std::string();   // 0237: the room for 3 - 4: its code while it has room
++	}
++	if (st != Smash4Net::RoomState::Waiting)
+ 		return {};                                // (a guest in it, or not open yet)
+ 	return code;
+ }
+@@ -737,6 +799,13 @@ bool FriendsRoomFull()
+ 	Smash4Net::RoomState st = Smash4Net::RoomState::Off;
+ 	if (!s_frHaveRoom || !s_frRoomHost || !RbFrRoomState(st, nullptr))
+ 		return false;
++	if (RrOn())
++	{
++		std::unique_lock _l7(s_fp7Mu);
++		bool full = false;
++		RrInviteLocked(st, full);
++		return full;                               // 0237: full at the room's size (or a guest before 0237 in it)
++	}
+ 	return st == Smash4Net::RoomState::Connecting || st == Smash4Net::RoomState::Connected;
+ }
+ 
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index ffbc0d69..c9e39090 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -6058,6 +6058,7 @@ namespace Smash4Net
+ 		uint32_t rttN = 0;
+ 		// 0173 (mesh mode): the guest's connection to the host, the connections' pipes and last states (the log's changes)
+ 		int hostPeer = -1;
++		int pipePeer = -1;                            // 0237: a mesh host's own Pipe's connection (SetPipePeer)
+ 		std::vector<std::shared_ptr<Pipe>> pipes;
+ 		std::vector<int> peerLast, peerPath;
+ 
+@@ -6533,6 +6534,7 @@ namespace Smash4Net
+ 				return false;
+ 			}
+ 			m->pipes.clear();                         // 0173 (mesh mode: every connection ends)
++			m->pipePeer = -1;                         // 0237
+ 			m->peerLast.clear();
+ 			m->peerPath.clear();
+ 			m->view.state = RoomState::Opening;
+@@ -6580,7 +6582,7 @@ namespace Smash4Net
+ 			return -1;
+ 		if (IsMesh())
+ 		{
+-			const int hp = HostPeer();                // 0173: a mesh guest's pipe is its connection to the host
++			const int hp = PipePeer();                // 0173: a mesh guest's pipe is its connection to the host (0237: a host's, SetPipePeer's)
+ 			return hp < 0 ? -1 : s4i_send_to(m->net, hp, data, (int)len);
+ 		}
+ 		return s4i_send(m->net, data, (int)len);
+@@ -6598,7 +6600,7 @@ namespace Smash4Net
+ 			return 0;
+ 		if (IsMesh())
+ 		{
+-			const int hp = HostPeer();
++			const int hp = PipePeer();
+ 			return hp < 0 ? 0 : s4i_recv_from(m->net, hp, buf, (int)std::min<size_t>(cap, 0x7FFFFFFF));
+ 		}
+ 		return s4i_recv(m->net, buf, (int)std::min<size_t>(cap, 0x7FFFFFFF));
+@@ -6613,7 +6615,7 @@ namespace Smash4Net
+ 	{
+ #ifdef SMASH4_IROH
+ 		if (IsMesh())
+-			return PeerUp(HostPeer());
++			return PeerUp(PipePeer());
+ 		S4iStatus s{};
+ 		return m->net && s4i_status(m->net, &s) == S4I_OK && s.state == S4I_STATE_CONNECTED;
+ #else
+@@ -6625,7 +6627,7 @@ namespace Smash4Net
+ 	{
+ #ifdef SMASH4_IROH
+ 		if (IsMesh())
+-			return HostPeer() >= 0 ? PeerText(HostPeer()) : std::string("the room ") + RoomStateName(View().state);
++			return PipePeer() >= 0 ? PeerText(PipePeer()) : std::string("the room ") + RoomStateName(View().state);
+ 		S4iStatus s{};
+ 		if (!m->net || s4i_status(m->net, &s) != S4I_OK)
+ 			return "no iroh connection";
+@@ -6734,6 +6736,22 @@ namespace Smash4Net
+ 		return m->hostPeer;
+ 	}
+ 
++	void IrohRoom::SetPipePeer(int i)
++	{
++		if (!m_opt.host)
++			return;
++		std::unique_lock _l(m->mu);
++		m->pipePeer = i;
++	}
++
++	int IrohRoom::PipePeer()
++	{
++		if (!m_opt.host)
++			return HostPeer();
++		std::unique_lock _l(m->mu);
++		return m->pipePeer;
++	}
++
+ 	bool IrohRoom::PeerUp(int i)
+ 	{
+ #ifdef SMASH4_IROH
+@@ -7014,6 +7032,13 @@ namespace Smash4Net
+ 			auto it = muxes.find(peer);
+ 			if (it != muxes.end())
+ 				return it->second;
++			if (opt.muxOf)
++				if (std::shared_ptr<Mux> o = opt.muxOf(peer))
++				{
++					o->Attach(Mux::CH_MESH, true);    // 0237: the room link's own mux for that connection
++					muxes[peer] = o;
++					return o;
++				}
+ 			std::shared_ptr<Pipe> p = net->PeerPipe(peer);
+ 			if (!p)
+ 				return nullptr;
+@@ -7368,6 +7393,22 @@ namespace Smash4Net
+ 		return v;
+ 	}
+ 
++	std::vector<int> Mesh::LinkedSlots() const
++	{
++		std::unique_lock _l(m->mu);
++		std::vector<int> v;
++		for (int s = 0; s < (int)MAX_PLAYERS; s++)
++			if (s != m->local && m->SlotUp(s))
++				v.push_back(s);
++		return v;
++	}
++
++	int Mesh::PeerOfSlot(int slot) const
++	{
++		std::unique_lock _l(m->mu);
++		return slot < 0 || slot >= (int)MAX_PLAYERS ? -1 : m->peerOfSlot[slot];
++	}
++
+ 	MatchHub& Mesh::Hub() { return m->hub; }
+ 
+ 	MatchLink* Mesh::ToHost()
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index 0d65ea97..c9d657f9 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -226,6 +226,10 @@ namespace Smash4Net
+ 		int HostPeer() override;
+ 		bool PeerUp(int i) override;
+ 		std::string PeerText(int i);
++		// 0237 (the With Friends room of 3 - 4, a mesh host): the connection this room's own Pipe calls (Send / Recv / Connected /
++		// PathText) go to (-1: none, as 0173's mesh host); a guest's stays its connection to the host. One mux reads each connection
++		void SetPipePeer(int i);
++		int PipePeer();
+ 	private:
+ 		struct Impl;
+ 		Options m_opt;
+@@ -1662,6 +1666,9 @@ namespace Smash4Net
+ 			bool host = true;
+ 			uint32_t players = 3;       // the host: the players the room is for (2 - MAX_PLAYERS); a guest: from the roster
+ 			uint32_t roomId = 0;        // the host: the room's id (0: one is drawn)
++			// 0237: the mux of a connection made outside (the With Friends room's: the room link's own mux for the connection its room's
++			// Pipe reads, so that one mux reads it); null: the mesh makes its own
++			std::function<std::shared_ptr<Mux>(int peer)> muxOf;
+ 		};
+ 		using LogFn = std::function<void(const std::string&)>;
+ 		Mesh(PeerNet* net, const Options& o, LogFn log);
+@@ -1676,6 +1683,9 @@ namespace Smash4Net
+ 		MatchHub& Hub();                // the host's match links (by slot)
+ 		MatchLink* ToHost();            // a guest's match link to the host (nullptr until connected)
+ 		std::string Text() const;       // "players 4: slot 1 connected, ... (no codes, no addresses)"
++		// 0237: the other slots with a connection that is up (slot order), and the connection's index of a slot (-1: none)
++		std::vector<int> LinkedSlots() const;
++		int PeerOfSlot(int slot) const;
+ 	private:
+ 		struct Impl;
+ 		std::unique_ptr<Impl> m;
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 06d19d73..7d25a62e 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -150,6 +150,8 @@ namespace Smash4Probe
+ 	static void RmmSessionPads();
+ 	static void RmmSessionCfg(Smash4Net::Config& cfg);
+ 	static bool RmmHoldDelay(uint32_t& d);
++	static bool RrSessionWanted();                // patch 0237 (Smash4RoomN.inl): the marked room match is one of the room's mesh
++	static bool RrSessionCfg(Smash4Net::Config& cfg, std::string& why);
+ 	static bool RmrArmsMidMatch();                // patch 0190 (Smash4RoomMatch.inl): a room match's session ended mid-match: 0147 armed
+ 	static void RfrNote(const std::string& why);  // patch 0200 (Smash4RoomMatch.inl): a room battle refused at its first frame
+ 	static void SgSessionRestore();               // patch 0201 (Smash4RoomMatch.inl): G1's countdown move put back
+@@ -178,6 +180,9 @@ namespace Smash4Probe
+ 	static bool RbFrWanted();
+ 	static void RbFrTick(uint64 nowMs);
+ 	static void RbFr223Note();                    // patch 0223: the list's Join words checked and said at the install
++	// patch 0237 (Smash4RoomN.inl, below): the With Friends room for 3 - 4 players
++	static bool RrOn();
++	static uint32 RrStandins();
+ 	static std::string s_settingsFile;
+ 	static std::map<std::string, std::string> s_settings;
+ 
+@@ -29199,13 +29204,15 @@ namespace Smash4Probe
+ 		if (VirtualStandinCount() > 1)
+ 		{
+ 			// 0220: 3 - 4 players: the stand-ins on KPAD 1 - (N - 1) (Smash4Net::PortPad): the first of them Cemu has no controller on
++			// (0237: a With Friends room of up to N: the same)
++			const int n = VirtualStandinCount() + 1;
+ 			ch = -1;
+-			for (int c = 1; c < (int)s_netPlayersWanted && ch < 0; c++)
++			for (int c = 1; c < n && ch < 0; c++)
+ 				if ((size_t)c < wpadCount && !wpadHave[c])
+ 					ch = c;
+ 			if (ch < 0)
+ 			{
+-				why = fmt::format("every stand-in channel (kpad1 - kpad{}) has a controller in Cemu", s_netPlayersWanted - 1);
++				why = fmt::format("every stand-in channel (kpad1 - kpad{}) has a controller in Cemu", n - 1);
+ 				return -1;
+ 			}
+ 		}
+@@ -29256,12 +29263,14 @@ namespace Smash4Probe
+ 	int VirtualStandinCount()
+ 	{
+ 		const bool replayN = s_netCfg.kind == Smash4Net::Kind::Replay && s_netPlayersWanted > 2;   // (a replay of a room of 3 - 4: PLAYERS set)
++		if (RrOn())
++			return (int)RrStandins();                 // 0237: a With Friends room of up to N: N - 1
+ 		return s_netMesh || replayN ? (int)s_netPlayersWanted - 1 : 1;
+ 	}
+ 
+ 	void OnVirtualStandin(int channel, size_t playerIndex, bool made, const std::string& why)
+ 	{
+-		if (!(s_netMesh && channel < 0 && s_vpadChannel >= 0))
++		if (!((s_netMesh || RrOn()) && channel < 0 && s_vpadChannel >= 0))
+ 			s_vpadChannel = channel >= 0 && made ? channel : -1;   // (0220: one made stays said)
+ 		if (channel < 0)
+ 		{
+@@ -29591,6 +29600,18 @@ namespace Smash4Probe
+ 				Log("[net] 0220: session {}: a GekkoNet session of {} players over the room's mesh, this PC player {}", s_sessionIndex, cfg.players,
+ 					cfg.localSlot + 1);
+ 			}
++			if (game && RrSessionWanted() && cfg.kind != Smash4Net::Kind::Replay)
++			{
++				// 0237: a room match of the room's mesh (3 - 4 PCs): the battle over every PC's room link, this PC's port in the 'S'
++				std::string why;
++				if (!RrSessionCfg(cfg, why))
++				{
++					s_netGameOver = true;
++					Log("[net] 0237: session {}: no netplay this battle: {}", s_sessionIndex, why);
++					RbNetResult("not started: " + why, true);
++					return;
++				}
++			}
+ 			if (game && RvPeerSaidOff())
+ 				return;                               // 0236: the other PC can't run rollback this match: not started (no wait)
+ 			if (!s_net.Start(cfg, &s_netGame))
+@@ -32687,6 +32708,10 @@ namespace Smash4Probe
+ 		bool iconTail = false;
+ 		uint64 iconHash = 0, iconHeld = 0;
+ 		uint32 iconSize = 0;
++		// 0237 (the hello's third tail, after 0196's; none from a build before 0237): a room of 3 - 4 can take this PC (rnFlags bit 0), its
++		// room's size, its mesh slot (0xFF: none yet); bit 1: the host's word to this PC: admitted to its room of 3 - 4 (Smash4RoomN.inl)
++		bool rnTail = false;
++		uint8 rnVer = 0, rnSlot = 0xFF, rnSize = 0, rnFlags = 0;
+ 	};
+ 	struct RbFp7Msg { uint32 type = 0, flags = 0, dest = 0, src = 0, seq = 0; std::vector<uint8> data; };
+ 	struct RbFp7Leave { bool on = false; uint32 pid = 0; bool wasHost = false; std::string why; };
+@@ -32730,6 +32755,32 @@ namespace Smash4Probe
+ 	static std::string s_fp191LastRetry;
+ 	constexpr uint32 RB_FP191_RETRY_FRAMES = 180;     // a message the hub doesn't take: tried again each frame, 3 s at most (then dropped)
+ 	constexpr uint32 RB_FP191_JOIN_FRAMES = 30;       // after a guest's 0x8E: the rest wait for the join state 2, half a second at most
++	// 0237 (Smash4RoomN.inl, below): the room for 3 - 4 (the room link's other PC is "remote 0"; the room's other PCs each a link of its own)
++	static uint32 RrIrohPeers();
++	static void RrRoomGoing();
++	static void RrRoomOpened(const std::shared_ptr<Smash4Net::IrohRoom>& room, bool host);
++	static void RrPumpLocked(uint64 nowMs);
++	static bool RrAdmitted0Locked();
++	static void RrAdmitLocked();
++	static void RrFillHello0Locked(RbFp7Peer& me);
++	static void RrHelloAllLocked();
++	static void RrOnHello0Locked(const RbFp7Peer& p);
++	static void RrOnRefusalLocked(const std::vector<uint8>& d);
++	static uint32 RrMembersLocked(uint32 out[4]);
++	static uint32 RrForwardLocked(uint32 type, uint32 flags, uint32 station, uint16 seq, uint32 data, uint32 len);
++	static bool RrHoldNow();
++	static void RrFrame(PPCInterpreter_t* h, bool room, bool hold);
++	static uint32 RrStationPidLocked(uint32 nr, uint32 station);
++	static const RbFp7Peer* RrPeerOfPidLocked(uint32 pid);
++	static bool RrTogetherPidLocked(uint32 pid);
++	static int RrJoinWordLocked(std::string& why, bool& busy);
++	static void RrJoinStartLocked();
++	static int RrTogetherCountLocked();
++	static bool RrRefused0Locked();
++	static bool RrWaitSayLocked();
++	static bool RrInviteLocked(Smash4Net::RoomState st, bool& full);
++	static void RrSummary(std::ofstream& f);
++	static uint32 s_rrHoldFramesShared = 0;           // (the game thread) lib::net updates whose room messages waited (a match of N)
+ 	// 0185: pass 7's With Friends list (docs/with-friends-piggyback.md 18.9; under s_fp7Mu): nn_fp's notifications to the game's handler
+ 	// 0x033855C8 when the other PC's player changes, the presence it reads then, the other PC's greeting in its row's balloon
+ 	static bool s_fp185On = false;                    // 0185 placed (pass 7 placed, its words as read)
+@@ -33928,6 +33979,8 @@ namespace Smash4Probe
+ 		BmSummary(f);                                 // 0209
+ 		if (s_fpLevel >= 7)
+ 			DsSummary(f);                             // 0227
++		if (s_fpLevel >= 7)
++			RrSummary(f);                             // 0237
+ 	}
+ 
+ 	// the ladder of how far the run got (the summary's "got as far as")
+@@ -34026,6 +34079,7 @@ namespace Smash4Probe
+ 	// word, the greeting's units (a count byte, 40 at most, UTF-16LE))
+ 	constexpr uint8 RB_FP185_TAIL = 0x85;
+ 	constexpr uint8 RB_PI_TAIL = 0x96;                // 0196's tail (after 0185's)
++	constexpr uint8 RB_RR_TAIL = 0xB7;                // 0237's tail (after 0196's)
+ 	// 0196: the profile picture on the room link (the section "0196" below; all under s_fp7Mu)
+ 	static void PiFillHelloLocked(RbFp7Peer& me);
+ 	static void PiOnPeerHelloLocked(const RbFp7Peer& p);
+@@ -34072,6 +34126,16 @@ namespace Smash4Probe
+ 		RbFp7Put32(d, p.iconSize);
+ 		RbFp7Put32(d, (uint32)p.iconHeld);
+ 		RbFp7Put32(d, (uint32)(p.iconHeld >> 32));
++		// 0237: the third tail (a build before it stops at 0196's: its reader takes its 21 bytes and no more): 0xB7, the version, the
++		// flags, the room's size, the mesh slot
++		if (p.rnTail)
++		{
++			d.push_back(RB_RR_TAIL);
++			d.push_back(p.rnVer);
++			d.push_back(p.rnFlags);
++			d.push_back(p.rnSize);
++			d.push_back(p.rnSlot);
++		}
+ 		return d;
+ 	}
+ 	// 0185: the hello's tail from o (none, or not a whole one: nothing taken; the hello stands); 0196: where it ends (0: no whole tail)
+@@ -34119,16 +34183,28 @@ namespace Smash4Probe
+ 		p.greeting = t.greeting;
+ 		return o;
+ 	}
+-	// 0196: the hello's second tail from o (none, or not whole: no picture known from that PC)
+-	static void RbPiTailRead(const std::vector<uint8>& d, size_t o, RbFp7Peer& p)
++	// 0196: the hello's second tail from o (none, or not whole: no picture known from that PC); 0237: where it ends (0: none)
++	static size_t RbPiTailRead(const std::vector<uint8>& d, size_t o, RbFp7Peer& p)
+ 	{
+ 		if (!o || o + 1 + 20 > d.size() || d[o] != RB_PI_TAIL)
+-			return;
++			return 0;
+ 		o++;
+ 		p.iconHash = (uint64)RbFp7Get32(&d[o]) | ((uint64)RbFp7Get32(&d[o + 4]) << 32);
+ 		p.iconSize = RbFp7Get32(&d[o + 8]);
+ 		p.iconHeld = (uint64)RbFp7Get32(&d[o + 12]) | ((uint64)RbFp7Get32(&d[o + 16]) << 32);
+ 		p.iconTail = true;
++		return o + 20;
++	}
++	// 0237: the third tail from o (none, or not whole: a build before 0237, never in a room of 3 - 4)
++	static void RbRnTailRead(const std::vector<uint8>& d, size_t o, RbFp7Peer& p)
++	{
++		if (!o || o + 5 > d.size() || d[o] != RB_RR_TAIL || d[o + 1] < 1)
++			return;
++		p.rnTail = true;
++		p.rnVer = d[o + 1];
++		p.rnFlags = d[o + 2];
++		p.rnSize = d[o + 3];
++		p.rnSlot = d[o + 4];
+ 	}
+ 	static std::string RbFp185Text(const std::u16string& g)
+ 	{
+@@ -34168,7 +34244,7 @@ namespace Smash4Probe
+ 		if (o + bl > d.size() || !p.pid || p.state > 2)
+ 			return false;
+ 		p.build.assign((const char*)&d[o], bl);
+-		RbPiTailRead(d, RbFp185TailRead(d, o + bl, p), p);   // 0185's tail, then 0196's
++		RbRnTailRead(d, RbPiTailRead(d, RbFp185TailRead(d, o + bl, p), p), p);   // 0185's tail, then 0196's, then 0237's
+ 		// the name made fit here too (the other PC's build may differ): ASCII / Latin-1, 10 at most; none: PLAYER
+ 		const std::u16string n = Smash4NetName::Normalize(p.name);
+ 		p.name = n.empty() ? std::string(Smash4NetName::DEFAULT_NAME) : Smash4NetName::ToUtf8(n);
+@@ -34209,7 +34285,8 @@ namespace Smash4Probe
+ 		const RbFp7Peer& p = s_fp7Peer;
+ 		if (!p.hello || !s_fp6Pid)
+ 			return false;
+-		return (s_fp7MyState == 1 && p.state == 2 && p.roomHost == s_fp6Pid) || (s_fp7MyState == 2 && p.state == 1 && s_fp7RoomHost == p.pid);
++		return (s_fp7MyState == 1 && p.state == 2 && p.roomHost == s_fp6Pid && RrAdmitted0Locked()) || (s_fp7MyState == 2 && p.state == 1 &&
++			s_fp7RoomHost == p.pid && !RrRefused0Locked());   // (0237: a room of 3 - 4's host admits each guest)
+ 	}
+ 	static void RbFp7HelloLocked(const char* why)
+ 	{
+@@ -34234,6 +34311,8 @@ namespace Smash4Probe
+ 			me.greeting = s_fp185OwnGreeting;
+ 		}
+ 		PiFillHelloLocked(me);                        // 0196: the picture's hash
++		RrFillHello0Locked(me);                       // 0237: the room for 3 - 4's tail (a room of 3 - 4 only)
++		RrHelloAllLocked();                           // 0237: every other PC of the room told too
+ 		const std::vector<uint8> d = RbFp7HelloMake(me);
+ 		if (!s_fp7Link->Send(d.data(), d.size()))
+ 			return;
+@@ -34293,6 +34372,8 @@ namespace Smash4Probe
+ 				RbFp185GmText(p.gm) : std::string("(none: a build before 0185, or not made yet)"), p.profOk ? "\"" + RbFp185Text(p.greeting) +
+ 				"\"" : std::string("(none came)")) : std::string(), PiHelloText(p));
+ 		PiOnPeerHelloLocked(p);                       // 0196: its picture (the cache, the transfer)
++		RrOnHello0Locked(p);                          // 0237: a room of 3 - 4: its place in this PC's room
++		RrAdmitLocked();
+ 	}
+ 	// ---- 0185: the With Friends list (docs/with-friends-piggyback.md 18.9) ----
+ 	static uint16 RbFp3MiiCrc(const uint8* d, size_t n);   // (below)
+@@ -34487,6 +34568,8 @@ namespace Smash4Probe
+ 				MfOnLinkMsgLocked(d);                 // 0235: the other PC's player's PLAYERINFO entry (its Mii Fighter)
+ 			else if (!d.empty() && (d[0] == 'V' || d[0] == 'v'))
+ 				RvOnLinkMsgLocked(d);                 // 0236: the other PC's room check; it can't run rollback this match
++			else if (!d.empty() && d[0] == 'X')
++				RrOnRefusalLocked(d);                 // 0237: the host of a room of 3 - 4 didn't take this PC (its reason)
+ 			else if (!d.empty() && d[0] == 'G' && RbFp7GameRead(d, m))
+ 			{
+ 				if (s_fp7Inbox.size() >= RB_FP7_INBOX_MAX)
+@@ -34547,6 +34630,7 @@ namespace Smash4Probe
+ 		RmmPumpLocked(nowMs);                         // 0189: the room's timed pings ('R' / 'r')
+ 		RvPumpLocked(nowMs);                          // 0236: the room check ('V' sent, the two compared, the message on screen)
+ 		PiLinkPumpLocked(nowMs);                      // 0196: the profile picture ('I' / 'i')
++		RrPumpLocked(nowMs);                          // 0237: the room for 3 - 4 (its mesh, the other PCs' links)
+ 	}
+ 	static void RbFp7ThreadStart()
+ 	{
+@@ -34658,9 +34742,11 @@ namespace Smash4Probe
+ 		memcpy(s_fp6Image, s_fp6Saved, RB_FP6_BLOCK);
+ 		const bool guest = s_fp7On && s_fp7MyState == 2 && s_fp7RoomHost;
+ 		const uint32 host = guest ? s_fp7RoomHost : s_fp6Pid;
+-		uint32 members[2] = { host, guest ? s_fp6Pid : 0 };
++		uint32 members[4] = { host, guest ? s_fp6Pid : 0, 0, 0 };
+ 		if (!guest && s_fp7On && RbFp7Together())
+ 			members[1] = s_fp7Peer.pid;
++		if (s_fp7On && RrOn())
++			RrMembersLocked(members);                 // 0237: the room's other guests after them
+ 		RbFp6Put(0, 1);                               // in session (0x0339AD6C)
+ 		s_fp6Image[4] = guest ? 0 : 1;                // the host (0x0339AD80; 0x03399D38: own == host)
+ 		RbFp6Put(8, guest ? 1 : 0);                   // its member's index (0x0339B27C's)
+@@ -34669,7 +34755,7 @@ namespace Smash4Probe
+ 		RbFp6Put(0x14, 0xFFFFFFFF);                   // no station pending (0x0339B444 / 0x0339B474)
+ 		for (uint32 i = 0; i < 16; i++)
+ 		{
+-			const uint32 m = 0x18 + i * 0x14, id = i < 2 ? members[i] : 0;
++			const uint32 m = 0x18 + i * 0x14, id = i < 4 ? members[i] : 0;
+ 			RbFp6Put(m, id ? 2 : 0);                  // the members, acknowledged (0x0339B43C); the others free (0x0339AE9C)
+ 			RbFp6Put(m + 4, id ? id : 0xFFFFFFFF);    // its station id
+ 			RbFp6Put(m + 8, id);                      // its principal id (0x0339AEC8, GetMyPrincipalId's at 0x03399D48)
+@@ -36112,6 +36198,15 @@ namespace Smash4Probe
+ 		ScFrame();                                    // 0195: the room's stage choice (the host's plan, 'P', the phases)
+ 		std::deque<RbFp7Msg> in;
+ 		RbFp7Leave lv;
++		// 0237: a room match of 3 - 4 on the rollback session: every PC's messages and leaves wait for its end (NETROOM is restored)
++		const bool rnHold = room && RrHoldNow();
++		if (rnHold)
++		{
++			s_rrHoldFramesShared++;
++			RrFrame(h, room, true);
++			RfrFrame(h);
++			return;
++		}
+ 		{
+ 			std::unique_lock _l7(s_fp7Mu);
+ 			in.swap(s_fp7Inbox);
+@@ -36128,6 +36223,7 @@ namespace Smash4Probe
+ 				s_fp7NotDeliveredWhy = "this PC isn't in a room";
+ 			}
+ 			s_fp191JoinWait = 0;
++			RrFrame(h, false, false);                 // 0237: the other PCs' messages not delivered either
+ 			std::unique_lock _l7(s_fp7Mu);
+ 			s_fp191HeadTries = 0;
+ 			return;
+@@ -36250,6 +36346,7 @@ namespace Smash4Probe
+ 				in.pop_back();
+ 			}
+ 		}
++		RrFrame(h, true, s_fp191JoinWait != 0);       // 0237: the room's other PCs' messages and leaves (after the host's 0x8E: they wait too)
+ 		if (lv.on)
+ 		{
+ 			// 0232: NETROOM's station left (and a guest's network error) are game code that may wait for another of the game's threads (its
+@@ -36398,6 +36495,12 @@ namespace Smash4Probe
+ 				if (!sent)
+ 					fwd = "the link's queue is full";
+ 			}
++			// 0237: the room's other PCs (a room of 3 - 4): to all, or to its station
++			if (const uint32 nx = RrForwardLocked(type, flags, station, seq, data, len))
++			{
++				fwd += fmt::format("{}0237: sent to {} other PC{} of the room", fwd.empty() ? "" : "; ", nx, nx == 1 ? "" : "s");
++				sent = true;
++			}
+ 		}
+ 		if (own)
+ 			s_fp6Dropped++;
+@@ -38752,6 +38855,7 @@ namespace Smash4Probe
+ #include "Cafe/Smash4/Smash4PeerGone.inl"          // patch 0232: a player who leaves never hangs the other PC
+ #include "Cafe/Smash4/Smash4MiiFighters.inl"       // patch 0235: Mii Fighters in the room's battles
+ #include "Cafe/Smash4/Smash4RoomCheck.inl"         // patch 0236: the room's check before any match; a match rollback can't run on ended on both
++#include "Cafe/Smash4/Smash4RoomN.inl"             // patch 0237: the With Friends room for 3 - 4 players
+ 
+ 	// ---- 0184: the Profile screen's name editor (Online > Internet Options > Profile; docs/with-friends-piggyback.md 19) ----
+ 	// OptionViewProfileScene (its vtable 0x10029568 at +0x54, stored by the ctor at 0x021BEA4C) shows the own Mii's name in its purple oval:
+diff --git a/src/Cafe/Smash4/Smash4RoomCheck.inl b/src/Cafe/Smash4/Smash4RoomCheck.inl
+index ea272dee..4fc36a1b 100644
+--- a/src/Cafe/Smash4/Smash4RoomCheck.inl
++++ b/src/Cafe/Smash4/Smash4RoomCheck.inl
+@@ -307,6 +307,7 @@ static void RvOwnOff(uint32 k, const std::string& why, const char* when)
+ 	{
+ 		std::unique_lock _l7(s_fp7Mu);
+ 		sent = s_fp7Link && s_fp7Link->Send(d.data(), d.size());
++		sent = RrSendXLocked(d) > 0 || sent;      // 0237: every other PC of the room (the whole room's match ends)
+ 		if (sent)
+ 			s_rvOffSent++;
+ 		s_rvLast = fmt::format("the room match {}: this PC can't run rollback ({})", k, why);
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.h b/src/Cafe/Smash4/Smash4RoomMatch.h
+index 7226f0d9..773bc9c0 100644
+--- a/src/Cafe/Smash4/Smash4RoomMatch.h
++++ b/src/Cafe/Smash4/Smash4RoomMatch.h
+@@ -115,6 +115,12 @@ namespace Smash4RoomMatch
+ 		// 0195: the room's stage choice the host's plan has for this match (StageMode: 0 Player Random, 1 Loser's Pick, 2 Host's Pick;
+ 		// 0xFF none: 0195 off, or a 0194 host's 'S' without the byte); in rulesHash (RoomRulesHashSc) so a guest with another sees it
+ 		uint8_t stageChoice = 0xFF;
++		// 0237: a room match of the room's mesh (3 - 4 PCs, or 2 when the guest isn't the host's room link): its PCs in port order (the
++		// host first), the room's nonce (the seed's); a tail after the stage choice (0xB7, n, the ids, the nonce: a 0236 reader stops
++		// before it). roomN 0: 0189's two-PC match
++		uint8_t roomN = 0;
++		uint32_t roomPids[4] = {};
++		uint32_t roomNonce = 0;
+ 	};
+ 	// 0190: 's' says which 'S' (serial) and how the guest's rules check went (RULES_* bits) and how long it held its start for it
+ 	enum : uint8_t { RULES_AGREE = 1, RULES_HELD = 2, RULES_TIMED_OUT = 4, RULES_NO_HOLD = 8 };
+@@ -212,6 +218,14 @@ namespace Smash4RoomMatch
+ 		for (uint8_t b : s.rules)
+ 			Put8(d, b);
+ 		Put8(d, s.stageChoice);                    // 0195 (a 0194 reader stops before it)
++		if (s.roomN >= 2 && s.roomN <= 4)
++		{
++			Put8(d, 0xB7);                         // 0237
++			Put8(d, s.roomN);
++			for (uint8_t i = 0; i < s.roomN; i++)
++				Put32(d, s.roomPids[i]);
++			Put32(d, s.roomNonce);
++		}
+ 		return d;
+ 	}
+ 	inline bool StartRead(const std::vector<uint8_t>& d, Start& s)
+@@ -238,6 +252,27 @@ namespace Smash4RoomMatch
+ 		for (uint8_t& b : s.rules)
+ 			b = (uint8_t)r.Get(1);
+ 		s.stageChoice = r.ok && r.at < d.size() ? (uint8_t)r.Get(1) : 0xFF;   // 0195 (a 0194 host's 'S' hasn't it)
++		s.roomN = 0;
++		if (r.ok && r.at + 2 <= d.size() && d[r.at] == 0xB7)
++		{
++			Reader t(d);                               // 0237's tail (none: a two-PC match)
++			t.at = r.at + 1;
++			const uint8_t n = (uint8_t)t.Get(1);
++			if (n >= 2 && n <= 4)
++			{
++				uint32_t pids[4] = {};
++				for (uint8_t i = 0; i < n; i++)
++					pids[i] = (uint32_t)t.Get(4);
++				const uint32_t nonce = (uint32_t)t.Get(4);
++				if (t.ok)
++				{
++					s.roomN = n;
++					for (uint8_t i = 0; i < 4; i++)
++						s.roomPids[i] = pids[i];
++					s.roomNonce = nonce;
++				}
++			}
++		}
+ 		return r.ok && s.delay >= 1 && s.delay <= 8;
+ 	}
+ 	inline std::vector<uint8_t> StartReplyMake(const StartReply& s)
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.inl b/src/Cafe/Smash4/Smash4RoomMatch.inl
+index bc8450b1..468f8eee 100644
+--- a/src/Cafe/Smash4/Smash4RoomMatch.inl
++++ b/src/Cafe/Smash4/Smash4RoomMatch.inl
+@@ -811,6 +811,20 @@ static const RbF2Word s_rmmWords[] = {
+ 
+ static bool s_rmmWanted = true;                     // CEMU_SMASH4_ROOM_MATCH=rollback (the default) / pia
+ static void RcInstall();                             // 0197 (below): the room battle's players the same on both PCs
++// 0237 (Smash4RoomN.inl, after this file): the room for 3 - 4
++struct RrRemote;
++static void RrReadSettings();
++static bool RrSendStartLocked(Smash4RoomMatch::Start& st, uint32 hostSeed, std::string& text);
++static bool RrRepliesLocked(std::string& why, bool& all);
++static std::string RrStartCheckLocked(const Smash4RoomMatch::Start& st);
++static bool RrAnyTogetherLocked();
++static uint32 RrSendXLocked(const std::vector<uint8>& d);
++static bool RrOnLeaveLocked(uint32 pid, const std::string& why);
++static void RrAtMark();
++static void RrAtEnd();
++static std::string RrFixPads(bool& changed);
++static uint32 RrApplyC(std::string& text, std::string& warn, const std::vector<uint32>& humans, int own, int other);
++static bool RrOther20(uint32 nr, uint32 li, bool& other20);
+ static void RcOff();
+ static void RcAtMark();
+ static void RcAtCopy();
+@@ -1025,6 +1039,7 @@ static void RmmAfterNetSettings()
+ 		Log("[rm] 0189: the room's netplay settings didn't give a host / join session over iroh: the room's matches are the base game's");
+ 		return;
+ 	}
++	RrReadSettings();                               // 0237: the room's size (a room of 3 - 4)
+ 	s_f2Mode = RB_F2_OFF;
+ 	s_olEntry = RB_OL_SMASH;
+ 	s_f2PanelMode = RB_F2_PANEL_OFF;
+@@ -1103,12 +1118,18 @@ static void RmmSendStartLocked(const char* when)
+ 		st.rttMinUs = 0;
+ 	st.stable = s_rmmRtt.Stable() && s_rmmPeerStable ? 1 : 0;
+ 	st.delay = RmmStartDelay(mine, theirs);        // 0227: the room's auto delay always (a fixed delay is this PC's own: the other PC's Auto isn't it)
+-	const std::vector<uint8_t> d = StartMake(st);
+ 	MfBeforeStartLocked("before the room match's 'S'");   // 0235: this PC's player's entry ahead of the agreement (the link is ordered)
+-	if (!s_fp7Link->Send(d.data(), d.size()))
++	std::string rnText;
++	if (RrSendStartLocked(st, hostSeed, rnText))
++		from += "; " + rnText;                     // 0237: a room match of the room's mesh: 'S' (its tail) to every guest
++	else
+ 	{
+-		Log("[rm] 0189 +{:.1f}: 'S' NOT sent (the link's queue is full)", RbFpSecs());
+-		return;
++		const std::vector<uint8_t> d = StartMake(st);
++		if (!s_fp7Link->Send(d.data(), d.size()))
++		{
++			Log("[rm] 0189 +{:.1f}: 'S' NOT sent (the link's queue is full)", RbFpSecs());
++			return;
++		}
+ 	}
+ 	s_rmmSent = st;
+ 	s_rmmSentHave = true;
+@@ -1146,6 +1167,15 @@ static void RmmOnLinkMsg(const std::vector<uint8>& d)
+ 		rp.serial = st.serial;
+ 		s_rmmStarts++;
+ 		std::string reply;
++		if (rp.code == REPLY_OK && st.roomN >= 2)
++		{
++			const std::string bad = RrStartCheckLocked(st);   // 0237: a room match of the room's mesh: this PC in it, linked to each PC of it
++			if (!bad.empty())
++			{
++				rp.code = REPLY_NO_SESSION;
++				reply = "0237: " + bad + "; ";
++			}
++		}
+ 		if (rp.code == REPLY_OK)
+ 		{
+ 			s_rmmGot = st;
+@@ -1158,7 +1188,7 @@ static void RmmOnLinkMsg(const std::vector<uint8>& d)
+ 		{
+ 			const std::vector<uint8_t> a = StartReplyMake(rp);
+ 			const bool sent = s_fp7Link && s_fp7Link->Send(a.data(), a.size());
+-			reply = fmt::format("'s' {}: {}", sent ? "sent" : "NOT sent", ReplyName(rp.code));
++			reply += fmt::format("'s' {}: {}", sent ? "sent" : "NOT sent", ReplyName(rp.code));
+ 		}
+ 		Log("[rm] 0189 +{:.1f}: 'S' from the room's host: the match {} ('S' serial {}): the seed 0x{:08x}, the clock seed 0x{:08x}, port 1 0x{:08x}, "
+ 			"port 2 0x{:08x} (this PC 0x{:08x}), the room's rules {} (their hash 0x{:016x}{}{}), the delay {} (the round trip {}: the host's {}, "
+@@ -1313,6 +1343,8 @@ static void RmmOnLinkGone(const std::string& why)
+ 	s_rmrReplyDue = false;
+ 	RcPeerGoneLocked();                            // 0197: its 'C' with it
+ 	MfPeerGoneLocked();                            // 0235: its 'F' with it
++	if (RrOnLeaveLocked(s_fp7Peer.pid, why))
++		return;                                    // 0237: a room match of N plays on without it (or every other PC left: ended there)
+ 	if (!s_rmmMark.load())
+ 		return;
+ 	s_rmmLostWhy = why;
+@@ -1367,6 +1399,8 @@ static void RmmEndMatch(const std::string& why, uint8 result, bool battleOver)
+ 		s_rmmOwnEndHave = true;
+ 		const std::vector<uint8_t> d = EndMake(e);
+ 		sent = s_fp7Link && s_fp7Link->Send(d.data(), d.size()) ? "'E' sent" : "'E' NOT sent";
++		if (const uint32 nx = RrSendXLocked(d))
++			sent += fmt::format(" (0237: and to {} other PC{} of the room)", nx, nx == 1 ? "" : "s");
+ 		if (s_fp7MyState == 1 || (s_rmmSentHave && s_rmmSent.k == e.k))
+ 		{
+ 			s_rmmK = e.k + 1;
+@@ -1386,6 +1420,7 @@ static void RmmEndMatch(const std::string& why, uint8 result, bool battleOver)
+ 			cmp = "the other PC's 'E' not yet (compared at it)";
+ 	}
+ 	s_rmmLast = fmt::format("the match {} ended ({}), {} frames", e.k, why, frames);
++	RrAtEnd();                                     // 0237
+ 	Log("[rm] 0189 +{:.1f}: the room match {} ENDS ({}): the mark cleared; {}; the clock seed back; {} ({} frames, the first frame's checksum {}); "
+ 		"{}; {}; the next room match is the match {}", RbFpSecs(), e.k, why, had ? "the rollback session ended (Det_EndSession)" : !battleOver &&
+ 		s_session ? "the battle plays on locally (its session ends with it)" : "no session was running", sent, frames, e.firstKnown ?
+@@ -1398,7 +1433,7 @@ static void RmmWaitState(uint32 st)
+ 	if (!s_rmmOn || (st != 7 && st != 8) || s_rmuAway.load())
+ 		return;                                    // (0194: not while the other PC is on the select: its own 'S' was dropped)
+ 	std::unique_lock _l7(s_fp7Mu);
+-	if (s_fp7MyState == 1 && !s_rmmSentHave && s_fp7Alive && RbFp7Together())
++	if (s_fp7MyState == 1 && !s_rmmSentHave && ((s_fp7Alive && RbFp7Together()) || RrAnyTogetherLocked()))   // 0237: any guest of the room
+ 		RmmSendStartLocked(st == 7 ? "the waiting stage's state 7 (agreed 0x800)" : "the waiting stage's state 8");
+ }
+ 
+@@ -1457,7 +1492,7 @@ static void RmmEnter9(uint32 seq)
+ 	{
+ 		std::unique_lock _l7(s_fp7Mu);
+ 		state = s_fp7MyState;
+-		if (!s_fp7Link || !s_fp7Alive || !RbFp7Together())
++		if (!s_fp7Link || !((s_fp7Alive && RbFp7Together()) || (state == 1 && RrAnyTogetherLocked())))   // 0237: a host's guests of N
+ 			why = "the other PC isn't in this room over the link";
+ 		else if (state == 1 && !s_rmmSentHave)
+ 			RmmSendStartLocked("phase 9's enter (not sent in the waiting stage)");
+@@ -1472,10 +1507,20 @@ static void RmmEnter9(uint32 seq)
+ 				std::unique_lock _l7(s_fp7Mu);
+ 				if (state == 2 && s_rmmGotHave && !s_rmmGotUsed && s_rmrReplyDue)
+ 					RmrReplyLocked(0, 0, "phase 9's enter (its waiting stage's rules check not made)");   // 0190
+-				if (state == 1 ? s_rmmReplyHave : s_rmmGotHave && !s_rmmGotUsed)
++				bool rnAll = false;
++				std::string rnWhy;
++				const bool rn = state == 1 && s_rmmSentHave && RrRepliesLocked(rnWhy, rnAll);   // 0237: every guest's 's'
++				if (rn ? rnAll : state == 1 ? s_rmmReplyHave : s_rmmGotHave && !s_rmmGotUsed)
+ 				{
+ 					got = true;
+-					if (state == 1)
++					if (rn)
++					{
++						if (!rnWhy.empty())
++							why = "0237: " + rnWhy;
++						else
++							s_rmmAg = s_rmmSent;
++					}
++					else if (state == 1)
+ 					{
+ 						if (s_rmmReply.code != REPLY_OK)
+ 							why = fmt::format("the other PC's 's': {}", ReplyName(s_rmmReply.code));
+@@ -1527,6 +1572,7 @@ static void RmmEnter9(uint32 seq)
+ 		s_rmmAg.delay, RmmMs(s_rmmAg.rttUs), s_rmmAg.stable ? "stable: the session's hold skipped" : "not stable: 0145's hold", s_rmmAg.port1,
+ 		s_rmmAg.port2, s_rmmMarks, s_rmmAg.serial, state == 1 && (s_rmmReply.rulesFlags & RULES_TIMED_OUT) ? "; WARNING: the guest's copy of "
+ 		"the room's rules didn't agree in its hold (0177's take at the first frame is the backstop)" : "");
++	RrAtMark();                                    // 0237: a room match of the room's mesh (before the players' controls: its ports)
+ 	RcAtMark();                                    // 0197: the players' controls and name tags
+ 	RvAtMark(s_rmmAg.k);                           // 0236: this PC can't run rollback in it: the other PC told now ('v')
+ }
+@@ -1635,6 +1681,17 @@ static void RmmBeforeCopy(uint32 pi)
+ 	RcAtCopy();                                    // 0197: both players' controls armed (0x030195F8's install is next)
+ 	if (!s_rmmPadsAtCopy)
+ 		return;                                    // (the tests' model of 0191)
++	if (RrSessionWanted())
++	{
++		// 0237: a room match of the room's mesh: every other PC's player on the stand-in of its port
++		bool changed = false;
++		const std::string what = RrFixPads(changed);
++		if (changed)
++			s_rmmCopyFixes++;
++		Log("[rn] 0237 +{:.1f}: the room match {}'s input copy (0x02FC23C0 -> 0x030195F8): {}; the players: {}", RbFpSecs(), s_rmmAg.k, what,
++			RmmPlayersText());
++		return;
++	}
+ 	std::vector<int> pads;
+ 	for (uint32 slot = 0; slot < 8; slot++)
+ 		if (memory_readU8(RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE + 2) == 0)
+@@ -1660,6 +1717,13 @@ static void RmmSessionPads()
+ 	if (!s_rmmMark.load() || s_rmmArms == 0)
+ 		return;
+ 	bool changed = false;
++	if (RrSessionWanted())
++	{
++		const std::string what = RrFixPads(changed);   // 0237: a check (P1 set them before the copy)
++		Log("[rn] 0237 +{:.1f}: the room match's pads at the session's start: {}{}", RbFpSecs(), what, changed ? " (WARNING: changed after the "
++			"battle start's input copy)" : "");
++		return;
++	}
+ 	const std::string what = RmmFixPads(RbPadIndex(s_netLocal), RbPadIndex(s_netStandin), changed);
+ 	Log("[rm] 0189 +{:.1f}: the room match's pads (PLAYERINFO +9) at the session's start: {}{}; the players: {}", RbFpSecs(), what, !changed ?
+ 		"" : s_rmmCopyDone ? " (WARNING: after the battle start's input copy (0192 P1): the input manager keeps the pad it read)" :
+@@ -1671,7 +1735,7 @@ static void RmmSessionCfg(Smash4Net::Config& cfg)
+ {
+ 	if (!s_rmmMark.load() || s_rmmArms == 0)
+ 		return;
+-	if (s_rmmAg.stable && cfg.holdMs > 0 && s_rmmAg.rttUs > 0)
++	if (s_rmmAg.stable && cfg.holdMs > 0 && s_rmmAg.rttUs > 0 && !RrSessionWanted())   // (0237: a room of N: 0145's hold, each PC's delay)
+ 	{
+ 		cfg.holdMs = 0;
+ 		cfg.presetRttMs = s_rmmAg.rttUs / 1000.f;
+@@ -1692,6 +1756,8 @@ static void RmmSessionCfg(Smash4Net::Config& cfg)
+ }
+ static bool RmmHoldDelay(uint32_t& d)
+ {
++	if (RrSessionWanted())
++		return false;                              // 0237: each PC its own delay (the hold's on its slowest link: 0220's)
+ 	if (!s_rmmMark.load() || !s_rmmAg.stable || !s_netDelayAuto || s_rmmAg.delay < 1 || s_rmmAg.delay > 8)
+ 		return false;
+ 	d = s_rmmAg.delay;
+@@ -1940,15 +2006,19 @@ static std::string s_rmrLastHold;
+ // s_fp7Mu held: a 'Q' to the other PC (0187's pid and count, 0190's reason byte)
+ static std::string RmrQuitSendLocked(uint8 reason)
+ {
+-	if (!s_fp7Link || !s_fp7Alive || !RbFp7Together())
++	const bool zero = s_fp7Link && s_fp7Alive && RbFp7Together();
++	if (!zero && !RrAnyTogetherLocked())
+ 		return "'Q' not sent (the other PC isn't in this room)";
+ 	std::vector<uint8> d{ (uint8)'Q' };
+ 	RbFp7Put32(d, s_fp6Pid);
+ 	RbFp7Put32(d, s_rmqQSent + 1);
+ 	d.push_back(reason);                           // 0190 (0187's reader takes 9 bytes and more)
+ 	d.push_back(s_rmuAlone ? 1 : 0);               // 0194: 1 this PC goes back alone (0190's reader takes 10 bytes and more)
+-	if (!s_fp7Link->Send(d.data(), d.size()))
++	const uint32 nx = RrSendXLocked(d);            // 0237: every other PC of the room
++	if (zero && !s_fp7Link->Send(d.data(), d.size()))
+ 		return "'Q' NOT sent (the link's queue is full)";
++	if (!zero && !nx)
++		return "'Q' NOT sent (the links' queues are full)";
+ 	s_rmqQSent++;
+ 	s_rmrQSentHere = true;
+ 	return fmt::format("'Q' sent to the other PC (0x{:08x}, the room channel 4): {} (0190: {}, this PC the room's {})", s_fp7Peer.pid,
+@@ -2448,9 +2518,10 @@ static Smash4RoomMatch::Hold RmuDecide(uint32 obj, uint32 st, uint64 now, std::s
+ 	const uint32 hi = memory_readU8(nr + 0x48), li = memory_readU8(nr + 0x49);
+ 	const bool agreed20 = hi < 4 && (memory_readU16(rec(hi) + 0x138) & 0x20) != 0;
+ 	bool other20 = false;
+-	for (uint32 i = 0; i < 4; i++)
+-		if (i != li && memory_readU32(rec(i) + 4) == 2 && (memory_readU16(rec(i) + 0x126) & 0x20))
+-			other20 = true;
++	if (!RrOther20(nr, li, other20))               // 0237: a room of 3 - 4: the away PCs' stations only
++		for (uint32 i = 0; i < 4; i++)
++			if (i != li && memory_readU32(rec(i) + 4) == 2 && (memory_readU16(rec(i) + 0x126) & 0x20))
++				other20 = true;
+ 	const bool rulesChanging = memory_readU8(nr + 0x137B5) != 0;
+ 	uint8 away = s_rmuAway.load();
+ 	if (away == 1 && !other20)
+@@ -3174,6 +3245,7 @@ static bool RcSendLocked(const char* when)
+ 	d[2] = (uint8)s_rcSerial;
+ 	memcpy(d.data() + 3, s_rcOwnN, RB_F2_N_SIZE);
+ 	const bool sent = s_fp7Link && s_fp7Link->Send(d.data(), d.size());
++	RrSendXLocked(d);                              // 0237: every other PC of the room
+ 	if (sent)
+ 		s_rcSent++;
+ 	RcLog(fmt::format("[rm] 0197 +{:.1f}: this PC's player's name tag and controls ({}) {} to the other PC as 'C' ({}): P{}: {}", RbFpSecs(),
+@@ -3365,6 +3437,7 @@ static void RcApply(const char* when)
+ 				"frame)", !have ? std::string("never came ('C')") : other == own ? fmt::format("names this PC's P{}", own + 1) :
+ 				fmt::format("names P{}, not a human here", other + 1));
+ 		}
++		armed += RrApplyC(text, warn, humans, own, other);   // 0237: the room's other PCs' players ('C' each)
+ 		s_f2CtlArmed = armed > 0;
+ 		s_f2CtlOthers = 0;
+ 		if (armed == 2)
+diff --git a/src/Cafe/Smash4/Smash4RoomN.inl b/src/Cafe/Smash4/Smash4RoomN.inl
+new file mode 100644
+index 00000000..91ab7ef3
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4RoomN.inl
+@@ -0,0 +1,1448 @@
++// Smash 4: the With Friends room for 3 - 4 players (patch 0237; docs/multiplayer-design.md stage B in the Smash4ModdingTests repository).
++// Included in Smash4Probe.cpp (namespace Smash4Probe), after Smash4RoomCheck.inl.
++//
++// 0216's friends' room had one guest: the host's iroh room took one connection and the room link (0183's RoomLink on the run's mux,
++// "remote 0" here) was the only other PC. With CEMU_SMASH4_ROOM_SIZE 3 or 4 (4 the default; 2: 0236's room exactly) the room is in
++// iroh's mesh mode (every PC its own room; a guest dials the host's code, the host hands each guest the others' codes: 0173 / 0220's
++// Smash4Net::Mesh) and every pair of PCs has its own room link:
++//  - remote 0 stays the room link of 0183 - 0236 (its globals, its messages, its 2-PC paths unchanged): on a guest the host; on the host
++//    its first guest (the IrohRoom's own Pipe follows that connection: IrohRoom::SetPipePeer, so the run's mux reads it alone);
++//  - every other connection (the host's later guests; a guest's link to another guest) is an "extra": a RoomLink on CH_ROOM of the
++//    mesh's own mux for that connection, its own hello, inbox, leave, start reply and 'C';
++//  - the host admits a guest (its hello's word, the 0xB7 tail's bit 1) when it is the only one, or when every PC in the room is a 0237
++//    build and the room isn't full; a guest that comes during a room match waits (bit 2) until the match is over, then joins; an older
++//    build's PC that comes to a room of 3 - 4 (or a 0237 PC to a room with an older one in it) is refused ('X', its reason on screen);
++//  - the game's messages go by station: to all, to the host, to a station (HLE_Fp6Send); each sender's inbox is delivered at lib::net's
++//    update, and none while a room match of 3 - 4 plays on the rollback session (NETROOM is in the restored region): they wait for its end;
++//  - a room match of 3 - 4 (the host's 'S' with the 0xB7 tail: the PCs in port order, the room's nonce; one 's' from every guest; 'E'
++//    to all) plays on a GekkoNet mesh session of N (0220's: port p = the p-th PC of the 'S', each PC its own input delay, a player who
++//    leaves mid-match stands still: GekkoNet's leave, not 0190's Abort; the game's own "a player left" at the battle's end).
++
++constexpr uint32 RB_RR_EXTRA = 3;                   // the other PCs past remote 0 (a guest of a room of 4: the host is remote 0, two guests;
++                                                    // the host: its first guest remote 0, two more; one spare for a PC refused)
++constexpr uint8 RB_RR_VER = 1;
++constexpr uint8 RB_RR_CAN = 1, RB_RR_ADMITTED = 2, RB_RR_BUSY = 4, RB_RR_REFUSED = 8;   // the tail's flags
++constexpr uint8 RB_RR_START_TAIL = 0xB7;            // 'S''s tail (a 0236 reader stops at the stage choice)
++
++struct RrConn
++{
++	int slot = -1, peer = -1;
++	std::shared_ptr<Smash4Net::Mux> mux;
++};
++struct RrRemote
++{
++	bool on = false;
++	int peer = -1, slot = -1;                        // the room's connection index; the mesh slot
++	std::shared_ptr<Smash4Net::Mux> mux;
++	std::unique_ptr<Smash4Net::RoomLink> link;
++	RbFp7Peer p;
++	bool alive = false, pipeWasUp = false, helloDue = true, together = false;
++	uint8 admit = 0;                                 // (the host) 0 not decided, 1 admitted, 2 refused
++	std::string admitWhy;
++	std::deque<RbFp7Msg> inbox;
++	uint32 headTries = 0;
++	std::vector<RbFp7Leave> leaves;                 // (each left, delivered at lib::net's update; none while a room match of N plays)
++	bool replyHave = false;
++	Smash4RoomMatch::StartReply reply;
++	bool endHave = false;
++	Smash4RoomMatch::End end;
++	bool cHave = false;
++	uint8 c[RB_F2_N_SIZE] = {};
++	bool planHave = false;                           // (the host) the stage plan last sent to it (0195's 'P')
++	Smash4RoomMatch::StagePlan plan;
++	uint32 hellos = 0, msgs = 0, got = 0, delivered = 0, bad = 0, dropped = 0;
++	uint64 upAt = 0;
++};
++
++static uint32 s_rrSize = 4;                          // CEMU_SMASH4_ROOM_SIZE (2 - 4): the most PCs a friends' room takes
++static bool s_rrOn = false;                          // a friends' room of 3 - 4 (0216's mode, the size more than 2; the tests: forced)
++static int s_rrTestOn = -1;                          // the tests: -1 the settings', 0 / 1 forced
++// (all below under s_fp7Mu)
++static std::unique_ptr<Smash4Net::Mesh> s_rrMesh;    // the room of the moment's mesh (0220's Mesh, its players the room's size)
++static std::shared_ptr<Smash4Net::IrohRoom> s_rrRoom;
++static bool s_rrHostRoom = false;
++static bool s_rrTestConnsOn = false;                 // the tests' connections in place of the mesh's
++static std::vector<RrConn> s_rrTestConns;
++static int s_rrTest0Slot = 1;                        // the tests: remote 0's mesh slot (the host's view)
++static int s_rrTestOwnSlot = -1;                     // the tests: this PC's mesh slot (a guest's)
++static int s_rrPipePeer = -1;                        // (the host) the connection the room's own Pipe reads (remote 0's)
++static bool s_rrPipeFree = true, s_rrRelink0 = false;
++static int s_rr0Slot = -1;                           // remote 0's mesh slot
++static uint8 s_rr0Admit = 0;                         // (the host) remote 0 admitted (0 / 1 / 2, as RrRemote::admit)
++static std::string s_rr0AdmitWhy;
++static RrRemote s_rrX[RB_RR_EXTRA];
++static uint32 s_rrNonce = 0;                         // (the host) the room's nonce: the seeds of its matches of 3 - 4
++static std::string s_rrRefusedWhy;                   // (a guest) the host's 'X'
++static bool s_rrRefused = false;
++static bool s_rrWaitSaid = false;                    // (a guest) "the room's match is under way" said for this join
++static std::atomic<bool> s_rrMatch{ false };         // the marked room match is one of the room's mesh (the 'S' tail)
++static bool s_rrMarkWas = false;                     // (s_fp7Mu) the room match's mark at the last pump
++static uint32 s_rrHeld = 0, s_rrHoldFrames = 0, s_rrLeavesHeld = 0;   // (the game thread) inbox messages and leaves held in a match of N
++static uint32 s_rrMatches = 0, s_rrStartsSent = 0, s_rrRepliesGot = 0, s_rrAdmits = 0, s_rrRefusals = 0, s_rrWaits = 0, s_rrForwards = 0;
++static uint32 s_rrDelivered = 0, s_rrLeaves = 0, s_rrLines = 0, s_rrPadFixes = 0, s_rrRelinks = 0, s_rrCGot = 0;
++static std::string s_rrLast;
++
++static bool RrOn() { return s_rrOn; }
++// the virtual stand-ins a room of 3 - 4 needs (KPAD 1 - size-1: 0220's PortPad)
++static uint32 RrStandins() { return s_rrOn ? s_rrSize - 1 : 0; }
++// the friends' room's iroh connections (IrohRoom::Options::maxPeers): 1 is 0216 - 0236's room (one guest)
++static uint32 RrIrohPeers() { return s_rrOn ? s_rrSize - 1 : 1; }
++
++// RmmAfterNetSettings (0216's mode on): CEMU_SMASH4_ROOM_SIZE
++static void RrReadSettings()
++{
++	s_rrSize = 4;
++	if (const char* v = Setting("CEMU_SMASH4_ROOM_SIZE"); v && *v)
++	{
++		const int n = atoi(v);
++		if (n >= 2 && n <= (int)Smash4Net::MAX_PLAYERS)
++			s_rrSize = (uint32)n;
++		else
++			Log("[rn] 0237: CEMU_SMASH4_ROOM_SIZE={}: not 2 - {}; 4", v, Smash4Net::MAX_PLAYERS);
++	}
++	s_rrOn = s_rrTestOn >= 0 ? s_rrTestOn == 1 : s_frOn.load() && s_rrSize > 2;
++	if (s_rrOn)
++		Log("[rn] 0237: the With Friends room takes up to {} PCs (CEMU_SMASH4_ROOM_SIZE; docs/multiplayer-design.md stage B): the room in iroh's "
++			"mesh mode (every PC connected to every other), a room link per pair of PCs, the game's messages by station; a room match of 3 - "
++			"4 on a GekkoNet session of N (each PC its own input delay; a player who leaves mid-match stands still); a two-PC room plays as "
++			"0236's; {} virtual stand-ins (KPAD 1 - {})", s_rrSize, s_rrSize - 1, s_rrSize - 1);
++	else if (s_frOn.load())
++		Log("[rn] 0237: CEMU_SMASH4_ROOM_SIZE=2: the With Friends room takes one guest (0216 - 0236's room, its iroh room not in mesh mode)");
++}
++
++// ---- the PCs of the room (s_fp7Mu held) ----
++static bool RrTogetherX(const RrRemote& x)
++{
++	if (!x.on || !x.p.hello || !s_fp6Pid || x.p.pid == s_fp6Pid)
++		return false;
++	if (s_fp7MyState == 1)
++		return x.p.state == 2 && x.p.roomHost == s_fp6Pid && x.admit == 1;
++	if (s_fp7MyState == 2)
++		return x.p.state == 2 && s_fp7RoomHost && x.p.roomHost == s_fp7RoomHost && x.p.pid != s_fp7RoomHost;
++	return false;
++}
++// remote 0 admitted to this PC's room (always when no room of 3 - 4, or this PC doesn't host)
++static bool RrAdmitted0Locked()
++{
++	return !s_rrOn || s_fp7MyState != 1 || s_rr0Admit == 1;
++}
++static int RrTogetherCountLocked()
++{
++	int n = RbFp7Together() ? 1 : 0;
++	for (const RrRemote& x : s_rrX)
++		if (RrTogetherX(x))
++			n++;
++	return n;
++}
++static bool RrAnyTogetherLocked() { return RrTogetherCountLocked() > 0; }
++static RrRemote* RrByPidLocked(uint32 pid)
++{
++	for (RrRemote& x : s_rrX)
++		if (x.on && x.p.hello && x.p.pid == pid)
++			return &x;
++	return nullptr;
++}
++// the hello of the PC whose player is `pid` (remote 0's or an extra's; nullptr: none)
++static const RbFp7Peer* RrPeerOfPidLocked(uint32 pid)
++{
++	if (!pid)
++		return nullptr;
++	if (s_fp7Peer.hello && s_fp7Peer.pid == pid)
++		return &s_fp7Peer;
++	const RrRemote* x = RrByPidLocked(pid);
++	return x ? &x->p : nullptr;
++}
++static bool RrTogetherPidLocked(uint32 pid)
++{
++	if (RbFp7Together() && s_fp7Peer.pid == pid)
++		return true;
++	const RrRemote* x = RrByPidLocked(pid);
++	return x && RrTogetherX(*x);
++}
++// the station table's pid at a station that is another PC's in this room (0: none) - the plates (0225)
++static uint32 RrStationPidLocked(uint32 nr, uint32 station)
++{
++	if (station >= 4)
++		return 0;
++	const uint32 e = nr + 0x60 + station * 0x14;
++	if (!memory_readU32(e + 0xC))
++		return 0;
++	const uint32 id = memory_readU32(e), pid = memory_readU32(e + 4);
++	if (s_fp7Peer.hello && (s_fp7Peer.pid == id || s_fp7Peer.pid == pid))
++		return s_fp7Peer.pid;
++	for (const RrRemote& x : s_rrX)
++		if (x.on && x.p.hello && (x.p.pid == id || x.p.pid == pid))
++			return x.p.pid;
++	return 0;
++}
++// the session block's members (RbFp6MakeImage): the host first; a guest's own second; then the room's other guests
++static uint32 RrMembersLocked(uint32 out[4])
++{
++	const bool guest = s_fp7MyState == 2 && s_fp7RoomHost;
++	uint32 n = 0;
++	out[n++] = guest ? s_fp7RoomHost : s_fp6Pid;
++	if (guest)
++		out[n++] = s_fp6Pid;
++	else if (RbFp7Together())
++		out[n++] = s_fp7Peer.pid;
++	for (const RrRemote& x : s_rrX)
++		if (n < 4 && RrTogetherX(x))
++			out[n++] = x.p.pid;
++	for (uint32 i = n; i < 4; i++)
++		out[i] = 0;
++	return n;
++}
++
++// ---- the hellos (s_fp7Mu held) ----
++static void RrFillTail(RbFp7Peer& me, uint8 admit, int slot)
++{
++	if (!s_rrOn)
++		return;
++	me.rnTail = true;
++	me.rnVer = RB_RR_VER;
++	me.rnSize = (uint8)s_rrSize;
++	me.rnSlot = slot >= 0 && slot < 4 ? (uint8)slot : 0xFF;
++	me.rnFlags = RB_RR_CAN;
++	if (s_fp7MyState == 1)
++	{
++		if (admit == 1)
++			me.rnFlags |= RB_RR_ADMITTED;
++		else if (admit == 2)
++			me.rnFlags |= RB_RR_REFUSED;
++		else if (s_rmmMark.load())
++			me.rnFlags |= RB_RR_BUSY;
++	}
++}
++static int RrOwnSlotLocked()
++{
++	if (s_fp7MyState == 1 || (s_rrRoom && s_rrHostRoom))
++		return 0;
++	if (s_rrTestConnsOn)
++		return s_rrTestOwnSlot;
++	return s_rrMesh ? s_rrMesh->LocalSlot() : -1;
++}
++// remote 0's hello's tail (RbFp7HelloLocked)
++static void RrFillHello0Locked(RbFp7Peer& me)
++{
++	RrFillTail(me, s_rr0Admit, RrOwnSlotLocked());
++}
++static RbFp7Peer RrOwnHelloLocked()
++{
++	RbFp7Peer me;
++	me.pid = s_fp6Pid;
++	me.state = s_fp7MyState;
++	me.roomHost = s_fp7RoomHost;
++	me.name = Smash4NetName::Get();
++	me.build = s_netBuildId;
++	me.miiOk = s_fp7OwnMiiOk;
++	memcpy(me.mii, s_fp7OwnMii, 0x60);
++	if (s_fp185On)
++	{
++		me.gmOk = s_fp185OwnGmOk;
++		memcpy(me.gm, s_fp185OwnGm, 0x2C);
++		me.profOk = s_fp185OwnProfOk;
++		me.profByte = s_fp185OwnByte;
++		me.profWord = s_fp185OwnWord;
++		me.greeting = s_fp185OwnGreeting;
++	}
++	return me;
++}
++static void RrHelloXLocked(RrRemote& x, const char* why)
++{
++	if (!x.link)
++		return;
++	RbFp7Peer me = RrOwnHelloLocked();
++	RrFillTail(me, x.admit, RrOwnSlotLocked());
++	const std::vector<uint8> d = RbFp7HelloMake(me);
++	if (!x.link->Send(d.data(), d.size()))
++		return;
++	x.helloDue = false;
++	if (s_rrLines++ < 600)
++		Log("[rn] 0237 +{:.1f}: this PC's hello to the PC on the mesh slot {} ({}): {}, {}", RbFpSecs(), x.slot, why, RbFp7StateName(me.state,
++			me.roomHost), s_fp7MyState == 1 ? (x.admit == 1 ? "admitted to this room" : x.admit == 2 ? "REFUSED (" + x.admitWhy + ")" :
++			me.rnFlags & RB_RR_BUSY ? std::string("a room match is under way: it waits") : std::string("not admitted yet")) : std::string("a guest's"));
++}
++// every hello again (this PC's room state changed): remote 0's (0183's) and every extra's
++static void RrHelloAllLocked()
++{
++	for (RrRemote& x : s_rrX)
++		if (x.on)
++			x.helloDue = true;
++}
++
++// ---- admission (the host; s_fp7Mu held) ----
++// a guest's place in this PC's room decided once its hello says it is in the room (or joining it): the only guest, or a room of 0237
++// builds with room for it; a room match under way: it waits
++static uint8 RrDecide(const RbFp7Peer& p, bool isRemote0, std::string& why)
++{
++	if (s_rmmMark.load())
++	{
++		why = "a room match is under way: it joins when the match ends";
++		return 0;
++	}
++	int admitted = 0;
++	bool old = false;
++	if (!isRemote0 && s_fp7Peer.hello && s_rr0Admit == 1 && s_fp7Peer.state == 2 && s_fp7Peer.roomHost == s_fp6Pid)
++	{
++		admitted++;
++		old = old || !s_fp7Peer.rnTail;
++	}
++	for (const RrRemote& x : s_rrX)
++		if (x.on && &x.p != &p && x.admit == 1 && x.p.hello && x.p.state == 2 && x.p.roomHost == s_fp6Pid)
++		{
++			admitted++;
++			old = old || !x.p.rnTail;
++		}
++	if (!admitted)
++	{
++		why = "the room's only guest";
++		return 1;
++	}
++	if (!p.rnTail)
++	{
++		why = fmt::format("its build ({}) is before 0237: a room of 3 - 4 needs every PC on 0237 or later", p.build.empty() ? std::string("?") : p.build);
++		return 2;
++	}
++	if (old)
++	{
++		why = "a guest with a build before 0237 is in the room (a room of 3 - 4 needs every PC on 0237 or later)";
++		return 2;
++	}
++	if ((uint32)admitted + 2 > s_rrSize)
++	{
++		why = fmt::format("the room is full ({} PCs)", admitted + 1);
++		return 2;
++	}
++	why = fmt::format("a room of {} PCs", admitted + 2);
++	return 1;
++}
++static void RrRefuseLocked(Smash4Net::RoomLink* link, const std::string& why)
++{
++	if (!link)
++		return;
++	std::vector<uint8> d{ (uint8)'X', RB_RR_VER };
++	d.insert(d.end(), why.begin(), why.end());
++	link->Send(d.data(), d.size());
++}
++static void RrAdmitLocked()
++{
++	if (!s_rrOn || s_fp7MyState != 1)
++		return;
++	// remote 0
++	if (s_fp7Peer.hello && s_fp7Peer.state == 2 && s_fp7Peer.roomHost == s_fp6Pid && s_rr0Admit == 0)
++	{
++		std::string why;
++		const uint8 a = RrDecide(s_fp7Peer, true, why);
++		if (a)
++		{
++			s_rr0Admit = a;
++			s_rr0AdmitWhy = why;
++			s_fp7HelloDue = true;
++			s_fp7Rebuild = true;
++			(a == 1 ? s_rrAdmits : s_rrRefusals)++;
++			if (a == 2)
++				RrRefuseLocked(s_fp7Link.get(), why);
++			Log("[rn] 0237 +{:.1f}: the guest 0x{:08x} (\"{}\", the room link's PC) {} this room: {}", RbFpSecs(), s_fp7Peer.pid, s_fp7Peer.name,
++				a == 1 ? "ADMITTED to" : "REFUSED from", why);
++			if (a == 2)
++				RbRoomTell(fmt::format("{} couldn't join your room: {}", s_fp7Peer.name, why), 10000);
++		}
++		else if (s_rr0AdmitWhy != why)
++		{
++			s_rr0AdmitWhy = why;
++			s_rrWaits++;
++			Log("[rn] 0237 +{:.1f}: the guest 0x{:08x} (\"{}\") waits to join: {}", RbFpSecs(), s_fp7Peer.pid, s_fp7Peer.name, why);
++		}
++	}
++	for (RrRemote& x : s_rrX)
++	{
++		if (!x.on || !x.p.hello || x.p.state != 2 || x.p.roomHost != s_fp6Pid || x.admit)
++			continue;
++		std::string why;
++		const uint8 a = RrDecide(x.p, false, why);
++		if (!a)
++		{
++			if (x.admitWhy != why)
++			{
++				x.admitWhy = why;
++				s_rrWaits++;
++				x.helloDue = true;
++				Log("[rn] 0237 +{:.1f}: the guest 0x{:08x} (\"{}\", the mesh slot {}) waits to join: {}", RbFpSecs(), x.p.pid, x.p.name, x.slot, why);
++			}
++			continue;
++		}
++		x.admit = a;
++		x.admitWhy = why;
++		x.helloDue = true;
++		s_fp7Rebuild = true;
++		(a == 1 ? s_rrAdmits : s_rrRefusals)++;
++		if (a == 2)
++			RrRefuseLocked(x.link.get(), why);
++		Log("[rn] 0237 +{:.1f}: the guest 0x{:08x} (\"{}\", the mesh slot {}) {} this room: {}", RbFpSecs(), x.p.pid, x.p.name, x.slot, a == 1 ?
++			"ADMITTED to" : "REFUSED from", why);
++		if (a == 2)
++			RbRoomTell(fmt::format("{} couldn't join your room: {}", x.p.name, why), 10000);
++	}
++}
++// remote 0's hello (RbFp7PeerHello): its admission forgotten when it is no longer in this room
++static void RrOnHello0Locked(const RbFp7Peer& p)
++{
++	if (!s_rrOn)
++		return;
++	if (!(p.state == 2 && p.roomHost == s_fp6Pid) && s_rr0Admit != 2)
++		s_rr0Admit = 0;
++	if (s_fp7MyState == 2 && p.pid == s_fp7RoomHost && p.rnTail && (p.rnFlags & RB_RR_REFUSED) && !s_rrRefused)
++	{
++		s_rrRefused = true;
++		if (s_rrRefusedWhy.empty())
++			s_rrRefusedWhy = "the room's host refused this PC";
++	}
++}
++// the host's 'X' (remote 0, a guest): this PC isn't taken into its room
++static void RrOnRefusalLocked(const std::vector<uint8>& d)
++{
++	if (d.size() < 2)
++	{
++		s_fp7Bad++;
++		return;
++	}
++	s_rrRefused = true;
++	s_rrRefusedWhy.assign((const char*)d.data() + 2, (std::min<size_t>)(d.size() - 2, 160));
++	for (char& c : s_rrRefusedWhy)
++		if ((uint8)c < 0x20)
++			c = ' ';
++	Log("[rn] 0237 +{:.1f}: the room's host refused this PC: {}", RbFpSecs(), s_rrRefusedWhy);
++	RbRoomTell("couldn't join the friend's room: " + s_rrRefusedWhy, 12000);
++}
++// (a guest's pending Join, RbFrPendingStep: s_fp7Mu held) the host's word on this PC: 1 admitted (or a host before 0237: 0216's join),
++// 0 wait (busy: a room match under way; else not decided yet), 2 refused (why)
++static int RrJoinWordLocked(std::string& why, bool& busy)
++{
++	busy = false;
++	if (s_rrRefused)
++	{
++		why = s_rrRefusedWhy;
++		return 2;
++	}
++	if (!s_fp7Peer.rnTail)
++		return 1;
++	if (s_fp7Peer.rnFlags & RB_RR_REFUSED)
++	{
++		why = s_rrRefusedWhy.empty() ? std::string("the room's host refused this PC") : s_rrRefusedWhy;
++		return 2;
++	}
++	if (s_fp7Peer.rnFlags & RB_RR_ADMITTED)
++		return 1;
++	busy = (s_fp7Peer.rnFlags & RB_RR_BUSY) != 0;
++	return 0;
++}
++// RbFp7Together (a guest): the room's host refused this PC (its 'X', or its hello's flag): not in its room
++static bool RrRefused0Locked()
++{
++	return s_rrOn && s_fp7MyState == 2 && (s_rrRefused || (s_fp7Peer.rnTail && (s_fp7Peer.rnFlags & RB_RR_REFUSED)));
++}
++// a pending Join's wait said once (RbFrPendingStep)
++static bool RrWaitSayLocked()
++{
++	if (s_rrWaitSaid)
++		return false;
++	s_rrWaitSaid = true;
++	return true;
++}
++// FriendsRoomInvite / FriendsRoomFull (the host, s_frMu then s_fp7Mu held): the room's code given out while it has room for another PC
++// (st: its iroh room's state; a room for 3 - 4 is "connected" with a guest and still takes more); full: at its size, or a guest before
++// 0237 in it (that room stays two PCs)
++static bool RrInviteLocked(Smash4Net::RoomState st, bool& full)
++{
++	if (!s_rrRoom || !s_rrHostRoom || !s_rrMesh)
++	{
++		// (no mesh: an iroh room of one connection takes one guest, 0223's)
++		full = st == Smash4Net::RoomState::Connecting || st == Smash4Net::RoomState::Connected;
++		return st == Smash4Net::RoomState::Waiting;
++	}
++	int n = RrTogetherCountLocked();
++	if (s_rrRoom && s_rrHostRoom)
++		n = (std::max)(n, (int)s_rrRoom->View().peersUp);
++	const bool old = s_fp7Peer.hello && !s_fp7Peer.rnTail && s_fp7Peer.state == 2 && s_fp7Peer.roomHost == s_fp6Pid;
++	full = old || (uint32)n + 1 >= s_rrSize;
++	return !full && (st == Smash4Net::RoomState::Waiting || st == Smash4Net::RoomState::Connected);
++}
++// a new Join (RbFrJoin): the last one's refusal forgotten
++static void RrJoinStartLocked()
++{
++	s_rrRefused = false;
++	s_rrRefusedWhy.clear();
++	s_rrWaitSaid = false;
++}
++
++// ---- the extras (s_fp7Mu held) ----
++// (s_fp7Mu held) a PC of the room left (an extra; remote 0: RmmOnLinkGone): a room match of N under way plays on without it (GekkoNet's
++// leave: its fighter stands still) unless no other PC of the match is left (then 0190's Abort, as a two-PC match); the host's 'S' that
++// waits for its 's' is sent again (without it) at the next state 7
++static bool RrOnLeaveLocked(uint32 pid, const std::string& why)
++{
++	if (!s_rrOn)
++		return false;
++	if (s_fp7MyState == 1 && s_rmmSentHave && !s_rmmMark.load() && s_rmmSent.roomN >= 2)
++		for (uint32 i = 1; i < s_rmmSent.roomN; i++)
++			if (s_rmmSent.roomPids[i] == pid)
++			{
++				s_rmmSentHave = s_rmmReplyHave = false;
++				Log("[rn] 0237 +{:.1f}: the 'S' of the match {} dropped (0x{:08x} of it left): the next state 7 sends a new one", RbFpSecs(),
++					s_rmmSent.k, pid);
++				break;
++			}
++	if (!s_rmmMark.load() || !s_rrMatch.load())
++		return false;
++	uint32 left = 0;
++	for (uint32 i = 0; i < s_rmmAg.roomN; i++)
++	{
++		const uint32 q = s_rmmAg.roomPids[i];
++		if (q == s_fp6Pid || q == pid)
++			continue;
++		if (RrTogetherPidLocked(q))
++			left++;
++	}
++	if (left)
++	{
++		Log("[rn] 0237 +{:.1f}: 0x{:08x} left the room mid-match ({}): the {} other PC{} of the match play on (GekkoNet's leave: its fighter "
++			"stands still from the frame the others agree on); the game's own \"a player left\" after the battle", RbFpSecs(), pid, why, left,
++			left == 1 ? "" : "s");
++		return true;
++	}
++	s_rmmLostWhy = why;
++	s_rmmLinkLost = true;
++	if (s_rmrLeaveFast)
++	{
++		s_net.Abort("every other PC left the room mid-match (" + why + ")");
++		s_rmrAborts++;
++	}
++	Log("[rn] 0237 +{:.1f}: 0x{:08x} left the room mid-match ({}): no other PC of the match is left: the session asked to end now (0190's "
++		"Abort); the battle plays on locally", RbFpSecs(), pid, why);
++	return true;
++}
++static void RrExtraLeaveLocked(RrRemote& x, const std::string& why)
++{
++	if (!x.together)
++		return;
++	x.together = false;
++	RbFp7Leave lv;
++	lv.on = true;
++	lv.pid = x.p.pid;
++	lv.wasHost = false;
++	lv.why = why;
++	x.leaves.push_back(lv);
++	x.replyHave = x.endHave = x.cHave = x.planHave = false;
++	s_rrLeaves++;
++	s_fp7Rebuild = true;
++	Log("[rn] 0237 +{:.1f}: the PC on the mesh slot {} (0x{:08x}, \"{}\") left this room: {}; the game's own \"a player left\" next{}", RbFpSecs(),
++		x.slot, x.p.pid, x.p.name, why, s_rrMatch.load() && s_rmmMark.load() ? " (after the room match's battle: its fighter stands still "
++		"until then, GekkoNet's leave)" : "");
++	RrOnLeaveLocked(x.p.pid, why);                   // a room match under way, an 'S' waiting for it
++}
++static void RrTogetherCheckLocked(RrRemote& x, const char* why)
++{
++	const bool now = RrTogetherX(x);
++	if (now == x.together)
++		return;
++	if (!now)
++	{
++		RrExtraLeaveLocked(x, why);
++		return;
++	}
++	x.together = true;
++	s_fp7Rebuild = true;
++	Log("[rn] 0237 +{:.1f}: the PC on the mesh slot {} (0x{:08x}, \"{}\", build {}) is in this room now ({} PCs together)", RbFpSecs(), x.slot,
++		x.p.pid, x.p.name, x.p.build.empty() ? std::string("?") : x.p.build, RrTogetherCountLocked() + 1);
++}
++static void RrExtraCloseLocked(RrRemote& x, const std::string& why)
++{
++	if (!x.on)
++		return;
++	RrExtraLeaveLocked(x, why);
++	std::vector<RbFp7Leave> leaves;
++	leaves.swap(x.leaves);
++	const int slot = x.slot;
++	x = RrRemote();
++	x.leaves.swap(leaves);                           // (its leave still to be delivered)
++	Log("[rn] 0237 +{:.1f}: the room link to the mesh slot {} closed ({})", RbFpSecs(), slot, why);
++}
++static void RrExtraHelloLocked(RrRemote& x, const RbFp7Peer& p)
++{
++	if (x.together && (p.pid != x.p.pid || !(p.state == x.p.state && p.roomHost == x.p.roomHost)))
++		RrExtraLeaveLocked(x, fmt::format("its hello says {}", RbFp7StateName(p.state, p.roomHost)));
++	if (p.pid != x.p.pid || !(p.state == 2 && p.roomHost == s_fp6Pid))
++		x.admit = x.admit == 2 && p.pid == x.p.pid ? 2 : 0;
++	x.p = p;
++	x.hellos++;
++	if (s_rrLines++ < 600)
++		Log("[rn] 0237 +{:.1f}: the hello of the PC on the mesh slot {}: the station 0x{:08x}, {}, the name \"{}\", the build {}{}", RbFpSecs(),
++			x.slot, p.pid, RbFp7StateName(p.state, p.roomHost), p.name, p.build.empty() ? std::string("(none)") : p.build, p.rnTail ?
++			fmt::format(" (0237: a room of up to {}, its mesh slot {})", p.rnSize, p.rnSlot == 0xFF ? -1 : (int)p.rnSlot) :
++			std::string(" (a build before 0237)"));
++	RrAdmitLocked();
++	RrTogetherCheckLocked(x, "its hello");
++}
++static void RmmOnStartReplyX(RrRemote& x, const std::vector<uint8>& d);
++static void RmmOnEndX(RrRemote& x, const std::vector<uint8>& d);
++static void RrOnQuitXLocked(RrRemote& x, const std::vector<uint8>& d);
++static void RrOnCXLocked(RrRemote& x, const std::vector<uint8>& d);
++static void RrOnRvXLocked(RrRemote& x, const std::vector<uint8>& d);
++static void RrPumpXLocked(RrRemote& x, uint64 nowMs)
++{
++	x.link->Tick(nowMs);
++	if (x.link->PeerRestarted())
++	{
++		RrExtraLeaveLocked(x, "its Cemu started again");
++		x.p = RbFp7Peer();
++		x.admit = 0;
++		x.helloDue = true;
++	}
++	std::vector<uint8> d;
++	for (int k = 0; k < 512 && x.link->Recv(d); k++)
++	{
++		x.msgs++;
++		RbFp7Peer p;
++		RbFp7Msg m;
++		const uint8 t = d.empty() ? 0 : d[0];
++		if (t == 'H' && RbFp7HelloRead(d, p))
++			RrExtraHelloLocked(x, p);
++		else if (t == 'G' && RbFp7GameRead(d, m))
++		{
++			if (!x.together || m.src != x.p.pid)
++				x.dropped++;
++			else if (x.inbox.size() >= RB_FP7_INBOX_MAX)
++				s_fp7InboxDropped++;
++			else
++			{
++				x.got++;
++				s_fp7Received++;
++				x.inbox.push_back(std::move(m));
++			}
++		}
++		else if (t == 's')
++			RmmOnStartReplyX(x, d);
++		else if (t == 'E')
++			RmmOnEndX(x, d);
++		else if (t == 'Q')
++			RrOnQuitXLocked(x, d);
++		else if (t == 'C')
++			RrOnCXLocked(x, d);
++		else if (t == 'V' || t == 'v')
++			RrOnRvXLocked(x, d);
++		else if (t == 'b' && x.together)
++			StOnRoomMsg(d);                            // 0188: a guest's biome request (the host)
++		else if (t == 'F')
++			;                                          // 0235: another guest's Mii Fighter entry (not taken in a room of 3 - 4: README)
++		else
++		{
++			x.bad++;
++			s_fp7Bad++;
++		}
++	}
++	uint64 takenUs = 0;
++	for (int i = 0; i < 64 && x.link->RecvDatagram(d, takenUs); i++)
++		;                                              // (the timed pings and the pictures are remote 0's)
++	const bool peerAlive = x.link->PeerAlive(nowMs);
++	const bool pipeUp = !x.mux || !x.mux->GetPipe() || x.mux->GetPipe()->Connected();
++	const bool closed = x.pipeWasUp && !pipeUp;
++	if (pipeUp)
++		x.pipeWasUp = true;
++	const bool alive = peerAlive && !closed;
++	if (alive != x.alive)
++	{
++		x.alive = alive;
++		if (alive)
++		{
++			x.helloDue = true;
++			x.upAt = nowMs;
++			Log("[rn] 0237 +{:.1f}: the room link to the mesh slot {} is up", RbFpSecs(), x.slot);
++		}
++		else
++		{
++			Log("[rn] 0237 +{:.1f}: the room link to the mesh slot {} DROPPED ({})", RbFpSecs(), x.slot, closed ? "its connection closed" :
++				"nothing for 8 s");
++			RrExtraLeaveLocked(x, closed ? "its connection closed" : "the link dropped");
++			x.p.state = 0;
++			x.p.roomHost = 0;
++		}
++	}
++	if (x.helloDue)
++		RrHelloXLocked(x, x.alive ? "the link is up" : "the start");
++	RrTogetherCheckLocked(x, "the room's state");
++}
++// the room's connections now: the mesh's (or the tests'), remote 0's taken out
++static void RrConnsLocked(std::vector<RrConn>& out)
++{
++	out.clear();
++	if (s_rrTestConnsOn)
++	{
++		out = s_rrTestConns;
++		s_rr0Slot = s_fp7MyState == 2 ? 0 : s_rrTest0Slot;
++		return;
++	}
++	if (!s_rrMesh)
++		return;
++	for (int slot : s_rrMesh->LinkedSlots())
++	{
++		RrConn c;
++		c.slot = slot;
++		c.peer = s_rrMesh->PeerOfSlot(slot);
++		c.mux = s_rrMesh->SlotMux(slot);
++		if (!c.mux)
++			continue;
++		if (c.mux == s_fp7Mux)
++		{
++			s_rr0Slot = slot;
++			continue;
++		}
++		out.push_back(std::move(c));
++	}
++}
++static void RrSyncLocked(uint64 nowMs)
++{
++	std::vector<RrConn> conns;
++	RrConnsLocked(conns);
++	for (RrRemote& x : s_rrX)
++	{
++		if (!x.on)
++			continue;
++		const bool still = std::any_of(conns.begin(), conns.end(), [&](const RrConn& c) { return c.peer == x.peer && c.mux == x.mux; });
++		if (!still)
++			RrExtraCloseLocked(x, "its connection is no longer in the room's mesh");
++	}
++	for (const RrConn& c : conns)
++	{
++		if (std::any_of(std::begin(s_rrX), std::end(s_rrX), [&](const RrRemote& x) { return x.on && x.peer == c.peer && x.mux == c.mux; }))
++			continue;
++		RrRemote* f = nullptr;
++		for (RrRemote& x : s_rrX)
++			if (!x.on && x.leaves.empty())
++			{
++				f = &x;
++				break;
++			}
++		if (!f)
++			continue;                                  // (no room: taken when one is free)
++		*f = RrRemote();
++		f->on = true;
++		f->peer = c.peer;
++		f->slot = c.slot;
++		f->mux = c.mux;
++		f->link = std::make_unique<Smash4Net::RoomLink>(c.mux, Smash4Net::Mux::CH_ROOM, 0);
++		f->helloDue = true;
++		f->upAt = nowMs;
++		Log("[rn] 0237 +{:.1f}: a room link to the PC on the mesh slot {} (the room's connection {}): its hello next", RbFpSecs(), c.slot, c.peer);
++	}
++}
++// (the host) the room's own Pipe's connection free again (its connection ended and the mesh forgot it): the next guest is remote 0
++static void RrPipeCheckLocked()
++{
++	if (!s_rrRoom || !s_rrHostRoom || !s_rrMesh || s_rrPipeFree)
++		return;
++	if (s_rrRoom->PeerUp(s_rrPipePeer))
++		return;
++	for (int slot = 1; slot < (int)Smash4Net::MAX_PLAYERS; slot++)
++		if (s_rrMesh->PeerOfSlot(slot) == s_rrPipePeer)
++			return;
++	s_rrPipeFree = true;
++	Log("[rn] 0237 +{:.1f}: the room link's connection ({}) ended: the next guest to come takes the room link (remote 0)", RbFpSecs(), s_rrPipePeer);
++}
++// (the host) the stage plan to every extra in the room (0195's 'P': the host's to its guests, sent when it changed)
++static void RrPlanXLocked()
++{
++	if (s_fp7MyState != 1 || !s_scPlanHave)
++		return;
++	for (RrRemote& x : s_rrX)
++	{
++		if (!x.together || !x.link || (x.planHave && Smash4RoomMatch::StagePlanSame(x.plan, s_scPlan)))
++			continue;
++		Smash4RoomMatch::StagePlan p = s_scPlan;
++		p.serial = s_scSerial + 1;
++		const std::vector<uint8_t> d = Smash4RoomMatch::StagePlanMake(p);
++		if (x.link->Send(d.data(), d.size()))
++		{
++			x.plan = s_scPlan;
++			x.planHave = true;
++		}
++	}
++}
++// RbFp7Pump (s_fp7Mu held): the mesh, remote 0's connection (the host), the extras, the admissions
++static void RrPumpLocked(uint64 nowMs)
++{
++	if (!s_rrOn)
++		return;
++	if (s_rrMesh)
++		s_rrMesh->Pump();                              // (its muxOf: remote 0's connection, RrMuxOf below)
++	const bool mark = s_rmmMark.load();
++	if (mark != s_rrMarkWas && s_fp7MyState == 1)
++	{
++		s_fp7HelloDue = s_fp7Link != nullptr;          // (the host's hellos say whether a joining guest waits for the match's end)
++		RrHelloAllLocked();
++	}
++	s_rrMarkWas = mark;
++	if (s_rrRelink0)
++	{
++		s_rrRelink0 = false;
++		s_rr0Admit = 0;
++		s_rr0AdmitWhy.clear();
++		s_rrRelinks++;
++		RbFrRelinkLocked("a guest on the room link's connection (0237: the host's first, or the next after it left)");
++	}
++	RrPipeCheckLocked();
++	RrSyncLocked(nowMs);
++	for (RrRemote& x : s_rrX)
++		if (x.on && x.link)
++			RrPumpXLocked(x, nowMs);
++	RrAdmitLocked();
++	RrPlanXLocked();
++}
++// the mesh's mux for a connection (Mesh::Options::muxOf, called in Mesh::Pump under s_fp7Mu): the run's mux (the room link's) for the
++// guest's connection to the host, and for the host's first guest (its room's Pipe made that connection's); else the mesh's own
++static std::shared_ptr<Smash4Net::Mux> RrMuxOf(int peer)
++{
++	if (!s_rrRoom)
++		return nullptr;
++	if (!s_rrHostRoom)
++		return peer == s_rrRoom->HostPeer() ? s_fp7Mux : nullptr;
++	if (!s_rrPipeFree)
++		return nullptr;
++	s_rrPipeFree = false;
++	s_rrPipePeer = peer;
++	s_rrRoom->SetPipePeer(peer);
++	s_rrRelink0 = true;
++	Log("[rn] 0237 +{:.1f}: the room's connection {}: the room link's (remote 0; the run's mux reads it)", RbFpSecs(), peer);
++	return s_fp7Mux;
++}
++
++// ---- the room of the moment (RbFrRoomStart / Close / Restart, s_frMu held) ----
++static void RrDropAllLocked(const char* why)
++{
++	for (RrRemote& x : s_rrX)
++	{
++		RrExtraCloseLocked(x, why);
++		x.leaves.clear();
++	}
++	s_rrMesh.reset();
++	s_rrRoom.reset();
++	s_rrPipePeer = -1;
++	s_rrPipeFree = true;
++	s_rrRelink0 = false;
++	s_rr0Slot = -1;
++	s_rr0Admit = 0;
++}
++static void RrRoomGoing()
++{
++	std::unique_lock _l7(s_fp7Mu);
++	if (s_rrMesh || s_rrRoom)
++		RrDropAllLocked("the room closed");
++}
++static void RrRoomOpened(const std::shared_ptr<Smash4Net::IrohRoom>& room, bool host)
++{
++	if (!s_rrOn || !room || !room->IsMesh())
++		return;
++	std::unique_lock _l7(s_fp7Mu);
++	RrDropAllLocked("a new room");
++	s_rrRoom = room;
++	s_rrHostRoom = host;
++	Smash4Net::Mesh::Options o;
++	o.host = host;
++	o.players = s_rrSize;
++	o.muxOf = RrMuxOf;
++	s_rrMesh = std::make_unique<Smash4Net::Mesh>(room.get(), o, [](const std::string& line) { Log("{}", line); });
++	if (host)
++		while (!s_rrNonce)
++			s_rrNonce = (uint32)std::random_device{}();
++	Log("[rn] 0237: the room's mesh made ({}, up to {} PCs): {}", host ? "this PC hosts" : "this PC joins", s_rrSize, host ?
++		"its first guest on the room link's connection, every later one on a room link of its own" : "the host on the room link's connection, "
++		"every other guest dialed with the code the host hands out (a room link each)");
++}
++
++// ---- the room's messages to every other PC ----
++// (s_fp7Mu held) a message remote 0 got too, to every extra in this room; how many took it
++static uint32 RrSendXLocked(const std::vector<uint8>& d)
++{
++	uint32 n = 0;
++	for (RrRemote& x : s_rrX)
++		if (x.together && x.link && x.link->Send(d.data(), d.size()))
++			n++;
++	return n;
++}
++static bool RrDropsTypeQuiet(uint32 type)
++{
++	return s_rmmOn && s_rmmMark.load() && type >= 0x80 && type <= 0x8C;
++}
++// HLE_Fp6Send (s_fpMutex and s_fp7Mu held): a game message to the extras it is for (to all; to its station); their count
++static uint32 RrForwardLocked(uint32 type, uint32 flags, uint32 station, uint16 seq, uint32 data, uint32 len)
++{
++	if (!s_rrOn || !s_fp6Room || RrDropsTypeQuiet(type) || len > RB_FP7_MSG_MAX || (len && !RbFp4Mapped(data, len)))
++		return 0;
++	uint32 n = 0;
++	std::vector<uint8> d;
++	for (RrRemote& x : s_rrX)
++	{
++		if (!x.together || !x.link || !x.alive)
++			continue;
++		const bool to = flags & 4 ? true : flags & 2 ? false : station == x.p.pid;   // (the host is remote 0 on every guest)
++		if (!to)
++			continue;
++		if (d.empty())
++		{
++			RbFp7Msg m;
++			m.type = type;
++			m.flags = flags;
++			m.dest = station;
++			m.src = s_fp6Pid;
++			m.seq = seq;
++			m.data.assign(memory_base + data, memory_base + data + len);
++			d = RbFp7GameMake(m);
++		}
++		if (x.link->Send(d.data(), d.size()))
++		{
++			n++;
++			s_rrForwards++;
++		}
++	}
++	return n;
++}
++
++// ---- lib::net's update (RbFp7Frame, the game thread; no lock held) ----
++// a room match of 3 - 4 on the rollback session: the room's messages and leaves wait (NETROOM is in the restored region)
++static int s_rrTestHold = -1;                         // the tests: -1 the session's, 0 / 1 forced (as if it were / weren't running)
++static bool RrHoldNow()
++{
++	return s_rrMatch.load() && s_rmmMark.load() && (s_rrTestHold >= 0 ? s_rrTestHold == 1 : s_net.Active());
++}
++static void RrFrame(PPCInterpreter_t* h, bool room, bool hold)
++{
++	if (!s_rrOn)
++		return;
++	if (!room)
++	{
++		std::unique_lock _l7(s_fp7Mu);
++		for (RrRemote& x : s_rrX)
++		{
++			s_fp7NotDelivered += (uint32)x.inbox.size();
++			x.inbox.clear();
++			x.headTries = 0;
++		}
++		return;
++	}
++	if (hold)
++	{
++		std::unique_lock _l7(s_fp7Mu);
++		for (const RrRemote& x : s_rrX)
++		{
++			s_rrHeld += (uint32)x.inbox.size();
++			s_rrLeavesHeld += (uint32)x.leaves.size();
++		}
++		return;
++	}
++	for (uint32 i = 0; i < RB_RR_EXTRA; i++)
++	{
++		std::deque<RbFp7Msg> in;
++		std::vector<RbFp7Leave> leaves;
++		{
++			std::unique_lock _l7(s_fp7Mu);
++			in.swap(s_rrX[i].inbox);
++			leaves.swap(s_rrX[i].leaves);
++		}
++		uint32 n = 0;
++		while (!in.empty() && n < RB_FP7_DELIVER_MAX)
++		{
++			RbFp7Msg m = std::move(in.front());
++			in.pop_front();
++			n++;
++			bool together;
++			uint32 tries;
++			{
++				std::unique_lock _l7(s_fp7Mu);
++				together = s_rrX[i].together && m.src == s_rrX[i].p.pid;
++				tries = s_rrX[i].headTries;
++			}
++			bool byteOff = false;
++			const std::string why = together ? RbFp7Deliver(h, m, byteOff) : std::string("the sender isn't in this PC's room");
++			const bool retry = !why.empty() && together && !byteOff && s_fp191On && tries + 1 < RB_FP191_RETRY_FRAMES;
++			{
++				std::unique_lock _l7(s_fp7Mu);
++				s_rrX[i].headTries = retry ? tries + 1 : 0;
++			}
++			std::unique_lock _l(s_fpMutex);
++			if (why.empty())
++			{
++				s_fp7Delivered++;
++				s_rrDelivered++;
++				{
++					std::unique_lock _l7(s_fp7Mu);
++					s_rrX[i].delivered++;
++				}
++				RmqNoteMsg(false, m.type, m.src, m.data.data(), m.data.size());
++				s_fp7RecvTypes[m.type]++;
++			}
++			else if (!retry)
++			{
++				s_fp7NotDelivered++;
++				s_fp7NotDeliveredWhy = why;
++			}
++			if ((!retry || !tries) && s_fp7Lines++ < 600)
++				Log("[rn] 0237 +{:.1f}: a message from the PC 0x{:08x} {}: the type 0x{:02x} ({}), {} bytes, {} (the flags 0x{:x}), its sequence {}",
++					RbFpSecs(), m.src, why.empty() ? "DELIVERED to the receive path (the hub 0x030B68B8)" : retry ? "NOT delivered yet (" + why +
++					"): kept first, tried again each frame (3 s at most)" : "NOT delivered (" + why + ")", m.type, RbFp6TypeName(m.type),
++					m.data.size(), m.flags & 4 ? std::string("to all") : m.flags & 2 ? std::string("to the host") : fmt::format("to the station "
++					"0x{:08x}", m.dest), m.flags, m.seq);
++			if (retry)
++			{
++				in.push_front(std::move(m));
++				break;
++			}
++		}
++		{
++			std::unique_lock _l7(s_fp7Mu);
++			while (!in.empty())
++			{
++				s_rrX[i].inbox.push_front(std::move(in.back()));
++				in.pop_back();
++			}
++		}
++		for (const RbFp7Leave& lv : leaves)
++		{
++			std::unique_lock _l(s_fpMutex, std::defer_lock);
++			if (!s_pgLeaveUnlocked)
++				_l.lock();
++			RbFp7DoLeave(h, lv);                        // (0232: without the probe's lock, as remote 0's)
++			if (!_l.owns_lock())
++				_l.lock();
++			RbFpWriteSummary("another PC left the room");
++		}
++	}
++}
++
++// ---- the room match of 3 - 4 (Smash4RoomMatch.inl's, s_fp7Mu held unless said) ----
++// (the host) the PCs of the next room match in port order: this PC, then every guest in this room by its mesh slot. n 0: remote 0 alone
++// (0189's two-PC match)
++static uint32 RrPlanLocked(uint32 pids[4])
++{
++	struct G { int slot; uint32 pid; };
++	std::vector<G> g;
++	if (RbFp7Together())
++		g.push_back({ s_rr0Slot >= 0 ? s_rr0Slot : 1, s_fp7Peer.pid });
++	for (const RrRemote& x : s_rrX)
++		if (x.together)
++			g.push_back({ x.slot, x.p.pid });
++	std::sort(g.begin(), g.end(), [](const G& a, const G& b) { return a.slot < b.slot; });
++	if (g.empty() || (g.size() == 1 && RbFp7Together()))
++		return 0;
++	uint32 n = 0;
++	pids[n++] = s_fp6Pid;
++	for (const G& e : g)
++		if (n < 4)
++			pids[n++] = e.pid;
++	return n;
++}
++// RmmSendStartLocked: 'S' to every guest of the plan (each with its own link's epoch); false: not a room of N (0189's 'S' as before)
++static bool RrSendStartLocked(Smash4RoomMatch::Start& st, uint32 hostSeed, std::string& text)
++{
++	using namespace Smash4RoomMatch;
++	if (!s_rrOn)
++		return false;
++	uint32 pids[4];
++	const uint32 n = RrPlanLocked(pids);
++	if (!n)
++		return false;
++	st.roomN = (uint8)n;
++	for (uint32 i = 0; i < 4; i++)
++		st.roomPids[i] = i < n ? pids[i] : 0;
++	st.roomNonce = s_rrNonce;
++	st.seed = RoomSeed(hostSeed, s_rrNonce, st.k);
++	st.clockSeed = RoomClockSeed(st.seed);
++	st.port1 = pids[0];
++	st.port2 = pids[1];
++	st.delay = (std::max<uint8>)(st.delay, 1);
++	st.stable = 0;                                   // (each PC's own delay from the hold: 0220's)
++	uint32 sent = 0;
++	if (RbFp7Together() && s_fp7Link)
++	{
++		st.epoch = s_fp7Link->Epoch();
++		const std::vector<uint8_t> d = StartMake(st);
++		if (s_fp7Link->Send(d.data(), d.size()))
++			sent++;
++	}
++	for (RrRemote& x : s_rrX)
++	{
++		x.replyHave = false;
++		if (!x.together || !x.link)
++			continue;
++		st.epoch = x.link->Epoch();
++		const std::vector<uint8_t> d = StartMake(st);
++		if (x.link->Send(d.data(), d.size()))
++			sent++;
++	}
++	s_rrStartsSent++;
++	std::string ps;
++	for (uint32 i = 0; i < n; i++)
++		ps += fmt::format("{}port {} 0x{:08x}{}", i ? ", " : "", i + 1, pids[i], i == 0 ? " (this PC)" : "");
++	text = fmt::format("0237: a room match of {} PCs ({}; the room's nonce in the seed), sent to {} guest{}", n, ps, sent, sent == 1 ? "" : "s");
++	return true;
++}
++// a guest's 's' on its own link (the host)
++static void RmmOnStartReplyX(RrRemote& x, const std::vector<uint8>& d)
++{
++	using namespace Smash4RoomMatch;
++	StartReply rp;
++	if (!StartReplyRead(d, rp))
++	{
++		s_fp7Bad++;
++		return;
++	}
++	s_rrRepliesGot++;
++	const bool ours = s_rmmSentHave && rp.k == s_rmmSent.k && rp.serial == s_rmmSent.serial;
++	if (ours)
++	{
++		x.reply = rp;
++		x.replyHave = true;
++	}
++	Log("[rn] 0237 +{:.1f}: 's' from the PC on the mesh slot {} (0x{:08x}): the match {} ('S' serial {}; {}): {}", RbFpSecs(), x.slot, x.p.pid,
++		rp.k, rp.serial, ours ? "this 'S''s" : "NOT the 'S' sent: ignored", ReplyName(rp.code));
++}
++static void RmmOnEndX(RrRemote& x, const std::vector<uint8>& d)
++{
++	using namespace Smash4RoomMatch;
++	End e;
++	if (!EndRead(d, e))
++	{
++		s_fp7Bad++;
++		return;
++	}
++	x.end = e;
++	x.endHave = true;
++	std::string cmp;
++	if (s_rmmOwnEndHave && s_rmmOwnEnd.k == e.k && e.firstKnown && s_rmmOwnEnd.firstKnown)
++		cmp = e.firstCs == s_rmmOwnEnd.firstCs ? fmt::format("; the first frame's checksums AGREE (0x{:08x})", e.firstCs) :
++			fmt::format("; the first frame's checksums DIFFER (here 0x{:08x}, there 0x{:08x})", s_rmmOwnEnd.firstCs, e.firstCs);
++	Log("[rn] 0237 +{:.1f}: 'E' from the PC on the mesh slot {} (0x{:08x}): the match {} ended there (the result byte {}, {} frames){}", RbFpSecs(),
++		x.slot, x.p.pid, e.k, e.result, e.frames, cmp);
++}
++// (the host, RmmEnter9) every guest of the 'S' answered ok; why not
++static bool RrRepliesLocked(std::string& why, bool& all)
++{
++	using namespace Smash4RoomMatch;
++	all = false;
++	if (s_rmmSent.roomN < 2)
++		return false;
++	for (uint32 i = 1; i < s_rmmSent.roomN; i++)
++	{
++		const uint32 pid = s_rmmSent.roomPids[i];
++		if (s_fp7Peer.hello && pid == s_fp7Peer.pid)
++		{
++			if (!s_rmmReplyHave)
++				return true;
++			if (s_rmmReply.code != REPLY_OK)
++			{
++				why = fmt::format("the PC 0x{:08x}'s 's': {}", pid, ReplyName(s_rmmReply.code));
++				all = true;
++				return true;
++			}
++			continue;
++		}
++		const RrRemote* x = RrByPidLocked(pid);
++		if (!x || !x->together)
++		{
++			why = fmt::format("the PC 0x{:08x} of the 'S' left the room", pid);
++			all = true;
++			return true;
++		}
++		if (!x->replyHave)
++			return true;
++		if (x->reply.code != REPLY_OK)
++		{
++			why = fmt::format("the PC 0x{:08x}'s 's': {}", pid, ReplyName(x->reply.code));
++			all = true;
++			return true;
++		}
++	}
++	all = true;
++	return true;
++}
++// (a guest, RmmOnLinkMsg) the host's 'S' of a room of N: this PC in it, every other guest of it in this room here; why not
++static std::string RrStartCheckLocked(const Smash4RoomMatch::Start& st)
++{
++	if (st.roomN < 2)
++		return std::string();
++	if (!s_rrOn)
++		return "this PC's rooms take one guest (CEMU_SMASH4_ROOM_SIZE=2)";
++	bool me = false;
++	for (uint32 i = 0; i < st.roomN; i++)
++	{
++		const uint32 pid = st.roomPids[i];
++		if (pid == s_fp6Pid)
++		{
++			me = true;
++			continue;
++		}
++		if (i == 0)
++			continue;                              // (the host: remote 0)
++		const RrRemote* x = RrByPidLocked(pid);
++		if (!x || !x->together || !x->alive)
++			return fmt::format("the PC 0x{:08x} of the match isn't connected to this PC", pid);
++	}
++	return me ? std::string() : "this PC isn't in the match";
++}
++// this PC's port in the marked match of N (-1: not in it)
++static int RrLocalPort()
++{
++	for (uint32 i = 0; i < s_rmmAg.roomN && i < 4; i++)
++		if (s_rmmAg.roomPids[i] == s_fp6Pid)
++			return (int)i;
++	return -1;
++}
++// RmmEnter9's mark: the match is one of N
++static void RrAtMark()
++{
++	s_rrMatch = s_rrOn && s_rmmAg.roomN >= 2;
++	if (!s_rrMatch.load())
++		return;
++	s_rrMatches++;
++	std::string ps;
++	for (uint32 i = 0; i < s_rmmAg.roomN; i++)
++		ps += fmt::format("{}port {} 0x{:08x}{}", i ? ", " : "", i + 1, s_rmmAg.roomPids[i], s_rmmAg.roomPids[i] == s_fp6Pid ? " (this PC)" : "");
++	s_rrLast = fmt::format("the match {}: {} PCs ({})", s_rmmAg.k, s_rmmAg.roomN, ps);
++	Log("[rn] 0237 +{:.1f}: the room match {} is one of {} PCs ({}): a GekkoNet session of {} at its first frame (each PC its own input delay, "
++		"the pacing on the least frame advantage); the room's messages wait while it plays; a player who leaves stands still", RbFpSecs(),
++		s_rmmAg.k, s_rmmAg.roomN, ps, s_rmmAg.roomN);
++}
++static bool RrSessionWanted() { return s_rrMatch.load() && s_rmmMark.load(); }
++static void RrAtEnd()
++{
++	s_rrMatch = false;
++}
++// RbNetBoundary (the game thread): the session of N over the room's links (port p = the 'S''s p-th PC); false (why): not started
++static bool RrSessionCfg(Smash4Net::Config& cfg, std::string& why)
++{
++	const int local = RrLocalPort();
++	if (local < 0)
++	{
++		why = "0237: this PC isn't in the room match's PCs";
++		return false;
++	}
++	std::vector<std::shared_ptr<Smash4Net::Mux>> muxes(s_rmmAg.roomN);
++	{
++		std::unique_lock _l7(s_fp7Mu);
++		for (uint32 i = 0; i < s_rmmAg.roomN; i++)
++		{
++			if ((int)i == local)
++				continue;
++			const uint32 pid = s_rmmAg.roomPids[i];
++			if (s_fp7Peer.hello && s_fp7Peer.pid == pid && s_fp7Mux)
++				muxes[i] = s_fp7Mux;
++			else if (const RrRemote* x = RrByPidLocked(pid); x && x->mux)
++				muxes[i] = x->mux;
++			else
++			{
++				why = fmt::format("0237: no room link to the match's PC 0x{:08x} (port {})", pid, i + 1);
++				return false;
++			}
++		}
++	}
++	cfg.peerMuxes = muxes;
++	cfg.localSlot = local;
++	cfg.players = s_rmmAg.roomN;
++	cfg.mux = nullptr;
++	cfg.hello += fmt::format("mesh={}\nslot={}\n", cfg.players, cfg.localSlot);
++	cfg.rulesTake = [](const std::string& theirs, const std::string& ours, const std::string& role) {
++		return role == "host" ? RbNetTake(theirs, ours, role) : ours;   // (a guest's link to another guest takes nothing)
++	};
++	s_netLocalSlot = local;
++	s_netPlayersWanted = s_rmmAg.roomN;
++	Log("[rn] 0237 +{:.1f}: the room match {}'s session: GekkoNet over the room's links, {} players, this PC port {} (each PC its own input "
++		"delay from 0145's hold on its slowest link)", RbFpSecs(), s_rmmAg.k, cfg.players, local + 1);
++	return true;
++}
++// RmmBeforeCopy / RmmSessionPads in a match of N: every other PC's player (its station's PLAYERINFO slot, NETROOM +0x1166F) on the
++// stand-in its port plays on (0220's PortPad: the k-th other port on KPAD 1 + k, the pad index 3 + k); this PC's own player as it is
++static std::string RrFixPads(bool& changed)
++{
++	changed = false;
++	const int local = RrLocalPort();
++	const uint32 nr = RbFpRead32(RB_FP_NETROOM_PTR);
++	if (local < 0 || !RbFp4Mapped(nr, RB_FP_NETROOM_SIZE))
++		return "not changed (this PC isn't in the match, or no NETROOM)";
++	std::string text;
++	for (uint32 p = 0; p < s_rmmAg.roomN; p++)
++	{
++		if ((int)p == local)
++			continue;
++		const int st = RbFp7TableIndex(nr, s_rmmAg.roomPids[p]);
++		const uint32 slot = st >= 0 ? RbFpRead8(nr + RB_RC_NR_SLOTS + (uint32)st * 2) : 0xFF;
++		const Smash4Net::PadId pad = Smash4Net::PortPad((int)p, local, s_rmmAg.roomN, Smash4Net::PadId());
++		const int pi = RbPadIndex(pad);
++		if (slot >= 8 || pi < 0)
++		{
++			text += fmt::format("{}port {} (0x{:08x}): its place not known (station {})", text.empty() ? "" : "; ", p + 1, s_rmmAg.roomPids[p], st);
++			continue;
++		}
++		const uint32 e = RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE;
++		const int was = (sint8)memory_readU8(e + 9);
++		if (was != pi)
++		{
++			memory_writeU8(e + 9, (uint8)pi);
++			changed = true;
++			s_rrPadFixes++;
++		}
++		text += fmt::format("{}port {} (0x{:08x}): P{} on {} (the pad index {}{})", text.empty() ? "" : "; ", p + 1, s_rmmAg.roomPids[p], slot + 1,
++			pad.Name(), pi, was != pi ? fmt::format(", was {}", was) : std::string());
++	}
++	return text.empty() ? std::string("no other player") : text;
++}
++
++// ---- the other room messages from the extras (s_fp7Mu held) ----
++// a guest's 'Q' (it went back to the select, alone or with the room): the host's quits come from remote 0 (RmqOnLinkQuit)
++static void RrOnQuitXLocked(RrRemote& x, const std::vector<uint8>& d)
++{
++	if (d.size() < 9 || !x.together)
++	{
++		s_fp7Bad++;
++		return;
++	}
++	const uint32 pid = RbFp7Get32(&d[1]);
++	const uint8 reason = d.size() >= 10 ? d[9] : 0, mode = d.size() >= 11 ? d[10] : 0;
++	if (pid != x.p.pid)
++	{
++		s_rmqQIgnored++;
++		return;
++	}
++	if (!s_rmqOn || !s_rmqCss)
++	{
++		s_rmqQIgnored++;
++		return;
++	}
++	if (!Smash4RoomMatch::QuitBounces(!s_rmuAlone, d.size(), mode))
++	{
++		s_rmqQGot++;
++		const std::string what = RmuOnAwayLocked(pid, reason, false);
++		Log("[rn] 0237 +{:.1f}: the 'Q' of the PC 0x{:08x} (the mesh slot {}): it went back to the select ALONE ({}): {}", RbFpSecs(), pid, x.slot,
++			RmrQuitReason(reason), what);
++		return;
++	}
++	if (s_fp7MyState == 1 && s_rmrGuestQuit)
++	{
++		s_rmqQGot++;
++		s_rmqQuitFrom = pid;
++		s_rmrQuitFromGuest = true;
++		s_rmqQuitDue = true;
++		s_rmrOtherQuitFrom = pid;
++		s_rmrOtherQuitReason = reason;
++		s_rmrOtherQuit = true;
++		Log("[rn] 0237 +{:.1f}: the 'Q' of the guest 0x{:08x} (the mesh slot {}, {}): its quit back to the select taken (MODE +0xB1C next frame)",
++			RbFpSecs(), pid, x.slot, RmrQuitReason(reason));
++	}
++	else
++		s_rmqQIgnored++;
++}
++// 0197's 'C' of another guest
++static void RrOnCXLocked(RrRemote& x, const std::vector<uint8>& d)
++{
++	if (d.size() != RB_RC_MSG_SIZE || d[1] != RB_RC_VERSION || !RbF2NOk(d.data() + 3))
++	{
++		s_fp7Bad++;
++		s_rcBad++;
++		return;
++	}
++	memcpy(x.c, d.data() + 3, RB_F2_N_SIZE);
++	x.cHave = true;
++	s_rrCGot++;
++	s_rcGot++;
++	RcLog(fmt::format("[rn] 0237 +{:.1f}: 'C' from the PC on the mesh slot {} (0x{:08x}): its player P{}: {}", RbFpSecs(), x.slot, x.p.pid,
++		x.c[1] + 1, RbF2NText(x.c)));
++}
++// RcApply (the game thread): every extra's player's controls armed and its name tag drawn as its own PC does (0197's for remote 0)
++static uint32 RrApplyC(std::string& text, std::string& warn, const std::vector<uint32>& humans, int own, int other)
++{
++	std::vector<std::pair<int, std::vector<uint8>>> cs;
++	{
++		std::unique_lock _l7(s_fp7Mu);
++		for (const RrRemote& x : s_rrX)
++			if (x.together && x.cHave)
++				cs.push_back({ (int)x.c[1], std::vector<uint8>(x.c, x.c + RB_F2_N_SIZE) });
++	}
++	uint32 armed = 0;
++	for (const auto& [slot, n] : cs)
++	{
++		if (slot == own || slot == other || std::find(humans.begin(), humans.end(), (uint32)slot) == humans.end())
++		{
++			warn += fmt::format("; WARNING: another PC's 'C' names P{}, not one of the other humans here", slot + 1);
++			continue;
++		}
++		s_f2Ctl[slot].on = true;
++		memcpy(s_f2Ctl[slot].n, n.data(), RB_F2_N_SIZE);
++		armed++;
++		text += fmt::format("; P{} (another PC's player, its 'C'): {}", slot + 1, RbF2NText(n.data()));
++		const std::u16string nm = RcText(n.data() + RB_F2_N_NAME, 10);
++		uint8* pn = memory_base + RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE + RB_RC_PI_NAME;
++		if (n[3] == 1 && !nm.empty() && RcText(pn, 0x40) != nm)
++		{
++			memcpy(pn, n.data() + RB_F2_N_NAME, 0x16);
++			s_rcNames++;
++		}
++	}
++	return armed;
++}
++// 0236's 'V' / 'v' of another PC: its room check logged; its 'v' for the marked match ends this PC's session (every PC of the match)
++static void RrOnRvXLocked(RrRemote& x, const std::vector<uint8>& d)
++{
++	if (d.size() < 2 || !x.together)
++		return;
++	if (d[0] == 'v' && d.size() >= 6)
++	{
++		const uint32 k = RbFp7Get32(&d[2]);
++		const std::string why((const char*)d.data() + 6, (std::min<size_t>)(d.size() - 6, 300));
++		const bool now = s_rmmMark.load() && s_rrMatch.load() && k == s_rmmAg.k;
++		Log("[rn] 0237 +{:.1f}: 'v' from the PC 0x{:08x} (the mesh slot {}): it can't run rollback in the room match {}{}", RbFpSecs(), x.p.pid, x.slot,
++			k, now ? ": this PC's session asked to end now (the whole room's match: 0190's Session::Abort)" : " (not this PC's match now)");
++		if (now)
++			s_net.Abort("another PC of the room can't run rollback this match: " + why);
++		return;
++	}
++	if (s_rrLines++ < 600)
++		Log("[rn] 0237 +{:.1f}: the room check ('V') of the PC 0x{:08x} (the mesh slot {}) came ({} bytes; compared with remote 0's only)",
++			RbFpSecs(), x.p.pid, x.slot, d.size());
++}
++
++// RmuDecide (0194, the game thread, s_fp7Mu not held): in a room of 3 - 4 the "other PC's flags" are the away PC's station's only (the
++// room's other PCs still in their waiting stages keep theirs); false: 0194's own loop (two PCs, or no PC away)
++static bool RrOther20(uint32 nr, uint32 li, bool& other20)
++{
++	if (!s_rrOn || !s_rmuAway.load())
++		return false;
++	uint32 pid;
++	{
++		std::unique_lock _l7(s_fp7Mu);
++		pid = s_rmuAwayFrom;
++	}
++	const int st = pid ? RbFp7TableIndex(nr, pid) : -1;
++	if (st < 0 || (uint32)st == li)
++	{
++		other20 = false;                           // (its station gone: it left the room; nothing of it to wait for)
++		return true;
++	}
++	const uint32 r = nr + RB_FP_REC + 4 + (uint32)st * RB_FP_REC_SIZE;
++	other20 = memory_readU32(r + 4) == 2 && (memory_readU16(r + 0x126) & 0x20) != 0;
++	return true;
++}
++
++// ---- the summary ----
++static void RrSummary(std::ofstream& f)
++{
++	std::unique_lock _l7(s_fp7Mu);
++	std::string xs;
++	for (const RrRemote& x : s_rrX)
++		if (x.on)
++			xs += fmt::format("{}slot {} 0x{:08x} \"{}\" ({}{}, {}; hellos {}, messages {}, game messages {} delivered {} dropped {})", xs.empty() ?
++				"" : "; ", x.slot, x.p.pid, x.p.name, x.alive ? "up" : "down", x.together ? ", in this room" : "", x.admit == 1 ? "admitted" :
++				x.admit == 2 ? "refused: " + x.admitWhy : std::string("not admitted"), x.hellos, x.msgs, x.got, x.delivered, x.dropped);
++	f << fmt::format("0237 (the room for 3 - 4): {} (CEMU_SMASH4_ROOM_SIZE {}); the mesh {}; remote 0 the mesh slot {} ({}); the other PCs: {}; "
++		"admitted {}, refused {}, waits {}; game messages forwarded {}, delivered {}, held in a match {} (leaves {}); leaves {}; matches of N {} "
++		"('S' {}, 's' {}); pads set {}; 'C' {}; remote 0 relinks {}{}\n", s_rrOn ? "on" : "off", s_rrSize, s_rrMesh ? s_rrMesh->Text() :
++		std::string("none"), s_rr0Slot, s_rr0Admit == 1 ? "admitted" : s_rr0Admit == 2 ? "refused" : "not admitted", xs.empty() ?
++		std::string("none") : xs, s_rrAdmits, s_rrRefusals, s_rrWaits, s_rrForwards, s_rrDelivered, s_rrHeld, s_rrLeavesHeld, s_rrLeaves,
++		s_rrMatches, s_rrStartsSent, s_rrRepliesGot, s_rrPadFixes, s_rrCGot, s_rrRelinks, s_rrLast.empty() ? std::string() : "; the last: " + s_rrLast);
++}
+diff --git a/src/Cafe/Smash4/Smash4Stages.inl b/src/Cafe/Smash4/Smash4Stages.inl
+index 286d617e..cef165e8 100644
+--- a/src/Cafe/Smash4/Smash4Stages.inl
++++ b/src/Cafe/Smash4/Smash4Stages.inl
+@@ -749,7 +749,7 @@ static void StRoomDecide(uint32 site, uint32 station, const uint8* b)
+ 	const uint8 source = idx < 0 || !(req & 0x10) ? 0 : side == 1 ? 2 : 1;
+ 	McArm(idx, source, hreq, oreq, S);
+ 	std::string sent = "nothing sent (the other PC isn't in this room)";
+-	if (together && s_fp7Link)
++	if ((together && s_fp7Link) || RrAnyTogetherLocked())   // 0237: the room's other guests take the same decision
+ 	{
+ 		std::vector<uint8> d{ (uint8)'d' };
+ 		RbFp7Put32(d, s_fp6Pid);
+@@ -760,11 +760,13 @@ static void StRoomDecide(uint32 site, uint32 station, const uint8* b)
+ 		d.push_back(oreq);
+ 		RbFp7Put32(d, S);
+ 		d.insert(d.end(), b, b + 12);
+-		if (s_fp7Link->Send(d.data(), d.size()))
++		if (together && s_fp7Link && s_fp7Link->Send(d.data(), d.size()))
+ 		{
+ 			s_mcRoomSent++;
+ 			sent = "'d' sent to the other PC";
+ 		}
++		if (const uint32 nx = RrSendXLocked(d))
++			sent += fmt::format(" (0237: 'd' to {} other PC{} of the room)", nx, nx == 1 ? "" : "s");
+ 	}
+ 	Log("[mc] 0188: the room's stage (0x{:08x}: station {}, block {}{}): {}; host req {}, the other PC's {}; round {}, S 0x{:08x}; {}", site,
+ 		station, RbF2Hex(b, 12), StKindText(b), idx < 0 ? std::string("no biome (not Minecraft World's normal form)") :
+diff --git a/src/Cafe/Smash4/Smash4WaitingPlates.inl b/src/Cafe/Smash4/Smash4WaitingPlates.inl
+index a1646d67..221f59e7 100644
+--- a/src/Cafe/Smash4/Smash4WaitingPlates.inl
++++ b/src/Cafe/Smash4/Smash4WaitingPlates.inl
+@@ -212,8 +212,14 @@ static uint32 WpNameFor(uint32 nr, uint32 station, WpWho who, std::string& how)
+ 		std::string name;
+ 		{
+ 			std::unique_lock _l7(s_fp7Mu);
+-			if (s_fp7Peer.hello)
+-				name = s_fp7Peer.name;
++			// 0237: the PC at that station (the room link's other PC, or another of a room of 3 - 4)
++			if (!RrOn())
++			{
++				if (s_fp7Peer.hello)
++					name = s_fp7Peer.name;
++			}
++			else if (const RbFp7Peer* pp = RrPeerOfPidLocked(RrStationPidLocked(nr, station)))
++				name = pp->name;
+ 		}
+ 		const std::u16string n16 = Smash4Friends::FromUtf8(name);
+ 		if (!n16.empty())
+@@ -257,7 +263,7 @@ static void HLE_WpName(PPCInterpreter_t* hCPU)
+ 		uint32 peer;
+ 		{
+ 			std::unique_lock _l7(s_fp7Mu);
+-			peer = s_fp7Peer.pid;
++			peer = RrOn() ? RrStationPidLocked(nr, station) : s_fp7Peer.pid;   // 0237: whichever PC is at that station
+ 		}
+ 		const WpWho who = WpWhoOf(nr, station, peer);
+ 		const uint32 sname = station < 4 ? memory_readU8(WpKind(nr, station, 0) + 9) : 0;
+@@ -292,7 +298,7 @@ static void HLE_WpSName(PPCInterpreter_t* hCPU)
+ 		uint32 peer;
+ 		{
+ 			std::unique_lock _l7(s_fp7Mu);
+-			peer = s_fp7Peer.pid;
++			peer = RrOn() ? RrStationPidLocked(nr, station) : s_fp7Peer.pid;   // 0237
+ 		}
+ 		const WpWho who = WpWhoOf(nr, station, peer);
+ 		std::string how;
+@@ -316,11 +322,13 @@ static void HLE_WpMii(PPCInterpreter_t* hCPU)
+ 		WpWho who;
+ 		{
+ 			std::unique_lock _l7(s_fp7Mu);
+-			who = WpWhoOf(nr, station, s_fp7Peer.pid);
++			const uint32 at = RrOn() ? RrStationPidLocked(nr, station) : s_fp7Peer.pid;   // 0237: whichever PC is at that station
++			who = WpWhoOf(nr, station, at);
++			const RbFp7Peer* pp = RrOn() ? RrPeerOfPidLocked(at) : &s_fp7Peer;
+ 			if (who == WpWho::Own && s_fp7OwnMiiOk)
+ 				memcpy(mii, s_fp7OwnMii, 0x60), ok = true;
+-			else if (who == WpWho::Peer && s_fp7Peer.hello && s_fp7Peer.miiOk)
+-				memcpy(mii, s_fp7Peer.mii, 0x60), ok = true;
++			else if (who == WpWho::Peer && pp && pp->hello && pp->miiOk)
++				memcpy(mii, pp->mii, 0x60), ok = true;
+ 		}
+ 		const uint32 e = WpKind(nr, station, 1), p = memory_readU32(e), n = memory_readU32(e + 4);
+ 		if (ok && RbFp4Mapped(p, 0xE4) && n >= 0x5C + 0x60 && !memory_readU8(e + 9))

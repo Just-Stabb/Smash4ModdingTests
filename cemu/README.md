@@ -4,10 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0236 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0237 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
-  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143, and run 86's crash family's fix (run 72's draw path by default for host / join, NU's command manager's update nodes retired once, the faces' measurement at the DMA'd block), 0144, and run 88's countdown without lockstep (the start held until a stable round trip and agreed, the auto delay decided there), 0145, and run 89's N13C crash fix (the effect manager's end marker kept off the pending display lists, the GPU's indirect buffers checked, the GPU waits bounded), 0146, and the friend kit for run 91 (two PCs over a VPN: each side's own controller, the results screen confirming only the local player, the hello's exe and mod files check, run 90's bad GPU call cut at its list's end), 0147; 0148 - 0227 each in its own section below; and two optimizations ported from Cemu-Poyo (`AlephZeroChill/Cemu-Poyo`, MPL 2.0, credited in `THIRD_PARTY_NOTICES.txt`): more of a re-run pass's draw side skipped, 0228, and the main loop's loop-top order, 0229; and R229 run 3's fix for Sudden Death's lost effects (0182's net at a session's start skipped when the battle carries on), 0230; and the stutter at a match's start and end with the slow-pass diagnostic, 0231; and a player who leaves never hanging the other PC, 0232; and the game paced at an even 60 a second on any refresh rate, 0233; and Cemu-Poyo's AX hold stall breaker, 0234; and Mii Fighters the same on both PCs in a room's rollback battle, 0235; and Smash 4 forced onto the single-core recompiler, the two PCs' setups compared in the room before any match and a match whose rollback can't run on one PC ended on both, 0236).
+  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143, and run 86's crash family's fix (run 72's draw path by default for host / join, NU's command manager's update nodes retired once, the faces' measurement at the DMA'd block), 0144, and run 88's countdown without lockstep (the start held until a stable round trip and agreed, the auto delay decided there), 0145, and run 89's N13C crash fix (the effect manager's end marker kept off the pending display lists, the GPU's indirect buffers checked, the GPU waits bounded), 0146, and the friend kit for run 91 (two PCs over a VPN: each side's own controller, the results screen confirming only the local player, the hello's exe and mod files check, run 90's bad GPU call cut at its list's end), 0147; 0148 - 0227 each in its own section below; and two optimizations ported from Cemu-Poyo (`AlephZeroChill/Cemu-Poyo`, MPL 2.0, credited in `THIRD_PARTY_NOTICES.txt`): more of a re-run pass's draw side skipped, 0228, and the main loop's loop-top order, 0229; and R229 run 3's fix for Sudden Death's lost effects (0182's net at a session's start skipped when the battle carries on), 0230; and the stutter at a match's start and end with the slow-pass diagnostic, 0231; and a player who leaves never hanging the other PC, 0232; and the game paced at an even 60 a second on any refresh rate, 0233; and Cemu-Poyo's AX hold stall breaker, 0234; and Mii Fighters the same on both PCs in a room's rollback battle, 0235; and Smash 4 forced onto the single-core recompiler, the two PCs' setups compared in the room before any match and a match whose rollback can't run on one PC ended on both, 0236; and the With Friends room for 3 - 4 players, 0237).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -58,6 +58,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0234-smash4-hold-audio-stall-breaker.patch` | Ported from Cemu-Poyo's SKIP_DSP stall breaker (MPL 2.0, commit a5ace5d; credited in `THIRD_PARTY_NOTICES.txt`). With the AX hold on (`CEMU_SMASH4_RB_HOLD_AUDIO=1`, a test setting, off by default since 0008), a re-run frame that has run `CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS` (20 ms: a vsync and an AX period; `0` = no limit, as before) gets AX frames until it ends, so a step waiting for one can't hang the batch. With the hold off (the default) nothing changes. `[rb] 0234:` at the install (and in normal play: "nothing to break"), a line per let-through (the first 8, then powers of two) and a 600-frame line with the hold on. Host-side only: no snapshot, game word, wire or hello change. Cemu-Poyo's 50956fc (aborting a restore's abandoned GPU draws) and 23e2293 (thread / alarm graveyards) were looked at and not ported: see 0234's section |
 | `patches/0235-smash4-room-mii-fighters.patch` | The user: "Can you add Mii compatibility to Rollback?" ("if a Mii Fighter is picked in rollback there's a desync on frame 1"). A Mii Fighter's PLAYERINFO entry takes its Mii from this console's own Mii table ([0x102F7350], 0x03012D34 -> 0x033F7F14); the game's own copy of the other station's Mii needs FFL (0x029E9188 -> 0x0377DC00), which never starts in Cemu (no FFLResHigh.dat), so each PC built the other player's Mii Fighter from its own stale entry. Now each PC sends its own player's PLAYERINFO entry ('F' on the room link, in the waiting stage and right before 'S' / 's'); at M1 (phase 9's enter) and the input copy (P1) the other player's Mii Fighter's PLAYERINFO +0x168 - +0x29F (the Mii, id, equipment, specials, custom stats) and the table's entry for its id become its own PC's. A fighter kind that differs: nothing written (a WARNING). This PC's own data put back when the battle ends; the save is never written. No hook (45 code words checked, all or none), nothing in a battle frame: no input delay. No online files needed. `CEMU_SMASH4_ROOM_MII`: `owner` (the default), `game` (as before). `[rm] 0235` lines (the install, each 'F' sent / taken, each match's Mii Fighters, the restore) and a summary line |
 | `patches/0236-smash4-room-check-cpu-mode.patch` | The user, after a field run whose two PCs never got into a match (the guest's own game profile said Multi-core recompiler: its battle ran locally while the host waited for its hello; their mod files and graphic packs differed too): "Force and warn". Cemu runs Smash 4 (USA / EUR / JPN) with the single-core recompiler whatever the game profile says (`ActiveSettings::GetCPUMode`, `Smash4CpuMode.h`; `CEMU_SMASH4_CPU_MODE=profile` keeps the profile's; logged once). In a room the two PCs exchange a room check (`'V'` on the room link: the CPU mode, whether rollback can run, the build, 0147's hashes, the packs, the netplay settings) and each shows what a match would refuse in plain words ("Room: Before you play: ...", again every 10 s until fixed or the room is left). A PC whose rollback can't run in a room match says so at once (`'v'`): the other PC's session is asked to end (0190's Abort) or never starts, both play the battle alone with the reason on screen (no hang). An older build drops both (nothing shown). `CEMU_SMASH4_ROOM_CHECK=off` turns it off. Also a fix to the agreement found in 0236's testing (0158's Sudden Death session on a PC whose hello the other PC's still-open match link answered: the hello sent again, `HELLO_NUDGE_MS`). No hook, no game word, nothing in a battle frame |
+| `patches/0237-smash4-room-for-4.patch` | The user: "Build room for 4" (docs/multiplayer-design.md stage B). The With Friends room takes up to 4 PCs in normal play (`CEMU_SMASH4_ROOM_SIZE` 2 - 4, 4 by default; 2: 0236's room exactly): the room in iroh's mesh mode (every PC connected to every other), the host's first guest still 0183's room link (`IrohRoom::SetPipePeer`, `Mesh::Options::muxOf`) and a room link of its own for every other pair (`Smash4RoomN.inl`). The hello's `0xB7` tail; the host admits its guests (an older build only as the only guest; full at 4; `'X'` with the reason), a friend who joins during a match waits for its end; the game's messages by station, per-sender inboxes, held while a room match plays on the rollback session; `'S'` with the PCs in port order and the room's nonce, every guest's `'s'`, `'E'` / `'Q'` / `'C'` / `'d'` / `'v'` / `'P'` to all; the battle a GekkoNet session of N over the room's links (each PC its own input delay; each other player on its port's stand-in); a player who leaves mid-match stands still (GekkoNet's leave), the game's "a player left" after the battle; the room closes when the host leaves. No hook, no game word, nothing added to a battle frame |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -12942,6 +12943,114 @@ Not verified (needs the game, two PCs):
 - With `CEMU_SMASH4_CPU_MODE=profile` and a multi-core profile on one PC, the other PC shows the can't-run message in the room. At a
   match both PCs show "No rollback netplay this match: ...", play the battle alone and reach the results with no wait.
 - Against a build before 0236: no message, and the match as before.
+
+### 0237: the With Friends room for 3 - 4 players (`CEMU_SMASH4_ROOM_SIZE`; the user: "Build room for 4")
+
+Stage B of `docs/multiplayer-design.md`, in normal play (no bat). Until 0236 the friends' room took one guest: the host's iroh room
+held one connection and the room link (0183's `RoomLink` on the run's mux) was the only other PC. The user's decisions (§9 there): a
+4-player free-for-all first; a player who leaves mid-match stands still; the room closes when the host leaves; each PC its own input
+delay, the lowest for it ("keeping delay as low as possible is very important"); "Keep the rules with the host", updated every match;
+on the results each player confirms only for themselves; nothing ever dumped from a console, nothing sent to Nintendo or Pretendo.
+
+What it does (`Smash4RoomN.inl`, new; the hooks it uses are 0183 - 0236's: no new exe site):
+- **`CEMU_SMASH4_ROOM_SIZE`** 2 - 4, **4 by default** (0216's friends' mode on): the room takes up to that many PCs. 2 is 0236's room
+  exactly (no new word on the wire, the iroh room not in mesh mode). Read with 0189's settings (`RmmAfterNetSettings`).
+- **The room in iroh's mesh mode** (`maxPeers` = size - 1; 0173 / 0220's `Smash4Net::Mesh`, its players the room's size): a guest
+  dials the host's code (from the host's presence, as 0216 - 0223); the host hands every guest the others' codes; each pair connects.
+- **"Remote 0"** stays 0183's room link with all its globals, messages and two-PC paths: on a guest, its link to the host; on the host,
+  its first guest. `IrohRoom::SetPipePeer` (new) points the host's own `Pipe` at that guest's connection, so the run's mux
+  (`s_fp7Mux`) reads it alone; `Mesh::Options::muxOf` (new) hands the mesh that same mux for that connection (`Mesh` attaches its
+  channel 3 there), and every other connection gets the mesh's own mux. When remote 0's connection ends, the next guest to come is
+  the new remote 0 (`RrPipeCheckLocked`, 0216's relink).
+- **Every other PC ("an extra")**: a `RoomLink` on channel 4 of its connection's mux, with its own hello, inbox, leave, `'s'`, `'E'`,
+  `'C'` and stage plan (`RrRemote`, 3 of them).
+- **The hello's third tail** (after 0196's; an older reader takes its 21 bytes and stops): `0xB7`, the version, the flags (bit 0 this
+  build takes a room of 3 - 4; from the host: bit 1 admitted, bit 2 a match is under way, bit 3 refused), the room's size, the mesh slot.
+- **Admission** (the host): a guest whose hello says it is in this room is admitted when it is the only guest (any build: 0236's room),
+  or when every PC is 0237 or later and the room has space. Refused, with `'X'` and the reason (on the guest's screen "couldn't join
+  the friend's room: ..." and on the host's "... couldn't join your room: ..."): a build before 0237 when a guest is in already, a 0237
+  PC when a pre-0237 guest is in, a fifth PC ("the room is full (4 PCs)"). A refused guest's link isn't "together" (`RbFp7Together`),
+  so its game's join runs out as the game's couldn't-join. The friends' list shows the host's room with its code while it has space
+  (`FriendsRoomInvite`: waiting or connected), **full** at the size or with a pre-0237 guest in (`FriendsRoomFull`).
+- **A friend who joins during a room match** waits in the room until it ends (the host's hello says so: bit 2; the guest's pending
+  Join has no time limit while it is set, and its screen says "the room's match is under way: you join when it ends"), then is
+  admitted and joins as the game's own join.
+- **The game's messages** (`HLE_Fp6Send`): to all (flags 4) to every PC of the room; to the host (flags 2) to remote 0 only; to a
+  station to that PC (0183 kept a third station's on this PC). **Per-sender inboxes**: each extra's messages are delivered at
+  lib::net's update after remote 0's, with 0191's retry and join wait; its leave through `RbFp7DoLeave` (0192's, without the probe's
+  lock as 0232). **The session block** (`RbFp6MakeImage`) lists the host first, a guest itself second, then the room's other PCs.
+- **A room match of 3 - 4**: the host's `'S'` carries a tail (`0xB7`, n, the PCs in port order: the host, then the guests by mesh
+  slot; the room's nonce): each guest gets it on its own link with that link's epoch; the seed is `RoomSeed(host seed, nonce, k)`,
+  the same for all; `stable` 0 (no 0189 preset: each PC's own delay, 0145's hold on its links: 0220's `HoldDelay`). A guest answers
+  "no session" (`REPLY_NO_SESSION`) when it isn't in the 'S' or isn't linked to a PC of it. The host's state 9 waits for **every**
+  guest's `'s'` (`RrRepliesLocked`); `'E'`, `'Q'`, `'C'`, `'d'` (0188's biome decision), `'v'` (0236) and the stage plan `'P'` (0195)
+  go to every PC of the room. The battle is a **GekkoNet session of N over the room's links** (`RrSessionCfg`: `peerMuxes` by port,
+  `localSlot` this PC's port, `mesh=` / `slot=` in the hello; the rules taken from the host only), with 0220's arrays of 4, AgreedAll,
+  ports and per-PC delays. Each other PC's player goes on the stand-in of its port (`RrFixPads`: its station's PLAYERINFO slot,
+  NETROOM `+0x1166F`, pad index = `Smash4Net::PortPad`), before the battle's input copy (0192's P1) and checked at the session's start;
+  0197's `'C'` arms every other PC's controls and name tag (`RrApplyC`). Cemu makes the virtual Controllers 2 - 4 (0220's) for the
+  stand-ins.
+- **While the room match plays on the rollback session**, every PC's game messages and leaves wait (NETROOM is in a restored region,
+  §10.1 of the design doc): delivered at the first lib::net update after it.
+- **A leave mid-match**: the others play on (GekkoNet's leave: the leaver's fighter stands still from the frame the PCs agree on, 0173
+  / 0220), not 0190's `Abort`; the game's own "a player left" (NETROOM's station left) after the battle. Only when no other PC of the
+  match is left does the session end (0190's, as two PCs). The host's `'S'` waiting for a PC that left is dropped and sent again at
+  the next state 7.
+- **The host leaving**: the room closes (§9 Q6): the guests' game shows its own "the host left" error after the battle (0183's
+  `-0x3EB`), each guest's connections close (0216's guest-out timer).
+- **0194's "back to the select alone"** watches the away PC's station's flags only (`RrOther20`), not every other station's.
+- **The plates (0225)**: every other PC's name and Mii from its own hello (`RrStationPidLocked`).
+
+What was read: nothing new in the exe. The design doc's §10.1 readings (0220, both exes) are what 0237 relies on: the start sync has no
+station-count check (a station leaving doesn't end a battle by itself), 0x029E450C "a player left" has no phase test, NETROOM is in a
+restored region (so the inbox is held during a rollback session), the select's place -> station map is general for 4.
+
+Approximations and not done (each written in the code too):
+- **0188's Minecraft biome request** is taken from the host's and remote 0's picks only; the decision (`'d'`) goes to every PC, so
+  every PC plays the same biome.
+- **0196's profile pictures** come from remote 0 only (an extra's `'I'` datagrams are drained): the other plates show the Mii.
+- **0235's Mii Fighter entries (`'F'`)** of the extras aren't taken: a Mii Fighter of a third or fourth PC isn't written.
+- **0194's away set** is one PC (the last that went back alone).
+- **0236's room check** (`'V'`) compares with remote 0 only (an extra's is logged); its `'v'` (can't run rollback) goes to all and
+  ends the whole match.
+- **0200's R1** (a battle refused at its first frame) and E1's word cap with 4 entries weren't changed or read; 0198's H3 / 0205's R2
+  are already a permutation (own-first numbering) and weren't changed; 0230's Sudden Death with 3 - 4 not checked.
+- The room's own invite while the iroh room is in mesh mode is counted from the PCs together and the connections up; two friends
+  joining at the same moment can both connect, the later one is refused as full.
+
+Checked here (0237):
+- The chain 0101 - 0237 (133 patches, `LC_ALL=C` order) applies on a fresh clone at `29f2f1f` (`git apply --whitespace=nowarn`), its
+  `src/` identical to the tree the patch was made from.
+- `rollback_store_test` on the fresh tree, run alone: all passed, twice (116 s and 114 s), 0 `FAIL` lines; every earlier test as it
+  was (with the default size 4 the earlier friends' room tests see 0236's room: their room has no mesh). `TestRoomN0237` (this PC hosts
+  on the probe; remote 0 and the other PCs as `Fp7Other` over room links of their own on Mux pairs, the tests' connections in place of
+  the mesh's): the hello's and `'S'`'s tails both ways (none: as before, the bytes before them unchanged); admitted: the only guest, a
+  room of 3, of 4; refused: a pre-0237 build (`'X'` "... is before 0237"), a fifth PC (`'X'` "the room is full (4 PCs)", its hello's bit
+  3); the session block's 4 members; to-all messages at every PC, a station's at that PC only; another PC's message delivered at
+  lib::net's update; `'S'` at every guest with the 4 PCs in port order, the nonce, its own link's epoch, one seed; the replies (none,
+  all, one refused); the mark; the session's config (4 muxes by port, this PC port 1, `mesh=4`); no 0189 delay preset; held while the
+  session plays; a PC leaving mid-match: the other two play on, its station left only after the battle; a friend joining mid-match waits
+  (its hello's bit 2), then admitted; the last other PC leaving ends the session; the guest's side (admitted / wait / busy / refused,
+  `'X'`, a new Join forgets it, a pre-0237 host: 0216's join, the `'S'` check); the summary line; `CEMU_SMASH4_ROOM_SIZE=2`: no tail,
+  nothing forwarded.
+- `iroh_link_test` (built against the tree's `Smash4Net.cpp` and an already built `libsmash4_iroh.a` of `tools/iroh_spike`, which 0237
+  doesn't change; the local relay): all passed. `TestMeshMuxOf0237(3)` / `(4)` (in memory, 2 % lost, 5 % reordered): each PC's run's mux
+  handed in by `muxOf` for remote 0's connection; every slot linked, remote 0's slot the run's mux; a room link on each pair (3 / 6)
+  with 40 messages each way in order; a 400-frame battle of 3 / 4 on the meshes' muxes: the same states on every PC, no desync (659 /
+  792 loads, 1315 / 2847 frames on a prediction). The real iroh mesh (3 rooms): the host's `Pipe` reads no connection until
+  `SetPipePeer`, a guest's is its host's, a guest's `SetPipePeer` ignored.
+- `net_mapping_test`: all passed. `Smash4Net.cpp` compiles with `-Wall -Wextra` with no warning; the store test's translation unit
+  (`Smash4Probe.cpp` and the `.inl` files) with `-Wall -Wextra -fsyntax-only`: no warning in 0237's lines.
+- `check_gameplay_sites.py` on cross_f v288, be400445 and the Yuya build's exe: 0 of 3676 sites differ; `check_loaded_words.py`: 3001
+  words, 0 ERROR on all three (0237 adds no exe site). `tools/bat_paren_check.py cemu`: 311 bats, 0 ERROR (no bat changed: 0237 is
+  normal play).
+
+Not seen here (needs the game: 3 Cemus on one PC, then 3 - 4 PCs):
+- The game's room with 3 - 4 stations over the bridge: the joins (0x8D / 0x8E per guest), the select's panels, the stage choice with 3
+  - 4 picks, the waiting stage's gate, the battle's places and controllers on every screen, the results, a rematch, a quit to the
+  select, a leave in the select and mid-match, the host's leave.
+- Whether the host's NETROOM takes a join (0x8D) while a battle runs (held here until it ends).
+- The frame times of 4 fighters with 3 remotes on the slower PC (§4 of the design doc).
 
 ## Updating the base
 

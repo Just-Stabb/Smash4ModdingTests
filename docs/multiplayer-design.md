@@ -1,7 +1,8 @@
 # Online matches of 3 - 4 players: audit and design (2026-12-14)
 
 Status: **stage 0 read and stage A1 built in 0220** (§10: the readings with their addresses, what A1 built, the measuring run the
-user makes); the rest is design. Base: patches 0101 - 0209 (5703995). This page also takes into account two patches still
+user makes); **stage B built in 0237** (§10.4: the With Friends room for 3 - 4 in normal play, what it does, what is approximated);
+the rest is design. Base: patches 0101 - 0209 (5703995). This page also takes into account two patches still
 being built while it was written: 0212 (each PC keeps its own 60 fps) and 0213+ (Friend Codes: `docs/friend-codes.md` on that branch).
 It brings `docs/rollback-4p.md` up to date. That page was written at 0173, before the With Friends room existed (0183 - 0209). Its
 stage 1 (the net core: an iroh mesh, GekkoNet with N players, the host's match hub) is built in 0173. Its stages 2 - 4 assumed the F2 - F4
@@ -563,6 +564,13 @@ Host migration (5.3), a CPU taking over a leaver (§9 Q5), dropping a desynced P
 - Q6: **the room closes when the host leaves** (no host migration).
 - Q8: **the input delay is one per PC, the lowest for each** (each PC its own delay from its own round trips: 0220).
 
+**Taken as defaults for stage B (0237; the user can change any of them):** Q1 up to 4 (3 works too; `CEMU_SMASH4_ROOM_SIZE`, 4 by
+default); Q7 a friend joining while a match runs waits in the room until it ends; Q9 a desync ends the match for everyone, the PC
+that found it named (0220's `'Z'`); Q10 guests who aren't friends of each other still link directly in the iroh mesh; Q11 only the
+host's friends may join (they get its code with its presence); Q12 no CPUs in the rooms; Q13 each player confirms only for
+themselves, Loser's Pick by the game's own rule; Q14 Player Random uniform over the picks (0195's F2); each player picks their own
+fighter. Q2 - Q4 (teams, spectators) are stage C / D.
+
 The questions still open:
 
 1. **Max players**: 4 (the game's own limit: 4 stations, 4 KPAD channels, "full" at 4). 3 first, then 4, or straight to 4?
@@ -686,3 +694,29 @@ correctness run, not timing), then on 2 PCs (2 + 1 Cemus), then on 3 - 4 PCs; ea
 the players on the right places and controllers on every screen, every frame the same (no desync), a leave (one guest closes Cemu
 mid-match: its fighter stands still on the others), the 0212 / 0220 lines (lost vsyncs, catch-ups, waits at the window, frames ahead per
 player) per PC.
+
+### 10.4 What B built (0237)
+
+The With Friends room for 3 - 4 players in normal play (no bat): `cemu/README.md` "0237" has every detail and check. In short:
+- `CEMU_SMASH4_ROOM_SIZE` 2 - 4 (4 by default; 2 is 0236's room exactly). The room is iroh's mesh mode; the host's first guest stays
+  0183's room link ("remote 0", every two-PC path unchanged: `IrohRoom::SetPipePeer`, `Mesh::Options::muxOf`); every other pair has
+  a room link of its own on its connection's mux.
+- The hello's tail `0xB7` (the room's size, the mesh slot, the host's word: admitted / wait / refused); the host admits the only guest
+  (any build) or 0237 guests while there is space; `'X'` says why a PC is refused (an older build in a room of 3 - 4, full at 4); a
+  friend who comes during a match waits for its end. The friends' list shows the room with its code while it has space, full at 4.
+- Routing by station (to all, to the host, to one station); per-sender inboxes and leaves; the session block's 4 members; NETROOM
+  messages and leaves held while a room match plays on the rollback session (§10.1: NETROOM is restored).
+- `'S'` with the PCs in port order and the room's nonce, each guest on its own link's epoch, the same seed; every guest's `'s'`;
+  `'E'`, `'Q'`, `'C'`, `'d'`, `'v'`, `'P'` to all. The battle: a GekkoNet session of N over the room's links (0220's arrays, ports,
+  per-PC delay, the pacing on the least advantage); each other PC's player on its port's stand-in before the input copy; `'C'` for
+  every other player's controls and name tag.
+- A leave mid-match: GekkoNet's leave (the fighter stands still), the game's "a player left" after the battle; the session ends only
+  when no other PC of the match is left. The host leaving: the room closes after the battle.
+- Approximated (README): 0188's biome request from the host's and remote 0's picks (the decision to all); 0196's pictures and 0235's
+  Mii Fighter entries from remote 0 only; 0194's away set of one PC; 0236's `'V'` compared with remote 0 only; 0200's R1, E1's word
+  cap with 4 entries and 0230's Sudden Death with 3 - 4 not changed or read.
+- No exe site added (0 of 3676 differ on the three exes).
+
+What the user runs first: 3 Cemus on one PC (each in its own folder with a `portable` folder, each its own Friend Code, all friends
+of the host; a correctness run, not timing), then 3 - 4 PCs: Create Room on one, Join on the others; a few matches; a leave in the
+select and mid-match; the host's leave; Save logs on every PC.
