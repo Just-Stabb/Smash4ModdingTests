@@ -313,12 +313,15 @@ game's own With Friends.
 3. **To join**: Online > With Friends, pick the friend who is in a room, **Join**. Nothing to type: the room's code comes with your
    friend's status (only friends who added each other get it). If the game says it couldn't join, your friend's room is full, or it
    didn't answer in 30 seconds: try again, or ask them to make a new room. If the room is in a match when you join, you wait in the
-   room ("the room's match is under way: you join when it ends") and join when it ends. Everyone in a room of 3 - 4 needs this build
+   room ("the room's match is under way: you join when it ends") and join when it ends. Two friends can join at the same moment: both
+   get in while the room has space. Everyone in a room of 3 - 4 needs this build
    (0237 or later): a friend with an older build can only join a room where they are the only guest (otherwise their game can't join, and the
    host's screen says why).
 4. Your friends in the list have their own names, Miis and greetings (the greeting from their save's profile). Only friends who are
    online show there.
 5. **A room of 3 - 4 players** (patch 0237) is a free-for-all: each player picks their own fighter, the host's rules for everyone.
+   Every player's profile picture is on their plate, every Mii Fighter is the one its player made, and the "Before you play" setup
+   check names the player whose setup differs from yours.
    Each PC has its own input delay (the lowest its connections allow; your lobby setting still works for your PC). A player who leaves
    during a match stands still until it ends; when the host leaves, the room closes. `CEMU_SMASH4_ROOM_SIZE=2` in
    `smash4_rollback.ini` makes your rooms take one guest, as before 0237 (3 or 4: up to 3 or 4 players).

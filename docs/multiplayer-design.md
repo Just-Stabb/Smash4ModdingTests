@@ -712,9 +712,18 @@ The With Friends room for 3 - 4 players in normal play (no bat): `cemu/README.md
   every other player's controls and name tag.
 - A leave mid-match: GekkoNet's leave (the fighter stands still), the game's "a player left" after the battle; the session ends only
   when no other PC of the match is left. The host leaving: the room closes after the battle.
-- Approximated (README): 0188's biome request from the host's and remote 0's picks (the decision to all); 0196's pictures and 0235's
-  Mii Fighter entries from remote 0 only; 0194's away set of one PC; 0236's `'V'` compared with remote 0 only; 0200's R1, E1's word
-  cap with 4 entries and 0230's Sudden Death with 3 - 4 not changed or read.
+- Every PC of the room as the room link's PC is: 0235's Mii Fighter entries (`'F'`) from and to every PC, kept by its sender;
+  0196's profile pictures over each PC's own link, kept by its player id (all 4 plates); 0236's room check with every PC (its message
+  names the PC); 0188's biome request from every guest (the draw over every PC that picked the stage); 0194's away PCs each on its own.
+- 0200's R1 for N: a PC's refusal (`'E'` 0xFD) makes every PC of the match refuse it too (the game's communication error, the room
+  left). E1 with 4 entries: every take is between two PCs (the host from each guest, a guest from the host), the swapped mark spread
+  to the other players' entries; the cap (96 words a take) against the field's most (7 words, kit 0207): at most 28 even with all four
+  entries at that. Sudden Death: a new session of N over the same links.
+- Two friends joining at the same moment both get in while there is room (admitted one after the other, counting the PCs admitted;
+  the game takes two joins at once). The host's iroh room keeps one spare connection: a friend who comes while a refused PC still
+  holds its connection, or with the room full, waits for a mesh slot (the mesh frees a leaver's slot first and looks at a waiting
+  connection again each pump; a slot's new guest gets its roster).
+- Approximated (README): a Sudden Death after a PC of the match left has no netplay (a mesh session can't start with a player gone).
 - No exe site added (0 of 3676 differ on the three exes).
 
 What the user runs first: 3 Cemus on one PC (each in its own folder with a `portable` folder, each its own Friend Code, all friends

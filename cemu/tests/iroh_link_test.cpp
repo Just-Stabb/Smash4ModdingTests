@@ -1962,6 +1962,87 @@ static void TestMeshLeave()
 		"frame, no desync\n");
 }
 
+// 0237: a friend that comes with every slot taken waits and takes the first one free (the friends' room's spare iroh connection); one that
+// comes in the same pump as a leaver's connection ends takes the leaver's slot (before: left alone for good, "came with the room full")
+static void TestMeshSlotWait0237()
+{
+	MemNet net;
+	std::vector<PeerNet*> nets;
+	nets.push_back(net.Add(4));                        // the host: its players' connections and one spare (RrIrohPeers)
+	for (int i = 1; i < 5; i++)
+		nets.push_back(net.Add(5));                    // (the in-memory net counts closed connections too)
+	size_t from;
+	{
+		std::lock_guard<std::mutex> l(s_meshLogMu);
+		from = s_meshLog.size();                       // (this test's lines from here)
+	}
+	std::vector<std::unique_ptr<Mesh>> m;
+	for (size_t i = 0; i < 4; i++)
+	{
+		Mesh::Options o;
+		o.host = i == 0;
+		o.players = 3;
+		const std::string tag = "w" + std::to_string(i);
+		m.push_back(std::make_unique<Mesh>(nets[i], o, [tag](const std::string& line) {
+			std::lock_guard<std::mutex> l(s_meshLogMu);
+			s_meshLog.push_back(tag + ": " + line);
+		}));
+	}
+	std::vector<bool> pumped = { true, true, true, true };
+	auto pumpUntil = [&](const std::function<bool()>& cond, int ms) {
+		return WaitFor([&] {
+			for (size_t i = 0; i < m.size(); i++)
+				if (pumped[i])
+					m[i]->Pump();
+			return cond();
+		}, ms);
+	};
+	auto logged = [&](const std::string& what) {
+		std::lock_guard<std::mutex> l(s_meshLogMu);
+		return (int)std::count_if(s_meshLog.begin() + (std::ptrdiff_t)from, s_meshLog.end(), [&](const std::string& x) {
+			return x.find(what) != std::string::npos;
+		});
+	};
+	// a room of three: the host, A (slot 1), B (slot 2)
+	MemJoin(net, 1);
+	CHECK(pumpUntil([&] { return m[1]->LocalSlot() == 1; }, 15000));
+	MemJoin(net, 2);
+	CHECK(pumpUntil([&] { return m[2]->LocalSlot() == 2; }, 15000));
+	// C comes with the room full: it waits (said once), no slot
+	MemJoin(net, 3);
+	pumpUntil([] { return false; }, 300);
+	CHECK(m[3]->LocalSlot() == -1 && m[0]->PeerOfSlot(1) == 0 && m[0]->PeerOfSlot(2) == 1);
+	CHECK(logged("w0: [net] 0173: connection 2 came with the room full (3 players): it waits for a free slot") == 1);
+	// B leaves: C takes its slot
+	net.nodes[2]->Close();
+	pumped[2] = false;
+	CHECK(pumpUntil([&] { return m[3]->LocalSlot() == 2 && m[0]->PeerOfSlot(2) == 2; }, 15000));
+	CHECK(logged("w0: [net] 0173: player 3's connection ended") == 1 && logged("w0: [net] 0173: player 3 joined (connection 2)") == 1);
+	// C's connection ends and D's comes before the host's next pump: D takes the slot in that one pump
+	m.push_back(nullptr);
+	pumped.push_back(false);
+	{
+		Mesh::Options o;
+		o.host = false;
+		o.players = 3;
+		m[4] = std::make_unique<Mesh>(nets[4], o, [](const std::string& line) {
+			std::lock_guard<std::mutex> l(s_meshLogMu);
+			s_meshLog.push_back("w4: " + line);
+		});
+	}
+	net.nodes[3]->Close();
+	pumped[3] = false;
+	MemJoin(net, 4);
+	m[0]->Pump();
+	CHECK(m[0]->PeerOfSlot(2) == 3 && logged("w0: [net] 0173: player 3 joined (connection 3)") == 1);
+	pumped[4] = true;
+	CHECK(pumpUntil([&] { return m[4]->LocalSlot() == 2 && m[1]->LocalSlot() == 1 && m[0]->Ready() && m[1]->Ready() && m[4]->Ready(); },
+		15000));                                       // (its roster sent although the slot's last one had the same bytes)
+	CHECK(logged("came with the room full") == 1);
+	printf("0237: a friend that came with the room full waited and took the slot its leaver freed; one that came in the leaver's own pump "
+		"took its slot at once, its roster sent though its slot's last one had the same bytes\n");
+}
+
 // a desync between three players: the others name the player whose checksum differs
 static void TestMeshDesync()
 {
@@ -2278,6 +2359,7 @@ int main()
 	TestMeshMuxOf0237(3);                              // 0237
 	TestMeshMuxOf0237(4);
 	TestMeshLeave();
+	TestMeshSlotWait0237();                            // 0237
 	TestMeshDesync();
 	{
 		SimLink sim;                                   // 0220
