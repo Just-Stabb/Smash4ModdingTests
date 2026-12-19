@@ -1,0 +1,133 @@
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 7e77dd14..1b1cb60d 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -5387,9 +5387,64 @@ namespace Smash4Probe
+ 		}
+ 	}
+ 
++	// 0234 (ported from Cemu-Poyo's SKIP_DSP stall breaker, a5ace5d, MPL 2.0): with the AX hold on (CEMU_SMASH4_RB_HOLD_AUDIO=1, a
++	// test; off by default since 0008) no AX frame is queued while a batch re-runs frames, so a re-run step that waits for one (the
++	// sound engine's stop / fence wait, Poyo's 0x033EBCC8 in v304) would wait for good. Once a re-run frame has run
++	// CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS (20: a vsync and an AX period, 16.67 + 3 ms; 0: no limit, the hold as before) the hold lets AX
++	// frames through until that frame ends; AXOut_update's own timer queues one frame at a time, so no burst follows. Host-side only:
++	// AX frames come in real time in every pass with the hold off, the default, which this patch leaves as it was.
++	static uint32 s_rbHaMaxMs = 20;
++	static std::atomic<sint64> s_rbHaFrameNs{ 0 };       // the logic thread: when the current re-run frame began (the restore, each frame end)
++	static std::atomic<uint64> s_rbHaFrameId{ 0 };       // bumped with it
++	static std::atomic<uint64> s_rbHaTripId{ 0 };        // the frame whose hold was last let through (counted once)
++	static std::atomic<uint64> s_rbHaTrips{ 0 }, s_rbHaTripsAll{ 0 }, s_rbHaThrough{ 0 }, s_rbHaThroughAll{ 0 }, s_rbHaHeldCalls{ 0 };
++	static std::atomic<sint64> s_rbHaWorstNs{ 0 };       // the longest re-run frame seen by a let-through (since the last line)
++
++	static void RbHaFrameStart()                     // the logic thread: a re-run frame begins (the restore, or a re-run frame's end)
++	{
++		s_rbHaFrameNs.store(NowNs(), std::memory_order_relaxed);
++		s_rbHaFrameId.fetch_add(1, std::memory_order_release);
++	}
++
+ 	bool HoldAudio()
+ 	{
+-		return s_rbRerun && s_rbHoldAudio;
++		if (!s_rbRerun || !s_rbHoldAudio)
++			return false;
++		if (!s_rbHaMaxMs)
++			return true;                              // 0234 off: the hold as 0007 made it
++		const uint64 id = s_rbHaFrameId.load(std::memory_order_acquire);
++		const sint64 el = NowNs() - s_rbHaFrameNs.load(std::memory_order_relaxed);
++		if (el < (sint64)s_rbHaMaxMs * 1'000'000)
++		{
++			s_rbHaHeldCalls.fetch_add(1, std::memory_order_relaxed);
++			return true;
++		}
++		s_rbHaThrough.fetch_add(1, std::memory_order_relaxed);
++		sint64 w = s_rbHaWorstNs.load(std::memory_order_relaxed);
++		while (el > w && !s_rbHaWorstNs.compare_exchange_weak(w, el, std::memory_order_relaxed))
++			;
++		if (s_rbHaTripId.exchange(id, std::memory_order_acq_rel) != id)
++		{
++			const uint64 n = s_rbHaTrips.fetch_add(1, std::memory_order_relaxed) + s_rbHaTripsAll.load(std::memory_order_relaxed) + 1;
++			if (n <= 8 || (n & (n - 1)) == 0)
++				Log("[rb] 0234: the AX hold let through: re-run frame {} has run {:.1f} ms (CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS={}); AX frames come "
++					"until it ends, so a wait for one in the step ends (count {})", s_frame + 1, el / 1e6, s_rbHaMaxMs, n);
++		}
++		return false;
++	}
++
++	static void RbHaLog(const char* when)            // 0234: the 600-frame and session-end line (only with the hold on)
++	{
++		const uint64 trips = s_rbHaTrips.exchange(0), through = s_rbHaThrough.exchange(0), held = s_rbHaHeldCalls.exchange(0);
++		const sint64 worst = s_rbHaWorstNs.exchange(0);
++		s_rbHaTripsAll += trips;
++		s_rbHaThroughAll += through;
++		if (!s_rbHoldAudio)
++			return;
++		Log("[rb] {} session {} frame {}: 0234: the AX hold (CEMU_SMASH4_RB_HOLD_AUDIO=1{}): AX update calls held {}; re-run frames let "
++			"through {} ({} calls, the longest frame at its let-through {:.1f} ms); in the session {} frames, {} calls", when, s_sessionIndex, s_frame,
++			s_rbHaMaxMs ? fmt::format(", let through after {} ms", s_rbHaMaxMs) : std::string(", no limit: CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS=0"),
++			held, trips, through, worst / 1e6, s_rbHaTripsAll.load(), s_rbHaThroughAll.load());
+ 	}
+ 
+ 	static void RbAddRegion(const char* name, uint32 start, uint32 end, const char* why)
+@@ -21523,6 +21578,7 @@ namespace Smash4Probe
+ 		s_frame = p0 - 1;                             // the main loop goes on as after step p0 - 1
+ 		s_rbSkipClose = true;                         // ... whose checksum the first run already took
+ 		s_rbRerun = true;
++		RbHaFrameStart();                             // 0234: the first re-run frame's start
+ 		s_rbFromFrame = p0;
+ 		s_rbToFrame = K;
+ 		RbXsAtBatchStart();                           // 0228: what the batch's re-run passes skip
+@@ -22042,6 +22098,8 @@ namespace Smash4Probe
+ 	                                                     // 0229: the loop-top order ("looptop=on" when applied,
+ 	                                                     // a mix refused by the key as 0145's countdown; off,
+ 	                                                     // a 0228 PC plays with a 0229 one): still 0101-0206
++	                                                     // 0234: the AX hold's stall breaker (host-side, with
++	                                                     // the test's hold only; no key): still 0101-0206
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -30960,6 +31018,7 @@ namespace Smash4Probe
+ 		RbGpuWriteLog("end of");                      // 0039
+ 		RbDrawWaitLog("end of");
+ 		RbXsLog("end of");                            // 0228
++		RbHaLog("end of");                            // 0234
+ 		RbPresentLog("end of");                       // 0040
+ 		RbFxBindLog("end of");
+ 		RbSoLog("end of");                            // 0041
+@@ -31310,6 +31369,7 @@ namespace Smash4Probe
+ 			RbGpuWriteLog("every 600 frames:");      // 0039
+ 			RbDrawWaitLog("every 600 frames:");
+ 			RbXsLog("every 600 frames:");            // 0228
++			RbHaLog("every 600 frames:");            // 0234
+ 			RbPresentLog("every 600 frames:");       // 0040
+ 			RbFxBindLog("every 600 frames:");
+ 			RbSoLog("every 600 frames:");            // 0041
+@@ -31454,6 +31514,9 @@ namespace Smash4Probe
+ 		// 0010: rewind: effects are in the snapshot, re-runs make them again and are checked against the first run (0111: the only
+ 		// way; CEMU_SMASH4_RB_EFFECTS=rewind is still accepted, dedupe / duplicate and CEMU_SMASH4_RB_KILL are removed settings)
+ 		s_rbHoldAudio = SettingOn("CEMU_SMASH4_RB_HOLD_AUDIO");  // 0008: off by default (re-runs are whole passes, in real time)
++		s_rbHaMaxMs = 20;                             // 0234: the hold's stall breaker (0: no limit)
++		if (ParseEnv("CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS", v))
++			s_rbHaMaxMs = std::min<uint32>(v, 10000);
+ 		s_rbSharedEx = !Setting("CEMU_SMASH4_RB_SHARED") || !IEq(Setting("CEMU_SMASH4_RB_SHARED"), "keep");
+ 		s_rbSkipForeign = !Setting("CEMU_SMASH4_RB_SKIP_FOREIGN") || SettingOn("CEMU_SMASH4_RB_SKIP_FOREIGN");
+ 		s_rbAttribFrames = 3;
+@@ -37767,6 +37830,10 @@ namespace Smash4Probe
+ 			s_rbHoldAudio ? "on" : "off", s_rbAttribFrames, s_rbAttribFirst, s_rbAttribEvery, RB_STEP_RET_SITE, retOk ? "on" : "MISSING",
+ 			s_rbDrawEx ? "left out" : "restored", [] { std::string p; for (auto& n : s_rbParkNames) p += (p.empty() ? "" : ", ") + n; return p.empty() ? std::string("none") : p; }(),
+ 			s_rbParkMs, s_rbParkAnyWait ? "" : ", only waits on the game's own objects count");
++		Log("[rb] 0234: the AX hold's stall breaker (CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS={}; Cemu-Poyo's SKIP_DSP stall breaker, MPL 2.0): {}", s_rbHaMaxMs,
++			!s_rbHoldAudio ? "nothing to break: the AX hold is off (CEMU_SMASH4_RB_HOLD_AUDIO=0, the default), AX frames come in re-run passes as in live ones"
++			: s_rbHaMaxMs ? fmt::format("the AX hold is on (CEMU_SMASH4_RB_HOLD_AUDIO=1): a re-run frame that runs {} ms or more gets AX frames until it ends",
++				s_rbHaMaxMs) : std::string("the AX hold is on (CEMU_SMASH4_RB_HOLD_AUDIO=1) without a limit (CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS=0): as before 0234"));
+ 		if (s_rbMode == RB_NET && Smash4Net::IsPeer(s_netCfg.kind))
+ 			Log("[net] 0232: {}", RbPgText());       // (a peer gone in a wait)
+ 		if (s_rbMode == RB_NET && Smash4Net::IsGame(s_netCfg.kind))
+@@ -38287,6 +38354,8 @@ namespace Smash4Probe
+ 			return;
+ 		}
+ 		s_frame++;
++		if (s_rbRerun)
++			RbHaFrameStart();                         // 0234: the next re-run frame's start
+ 		s_padIndex = 0;
+ 		s_vreadsInFrame = 0;
+ 		if (s_frame == RB_ST_CHECK_FRAME && !Rb_InRerun())

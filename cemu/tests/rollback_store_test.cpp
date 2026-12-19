@@ -195,7 +195,11 @@
 // 0231: the match's edges (TestEdgeHitches0231: 0142's eviction by a sort, the same blocks in the same order as its scan; the OS-object
 // scan and the mirror's fill on the set-up's threads, the same exclusions and bytes; the mirror made before the battle, kept, taken; the
 // slow-pass diagnostic's lines, its re-run folding, its cap and its summary).
-// Build and run against a Cemu tree with patches 0101-0231 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0235: Mii Fighters in the room's battles (TestMiiFighters0235: each PC's own player's PLAYERINFO entry to the other PC as 'F', ahead of
+// 'S' / 's'; the other PC's Mii Fighter written at M1 as its own PC built it, the two PCs' first-frame fighters the same (without the fix
+// they differ: the field run's desync on frame 1); the restore after the battle, the save untouched; a kind mismatch, a leave mid-select,
+// a late 'F', a non-Mii pick, a bad 'F', a word not as read, CEMU_SMASH4_ROOM_MII=game).
+// Build and run against a Cemu tree with patches 0101-0235 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -34980,13 +34984,20 @@ static void TestOverlayQuiet0226()
 					std::ifstream f(e.path());
 					bats[e.path().filename().string()] = std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 				}
-		size_t marked = 0, viaOther = 0;
+		size_t marked = 0, viaOther = 0, asNormal = 0;
 		std::vector<std::string> bad;
 		for (const auto& [name, text] : bats)
 		{
 			if (text.find("set CEMU_SMASH4_PROBE2_OFF=1") != std::string::npos)
 			{
 				marked++;
+				continue;
+			}
+			// a bat that plays as normal on purpose (R234: the input delay compared on normal play's settings) says so, and sets no
+			// marker: its run is normal play's, the debug text off
+			if (text.find("rem 0226: played as normal") != std::string::npos && text.find("CEMU_SMASH4_PROBE2_OFF=") == std::string::npos)
+			{
+				asNormal++;
 				continue;
 			}
 			bool other = false;
@@ -35004,7 +35015,7 @@ static void TestOverlayQuiet0226()
 			bats.count("F6_host_steam.bat"));
 		printf("0226: the on-screen debug text: normal play draws none (each logged as an [osd] line), a bat's run (environment or a Steam bat's "
 			"file) and CEMU_SMASH4_OVERLAY=on draw it, =off hides it; the player's messages drawn always; %zu bats with the marker, %zu "
-			"through one that has it\n", marked, viaOther);
+			"through one that has it, %zu played as normal on purpose (R234)\n", marked, viaOther, asNormal);
 	}
 
 	// back as the tests before found it
@@ -36270,6 +36281,584 @@ static void TestEdgeHitches0231()
 	printf("0231: the slow-pass diagnostic's lines\n");
 }
 
+// 0234: the AX hold's stall breaker (Cemu-Poyo's SKIP_DSP stall breaker): HoldAudio holds AX frames in a re-run frame until it has run
+// CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS, then lets them through until the next re-run frame starts; off with the hold off (the default)
+static void TestHoldAudio0234()
+{
+	const std::string logPath = ActiveSettings::GetUserDataPath("rbtest_0234_hold_audio.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(logPath, std::ios::out | std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(logPath);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto count = [&](const std::string& what) {
+		const std::string t = logText();
+		size_t n = 0;
+		for (size_t at = t.find(what); at != std::string::npos; at = t.find(what, at + 1))
+			n++;
+		return n;
+	};
+	const bool rerun0 = s_rbRerun, hold0 = s_rbHoldAudio;
+	const uint32 max0 = s_rbHaMaxMs;
+	const uint64 frame0 = s_frame;
+	s_rbHaTrips = 0; s_rbHaTripsAll = 0; s_rbHaThrough = 0; s_rbHaThroughAll = 0; s_rbHaHeldCalls = 0; s_rbHaWorstNs = 0;
+	s_frame = 100;
+	auto age = [](sint64 ms) { s_rbHaFrameNs.store(NowNs() - ms * 1'000'000); };
+
+	// the hold off (the default): never held, nothing counted, in a re-run or not
+	s_rbHoldAudio = false;
+	s_rbHaMaxMs = 20;
+	s_rbRerun = true;
+	RbHaFrameStart();
+	CHECK(!HoldAudio());
+	age(500);
+	CHECK(!HoldAudio());
+	s_rbRerun = false;
+	CHECK(!HoldAudio());
+	CHECK(s_rbHaHeldCalls.load() == 0 && s_rbHaThrough.load() == 0 && s_rbHaTrips.load() == 0);
+	RbHaLog("every 600 frames:");
+	CHECK(count("0234: the AX hold (") == 0);         // no line with the hold off
+
+	// the hold on, a live pass: not held
+	s_rbHoldAudio = true;
+	CHECK(!HoldAudio());
+
+	// the hold on, a re-run frame: held while it is young
+	s_rbRerun = true;
+	RbHaFrameStart();
+	CHECK(HoldAudio());
+	age(10);
+	CHECK(HoldAudio());
+	CHECK(s_rbHaHeldCalls.load() == 2 && s_rbHaThrough.load() == 0);
+	// ... let through once it has run 20 ms (a stalled frame), counted once per frame, every call let through
+	age(25);
+	CHECK(!HoldAudio());
+	CHECK(!HoldAudio());
+	CHECK(!HoldAudio());
+	CHECK(s_rbHaTrips.load() == 1 && s_rbHaThrough.load() == 3);
+	CHECK(s_rbHaWorstNs.load() >= 25'000'000);
+	CHECK(count("[rb] 0234: the AX hold let through: re-run frame 101 has run") == 1);
+	// the next re-run frame starts: held again
+	s_frame++;
+	RbHaFrameStart();
+	CHECK(HoldAudio());
+	age(40);
+	CHECK(!HoldAudio());
+	CHECK(s_rbHaTrips.load() == 2 && s_rbHaThrough.load() == 4);
+	CHECK(count("[rb] 0234: the AX hold let through: re-run frame 102") == 1);
+	// the batch ends: never held
+	s_rbRerun = false;
+	CHECK(!HoldAudio());
+	CHECK(s_rbHaThrough.load() == 4);
+
+	// the 600-frame line, then the totals carried
+	RbHaLog("every 600 frames:");
+	CHECK(count("[rb] every 600 frames: session") == 1);
+	CHECK(count("0234: the AX hold (CEMU_SMASH4_RB_HOLD_AUDIO=1, let through after 20 ms): AX update calls held 3; re-run frames let through 2 (4 calls") == 1);
+	CHECK(s_rbHaTripsAll.load() == 2 && s_rbHaThroughAll.load() == 4 && s_rbHaTrips.load() == 0 && s_rbHaThrough.load() == 0);
+
+	// CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS=0: the hold without a limit (as before 0234)
+	s_rbHaMaxMs = 0;
+	s_rbRerun = true;
+	RbHaFrameStart();
+	age(5000);
+	CHECK(HoldAudio());
+	CHECK(s_rbHaThrough.load() == 0 && s_rbHaTrips.load() == 0);
+	RbHaLog("end of");
+	CHECK(count("no limit: CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS=0") == 1);
+
+	// the log's rule: the first 8 let-throughs, then powers of two
+	s_rbHaMaxMs = 20;
+	s_rbHaTrips = 0; s_rbHaTripsAll = 0;
+	const size_t lines0 = count("[rb] 0234: the AX hold let through");
+	for (int i = 0; i < 20; i++)
+	{
+		s_frame++;
+		RbHaFrameStart();
+		age(30);
+		CHECK(!HoldAudio());
+	}
+	CHECK(s_rbHaTrips.load() == 20);
+	CHECK(count("[rb] 0234: the AX hold let through") - lines0 == 9); // 1 - 8 and 16
+
+	s_rbRerun = rerun0;
+	s_rbHoldAudio = hold0;
+	s_rbHaMaxMs = max0;
+	s_frame = frame0;
+	s_rbHaTrips = 0; s_rbHaTripsAll = 0; s_rbHaThrough = 0; s_rbHaThroughAll = 0; s_rbHaHeldCalls = 0; s_rbHaWorstNs = 0;
+	s_log.close();
+	printf("0234: the AX hold's stall breaker (held in a young re-run frame, let through after 20 ms until the next, off with the hold off or a limit of 0)\n");
+}
+
+// 0235: Mii Fighters in the room's battles (TestMiiFighters0235). The user: "if a Mii Fighter is picked in rollback there's a desync on
+// frame 1". Each PC modelled as the game leaves it: its own player's Mii Fighter's Mii in its own Mii table entry (the select's pick,
+// 0x0204C32C), the other player's entry whatever that PC's table held (the game's own copy never arrives without FFL: 0x029E9188); the
+// battle's PLAYERINFO build's Mii part (0x03012D34: +0x168 the table's entry for the slot + 1, +0x1C8 the id, the equipment, the specials,
+// the custom stats from them) and what the first frame's fighters are made from (PLAYERINFO +0x168 - +0x29F and the table's entry of
+// +0x1C8: MfFighters). Both PCs on one probe (the guest, then the host, each's memory swapped in; the other PC's 'F' over a real
+// RoomLink). A Mii Fighter on each side, a fighter kind that differs, the restore (this PC's own data back, the save untouched), a player
+// who leaves mid-select, a non-Mii pick, a bad 'F', 'F' ahead of 'S', a word not as read, CEMU_SMASH4_ROOM_MII=game: without the fix the
+// two PCs' first-frame fighters differ (the field run's desync).
+static void MfCode()
+{
+	for (const RbF2Word& w : s_mfWords)
+		memory_writeU32(w.a, w.w);
+}
+static void TestMiiFighters0235()
+{
+	using namespace Smash4RoomMatch;
+	const auto cfg0 = s_netCfg;
+	const bool det0 = s_detOn;
+	const uint32 rbMode0 = s_rbMode;
+	const bool remap0 = s_netRemap, places0 = s_f2PlacesOn, ce0 = s_ceOn;
+	const auto standin0 = s_netStandin, local0 = s_netLocal;
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0235_mii.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	std::string failText;
+	uint32 fails = 0;
+	auto without = [&](const char* what, bool failsWithout) {
+		if (!failsWithout)
+			return;
+		fails++;
+		failText += failText.empty() ? what : std::string("; ") + what;
+	};
+	const fs::path idFile = ActiveSettings::GetConfigPath("smash4_net_fake_id.txt");
+	std::error_code ec;
+	for (const char* v : { "CEMU_SMASH4_NET", "CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS", "CEMU_SMASH4_ROOM_QUIT", "CEMU_SMASH4_ROOM_MATCH",
+		"CEMU_SMASH4_NET_DELAY", "CEMU_SMASH4_NET_TRANSPORT", "CEMU_SMASH4_NET_PADS", "CEMU_SMASH4_NET_COUNTDOWN", "CEMU_SMASH4_ROOM_PLAYERS",
+		"CEMU_SMASH4_ROOM_MII" })
+		unsetenv(v);
+	setenv("CEMU_SMASH4_NET_CLOCK", "off", 1);
+	{
+		std::ofstream fo(idFile, std::ios::trunc);
+		fo << "Smash 4 netplay (patch 0172): this player's made-up id, a random value (no account's): 00123456\n";
+	}
+	s_fp3ProfDone = false;
+	setenv("CEMU_SMASH4_NET_NAME", "GUESTY", 1);
+	const uint32 pid = 0x7E123456, bob = 0x7E00B0B0;
+	Fp4Room();
+	auto room = [&](uint32 self) {
+		memory_writeU8(FP4_NETROOM + 0x48, 0);
+		memory_writeU8(FP4_NETROOM + 0x49, (uint8)self);
+		memory_writeU8(FP4_NETROOM + RB_RC_NR_VALID, 1);
+		memory_writeU8(FP4_NETROOM + RB_RC_NR_SLOTS + 0, 0);
+		memory_writeU8(FP4_NETROOM + RB_RC_NR_SLOTS + 1, 0xFF);
+		memory_writeU8(FP4_NETROOM + RB_RC_NR_SLOTS + 2, 1);
+		memory_writeU8(FP4_NETROOM + RB_RC_NR_SLOTS + 3, 0xFF);
+	};
+	s_fp7MuxTest.reset();
+	s_fp7Call = Fp7Call;
+	s_fp7NoThread = true;
+	s_fp7OnCall = nullptr;
+	s_fp7Calls.clear();
+	auto other = std::make_unique<Fp7Other>(bob, "HOSTO", 0xC1C1);
+	s_fp7MuxTest = other->mine;
+	setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", "rooms", 1);
+	setenv("CEMU_SMASH4_NET_FRIENDS_ROLE", "join", 1);
+	RbNetReadSettings();
+	CHECK(s_fpLevel == 7 && s_rmmNetOn);
+	s_detOn = true;
+	auto code = [&] {
+		Fp7Code();
+		Fp185Code();
+		RmqCode();
+		RmmCode();
+		RcCode();
+		MfCode();
+		s_f2CtlHooked = false;
+	};
+	auto bridge = [&](uint32 phase, uint32 state, uint32 host) {
+		{
+			std::unique_lock _l(s_fpMutex);
+			s_fp6Room = true;
+			s_fp6Phase = phase;
+		}
+		std::unique_lock _l7(s_fp7Mu);
+		s_fp7MyState = state;
+		s_fp7RoomHost = host;
+	};
+	auto takeRaw = [&](uint8 kind) {
+		std::vector<std::vector<uint8>> out;
+		for (const auto& d : other->raw)
+			if (!d.empty() && d[0] == kind)
+				out.push_back(d);
+		other->raw.clear();
+		return out;
+	};
+
+	// the Mii buffer table [0x102F7350] (its object, the implementation: +0x10 the entries, +0x74 their count) and the save's Mii Fighter
+	// records [0x102F72DC] (never to be written)
+	constexpr uint32 MT = 0x2E400000, MI = MT + 0x100, MARR = MT + 0x1000, SAVE = 0x2E410000;
+	memset(memory_base + MT, 0, 0x2000);
+	memory_writeU32(RB_MF_DB_PTR, MT);
+	memory_writeU32(MT, MI);
+	memory_writeU32(MI + RB_MF_DB_ARR, MARR);
+	memory_writeU32(MI + RB_MF_DB_CNT, 0x20);
+	auto dbAt = [&](uint32 id) { return memory_base + MARR + id * RB_MF_MII; };
+	// a Mii (0x60 bytes; its height / build at +0x2E / +0x2F)
+	auto mii = [&](uint8 seed, uint8 height, uint8 build) {
+		std::vector<uint8> m(RB_MF_MII);
+		for (uint32 i = 0; i < RB_MF_MII; i++)
+			m[i] = (uint8)(seed * 7 + i * 3);
+		m[0x2E] = height;
+		m[0x2F] = build;
+		return m;
+	};
+	const auto miiG = mii(0x11, 0x10, 0x70), miiH = mii(0x22, 0x7F, 0x05), staleA = mii(0x33, 0x40, 0x40), staleB = mii(0x44, 0x40, 0x40);
+	// one PC's memory: its PLAYERINFO entries 0 / 1, its table's entries 1 / 2, its save's records
+	struct Pc
+	{
+		std::vector<uint8> pi = std::vector<uint8>(2 * RB_PLAYERINFO_STRIDE), db = std::vector<uint8>(3 * RB_MF_MII), save = std::vector<uint8>(0x200);
+	};
+	auto store = [&](Pc& p) {
+		memcpy(p.pi.data(), memory_base + RB_PLAYERINFO, 2 * RB_PLAYERINFO_STRIDE);
+		memcpy(p.db.data(), dbAt(0), 3 * RB_MF_MII);
+		memcpy(p.save.data(), memory_base + SAVE, 0x200);
+	};
+	auto load = [&](const Pc& p) {
+		memcpy(memory_base + RB_PLAYERINFO, p.pi.data(), 2 * RB_PLAYERINFO_STRIDE);
+		memcpy(dbAt(0), p.db.data(), 3 * RB_MF_MII);
+		memcpy(memory_base + SAVE, p.save.data(), 0x200);
+		for (uint32 sl = 2; sl < 8; sl++)
+			memory_writeU8(RB_PLAYERINFO + sl * RB_PLAYERINFO_STRIDE + 2, 2);
+	};
+	// a player's pick as the room's records give it to both PCs (the fighter, the equipment, the specials: the game's own sync)
+	struct Pick
+	{
+		uint8 ui, kind;
+		uint16 eq[3];
+		uint8 sp[4];
+	};
+	// 0x03012D34's Mii part for the slot sl on the PC in memory (the custom stats from the equipment: 0x03012270's model)
+	auto build = [&](uint32 sl, const Pick& p) {
+		const uint32 e = RB_PLAYERINFO + sl * RB_PLAYERINFO_STRIDE;
+		memset(memory_base + e, 0, RB_PLAYERINFO_STRIDE);
+		memory_writeU8(e + 0, p.ui);
+		memory_writeU8(e + 1, p.kind);
+		memory_writeU8(e + 2, 0);
+		memory_writeU8(e + 3, (uint8)sl);
+		memory_writeU32(e + 0xC, sl);
+		memory_writeU16(e + RB_RC_PI_NAME, 'P');
+		memory_writeU16(e + RB_RC_PI_NAME + 2, (uint16)('1' + sl));
+		if (p.kind > 2)
+			return;
+		memory_writeU8(e + RB_MF_PI_CUSTOM, 1);
+		memcpy(memory_base + e + RB_MF_PI_MII, dbAt(sl + 1), RB_MF_MII);
+		memory_writeU16(e + RB_MF_PI_ID, (uint16)(sl + 1));
+		for (int i = 0; i < 3; i++)
+			memory_writeU16(e + RB_MF_PI_EQUIP + i * 2, p.eq[i]);
+		for (int i = 0; i < 4; i++)
+			memory_writeU8(e + RB_MF_PI_SPECIALS + i, p.sp[i]);
+		for (uint32 o = 0x1D8; o < RB_MF_PI_END; o += 4)
+			memory_writeU32(e + o, 0x3F800000 + p.eq[(o / 4) % 3] * 0x100);
+	};
+	// what the first frame's fighters are made from (its checksum's stand-in: a Mii Fighter's PLAYERINFO +0x168 - +0x29F and the Mii
+	// table's entry of its +0x1C8; another fighter its kind)
+	auto fighters = [&] {
+		uint64 h = 0;
+		for (uint32 sl = 0; sl < 2; sl++)
+		{
+			const uint32 e = RB_PLAYERINFO + sl * RB_PLAYERINFO_STRIDE;
+			h = HashBytes(memory_base + e, 2, h);
+			if (memory_readU8(e + 1) <= 2)
+			{
+				h = HashBytes(memory_base + e + RB_MF_PI_MII, RB_MF_SPAN, h);
+				h = HashBytes(dbAt(memory_readU16(e + RB_MF_PI_ID)), RB_MF_MII, h);
+			}
+		}
+		return h;
+	};
+	const Pick hostPick = { 0x2B, 2, { 3, 7, 1 }, { 2, 1, 3, 0 } };    // the host's player: the Mii Gunner
+	const Pick guestPick = { 0x29, 0, { 5, 2, 4 }, { 1, 3, 2, 1 } };   // the guest's player: the Mii Brawler
+	auto pc = [&](bool host, const std::vector<uint8>& own, const std::vector<uint8>& stale) {
+		// this PC's own player's Mii in its table (the select's pick), the other player's entry stale; the save's records its own
+		Pc p;
+		load(p);
+		memset(memory_base + SAVE, host ? 0x48 : 0x47, 0x200);
+		memcpy(dbAt(host ? 1 : 2), own.data(), RB_MF_MII);
+		memcpy(dbAt(host ? 2 : 1), stale.data(), RB_MF_MII);
+		build(0, hostPick);
+		build(1, guestPick);
+		store(p);
+		return p;
+	};
+	auto be = [&](bool host, Pc& p) {
+		load(p);
+		room(host ? 0 : 1);
+		bridge(7, host ? 1 : 2, host ? pid : bob);
+		other->Hello(host ? 2 : 1, host ? pid : bob);
+		Fp7Pump(*other);
+	};
+
+	// A. the install: a word not as read: off (logged); as read: on, no hook placed
+	code();
+	memory_writeU32(0x03013224, 0xB3FD01CA);
+	RbFpInstall();
+	CHECK(s_rmmOn && !s_mfOn && has("[rm] 0235: NOT on (0x03013224 is 0xb3fd01ca, expected 0xb3fd01c8"));
+	code();
+	const uint32 hooked0 = s_fpHooked;
+	RbFpInstall();
+	CHECK(s_rmmOn && s_mfOn && has(fmt::format("[rm] 0235: on (no hook; {} code words as read, the same in both exes; FFL not started (no FFL "
+		"resources) on this PC)", std::size(s_mfWords))));
+	CHECK(s_fpHooked == hooked0 || s_fpHooked > 0);     // (0189 / 0197's hooks again; 0235 places none)
+
+	// B. the guest's waiting stage: its own player's entry to the host as 'F' (once, again only when it changes); a non-Mii entry too
+	Pc guest = pc(false, miiG, staleA), host = pc(true, miiH, staleB);
+	be(false, guest);
+	takeRaw('F');
+	MfFrame(7);
+	MfFrame(7);
+	Fp7Pump(*other);
+	auto fs = takeRaw('F');
+	CHECK(fs.size() == 1 && fs[0].size() == RB_MF_MSG_SIZE && fs[0][1] == RB_MF_VERSION && fs[0][2] == 1 && !(fs[0][3] & RB_MF_F_FFL) &&
+		(fs[0][3] & RB_MF_F_DB_SAME));
+	CHECK(fs.size() == 1 && !memcmp(fs[0].data() + RB_MF_HEAD + RB_MF_PI_MII, miiG.data(), RB_MF_MII));
+	CHECK(fs.size() == 1 && fs[0][RB_MF_HEAD + RB_RC_PI_NAME + 1] == 0 && memory_readU8(RB_PLAYERINFO + RB_PLAYERINFO_STRIDE + RB_RC_PI_NAME + 1) != 0);   // (the texts zeroed)
+	CHECK(has("[rm] 0235 +") && has("this PC's player P2 (the waiting stage) SENT to the other PC as 'F' (1): the Mii Brawler (UI id 0x29, "
+		"costume 0), the Mii") && has("(+0x2E / +0x2F 10 / 70), the id 2, the equipment 0005 / 0002 / 0004, the specials 1321; FFL not started"));
+	const std::vector<uint8> guestF = fs.empty() ? std::vector<uint8>() : fs[0];
+	const uint64 guestBefore = fighters();
+	store(guest);
+
+	// C. the host: its 'F' made, then sent again right before its 'S' (the link is ordered: 'F' first); the guest's 'F' taken
+	be(true, host);
+	takeRaw('F');
+	MfFrame(7);
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		s_rmmSentHave = false;
+		MfBeforeStartLocked("before the room match's 'S' (the test)");
+		std::vector<uint8> s{ (uint8)'S', 9 };
+		CHECK(s_fp7Link->Send(s.data(), s.size()));
+	}
+	Fp7Pump(*other);
+	std::vector<uint8> order;
+	for (const auto& d : other->raw)
+		if (!d.empty())
+			order.push_back(d[0]);
+	CHECK(order.size() == 3 && order[0] == 'F' && order[1] == 'F' && order[2] == 'S');
+	fs = takeRaw('F');
+	const std::vector<uint8> hostF = fs.empty() ? std::vector<uint8>() : fs[0];
+	CHECK(fs.size() == 2 && fs[0][2] == 0 && !memcmp(fs[0].data() + RB_MF_HEAD + RB_MF_PI_MII, miiH.data(), RB_MF_MII));
+	const uint64 hostBefore = fighters();
+	// without the fix: the two PCs' first frames differ (each built the other's Mii Fighter from its own table)
+	CHECK(guestBefore != hostBefore);
+	CHECK(guestF.size() == RB_MF_MSG_SIZE && other->link->Send(guestF.data(), guestF.size()));
+	Fp7Pump(*other);
+	CHECK(s_mfGot == 1 && has("'F' from the other PC (1): its player P2: the Mii Brawler"));
+	bridge(9, 1, pid);
+	MfApply("phase 9's enter (M1)", false);
+	CHECK(!memcmp(memory_base + RB_PLAYERINFO + RB_PLAYERINFO_STRIDE + RB_MF_PI_MII, miiG.data(), RB_MF_MII) && !memcmp(dbAt(2), miiG.data(),
+		RB_MF_MII) && !memcmp(dbAt(1), miiH.data(), RB_MF_MII) && !memcmp(memory_base + RB_PLAYERINFO + RB_MF_PI_MII, miiH.data(), RB_MF_MII));
+	CHECK(s_mfApplied == 1 && has("the room match ") && has("'s Mii Fighters at phase 9's enter (M1): P1 (this PC's player): the Mii Gunner") &&
+		has("; P2 (the other PC's player, its 'F' 1): the Mii Brawler (UI id 0x29, costume 0), the Mii") && has("as its own PC built it (the "
+		"Mii differed here: this PC had the Mii") && has(", the Mii table's entry 2 written"));
+	// the input copy (0192's P1) again: already as its own PC built it (RcAtCopy's call)
+	RcAtCopy();
+	CHECK(s_mfApplied == 1 && s_mfSame == 1 && has("already as its own PC built it"));
+	const uint64 hostAfter = fighters();
+	Pc hostMatch;
+	store(hostMatch);
+	// D. the restore: the room's select after the battle: this PC's own PLAYERINFO bytes and table entry back, the save untouched
+	bridge(4, 1, pid);
+	MfFrame(4);
+	CHECK(!memcmp(memory_base + RB_PLAYERINFO + RB_PLAYERINFO_STRIDE + RB_MF_PI_MII, host.pi.data() + RB_PLAYERINFO_STRIDE + RB_MF_PI_MII, RB_MF_SPAN) &&
+		!memcmp(dbAt(2), staleB.data(), RB_MF_MII) && !memcmp(dbAt(1), miiH.data(), RB_MF_MII));
+	CHECK(!memcmp(memory_base + SAVE, host.save.data(), 0x200) && s_mfRestored == 1 && has("this PC's own data put back (the friend sequence "
+		"left the battle: phase 4): P2 (PLAYERINFO +0x168 - +0x29F, the Mii table's entry 2); the save never written"));
+	store(host);
+
+	// E. the guest takes the host's 'F' (the first): the two PCs' first frames the same
+	be(false, guest);
+	CHECK(hostF.size() == RB_MF_MSG_SIZE && other->link->Send(hostF.data(), hostF.size()));
+	Fp7Pump(*other);
+	bridge(9, 2, bob);
+	MfApply("phase 9's enter (M1)", false);
+	const uint64 guestAfter = fighters();
+	CHECK(guestAfter == hostAfter && guestAfter != guestBefore);
+	CHECK(!memcmp(dbAt(1), miiH.data(), RB_MF_MII) && !memcmp(dbAt(2), miiG.data(), RB_MF_MII));
+	bridge(4, 2, bob);
+	MfFrame(4);
+	CHECK(!memcmp(dbAt(1), staleA.data(), RB_MF_MII) && !memcmp(memory_base + SAVE, guest.save.data(), 0x200));
+	store(guest);
+
+	// F. a mismatch: the guest's PLAYERINFO says the host's player is the Mii Swordfighter, the host's 'F' the Mii Gunner: nothing written
+	load(guest);
+	memory_writeU8(RB_PLAYERINFO + 1, 1);
+	bridge(9, 2, bob);
+	const auto before = std::vector<uint8>(memory_base + RB_PLAYERINFO, memory_base + RB_PLAYERINFO + RB_PLAYERINFO_STRIDE);
+	MfApply("phase 9's enter (M1)", false);
+	CHECK(s_mfMismatch == 1 && !memcmp(memory_base + RB_PLAYERINFO, before.data(), RB_PLAYERINFO_STRIDE) && !memcmp(dbAt(1), staleA.data(),
+		RB_MF_MII) && has("WARNING: P1's fighter differs: here the Mii Swordfighter, on its own PC the Mii Gunner: nothing written"));
+	bridge(4, 2, bob);
+	MfFrame(4);
+
+	// G. a non-Mii pick (the host's player Mario on both): its 'F' taken, nothing written
+	load(guest);
+	memory_writeU8(RB_PLAYERINFO + 1, 3);
+	std::vector<uint8> marioF = hostF;
+	if (marioF.size() == RB_MF_MSG_SIZE)
+	{
+		marioF[RB_MF_HEAD + 1] = 3;
+		const uint64 h = MfHash(marioF.data(), RB_MF_HEAD + RB_PLAYERINFO_STRIDE);
+		for (int i = 0; i < 8; i++)
+			marioF[RB_MF_HEAD + RB_PLAYERINFO_STRIDE + i] = (uint8)(h >> (56 - 8 * i));
+	}
+	CHECK(other->link->Send(marioF.data(), marioF.size()));
+	Fp7Pump(*other);
+	bridge(9, 2, bob);
+	const uint32 applied0 = s_mfApplied;
+	MfApply("phase 9's enter (M1)", false);
+	CHECK(s_mfApplied == applied0 && !memcmp(dbAt(1), staleA.data(), RB_MF_MII));
+	bridge(4, 2, bob);
+	MfFrame(4);
+
+	// H. a bad 'F' (its hash) not taken; I. a player who leaves mid-select: its 'F' forgotten, the Mii Fighter left as built (WARNING)
+	std::vector<uint8> badF = hostF;
+	if (!badF.empty())
+		badF[RB_MF_HEAD + RB_MF_PI_MII] ^= 0xFF;
+	CHECK(other->link->Send(badF.data(), badF.size()));
+	Fp7Pump(*other);
+	CHECK(s_mfBad == 1 && has("an 'F' from the other PC NOT taken (944 bytes, the version 1)"));
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		CHECK(s_mfPeer[0].have && s_mfPeer[0].e[1] == 3);   // (the Mario one kept: the bad one not taken)
+		RmmOnLinkGone("the test: the other PC left in the select");
+		CHECK(!s_mfPeer[0].have);
+	}
+	load(guest);
+	bridge(9, 2, bob);
+	MfApply("phase 9's enter (M1)", false);
+	CHECK(s_mfMissing == 1 && !memcmp(dbAt(1), staleA.data(), RB_MF_MII) && has("WARNING: P1 is the Mii Gunner built from this PC's own Mii "
+		"table (no 'F' from its PC"));
+	// L. the 'F' late (after M1, before the input copy P1): written at P1 (a WARNING); the game's build again after M1 (written at both)
+	CHECK(other->link->Send(hostF.data(), hostF.size()));
+	Fp7Pump(*other);
+	MfApply("the battle start's input copy (P1)", true);
+	CHECK(s_mfLate == 1 && !memcmp(dbAt(1), miiH.data(), RB_MF_MII) && has("WARNING: P1's 'F' was taken only at the input copy"));
+	build(0, hostPick);                            // (the game's build again: from the table's entry, now the other PC's Mii)
+	memset(memory_base + RB_PLAYERINFO + 0x1D8, 0, 8);
+	MfApply("the battle start's input copy (P1)", true);
+	CHECK(s_mfLate == 2 && !memcmp(memory_base + RB_PLAYERINFO + RB_MF_PI_MII, hostF.data() + RB_MF_HEAD + RB_MF_PI_MII, RB_MF_SPAN) &&
+		has("(written at M1 too: the game built P1's entry again after M1; written again before the input copy)"));
+	bridge(4, 2, bob);
+	MfFrame(4);
+	CHECK(!memcmp(dbAt(1), staleA.data(), RB_MF_MII) && !memcmp(memory_base + RB_PLAYERINFO + RB_MF_PI_MII, guest.pi.data() + RB_MF_PI_MII,
+		RB_MF_MII));
+
+	// J. the summary
+	{
+		RbFpWriteSummary("the test");
+		std::ifstream f(ActiveSettings::GetUserDataPath("smash4_friends_probe.txt"));
+		const std::string sm((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+		CHECK(sm.find("0235 (Mii Fighters in the room's battles): on (CEMU_SMASH4_ROOM_MII=owner); 'F' sent ") != std::string::npos &&
+			sm.find("the other PC's Mii Fighters written 4 (at the input copy 2), already the same 1, kinds differing 1, no 'F' 1; this PC's own "
+			"data put back 3") != std::string::npos);
+	}
+
+	// K. without the fix (CEMU_SMASH4_ROOM_MII=game): nothing sent or written: the two PCs' first frames differ, as in the field run
+	setenv("CEMU_SMASH4_ROOM_MII", "game", 1);
+	code();
+	RbFpInstall();
+	CHECK(!s_mfOn && has("[rm] 0235: CEMU_SMASH4_ROOM_MII=game"));
+	guest = pc(false, miiG, staleA);
+	host = pc(true, miiH, staleB);
+	be(false, guest);
+	takeRaw('F');
+	MfFrame(7);
+	Fp7Pump(*other);
+	CHECK(takeRaw('F').empty());
+	bridge(9, 2, bob);
+	other->link->Send(hostF.data(), hostF.size());
+	Fp7Pump(*other);
+	MfApply("phase 9's enter (M1)", false);
+	const uint64 g2 = fighters();
+	without("the guest builds the host's Mii Fighter from its own Mii", !memcmp(dbAt(1), staleA.data(), RB_MF_MII));
+	be(true, host);
+	bridge(9, 1, pid);
+	other->link->Send(guestF.data(), guestF.size());
+	Fp7Pump(*other);
+	MfApply("phase 9's enter (M1)", false);
+	const uint64 h2 = fighters();
+	without("the host builds the guest's Mii Fighter from its own Mii", !memcmp(dbAt(2), staleB.data(), RB_MF_MII));
+	without("the two PCs' first-frame fighters differ (the desync on frame 1)", g2 != h2);
+	CHECK(fails == 3);
+	unsetenv("CEMU_SMASH4_ROOM_MII");
+
+	// put back
+	{
+		std::unique_lock _l(s_fpMutex);
+		s_fp6Room = false;
+		s_fp6Phase = 0xFFFFFFFF;
+	}
+	unsetenv("CEMU_SMASH4_NET_FRIENDS_PROBE");
+	unsetenv("CEMU_SMASH4_NET_FRIENDS_ROLE");
+	RbNetReadSettings();
+	Fp7Code();
+	Fp185Code();
+	RbFpInstall();
+	CHECK(!s_fpOn && !s_rmmOn && !s_mfOn);
+	RmqCode();
+	RmmCode();
+	RcCode();
+	MfCode();
+	s_f2CtlHooked = false;
+	RbF2Disarm("the test's end");
+	memory_writeU32(RB_FP_T1, RB_FP_T1_WORD);
+	for (uint32 a : { RB_FP_NETSYS_PTR, RB_FP_NETROOM_PTR, RB_FP_SESSION_PTR, RB_FP4_NEXF, RB_FP4_SESSION, RB_FP4_TRANSPORT, RB_FP6_CTX_PTR,
+		RB_FP6_MSG_PTR, RB_FP6_SEQ, RB_CTL_TABLE, RB_CTL_MGR, RB_MF_DB_PTR })
+		memory_writeU32(a, 0);
+	for (uint32 sl = 0; sl < 8; sl++)
+		memset(memory_base + RB_PLAYERINFO + sl * RB_PLAYERINFO_STRIDE, 0, RB_PLAYERINFO_STRIDE);
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		s_fp7Link.reset();
+		s_fp7Mux.reset();
+		s_fp7Peer = RbFp7Peer();
+		s_fp7Inbox.clear();
+		s_fp7Leave = RbFp7Leave();
+		s_fp7Alive = false;
+		s_fp7MyState = s_fp7RoomHost = 0;
+	}
+	s_fp7MuxTest.reset();
+	s_fp7Call = RbFp7CallGuest;
+	s_fp7OnCall = nullptr;
+	s_rmmPhase = 0xFFFFFFFF;
+	other.reset();
+	s_netCfg = cfg0;
+	s_detOn = det0;
+	s_rbMode = rbMode0;
+	s_netRemap = remap0;
+	s_f2PlacesOn = places0;
+	s_ceOn = ce0;
+	s_netStandin = standin0;
+	s_netLocal = local0;
+	s_log.close();
+	std::remove(lp.c_str());
+	fs::remove(idFile, ec);
+	unsetenv("CEMU_SMASH4_NET_NAME");
+	unsetenv("CEMU_SMASH4_NET_CLOCK");
+	Smash4NetName::SetOverride(nullptr);
+	Smash4NetName::Reload();
+	s_fp3ProfDone = false;
+	std::remove(ActiveSettings::GetUserDataPath("smash4_friends_probe.txt").string().c_str());
+	printf("0235: Mii Fighters in the room's battles (each PC's own Mii table, the PLAYERINFO build's Mii part and the first frame's fighters "
+		"modelled; the guest and the host on one probe, 'F' over the room link): each PC's own player's entry sent (ahead of 'S'), the other "
+		"PC's Mii Fighter written at M1 as its own PC built it, the first frames the same; the restore, the save untouched, a kind mismatch, a "
+		"leave mid-select, a late 'F', a non-Mii pick, a bad 'F', a word not as read; without the fix %u expectations fail: %s\n", fails, failText.c_str());
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -36898,6 +37487,8 @@ int main()
 	TestLoopTop0229();                                   // 0229
 	TestSuddenDeathNet0230();                            // 0230
 	TestEdgeHitches0231();                               // 0231
+	TestHoldAudio0234();                                 // 0234
+	TestMiiFighters0235();                               // 0235
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }
