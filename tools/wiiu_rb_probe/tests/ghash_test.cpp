@@ -247,7 +247,7 @@ int main()
 	check(same, "HashBytes / Mix64: 2000 random inputs (0 - 299 bytes) give 0105's values");
 	rbp_mem m = { c_ok, c_bytes, nullptr, ref::RNG_BASE, ref::G_OBJ_HOLDER, ref::G_FIGHTER_MGR, ref::G_BATTLE, ref::G_MATCH_CLOCK };
 	// whole G lines over random battles, with good and with broken pointers
-	int equal = 0, total = 0;
+	int equal = 0, total = 0, countSame = 0, withFighters = 0;
 	for (int t = 0; t < 200; t++)
 	{
 		make_world(r, t % 2 == 1);
@@ -256,6 +256,8 @@ int main()
 		char cf[2048];
 		rbp_gworld w;
 		const uint64 ct = rbp_gline(&m, cf, sizeof(cf), &w);
+		countSame += rbp_live_fighters(&m) == w.fighters;
+		withFighters += w.fighters > 0;
 		total++;
 		if (ct == rt && rf == cf) equal++;
 		else if (total - equal == 1) printf("  first difference (world %d):\n  ref %016llx%s\n  c   %016llx%s\n", t, (unsigned long long)rt, rf.c_str(), (unsigned long long)ct, cf);
@@ -263,6 +265,9 @@ int main()
 	char msg[128];
 	snprintf(msg, sizeof(msg), "G lines over %d random battles (every other with broken pointers): %d the same as 0105's", total, equal);
 	check(equal == total, msg);
+	snprintf(msg, sizeof(msg), "the quick fighter count (outside a battle) = the G line's in %d of %d battles (%d with fighters)",
+		countSame, total, withFighters);
+	check(countSame == total && withFighters > 0, msg);
 	// the world values
 	make_world(r, false);
 	W32(ref::G_BATTLE + 0x14, 1234);
