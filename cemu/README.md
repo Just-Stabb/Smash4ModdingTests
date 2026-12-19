@@ -4,10 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0232 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0233 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
-  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143, and run 86's crash family's fix (run 72's draw path by default for host / join, NU's command manager's update nodes retired once, the faces' measurement at the DMA'd block), 0144, and run 88's countdown without lockstep (the start held until a stable round trip and agreed, the auto delay decided there), 0145, and run 89's N13C crash fix (the effect manager's end marker kept off the pending display lists, the GPU's indirect buffers checked, the GPU waits bounded), 0146, and the friend kit for run 91 (two PCs over a VPN: each side's own controller, the results screen confirming only the local player, the hello's exe and mod files check, run 90's bad GPU call cut at its list's end), 0147; 0148 - 0227 each in its own section below; and two optimizations ported from Cemu-Poyo (`AlephZeroChill/Cemu-Poyo`, MPL 2.0, credited in `THIRD_PARTY_NOTICES.txt`): more of a re-run pass's draw side skipped, 0228, and the main loop's loop-top order, 0229; and R229 run 3's fix for Sudden Death's lost effects (0182's net at a session's start skipped when the battle carries on), 0230; and the stutter at a match's start and end with the slow-pass diagnostic, 0231; and a player who leaves never hanging the other PC, 0232).
+  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143, and run 86's crash family's fix (run 72's draw path by default for host / join, NU's command manager's update nodes retired once, the faces' measurement at the DMA'd block), 0144, and run 88's countdown without lockstep (the start held until a stable round trip and agreed, the auto delay decided there), 0145, and run 89's N13C crash fix (the effect manager's end marker kept off the pending display lists, the GPU's indirect buffers checked, the GPU waits bounded), 0146, and the friend kit for run 91 (two PCs over a VPN: each side's own controller, the results screen confirming only the local player, the hello's exe and mod files check, run 90's bad GPU call cut at its list's end), 0147; 0148 - 0227 each in its own section below; and two optimizations ported from Cemu-Poyo (`AlephZeroChill/Cemu-Poyo`, MPL 2.0, credited in `THIRD_PARTY_NOTICES.txt`): more of a re-run pass's draw side skipped, 0228, and the main loop's loop-top order, 0229; and R229 run 3's fix for Sudden Death's lost effects (0182's net at a session's start skipped when the battle carries on), 0230; and the stutter at a match's start and end with the slow-pass diagnostic, 0231; and a player who leaves never hanging the other PC, 0232; and the game paced at an even 60 a second on any refresh rate, 0233).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -54,6 +54,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0230-smash4-sudden-death-scene-net.patch` | R229 run 3 (sync rollbacks, a timed match tied): "Sudden Death also stopped drawing effects" (R228 the same). Sudden Death is a new session in the same battle, and 0182's net at the next session's start took the battle's live NU::CustomDraw instances (vtable 0x1020B100: how the effect library draws) out of its scenes. Now a session that starts in the same battle (a seed from the battle sequence's state 2 enter, 0x02FB82E4 -> the seed hook's caller 0x02FB82E8; or 0158's Sudden Death session) skips that net and carries 0182's records on, so the results screen's build after Sudden Death (or the next battle's start) nets only the real left-overs; a new battle's start (a seed from its set-up 0x02FF6A10) as before. No new hook (10 words checked, all or none). `CEMU_SMASH4_RB_SD_NET`: on (the default), off (0182's net at every start, as 0229). `[rb] 0230:` lines at the install, at the transition and in 0182's 600-frame line |
 | `patches/0231-smash4-match-edge-hitches.patch` | The user: "Can you fix the long stutter at the start and end of each match?" (R228, R229). The end with rollbacks (1.6 - 1.9 s at the results' load) was 0142's eviction past its cap, an O(n^2) scan for the oldest block per block: now one sort a save, the same blocks in the same order (`CEMU_SMASH4_RB_QUARANTINE_EVICT`: sort, scan). The start's rollback set-up (137 - 192 ms at frame 1): the OS-object scan's search and the mirror's fill on the set-up's threads (`CEMU_SMASH4_RB_SETUP_THREADS`, half the PC's, 4 at most), the mirror's memory kept across sessions (`CEMU_SMASH4_RB_MIRROR_KEEP`, on) and made before the battle on a host thread (`CEMU_SMASH4_RB_MIRROR_EARLY`, on). A netplay match's end: the 300 ms linger on the main loop's passes, one GekkoNet poll each (`CEMU_SMASH4_NET_LINGER`: frames, block). The diagnostic for the rest (the game's own load, Cemu's compiles, the attribution): every main-loop pass of 25 ms or more logged in normal play, `[slow] 0231:` lines (the frame, the guest threads' times, idle, the swap / presents / vsyncs, the probe's work, the file commands, Cemu's shader and pipeline compiles; `CEMU_SMASH4_SLOW_PASS_MS`, `CEMU_SMASH4_SLOW_PASS_MAX`), and the set-up's parts (`[rb] 0231:`). Game state, the snapshot, the wire and the hello unchanged |
 | `patches/0232-smash4-peer-gone.patch` | The user: "When a player disconnects from a lobby or closes the game when connected to a host, the host's game freezes indefinitely until closed with Task Manager." Both leaves end in the other PC's game thread calling the game's own "a player left" (NETROOM's station left 0x029EBAFC; a guest whose host left: then the network error 0x029EB730), which 0183 - 0231 called holding the probe's lock s_fpMutex; that code takes a game OSLockMutex (0x029E450C -> ... -> 0x03375FB8) while Cemu's iosu_fpd thread needs s_fpMutex to answer the game's nn_fp calls (FriendsProbeFaked): a three-way wait the game thread never leaves, and the window's close joins that thread. Now the calls are made with the lock released (L1; `CEMU_SMASH4_ROOM_LEAVE_LOCK`: free, held = 0192's), a watchdog names a leave call not back in 5 s (W1), and every netplay wait for the other side ends when its connection closes (at once) or after `CEMU_SMASH4_NET_PEER_GONE_MS` (8000; off) of nothing at all from it: the agreement, the hold and GekkoNet's start (up to the barrier's 600 s before), a stall after the start on a closed connection (GekkoNet's 5 s for the silence, as before); the mesh's agreement and hold take 0190's Abort too; the match copy's wait (0148, its rules-screen pause unbounded) ends on Cemu's shutdown and a closed connection. `[net] 0232:` / `[fp] 0232` lines. No wire or hello change (the liveness ping is 0145's 'P'), nothing in the snapshot, no game code word newly hooked or read |
+| `patches/0233-smash4-pace-any-refresh.patch` | The user: "Can you fix the refresh rate issue?" Cemu's emulated vsync came from its own 60.12 Hz timer (VSync off / double / triple buffering: LatteTiming_HandleTimedVsync) or, with "match emulated display", from a ladder over the display's vblanks (LatteTiming_NotifyHostVSync: a vblank at least 16.63 ms after the last step), which on R229's 160 Hz display made frames 12.5 / 18.75 ms apart (never 16.7; 120 Hz: a short 8.3 ms frame every ~250) and queued frames in fifo without a limit. 0233 (`CEMU_SMASH4_PACE`: `auto` the default, `timer`, `display` = 0232's) paces Smash 4 in all play, not only netplay (0186's clock widened, its new `Smash4Pace.h`): Cemu's vblank thread is started whatever the VSync setting and measures the display (120 intervals at the game's start, again when the refresh moves 1 % or the window goes to another monitor); a refresh within 0.25 % of 60 / 120 / 180 / 240 Hz locks the clock to every Nth vblank (a phase lock), anything else (144, 160, 165, a variable refresh, no vblanks) gets a steady 60.000 Hz timer with absolute deadlines (no drift; a stall skips the missed frames, no burst). The present mode: mailbox when offered, else fifo with a present waiting for the one before it (one frame in flight); Cemu's VSync off keeps immediate; netplay keeps 0212's choice, `CEMU_SMASH4_VSYNC` 0143's. `[pace] 0233:` lines (the source and why, every 600 emulated vsyncs in normal play too) and `Smash 4 (0233)` in Cemu's log. Host-side only: nothing in the snapshot, no game code word hooked, no wire or hello change |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -194,6 +195,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0229-smash4-loop-top.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0230-smash4-sudden-death-scene-net.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0231-smash4-match-edge-hitches.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0232-smash4-peer-gone.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0233-smash4-pace-any-refresh.patch
 git clone https://github.com/HeatXD/GekkoNet dependencies\GekkoNet
 git -C dependencies\GekkoNet checkout 5d7b05cd8cc067e890b34d3c7757c707145fd408
 ```
@@ -12348,6 +12350,151 @@ Risks (inferred, for the field run):
   GekkoNet's 5 s already applied.
 - The match copy's wait ends on a closed connection only over iroh (UDP has no connection: its 120 s, or the rules-screen pause, as
   before, but Cemu's shutdown ends it now).
+
+### 0233: the game's frames at an even 60 a second on any refresh rate (the user: "Can you fix the refresh rate issue?")
+
+What was read: Cemu's vsync sources (`LatteTiming.cpp`: LatteTime_CalculateTimeBetweenVSync, LatteTiming_HandleTimedVsync, polled
+from the GPU command processor's loop in `LatteCommandProcessor.cpp`; LatteTiming_EnableHostDrivenVSync and LatteTiming_NotifyHostVSync;
+LatteTiming_signalVsync -> GX2's vsync event), Cemu's vblank thread (`VsyncDriver.cpp`: D3DKMTWaitForVerticalBlankEvent on the
+window's monitor, re-opened when the window moves to another monitor), the present path (`SwapchainInfoVk::ChoosePresentMode`, the
+present wait in `VulkanRenderer::SwapBuffer`, m_maxQueued), 0143's override, 0186's even clock (netplay only), 0212's own pacing and
+netplay present mode, 0229's loop-top wait (GX2LoopTopMainWait), and the user's R229 logs at 160 Hz and at 120 Hz (`[rb]` 0186
+histograms, 0143's swapchain line).
+
+What paced the emulated vsync before 0233, by Cemu's VSync setting:
+- **Off / double buffering / triple buffering (0, 1, 2)**: Cemu's own timer, LatteTiming_HandleTimedVsync, polled by the GPU thread,
+  every `freq * 1000 / 1002 / 60` ticks: **16.633 ms, 60.12 Hz** (the Wii U is 59.94 Hz). The present mode: immediate (tearing), fifo
+  with Cemu's limit of one queued frame (the present wait), mailbox.
+- **Match emulated display (3)**: the display's vblanks (VsyncDriver's thread -> LatteTiming_NotifyHostVSync): an emulated vsync at the
+  first vblank at least 16.633 ms after the ladder point, the ladder then moved on by 16.633 ms. On a 60 Hz display that is every
+  vblank. On R229's **160 Hz** display (vblanks 6.23 ms) it is 2 or 3 vblanks, **12.5 or 18.75 ms**, never 16.7 (R229 run 3: per 600
+  emulated vsyncs about 203 at 12 - 14 ms and 397 at 17.67 - 19 ms). At **120 Hz** (R229 again) 598 of 600 within 16.17 - 17.17 ms and
+  2 - 3 at 8 - 12 ms (the ladder's 60.12 Hz runs ahead of 120 / 2 and takes a single vblank about every 250 frames): the user's "far
+  less bad ... still present but almost not". The present mode fifo without a limit (2 images): frames queue, the phase drifts
+  (R229's two phases at 120 Hz).
+- **Netplay (0186, `CEMU_SMASH4_NET_CLOCK`)**: a 60.000 Hz timer, or the vblanks themselves on a ~60 Hz display; the present mode 0212's
+  (mailbox, else immediate). Only while a netplay session ran; normal play (and the bats' rollback tests) used the above.
+
+A short emulated vsync is a short frame for the game: under 0229 the main loop steps, renders and waits for the next vsync, so a
+12.5 ms slot leaves 4 ms less for a frame (a restore's batch pushes it into the next slot: R229's late presents next to restores),
+and the game's time, input reads and audio run unevenly. Cemu's own timer is even but 60.12 Hz, not synchronized to anything.
+
+The rule (`Smash4Pace.h`, `Decide`), `CEMU_SMASH4_PACE=auto`:
+- At Smash 4's start (the first swapchain, or the probe's install with OpenGL) 0233's clock takes the emulated vsync (0186's thread,
+  NcThreadMain, now in every run of the game) and Cemu's vblank thread is started whatever the VSync setting
+  (`LatteTiming_StartVblankMeasure`; Windows, Vulkan build). While **120 vblank intervals** are measured the clock runs at 60.6 Hz (1 %
+  fast: about 2 s).
+- **The refresh**: the intervals' median; each interval counted as k vblanks (a missed event is 2); "steady" when within 12 % of k
+  medians; the period is the sum of the steady intervals over the sum of their k.
+- **A whole multiple of 60 Hz within 0.25 %** (59.94, 60, 119.88, 120, 180, 239.76, 240 ...) with 90 % of the intervals steady: the clock
+  is **locked to every Nth vblank** (N = round(Hz / 60)): its period N display periods, its deadline pulled a tenth of the way towards
+  the vblank grid each frame (0.5 % of a frame at most; `CEMU_SMASH4_PACE_LEAD_MS` puts it before the vblank). The game then runs at
+  the display's rate / N (59.94 Hz on a 59.94 Hz display) and every frame is shown for exactly N refreshes.
+- **Anything else** (75, 100, 144, **160**, 165 Hz; uneven intervals; no vblank in 2.5 s, as on Linux or OpenGL without the thread):
+  the **steady timer at 60.000 Hz**. Deadlines are absolute: frame n at start + n x 16.667 ms, never "the last one plus a period", so
+  late wakes don't add up. A wake a whole period late or more (a stall) skips the missed deadlines instead of firing them in a burst,
+  and the next one is at least half a period away. Windows: a high-resolution waitable timer (Windows 10 1803 and later; a spin
+  without it) to 1.5 ms before the deadline, then a spin, at the highest thread priority.
+- **A variable refresh (G-Sync / FreeSync)**: the display's vblanks follow the game's presents, so they measure the clock's own 60.6 Hz;
+  that is taken as variable: the steady timer, and the display follows it.
+- **Measured again** when a window of 120 intervals differs from the decided refresh by more than 1 % (a refresh change), and when Cemu's
+  vblank thread finds the window on another monitor (`PaceMonitorChanged`). A variable refresh is never re-measured on its own.
+- Why 60.000 and not the Wii U's 59.94: 0186's netplay clock is 60.000 Hz, so two PCs on the timer run at the same rate; a locked PC
+  (59.94 on a 59.94 display) differs by 0.1 %, one frame every ~17 s, which 0212's own pacing absorbs as it did with 0186.
+- At 160 Hz a 60 Hz frame still covers 3, 3, 2 refreshes on screen (160 / 60 = 2.67: as any 60 fps video there, without VRR); what
+  0233 changes is that every frame gets its full 16.7 ms and the shown frame is always the newest finished one. Only 60 / 120 / 240 Hz
+  (or a variable refresh) shows every frame for the same time.
+
+The present path (`SwapchainInfoVk::ChoosePresentMode`, `PacePresentMode`, `ChoosePresent`), in this order:
+1. `CEMU_SMASH4_VSYNC` set: 0143's choice (immediate / fifo with a limit of 1 / mailbox), the clock still pacing.
+2. A netplay run: 0212's choice (`CEMU_SMASH4_NET_VSYNC`: mailbox, else immediate), the clock pacing.
+3. 0233 pacing (auto / timer) and Cemu's VSync not off: **mailbox** when the surface offers it (each refresh shows the newest finished
+   frame, nothing queued, no tearing), else **fifo with Cemu's present wait and a limit of 1** (a present waits for the one before it
+   to be shown: one frame in flight), else plain fifo. Cemu's "match emulated display" doesn't enable its vblank pacing (0233's clock
+   paces; the vblank thread only measures). Cemu's VSync off: immediate kept (the user's choice).
+4. `CEMU_SMASH4_PACE=display`, another title, or the clock not running: Cemu's own, as 0232.
+- A restore's extra milliseconds cost at most one refresh on screen with mailbox (the frame shown at the next refresh instead of this
+  one: 6.25 ms at 160 Hz), not a queued frame's worth.
+
+Netplay, determinism, 0229:
+- Netplay: 0186's clock is 0233's. `CEMU_SMASH4_NET_CLOCK` still decides a netplay run when set (`timer`: 0233's timer; `display` /
+  `off`: Cemu's own); auto = `CEMU_SMASH4_PACE`. 0186's `[net] 0186:` lines are kept for netplay. 0212's pacing (the side ahead
+  lengthens its period 1.5 %) works on 0233's clock as on 0186's (a lock pauses its phase pull while stretched). GekkoNet's frame
+  advantage and input delay are untouched. **No hello key**: the pace is each PC's own; a mix of settings only changes each side's own
+  rate by at most 0.1 %, which 0212 already handles.
+- Determinism: nothing in the snapshot reads the clock; the clock only calls LatteTiming_signalVsync as Cemu's sources do. Re-run passes
+  skip the vsync wait as before (0229); a restore never waits for the clock.
+- 0229's loop-top order: the main loop's wait is woken by GX2's vsync event from whichever source signals; unchanged.
+- The clock stops at the title's shutdown (Cemu's own sources again).
+
+Settings:
+- `CEMU_SMASH4_PACE`: `auto` (the default; above), `timer` (the steady timer whatever the display; the display still measured for the
+  lines), `display` (Cemu's own source and present mode, as 0232; also `cemu`, `off`, `0`). Another value: auto, said in the log.
+- `CEMU_SMASH4_PACE_HZ`: the timer's rate, 50 - 75 (60). `CEMU_SMASH4_PACE_LEAD_MS`: a lock's vsync this much before the vblank, 0 - 16
+  (0). Out of range: the default, said in the log. In netplay `CEMU_SMASH4_NET_CLOCK_HZ` (0186) sets the rate.
+
+Logged (`[pace]` in smash4_probe.log, the same lines as `Smash 4 0233: ...` in Cemu's log.txt):
+- At the start: `[pace] 0233: the pace: CEMU_SMASH4_PACE=auto (CEMU_SMASH4_PACE; 60.000 Hz): the emulated vsync from 0233's clock
+  (...); the display's vblanks measured (Cemu's vblank thread)` and `[pace] 0233: measuring the display's refresh (the game's start):
+  ... 60.600 Hz until 120 vblank intervals are in ...`; at the probe's install `[pace] 0233: in force at the probe's install: ...`.
+- The decision and every change: `[pace] 0233: the emulated vsync from 0233's steady timer at 60.000 Hz (the display 160.0xx Hz)
+  (measured); 160.0xx Hz isn't a whole multiple of 60 Hz: the steady timer (...); the present mode mailbox (...); CEMU_SMASH4_PACE=auto;
+  the measure: 120 vblank intervals, median 6.2xx ms, ...` (a lock: `... from 0233's clock locked to every 2 vblank(s) of the
+  119.9xx Hz display (the game at 59.9xx Hz) ...`; a re-measure: `measuring the display's refresh (the display's refresh moved: ... |
+  the window is on another monitor)`; `(no vblanks in 2.5 s)`; `, unchanged` when the source stayed).
+- `Smash 4 (0233): the present mode 0233: mailbox (...) (Cemu's VSync setting N not used for it; offered: immediate, mailbox, fifo,
+  ...)` in Cemu's log; 0143's swapchain line ends `the emulated vsync from 0233's clock (...); (0233) the surface offers ...; the
+  present mode's choice: ...`.
+- Every 600 emulated vsyncs in normal play (no rollback session): `[pace] every 600 emulated vsyncs (normal play, no rollback session):
+  frame F: 0233: the emulated vsync from ... (0233; fired N, X ms late avg, Y max; deadlines skipped after a stall N; the lock's phase
+  error ...); presents (Latte's swaps) ...; emulated vsyncs ...; the display's vblanks ...; the present mode ...`, and the same window
+  `before the rollback session (normal play):` when a session starts; in a session the `[rb]` 0186 lines as before, with 0233's source.
+- `[pace] 0233: the clock stopped (the title is shutting down | CEMU_SMASH4_NET_CLOCK=display ...)`.
+
+Files: the new `src/Cafe/Smash4/Smash4Pace.h` (header-only: the settings' parsing, the refresh measure, the rule, the clock with
+absolute deadlines, the lock's correction, the present choice), `Smash4Probe.cpp` / `.h` (0186's clock block rewritten: the
+configuration for all play, the measure and re-measure, the thread, the lines, PacePresentMode, PaceMonitorChanged, the normal-play
+histograms), `LatteTiming.cpp` / `.h` (LatteTiming_StartVblankMeasure; NotifyHostVSync gives the probe every vblank first),
+`SwapchainInfoVk.cpp` (0233's present mode, the swapchain line), `VsyncDriver.cpp` (the monitor change), `CMakeLists.txt`.
+
+Checked here (0233):
+- The chain 0101 - 0233 (129 patches, `LC_ALL=C` order) applies on a fresh clone at `29f2f1f`, its `src/` identical to the tree the
+  patch was made from. The changed files compile (`-fsyntax-only -Wall -Wextra`, no new warning; `VsyncDriver.cpp`'s Windows part
+  isn't compiled on Linux).
+- `tests/pace_test.cpp` (`run_pace_test.sh CEMU_TREE`, 1252117 checks, all passed): 1e6 frames on the clock land 0.000 ns off start +
+  n periods (no drift); a wake 0.6 periods late fires once and the next deadline is unmoved; a wake 2.4 periods late fires once and
+  skips the 2 missed deadlines, 2.7 late skips 3 (the next at least half a period on), a 40 ms stall skips 2 (no burst); the rule for 50, 59, 59.94, 60, 60.05, 61, 75, 100,
+  119.88, 120, 144, 160, 165, 180, 239.76 and 240 Hz (above), the settings, no vblanks, a variable refresh (60.6 / 121.2 Hz while the
+  clock runs at 60.6), the re-measure on a moved refresh and a monitor change; the lock simulated for 10 minutes at 60, 59.94, 120,
+  119.98, 240 Hz (with leads, starting 10 - 90 % off phase): within 0.19 ms of its phase after 400 frames, every frame within 0.02 ms
+  of N refreshes; Cemu's ladder modelled over 6000 vblank-driven vsyncs: 60 Hz 100 % within 16.17 - 17.17 ms, 120 Hz 99.2 % (37 under
+  15 ms), 144 / 160 / 165 Hz 0 % (3629 / 2032 / 1533 under 15 ms), 240 Hz 97.9 % (88), where 0233 locks or uses the timer; a 3.5 ms
+  restore at 160 Hz costs at most 6.25 ms on screen.
+- `rollback_store_test.cpp` (the store test run alone: all passed): `TestNetClock0186` adapted (off; `CEMU_SMASH4_PACE=display`; auto
+  with no vblank thread: the timer at once; a silent vblank thread: the timer after 2.5 s; fed 60 Hz vblanks: locked, n 1; 165 Hz:
+  the timer, 30 vsyncs in 500 ms; the pacing's stretch; the lines) and `TestPace0233` (the settings' parsing and ranges; the timer;
+  display stopping the clock; a feeder thread's 120 Hz vblanks: 60.0 vsyncs a second while measuring and locked, 100 % within 16.17 -
+  17.17 ms, phase error 0.01 - 0.03 ms; the refresh moved to 165 Hz: measured again, the timer; a monitor change to 160 Hz: measured
+  again; a variable refresh: the timer; PacePresentMode for VSync off / on, mailbox offered or not, present wait or not, another title;
+  the swapchain configuring before the install; netplay with NET_CLOCK display / timer; normal play's line; a session's start line; the
+  shutdown stopping the signals).
+- Not touched: Smash4Net (the net mapping and iroh link tests not needed), no game code word hooked or read.
+
+Only on the user's PC (R233_pacing_check.bat, at the usual 160 Hz): Cemu's vblank thread's timing there (the measure: 160.0 Hz steady,
+the timer chosen), the waitable timer's wakes under load (the line's "late" figures), whether the NVIDIA driver offers mailbox in a
+window (the swapchain line's "offers"), the felt smoothness and delay against run 3 (`display`, Cemu's own), the MSVC build.
+
+Risks (inferred, for the run):
+- The variable-refresh detection is a heuristic (vblanks that follow the clock's 1 % fast rate); a display that reports fixed vblanks
+  while really in VRR mode would be measured as its maximum refresh (160: the timer, still fine; 120 / 240: locked to vblanks it doesn't
+  keep, re-measured when they move 1 %).
+- About 2 s at 60.6 Hz at the game's start and after a re-measure (the title screen; a monitor move mid-battle speeds a battle 1 % for
+  2 s, in netplay absorbed by 0212's pacing).
+- The clock's final spin (1.5 ms a frame, one core) costs some CPU; without a high-resolution timer (Windows before 10 1803) it spins
+  all the time.
+- The title-id gate (0x0005000010144F00, ...145000, ...110E00): another region's id wouldn't get 0233's present mode (the clock still
+  runs from the probe's install).
+- Netplay keeps 0212's immediate when no mailbox is offered (tearing), as before.
 
 ## Updating the base
 

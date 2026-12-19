@@ -4289,3 +4289,21 @@ The user, after R229 at 120 Hz: "Can you fix the long stutter at the start and e
 - Game state, the snapshot, the wire and the hello unchanged. Details: `cemu/README.md`, "0231".
 - **To run**: `R231_hitch_check.bat` (1: a normal match, 2: the same with R229 run 3's rollback test), at 120 Hz as before: the
   stutter at the start and the end as felt, and the `[slow] 0231:` / `[rb] 0231:` lines.
+
+### The refresh rate: the game paced at an even 60 a second (0233)
+
+The user: "Can you fix the refresh rate issue?" (R229 run 3 at 160 Hz: "Some picture stuttering"; at 120 Hz "far less bad").
+- **The cause**: outside netplay the emulated vsync was Cemu's: its 60.12 Hz timer (VSync off / double / triple buffering), or with
+  "match emulated display" a ladder over the display's vblanks: at 160 Hz every 2 or 3 vblanks, 12.5 / 18.75 ms, never 16.7 (at 120 Hz a
+  single-vblank 8.3 ms frame every ~250), with fifo queueing frames without a limit. Under 0229 a short slot is a short frame: a
+  restore's batch pushes the next frame a slot late.
+- **0233** (`CEMU_SMASH4_PACE`: `auto` the default, `timer`, `display` = 0232's): 0186's clock paces every run of Smash 4. Cemu's vblank
+  thread measures the display at the start (and when it moves 1 % or to another monitor); 60 / 120 / 180 / 240 Hz (within 0.25 %)
+  lock the clock to every Nth vblank, anything else (160 here, VRR, no vblanks) gets a steady 60.000 Hz timer with absolute deadlines
+  (no drift, a stall skipped rather than burst). The present mode mailbox, else fifo with one frame in flight (Cemu's VSync off keeps
+  immediate; netplay keeps 0212's). At 160 Hz the screen still shows 60 frames over 160 refreshes (3, 3, 2), but each frame gets its
+  full 16.7 ms and the newest frame is shown.
+- Host-side only: nothing in the snapshot, no game word hooked, no wire or hello change (each PC's pace is its own; 0212 absorbs a
+  0.1 % difference). `[pace] 0233:` lines, every 600 emulated vsyncs in normal play too. Details: `cemu/README.md`, "0233".
+- **To run**: `R233_pacing_check.bat` at the usual 160 Hz: 1 the new pacing, no rollbacks; 2 the new pacing with R229 run 3's
+  rollbacks; 3 Cemu's own pacing (`display`) with the same rollbacks.
