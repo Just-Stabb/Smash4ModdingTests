@@ -6502,7 +6502,11 @@ float yy_fs_gnd;            // ... 1: it started on the ground (held at a floor'
 int yy_pm_h0;               // the moving prints' handles (EffectModule op 3's; 0 none: yy_pm_*)
 int yy_pm_h1;
 int yy_pm_h2;
-int yy_pm_k;                // ... the neutral: 0 its prints made (-1 not yet); the side: the last stomp printed
+int yy_pm_k;                // ... the neutral / the side: the last volley made (-1 none yet)
+float yy_fv_t0;             // ... the frame each slot's volley was made on (report 2026-12-19: yy_fv_*)
+float yy_fv_t1;
+float yy_fv_t2;
+int yy_fs_landed;           // ... the side: the last volley landed (its prints left; -1 none yet)
 float yy_fp_lr;
 int yy_fd_t;                // the runner: frames
 int yy_fd_air;              // ... 1 in the air (falling or leaping)
@@ -6750,6 +6754,7 @@ void yy_pm_drop()
     yy_pm_h1 = 0;
     yy_pm_h2 = 0;
     yy_pm_k = -1;
+    yy_fs_landed = -1;
 }
 
 // print i: a new one at (x, y), flat as yy_fp_print, its toes aim degrees from his way toward up (the up kicks':
@@ -6775,6 +6780,81 @@ void yy_pm_move(int i, float x, float y)
         return;
     }
     EffectModule(0x17, h, x, y, yy_slot_pos(yy_slot, 2));
+}
+
+// ---- the volleys (report 2026-12-19: "All of the footprints from neutral special and side special don't move as a
+// group with layers of footprints, they just slide"; "side special releases feet sideways like unangled neutral special
+// rather than a group of diagonally descending feet"). ASBR's footprint bullets (4fgm_skl_spa03_bullet_l / m / h, the
+// neutral; spa02_bullet, the side) each play a volley, 4hws01_eff_foot03 / foot02: three bare feet in purple rings with
+// streaks, layered (250 / 300 / 270 cm out), flying together along the bullet's axis onto its spot, 44 cm an ASBR
+// frame. Here a volley is one model (EffYuyaFootmark the kick, EffYuyaFootStomp the stomp: yuya_fx.py write_volley,
+// its lead foot at its origin, its way +Z) made at its way's start and moved (op 0x17) to its end over yy_fv_fly()
+// frames, one after another (one a hit), three at once at most (slot k: volley k's, k - 3 past 2)
+float yy_fv_fly()
+{
+    return 10.0f;                           // yuya_fx.py VOLLEY_FLY (ASBR 12: six ASBR frames; the side's last lands
+}                                           // within its 30)
+
+float yy_fv_get(int i)
+{
+    if (i == 0)
+    {
+        return yy_fv_t0;
+    }
+    if (i == 0x1)
+    {
+        return yy_fv_t1;
+    }
+    return yy_fv_t2;
+}
+
+void yy_fv_set(int i, float t)
+{
+    if (i == 0)
+    {
+        yy_fv_t0 = t;
+    }
+    if (i == 0x1)
+    {
+        yy_fv_t1 = t;
+    }
+    if (i == 0x2)
+    {
+        yy_fv_t2 = t;
+    }
+}
+
+int yy_fv_slot(int k)
+{
+    if (k > 0x2)
+    {
+        return k - 0x3;
+    }
+    return k;
+}
+
+// how far along its way slot i's volley is on frame f (0 its start - 1 its end)
+float yy_fv_q(int i, float f)
+{
+    float q;
+    q = (f - yy_fv_get(i)) / yy_fv_fly();
+    if (q < 0)
+    {
+        q = 0;
+    }
+    if (q > 1.0f)
+    {
+        q = 1.0f;
+    }
+    return q;
+}
+
+// slot i's volley on frame f: from (x0, y0) to (x1, y1)
+void yy_fv_move(int i, float f, float x0, float y0, float x1, float y1)
+{
+    float q;
+    q = yy_fv_q(i, f);
+    yy_pm_move(i, x0 + (x1 - x0) * q, y0 + (y1 - y0) * q);
 }
 
 // the neutral's prints on its kicks' line, from his place (his frame: c 0 forward, 1 up; x his size): the carriers'
@@ -6866,6 +6946,16 @@ float yy_fn_path_to(int hm)
     return 36.0f;
 }
 
+// the neutral's volleys (report 2026-12-19): volley k (0 - 4) made on frame yy_fn_path_from() - 2 + 4k (one a hit:
+// the carriers' hits every 4 frames from yy_fn_path_from()), at its way's start: the first box's place (the kicks'
+// line's start, by his hand: yuya_specials_acmd.py's boxes) wherever it is charged; flown in yy_fv_fly() frames to the
+// last box's place at the line's full length (yy_fn_len() + the charge x yy_fn_dist()): charged, the feet fly
+// farther in the same frames (faster), at every angle; uncharged as far as the carrier's hits go
+float yy_fn_vf(int hm, int k)
+{
+    return yy_fn_path_from(hm) - 2.0f + 4.0f * (float)k;
+}
+
 // the neutral's footprints (pin, hidden): 1 when carrying them
 int yy_fp_neutral()
 {
@@ -6883,6 +6973,11 @@ int yy_fp_neutral()
     float y;
     float sc;
     float aim;
+    float x0;
+    float y0;
+    float x1;
+    float y1;
+    float full;
     if (yy_shared(yy_slot, 0) > 0.5f || yy_shared(yy_slot, 1) > 0.5f)
     {
         return 0;
@@ -6921,16 +7016,17 @@ int yy_fp_neutral()
         p = 1.0f;
     }
     sc = yy_scale();
-    d = (yy_fn_len() + (ymq - (float)ym) * yy_fn_dist()) * sc * p;
+    full = (yy_fn_len() + (ymq - (float)ym) * yy_fn_dist()) * sc;
+    d = full * p;
     lr = yy_slot_pos(yy_slot, 3);
     if (lr == 0)
     {
         lr = 1.0f;
     }
     yy_fp_turn(lr);
-    if (MotionModule(0x7) != hm || f < yy_fn_path_from(hm))
+    if (MotionModule(0x7) != hm || f < yy_fn_vf(hm, 0))
     {
-        yy_pm_drop();                       // a new release (or before its kicks): its prints not made yet
+        yy_pm_drop();                       // a new release (or before its kicks): its volleys not made yet
     }
     yy_fp_md = 1.0f;                        // carrying (yy_modes: the Stand on cleans up after it)
     x = yy_slot_pos(yy_slot, 0) + lr * ux * d;
@@ -6939,30 +7035,29 @@ int yy_fp_neutral()
     yy_vis(0);
     AttackModule(0x2728, 1.0f);
     yy_fp_follow(hm, f);
-    // the prints on the kicks' line (the hits' boxes), made on the first hit, moved with him until the last
     aim = 0;
     if (hm == 0x9)
     {
         aim = yy_fp_up_aim();
     }
-    if (f < yy_fn_path_from(hm))
+    // the way: the first box's place uncharged and unmoved to the last's at the line's full length
+    x0 = yy_slot_pos(yy_slot, 0) + lr * yy_fn_pt(hm, 0, 0) * sc;
+    y0 = yy_slot_pos(yy_slot, 1) + yy_fn_pt(hm, 0, 1) * sc;
+    x1 = yy_slot_pos(yy_slot, 0) + lr * (ux * full + yy_fn_pt(hm, yy_fn_np(hm) - 0x1, 0) * sc);
+    y1 = yy_slot_pos(yy_slot, 1) + uy * full + yy_fn_pt(hm, yy_fn_np(hm) - 0x1, 1) * sc;
+    while (yy_pm_k < 0x4 && f >= yy_fn_vf(hm, yy_pm_k + 0x1))
     {
-        return 0x1;
+        yy_pm_k += 0x1;
+        i = yy_fv_slot(yy_pm_k);
+        yy_pm_new(i, 0x34a002e, x0, y0, aim, lr);
+        yy_fv_set(i, yy_fn_vf(hm, yy_pm_k));
     }
     i = 0;
-    while (i < yy_fn_np(hm))
+    while (i < 0x3)
     {
-        if (yy_pm_k < 0)
-        {
-            yy_pm_new(i, 0x34a002e, x + lr * yy_fn_pt(hm, i, 0) * sc, y + yy_fn_pt(hm, i, 1) * sc, aim, lr);
-        }
-        else
-        {
-            yy_pm_move(i, x + lr * yy_fn_pt(hm, i, 0) * sc, y + yy_fn_pt(hm, i, 1) * sc);
-        }
+        yy_fv_move(i, f, x0, y0, x1, y1);
         i += 0x1;
     }
-    yy_pm_k = 0;
     return 0x1;
 }
 
@@ -7016,6 +7111,7 @@ void yy_fp_clean()
     AttackModule(0x2719);
     EffectModule(0x2723, 0x34a002e, 0x1, 0x1);
     EffectModule(0x2723, 0x34a002f, 0x1, 0x1);
+    EffectModule(0x2723, 0x34a003e, 0x1, 0x1);
     yy_fp_md = 0;
     yy_pm_drop();
 }
@@ -7146,32 +7242,48 @@ void yy_fs_walk_to(float f)
     }
 }
 
-// the side's prints on its frame f: on each stomp a sole pair on the ground under its foot (left there: the steps), on
-// the first the footmark at the stomps' top (the foot coming down: attackairb's boxes, hit 1's sphere 14.1 up 5.13
-// back, hits 2 - 5 a capsule to 15.82 up 5.76 back, x his size) moved with them along the walk
+// the side's volleys on its frame f (report 2026-12-19): ASBR's spa02 bullet (RotPitch -20) brings its feet down
+// onto its spot from 250 cm up its axis, 20 degrees off straight down from behind (as attackairb's boxes: up 15.82,
+// back 5.76 from the ground: 20 degrees); volley k (0 - 4) made yy_fs_lead() frames before stomp k (its hit) at the
+// way's top over the walk's spot, flown yy_fv_fly() frames onto the ground (its lead foot 7 cm up: ASBR's end), the
+// way moving with the walk; on landing a sole pair left on the ground there (the steps)
+float yy_fs_lead()
+{
+    return 6.0f;
+}
+
+float yy_fs_way()
+{
+    return 24.3f;                           // (250 - 7) cm: units x his size
+}
+
 void yy_fs_prints(float f)
 {
     float sc;
-    float b;
+    float ex;
+    float ey;
+    int i;
     sc = yy_scale();
-    while (yy_pm_k < 0x4 && f >= yy_fs_stomp_f(yy_pm_k + 0x1))
+    ex = yy_fp_x - yy_fp_lr * 1.08f * sc;  // the spot: the stomps' foot on the ground (hits 2 - 5's capsule's end)
+    ey = yy_fp_y + 0.7f * sc;
+    while (yy_pm_k < 0x4 && f >= yy_fs_stomp_f(yy_pm_k + 0x1) - yy_fs_lead())
     {
         yy_pm_k += 0x1;
-        b = 1.08f;
-        if (yy_pm_k == 0)
-        {
-            b = 5.13f;
-            yy_pm_new(0, 0x34a002e, yy_fp_x - yy_fp_lr * 5.13f * sc, yy_fp_y + 14.1f * sc, 0, yy_fp_lr);
-        }
-        yy_fp_print(0x34a002f, yy_fp_x - yy_fp_lr * b * sc, yy_fp_y + 0.5f * sc, yy_slot_pos(yy_slot, 2), yy_fp_lr);
+        i = yy_fv_slot(yy_pm_k);
+        yy_pm_new(i, 0x34a003e, ex - yy_fp_lr * 0.342f * yy_fs_way() * sc, ey + 0.94f * yy_fs_way() * sc, -70.0f,
+                  yy_fp_lr);
+        yy_fv_set(i, yy_fs_stomp_f(yy_pm_k) - yy_fs_lead());
     }
-    if (yy_pm_k > 0)
+    i = 0;
+    while (i < 0x3)
     {
-        yy_pm_move(0, yy_fp_x - yy_fp_lr * 5.76f * sc, yy_fp_y + 15.82f * sc);
+        yy_fv_move(i, f, ex - yy_fp_lr * 0.342f * yy_fs_way() * sc, ey + 0.94f * yy_fs_way() * sc, ex, ey);
+        i += 0x1;
     }
-    else if (yy_pm_k == 0)
+    while (yy_fs_landed < yy_pm_k && f >= yy_fs_stomp_f(yy_fs_landed + 0x1) - yy_fs_lead() + yy_fv_fly())
     {
-        yy_pm_move(0, yy_fp_x - yy_fp_lr * 5.13f * sc, yy_fp_y + 14.1f * sc);
+        yy_fs_landed += 0x1;
+        yy_fp_print(0x34a002f, ex, yy_fp_y + 0.5f * sc, yy_slot_pos(yy_slot, 2), yy_fp_lr);
     }
 }
 

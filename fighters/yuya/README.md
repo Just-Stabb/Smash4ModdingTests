@@ -2599,3 +2599,102 @@ strike from 250 cm in along the axis). So the travel lengths and speeds (neutral
     (then `yuya_fx.py hitfx` over the scripts with PRE_HITFX's tico effect.bin: msc-feet needs the pre-hitfx file)
 
 No new script, motion slot or ACMD command, so ModAnimNames.txt and Sm4shCommand are unchanged.
+
+## The feet look like ASBR's (report 2026-12-19)
+
+The user, after the Dec 18 package: "The footprints for down special don't have a purple outline and glow, side
+special releases feet sideways like unangled neutral special rather than a group of diagonally descending feet. All of
+the footprints from neutral special and side special don't move as a group with layers of footprints, they just
+slide." The prints did move (op 0x17 works on them in game). What was wrong was how they looked and where they went.
+
+### Why it looked wrong
+
+- **Neutral:** two or three footmarks (`EffYuyaFootmark`: footmark00's three flat feet, no glow) were made once, on the
+  kicks' hit boxes, and slid as one rigid row with the carrier. ASBR fires a volley per bullet instead. Each volley is
+  three bare feet in purple rings with streaks, layered one behind the other, and flies from Yuya's hand onto its spot,
+  one volley after another (the ASBR clip).
+- **Side:** it drew the same footmark, turned the same way (its way ahead), so it looked like an unangled neutral. ASBR's
+  side bullet (`4fgm_skl_spa02_bullet`, RotPitch -20) brings its feet down onto the spot from 250 cm up its axis, 20
+  degrees off straight down from behind.
+- **Down (and the drain print):** the prints were `4hws01_eff_sole00`'s dark sole stains. ASBR leaves bare feet in
+  purple glow (the clip).
+
+### What ASBR's data says (4fgm01eff1.xfbin, the skill objects)
+
+- `4hws01_eff_foot03(_st)` (neutral) / `foot02(_st)` (side) each animate three instances of the foot (clump
+  `4hws01leg1_l`), three of `4hws01_eff_aura03` and three of `4hws01_eff_l_legline00`.
+- The feet start 250 / 300 / 270 cm out along the bullet's axis (x, y 0 0 / 15 -5 / -15 20 cm aside: three layers).
+  They hold, then fly 44 cm an ASBR frame over its last six frames (12 game frames) to 7 / 57 / 27 cm.
+- Their turns about that axis are 50 / 50 / 10 degrees. foot02's are the same turns after a -90 turn about X.
+- The visibility track hides them on the last two frames.
+- aura03 is three crossed rings. Vertex alpha is 0 at 12.5 cm, peaks between 25 and 31 cm, and is 0 again at 50. The
+  material is aura03 (#7566E0) with aura04, additive, glare 0.2. The instances are scaled (0.13, 0.13, 0.32): stretched
+  along the way.
+- legline00 is a grey streak texture; its vertex colour averages (0.52, 0.41, 0.30), additive.
+- The skill objects: spa03 L / M / H at the trall plus (ahead 20 / 28 / 28, up 30 / 12 / 6 cm); L pitched -45. spa02
+  pitched -20.
+
+### What is drawn now
+
+- **`EffYuyaFootmark` (0x34A002E) is the kick volley** (`tools/yuya_fx.py write_volley`). It holds three of
+  footmark00's feet (ASBR's own footprint feet, on their skin texture) at `FOOT_SCALE`, laid out as foot03's (0 /
+  -7.5 / -3 along the way). Each foot has its aura03 rings (alpha and stretch from the data) and a streak behind it.
+  The model is 13 frames, one-shot: it pops in over 2 frames and fades from frame 10.
+- **`EffYuyaFootStomp` (0x34A003E, new) is the stomp volley.** It is the same, with the soles down its way.
+- **`EffYuyaFootSole` (0x34A002F)** is a left and a right bare foot flat on the ground, each in its rings. It is used
+  by the down special's runner (unchanged code: the newest pair runs with it, the trail stays behind) and the side's
+  landing steps. Yuya's drain print also uses it now (yuya.c; it was the footmark). The Stand on kills it.
+- **tico.c `yy_fv_*`.** A volley is made at its way's start and moved (op 0x17) to its end over `yy_fv_fly()` 10
+  frames. One is made per hit, so up to three fly at once, at different points of the way.
+  - Neutral: volley k on frame `yy_fn_path_from() - 2 + 4k`. It starts at the first box's place (Yuya's hand,
+    whatever the charge) and ends at the last box's place at the line's full length (12 + charge x 40, x his size).
+    Charged, it flies farther in the same frames (faster), at every angle.
+  - Side: volley k 6 frames before stomp k (`yy_fs_lead()`), at 24.3 x his size up the way from the walk's spot.
+    It lands on the spot 10 frames later (4 after its hit), where a sole pair is left. The last one lands on frame 29
+    of 30.
+  - The hits, the carriers' motions, the walk and the runner are unchanged.
+- Records: at most 3 volleys at a time plus the soles, under the effect manager's 100.
+
+### Approximated (from the clips, not the data)
+
+- The kick's soles face the camera with the toes up, and the stomp's feet are tipped 45 degrees toward the camera
+  (`STOMP_TIP`). How ASBR's bullet frame sits in the world for each skill isn't decoded, so the way's direction comes
+  from the clips and the hit boxes. The side's 20 degrees matches attackairb's capsule and RotPitch -20.
+- Ring size. ASBR's 0.13 scale of a 50 cm ring would sit inside the foot, so the rings are drawn round each foot as the
+  clips show (`GLOW_ACROSS`, `SOLE_GLOW`). The 0.32 / 0.13 stretch is kept.
+- Ring colour: aura03's own violet, with aura04's brightness as the mottling. The clips' glow is that violet (median
+  (92, 65, 148) over ASBR's stage). aura03 x aura04 would be a dark blue, and how ASBR's shader mixes them isn't
+  decoded.
+- The streaks are quads behind each foot (2.5 foot lengths), with legline00's texture and colour. ASBR's legline mesh
+  stands across the way; the clips' streaks trail along it.
+- Flight 10 frames, not ASBR's 12, so the side's last volley lands within its 30 frames.
+- Neither ASBR's particle emitters on the volley (the ecmn flight dummies) nor the down runner's legline dust are drawn.
+- The feet are footmark00's three (two right, one left), not leg1_l three times: the same foot, flattened.
+
+### Not confirmed in game
+
+- The look of all three moves. Moving a model by handle (op 0x17) is confirmed for the old prints. The new models
+  use the same effect shader and blend modes as the foot flames and arms.
+
+### Checks
+
+- `tools/yuya_msc_test.py`: 0 failed. New checks:
+  - V neutral: five volleys from path_from - 2 every 4, made at the line's start whatever the charge, half way at 5
+    frames, at the full-length end at 10, three in flight at most; charged faster and farther at every angle.
+  - V side: five stomp volleys (0x34A003E, never the footmark) at 3 / 7 / 11 / 15 / 19 from the way's top, turned
+    down (ZRot 20 x lr), landing on the walk's spot, sole pairs on landing (13 - 29), both facings.
+  - U drain: its print is 0x34A002F.
+  - The mock's model lives: 13 (volleys) / 40 (soles).
+- `tools/yuya_fx_test.py --bank` (on the effect folder as installed, all packages then this one): 0 failed, including
+  63 entries, the three models' parts (feet alpha-blended, rings and streaks additive), and the layers along the way.
+- `tools/msc_stack_check.py`: 0 problems (tico 449 scripts, globals 101; yuya 2459, 111).
+- `tools/port_check.py` over the full install with this package: 0 errors, 62 warnings, 20 notes (as before).
+
+### Build
+
+    python3 -I tools/yuya_fx.py feet BUILT_BANK/yuya.010d0000.efc P220DEC/4fgm01eff1.xfbin OUT_EFFECT
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/weapons/tico.c -o tico.mscsb
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/yuya/yuya.c -o yuya.mscsb
+
+A full `yuya_fx.py bank` build adds 0x34A003E after the onomatopoeia (`add_stomp`). No new script, motion slot or ACMD
+command.
