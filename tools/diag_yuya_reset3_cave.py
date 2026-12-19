@@ -6,7 +6,9 @@ and aura made, then not one more line: Yuya's GuardOff, the toggle, never reache
 saying where. This build is diag 2 (every line, as `S4YR3 <tag>`) plus a frame heartbeat that says which part of the
 frame the game was in when it stopped, and the fighters' state a moment after the reset (diag 2's dump at the reset
 step found no live fighter entry). On the release executable (d0e095e6, Cemu RPXHash 35aea223), the text past its
-last region (0x04C3D000 - 0x04C40000, the text grown to it; diag 2's space and 4 KB more: it replaces diag 2).
+last region (first build 0x04C3D000 - 0x04C40000; from the borrowed moves' executable on, whose region yuya_motions3
+takes 0x04C3D000 - 0x04C43000, 0x04C43000 - 0x04C46000; the text grown to it; diag 2's space and 4 KB more: it
+replaces diag 2). It reads Highway Star's motion entries from his motion info, so it builds on either.
 
   python3 tools/rpx_patch.py IN.rpx OUT.rpx $(python3 tools/diag_yuya_reset3_cave.py --rpx IN.rpx)
   python3 tools/diag_yuya_reset3_test.py OUT.rpx IN.rpx                    (unicorn: every hook, both ways)
@@ -82,7 +84,7 @@ import diag_stomp_cave as B  # noqa: E402
 from ppcasm import Asm  # noqa: E402
 
 PREFIX = 'S4YR3'
-CAVE, LIMIT = 0x04C3D000, 0x04C40000     # past exe_layout.py's last region (yuya_motions2, 0x04C37000 - 0x04C3D000); 12 KB (diag 2: 8)
+CAVE, LIMIT = 0x04C43000, 0x04C46000     # past exe_layout.py's last region (yuya_motions3, 0x04C3D000 - 0x04C43000); 12 KB (diag 2: 8)
 MAX_LINES = 6000
 GX2_MAX, GX2_A, GX2_DEEP = 96, 160, 16
 RST_MAX = 64

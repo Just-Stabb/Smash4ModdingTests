@@ -150,7 +150,7 @@ def m0_motion_status(i, name):
         return ST_UN, 'Rosalina\'s special motion: no yy_* code plays it (her special code is behind the guards)', \
             'medium'
     if i >= 0x253:
-        return ST_YU, 'Stand-on move (extra slot 0x253 - 0x264, tools/yuya_motion_cave.py)', 'high'
+        return ST_YU, 'Stand-on move (extra slot 0x253 - 0x269, tools/yuya_motion_cave.py stages 1 - 3)', 'high'
     return ST_YU, 'common motion', 'medium'
 
 
@@ -756,9 +756,8 @@ def scripts_rows(a, bnames):
                    'status': ST_OFF if 0x23D <= ym <= 0x240 else ST_HS,
                    'where': 'tico.c:%d yy_hs_motion; game.bin of weapon/tico' % ln,
                    'detail': ' | '.join(summarize(cmds or [], keep_hit=False))[:600] or '(empty)'})
-    hs.append({'yuya': '0x25A StandOnAttackAirHi', 'hs': '(none: Highway Star idles)', 'script': '-', 'hits': 0,
-                   'frames': '', 'dmg': '', 'status': ST_YU, 'where': 'tico.c yy_hs_motion has no pair; the hit is on '
-                   'Yuya\'s body game.bin (sheet "body flags")', 'detail': ''})
+    # (0x25A StandOnAttackAirHi had no pair, Highway Star idled, until the borrowed moves gave him Zero Suit Samus's up
+    # air: yy_hs_motion's pair now)
     for hm, role in ((9, 'Stand-off neutral up release (Yuya 0x215): footprint hits'),
                      (10, 'Stand-off neutral forward release (0x21D): footprint hits'),
                      (11, 'Stand-off neutral low release (0x225): footprint hits'),
@@ -770,7 +769,7 @@ def scripts_rows(a, bnames):
                    'where': 'tico.c "Stand-off footprints" (carrier); README "Stand-off specials"',
                    'detail': ' | '.join(summarize(cmds or [], keep_hit=False))[:600]})
     body = []
-    for i in list(range(0x253, 0x265)) + sorted(OFF_MOTIONS):
+    for i in list(range(0x253, min(len(bt), 0x26A))) + sorted(OFF_MOTIONS):
         cmds = bg.scripts.get(bt[i])
         items = (summarize(cmds) or ['(empty)']) if cmds is not None else ['(no script)']
         flags = []

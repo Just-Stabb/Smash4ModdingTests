@@ -6,7 +6,8 @@ in the patched RPX against the executable it was built on (unicorn for the game'
   python3 tools/yuya_motion_cave.py test OUT.rpx IN.rpx ...
 
 --stage 2 tests step yuya_motions2 (region yuya_motions2, "motions_new2": 0x265 -> 0x267 and 148 -> 150, stage 1's
-entries the "as before" ones); the counts below are stage 1's.
+entries the "as before" ones); --stage 3 step yuya_motions3 (0x267 -> 0x26A, tico 150 as it was; the move flag 0x4 on
+0x58 / 0x5C: FLAG_SET, kept by the run-time build); the counts below are stage 1's.
 
 - the words: OUT differs from IN only in the region yuya_motions, kind 0x4A's motion info +0 / +4 / +8 and tico
   0x1AB's +0 / +4; the region was free in IN; the text grows to the region's end; the cave on its own output gives the
@@ -106,7 +107,9 @@ def main(argv=None):
     outside = [a for a in diffs if not (LO <= a < HI or a in inplace)]
     check('the words: only the region 0x%08X-0x%08X and the 5 motion-info words changed (%d words)' % (
         LO, HI, len(diffs)), not outside, str([hex(a) for a in outside[:8]]))
-    check('the in-place words all changed', inplace <= set(diffs), str(sorted(inplace - set(diffs))))
+    # (a stage with no new tico entry, stage 3, leaves his count word as it was)
+    must = inplace - (set() if tico else {C.WMINFO + 4})
+    check('the in-place words all changed', must <= set(diffs), str(sorted(must - set(diffs))))
     check('the text grows to the region\'s end (0x%08X)' % HI, P.text_end() >= HI, '0x%08X' % P.text_end())
     end = min(HI, B.text_end())
     check('the region was free in the input', end <= LO or not any(B.blob(LO, end - LO)))
@@ -128,7 +131,15 @@ def main(argv=None):
     db, (cnt0, tbl0, parts0) = fighter_info(mb, C.KIND)
     check('0x4A: the same descriptor 0x%08X, 0x%X motions (was 0x%X)' % (dp, cnt, cnt0),
           dp == db == C.DESC and cnt == n and cnt0 == c0)
-    check('0x4A: his 0x%X entries unchanged' % c0, tbl[:8 * c0] == tbl0)
+    fset = C.FLAG_SET.get(stage, {})
+    tbl0x = bytearray(tbl0)
+    for i, fl in fset.items():
+        tbl0x[8 * i + 4:8 * i + 8] = struct.pack('>I', struct.unpack('>I', tbl0[8 * i + 4:8 * i + 8])[0] | fl)
+    check('0x4A: his 0x%X entries unchanged%s' % (c0, ', but the stage\'s flags (%s)' % ', '.join(
+        '0x%X |= 0x%X' % kv for kv in sorted(fset.items())) if fset else ''), tbl[:8 * c0] == bytes(tbl0x))
+    if fset:
+        check('0x4A: the stage\'s flags were not there before (%s)' % sorted(hex(i) for i in fset),
+              all(not (struct.unpack('>I', tbl0[8 * i + 4:8 * i + 8])[0] & fl) for i, fl in fset.items()))
     want = b''.join(struct.pack('>II', C.anim_hash(a), f) for a, f in body)
     check('0x4A: entries 0x%X - 0x%X = the records\' {hash, flags} (%s ... %s)' % (c0, n - 1, body[0][0],
                                                                                  body[-1][0]), tbl[8 * c0:] == want)
@@ -173,6 +184,10 @@ def main(argv=None):
     check('0x02EA9008(kind 0x4A): descriptor +0x1C = the new table, vl group 1 byte 1 in every one of the 0x%X entries, '
           'byte 0 -> 0x80' % n, ran is True and t == LO and got == [(i * 7 + 3) & 0xFF for i in range(n)] and
           lp == [bool(i & 1) for i in range(n)], str(ran))
+    if fset and ran is True:
+        kept = [(hex(i), rd(mu, t + 8 * i + 7, 1)[0] & fl) for i, fl in sorted(fset.items())]
+        check('0x02EA9008: the stage\'s flags kept in the run-time table (%s)' % kept,
+              all(v == fl for (_i, v), fl in zip(kept, [fl for _i, fl in sorted(fset.items())])))
     if data:
         import mtable
         import fighter_param_vl as V

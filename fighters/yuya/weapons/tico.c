@@ -4862,7 +4862,39 @@ float yy_place_fwd(float ymq, float yf)
         d = yy_live(ym, yf, 0x2);
         f = MathF(0, f * f + d * d);
     }
+    if (ym == 0x269)
+    {
+        return (f + yy_trav(ym, yf, ymq - (float)ym)) * yy_bair_side(yf);
+    }
     return f + yy_trav(ym, yf, ymq - (float)ym);
+}
+
+// borrowed moves: Highway Star's back air (Yuya's StandOnAttackAirB 0x269, Ganondorf's forward air turned round,
+// tools/yuya_borrow.py MOVES 'tico_bair'): his motion turns him round over frames 0 - 5 and back over 44 - 56; he goes
+// round behind Yuya on the same frames (his distance in front x 1 -> -1 -> 1, eased as the turn), so the chop lands
+// behind Yuya, not on him. (He passes through Yuya's place on the way: no depth to go round him in.)
+float yy_bair_side(float yf)
+{
+    float t;
+    if (yf <= 0)
+    {
+        return 1.0f;
+    }
+    if (yf < 5.0f)
+    {
+        t = yf / 5.0f;
+        return 1.0f - 2.0f * t * t * (3.0f - 2.0f * t);
+    }
+    if (yf <= 44.0f)
+    {
+        return -1.0f;
+    }
+    if (yf < 56.0f)
+    {
+        t = (yf - 44.0f) / 12.0f;
+        return -1.0f + 2.0f * t * t * (3.0f - 2.0f * t);
+    }
+    return 1.0f;
 }
 
 // bug 1216 G7: through the dash attack's follow-up (Yuya's StandOnAttackDashHit 0x266) he stays where his lunge took
@@ -5448,7 +5480,7 @@ float yy_shake_amp()
 void yy_charge_shake(int ym)
 {
     float j;
-    if (ym != 0x257 && ym != 0x258)
+    if (ym != 0x257 && ym != 0x258 && ym != 0x268)
     {
         return;
     }
@@ -5614,7 +5646,7 @@ void yy_follow()
     ym = (int)yy_shared(yy_slot, 3);
     yf = yy_shared(yy_slot, 4);
     yr = yy_shared(yy_slot, 3) - (float)ym;  // phase 4: Yuya's smash charge (his AttackModule power - 1) in the fraction
-    if (ym != 0x257 && ym != 0x258)
+    if (ym != 0x257 && ym != 0x258 && ym != 0x268)
     {
         yr = 0;                             // (the side special's fraction is its charge: his travel, yy_trav)
     }
@@ -5665,7 +5697,8 @@ void yy_follow()
     yy_pre_clamp(cap);
 }
 
-// a Stand-on attack (Yuya's StandOn motions 0x253 - 0x264, the follow-ups 0x265 / 0x266: exe step yuya_motions2), shown (phase 2: it set offset 0; phase 4: no longer used for
+// a Stand-on attack (Yuya's StandOn motions 0x253 - 0x264, the follow-ups 0x265 / 0x266: exe step yuya_motions2, the
+// borrowed moves' 0x267 - 0x269: exe step yuya_motions3), shown (phase 2: it set offset 0; phase 4: no longer used for
 // the place, which is ASBR's live offset for every motion)
 int yy_attacking()
 {
@@ -5675,7 +5708,7 @@ int yy_attacking()
         return 0;
     }
     ym = (int)yy_shared(yy_slot, 3);
-    if (ym >= 0x253 && ym <= 0x266)
+    if (ym >= 0x253 && ym <= 0x269)
     {
         return 0x1;
     }
@@ -5854,6 +5887,10 @@ int yy_hs_motion(int m)
     {
         return 0xf;    // C05StandOnAttackAirF -> C05AttackAirF
     }
+    if (m == 0x25a)
+    {
+        return 0x11;    // C05StandOnAttackAirHi -> C05AttackAirHi (borrowed: Zero Suit Samus's up air)
+    }
     if (m == 0x25b)
     {
         return 0x12;    // C05StandOnAttackAirLw -> C05AttackAirLw
@@ -5898,6 +5935,18 @@ int yy_hs_motion(int m)
     {
         return 0x94;    // D00StandOnSpecialNHit -> D00HsSpecialNHit (bug 1216 G1; exe step yuya_motions2)
     }
+    if (m == 0x267)
+    {
+        return 0x14;    // C02StandOnAttackHi3 -> C02AttackHi3 (borrowed: Peach's up tilt; exe step yuya_motions3)
+    }
+    if (m == 0x268)
+    {
+        return 0x1a;    // C04StandOnAttackHi4 -> C04AttackHi4 (borrowed: Ganondorf's up smash)
+    }
+    if (m == 0x269)
+    {
+        return 0x16;    // C05StandOnAttackAirB -> C03AttackS4Hi (borrowed: Ganondorf's forward air turned round;
+    }                   // Luma's AttackAirB 0x10 is the side special's footprint carrier)
     if (m == 0x266)
     {
         return 0x95;    // C00StandOnAttackDashHit -> C00HsAttackDashHit (bug 1216 G7)

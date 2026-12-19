@@ -27,6 +27,10 @@ the descriptor at 0x04C2C430 +8, the weapon getter 0x0320D934): a new entries ta
 5 words in place, each asserted (the copy's value, or this cave's own: idempotent); the region asserted free first.
 Region (tools/exe_layout.py): yuya_motions 0x04C2E000 - 0x04C34000; 0x04C2D000 - 0x04C2E000 is left for the Stand Rush
 World_Stop (world_stop). The text grows to the region's end.
+Stages 2 / 3 (--stage, exe steps yuya_motions2 / yuya_motions3: regions yuya_motions2 / yuya_motions3): the previous
+stage's tables copied into the stage's region with its records appended ("motions_new2" / "motions_new3"; stage 3 has
+no tico record: tico's 150 entries are copied as they are), the same 5 motion-info words rewritten; FLAG_SET: flag bits
+a stage ORs into existing entries (stage 3: the move flag 0x4 on AttackS3 0x58 / AttackHi3 0x5C, the borrowed moves).
 """
 import argparse
 import json
@@ -69,7 +73,12 @@ def record():
 
 
 STAGES = {1: ('yuya_motions', 'motions_new', 'weapon_motions_new'),
-          2: ('yuya_motions2', 'motions_new2', 'weapon_motions_new2')}
+          2: ('yuya_motions2', 'motions_new2', 'weapon_motions_new2'),
+          3: ('yuya_motions3', 'motions_new3', 'weapon_motions_new3')}
+# a stage's flag bits ORed into existing main-table entries (its copy of them): stage 3 (the borrowed moves,
+# fighters/yuya/README.md "Borrowed moves"): the root moves the fighter (0x4, docs/kind-expansion.md) on AttackS3 0x58
+# (Little Mac's jab 2) and AttackHi3 0x5C (Bayonetta's forward tilt 2), whose sources carry it (their TransN travels)
+FLAG_SET = {3: {0x58: 0x4, 0x5C: 0x4}}
 
 
 def new_motions(stage=1):
@@ -148,7 +157,7 @@ def build(rpx, stage=1):
     src_main = main0 if fresh else at['main']
     for i in range(count0):
         out[at['main'] + 8 * i] = img.w(src_main + 8 * i)
-        out[at['main'] + 8 * i + 4] = img.w(src_main + 8 * i + 4)
+        out[at['main'] + 8 * i + 4] = img.w(src_main + 8 * i + 4) | FLAG_SET.get(stage, {}).get(i, 0)
     for k, (anim, fl) in enumerate(body):
         assert fl == fl & 0x00FFFF7F, '%s: flags 0x%X (bit 0x80 / the high byte come from vl group 1)' % (anim, fl)
         out[at['main'] + 8 * (count0 + k)] = anim_hash(anim)
@@ -191,7 +200,8 @@ def main():
     ap.add_argument('--rpx', required=True)
     ap.add_argument('--info', action='store_true')
     ap.add_argument('--stage', type=int, default=1, choices=sorted(STAGES),
-                    help='1: step yuya_motions ("motions_new"); 2: step yuya_motions2 ("motions_new2")')
+                    help='1: step yuya_motions ("motions_new"); 2: step yuya_motions2 ("motions_new2"); 3: step '
+                         'yuya_motions3 ("motions_new3", the borrowed moves)')
     a = ap.parse_args()
     out = build(a.rpx, a.stage)
     if a.info:

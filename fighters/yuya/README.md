@@ -301,7 +301,7 @@ game.bin scripts per move, Yuya's body script flags, the MSC constants) and the 
 |---|---|---|---|
 | Stand-off stats: walk / run / jumps / air / gravity / weight, size (44) | `param/fighter/fighter_param.bin` | row 74 (kind 0x4A); `tools/fighter_param.py set FILE OUT 74 INDEX=VALUE` | none |
 | Stand-on stats | `param/fighter/fighter_param_vl_yuya.bin` | group 13 (m12) fields 0 - 3, 5 - 14, 16 - 18, all 4 entries alike; `tools/yuya_stats.py set` (-1 = the Stand-off value) | none |
-| A move's cancel frame, intangibility, blend | the vl file | group 1, entry = motion id (StandOn* 0x253 - 0x264), value 2 / 3 - 4 / 1 | none |
+| A move's cancel frame, intangibility, blend | the vl file | group 1, entry = motion id (StandOn* 0x253 - 0x269), value 2 / 3 - 4 / 1 | none |
 | His hurtboxes, ledge-grab boxes, ground box, idle odds | the vl file | groups 5, 7, 4, 2 | none |
 | Air down special drift and gravity (both Stands) | the vl file | group 16 (m15) fields 0 - 2, all 4 entries | none |
 | Highway Star's HP (9999) and the knockback he takes | the vl file | group 17 (m18) fields 6, 8, 9 | none |
@@ -536,7 +536,8 @@ entries, hits) are read from the xfbin, and reproduce the FBX sidecars' automap 
   - jab (Stand 5L), dash attack (SPA_S_15), forward tilt (S_5M), down tilt (S_2M), forward smash (S_5H), down smash
     (S_2H);
   - neutral / forward / down air (S_8L as S_8L / 8M / 8H);
-  - up air (S_8L held at anm frame 10; Highway Star's borrowed Zero Suit Samus up air not converted);
+  - up air (S_8L held at anm frame 10; Highway Star's borrowed Zero Suit Samus up air not converted; since "Borrowed
+    moves" both are Zero Suit Samus's up air and Yuya's StandOnAttackAirN re-timed);
   - the four specials (SPA_S_13 / 10 / 11 / 12), ground and air.
 - **Still Rosalina's**: 220 slots, listed in `yuya_motions.txt`. They are the slots no rule picks:
   - item hand / item moves, brakes, run / walk falls, step (ASBR's dash step unused), back double jump;
@@ -3121,3 +3122,129 @@ Diag 2's lines with higher caps (MAX_LINES 6000, gx2 96 before the first reset a
 Hook sites checked: rpx_reloc_at on the three exes, check_gameplay_sites 0 of 3631 differ (0x02FF4F48 / 4C are 0201's
 sites, so `hbo` sits at 0x02FF4F38), check_loaded_words 0 ERROR. `tools/diag_yuya_reset3_test.py` runs every hook in
 unicorn on the diagnostic exe and the release it was built on (0 failed).
+
+## Borrowed moves (request 2026-12-19)
+
+Nine moves taken from other fighters, for the slots ASBR's data leaves empty or the user wanted changed. The user's
+words: Highway Star: "ZSS up air for up air, Ganon up smash for up smash, Ganon forward air backwards for back air,
+Peach up tilt (ignore the dress) for up tilt"; Yuya: "Captain Falcon down air flipped with his legs above his head
+quickly for up air, Donkey Kong back air for back air, Bayonetta F-tilt 2 for up tilt, Fox up smash for up smash",
+then "Please make forward tilt into Little Mac's jab 2".
+
+| Slot | Source (Smash 4 files) | Frames (source) | Cancel (vl group 1 byte 2) |
+|---|---|---|---|
+| Yuya up tilt, AttackHi3 0x5C (was ASBR's 5L) | Bayonetta AttackS32 (forward tilt 2) | 63 (78, her frame durations 0.6 / 0.85 baked) | 40 (her 52 on the baked frames) |
+| Yuya forward tilt, AttackS3 0x58 (was Rosalina's) | Little Mac Attack12 (jab 2) | 38 | 22 |
+| Yuya up smash, AttackHi4 0x63 + hold 0x64 | Fox AttackHi4 / AttackHi4Charge | 60 / 61 | 56 / 0 |
+| Yuya back air, AttackAirB 0x6A + landing 0x6F | Donkey Kong AttackAirB / LandingAirB | 50 / 31 | 32 / 0 |
+| Yuya up air, AttackAirHi 0x6B + landing 0x70 | Captain Falcon AttackAirLw / LandingAirLw, flipped | 55 / 31 | 45 / 0 |
+| Highway Star up tilt (tico attackhi3 0x14), Yuya StandOnAttackHi3 0x267 | Peach AttackHi3, the dress left out | 40 | 38 |
+| Highway Star up smash (tico attackhi4 0x1A), Yuya StandOnAttackHi4 0x268 (held: 0x268 too) | Ganondorf AttackHi4 | 55 | 42 |
+| Highway Star back air (tico attacks4hi 0x16), Yuya StandOnAttackAirB 0x269 | Ganondorf AttackAirF, turned round | 60 | 45 |
+| Highway Star up air (tico attackairhi 0x11), Yuya StandOnAttackAirHi 0x25A (was S_8L held) | Zero Suit Samus AttackAirHi | 74 | 34 |
+
+Blend (byte 1) 4 on the two tilts (the sources' 0: a combo's second hit starts from the first's last pose, here from
+his idle); every other new row 0. Landing lag (MSC, `yuya.c yy_land_lag`, read by the LandingAttackAir status in place
+of the param): back air Stand off 18 (Donkey Kong's) / on 22 (Ganondorf's forward air), up air off 11 (Captain
+Falcon's down air) / on 9 (Zero Suit Samus's up air); the other aerials read the param as before.
+
+### How each was made (`tools/yuya_borrow.py`)
+
+- **Motions** (`motions`): the source's animation retargeted onto Yuya's or Highway Star's skeleton
+  (R_tgt = R_src . inv(R_src_bind) . B . R_tgt_bind per bone, the chains aimed bone by bone; positions x k, the hip
+  height ratio), written over the slot's .omo in motion/body or motion/tico main.pac; the three new StandOn body
+  motions appended to body/main.pac. The root moves the fighter (move flag 0x4) on AttackS3 / AttackHi3, whose sources
+  travel (Little Mac's jab 2 1.2 units, Bayonetta's forward tilt 2 12.3): exe step `yuya_motions3` sets it.
+  - **Falcon's down air flipped**: turned about his side axis, 0 -> 180 degrees over source frames 0 - 6 (quick, as
+    asked), held, back to upright over 24 - 40, so the stomp is a kick over his head; its spike angle 270 -> 90 (the
+    other hit's 361 kept).
+  - **Ganondorf's forward air "backwards"**: turned about the vertical axis (not played in reverse), 0 -> 180 over
+    frames 0 - 5, back over 44 - 56; Highway Star's place moves behind Yuya over the same frames (`tico.c
+    yy_bair_side`); his hits FacingRestrict 4 (launched the way they strike: behind Yuya).
+  - **Peach's up tilt**: her dress / skirt bones have no counterpart and are left out; the arms, head and legs as hers.
+  - **Yuya's body in Highway Star's moves** (the Stand-on slots 0x267 - 0x269 and 0x25A): his own Stand-on clips,
+    re-timed so their command pose lands on Highway Star's first hit: up tilt from StandOnAttack11 (hit 3 -> 9), up
+    smash from StandOnAttackS4S (hit 11 -> 21, its charge frame 8 -> 10), back air and up air from StandOnAttackAirN
+    (hit 7 -> 14 / 6). His HS_* proxies follow Highway Star's motion.
+- **Scripts** (`scripts`): the source's game script on our frames (Bayonetta's frame durations baked), hitboxes moved
+  to the matching bone (the standard 26 joints; Highway Star's 14 at 2001 +), offsets through the bind rotation x the
+  limb ratio (leg / arm chain length, else k), sizes x the limb ratio x 1.15 / the source's model scale (hit radii
+  aren't scaled by a fighter's model scale; Yuya's 1.15 is in the value; Highway Star's posture 1.15 scales his in
+  game, so his are x the ratio / the source's scale only). A bone-0 hit stays on bone 0, its offset x k (Fox's low
+  front hit, Peach's overhead sweep), except in the flipped / turned moves, where it is anchored on the source bone
+  nearest to it on its frame. Damage, angle, knockback, hitlag, SDI and active frames are the source's; shield damage
+  clamped at 0; Highway Star's magic / fire hit types (Peach, Ganondorf) become punch (SFX 1, type hand). Kept flags:
+  the aerials' landing-lag window (0x2100000D) and the smash charge frame (0x2100001B); the jab / combo flags are
+  dropped (Little Mac's 0x21000011 / 13 / 0D, Bayonetta's). The chain's knockback prologue (`tools/yuya_chain_acmd.py`)
+  on the tilts and smashes, not on the aerials. Highway Star's flags and sounds are on Yuya's StandOn script beside
+  his move.
+- **Effects / sounds**: the source's own effect bank and voices dropped; kept the common swing arcs / flashes (the
+  up smash flash, Little Mac's arc 0x1000090, Zero Suit Samus's 0x100008E, the up tilt's dust); no dust or cracks on
+  Highway Star (he floats); the hit polls Yuya's ASBR hit effects (`yuya_fx.py hit_poll`, Highway Star without ink).
+  Sounds: the common swings 0x6E / 0x6F (Yuya's sound scripts; for Highway Star's moves his StandOn one), the up
+  smash's hold sound 0x11C stopped on the release; Highway Star's sound scripts for the four slots empty (no Luma
+  swing, port_check W18).
+- **Exe** (step `yuya_motions3`, `tools/yuya_motion_cave.py --stage 3`, region 0x04C3D000 - 0x04C43000): kind 0x4A's
+  motion table copied again with 0x267 - 0x269 appended (0x26A entries) and the move flag on 0x58 / 0x5C; tico's 150
+  entries copied, none new (his four moves use Luma's slots). Diag 3's cave moved past it (0x04C43000 - 0x04C46000).
+- **vl** (`vl`): group 1 to 0x26A rows (the new rows copied from 0x5C / 0x63 / 0x6A, then the values above).
+- **MSC**: `yuya.c` yy_standon_motion 0x5C -> 0x267, 0x63 / 0x64 -> 0x268, 0x6A -> 0x269; the up smash hold
+  publishes 0x268 for Highway Star's held pose (yy_smash_hold); yy_land_lag. `tico.c` yy_hs_motion pairs 0x25A / 0x267
+  / 0x268 / 0x269 with 0x11 / 0x14 / 0x1A / 0x16; the back air's place (yy_bair_side), the follow / charge shake on
+  0x268. Highway Star's AttackAirB (tico 0x10) stays the Stand-off side special's footprint carrier, so his back air
+  plays Luma's unused AttackS4Hi (0x16).
+
+### Hits
+
+Frame = the game frame it starts on.
+- Yuya up tilt (Bayonetta): f12, 3 % angle 43 KBG 25 BKB 60 and 3 % angle 75 KBG 25 BKB 58, capsules size 6.21 on bone
+  0 (hers 7, k 0.794); 1 frame; her Set_Weight_Hitbox kept. Her forward tilt 2 is a combo hit: weak on its own.
+- Yuya forward tilt (Little Mac jab 2): f2, 2 % angle 80 KBG 80 BKB 10, size 4.81 on RArmJ and a 3.25 capsule on bone 0
+  (his 4.5 / 2.5), 2 frames. Jab-combo values: on its own it pops the foe up a little (the user may want them changed).
+- Yuya up smash (Fox): f9, 16 % angle 80 KBG 94 BKB 30 on RKneeJ (6.66 and 9.26) and 14 % on bone 0 (2.96, low in
+  front); f11 late 11 % angle 361 KBG 100 BKB 10 (6.66 / 7.64); charge frame 4, head intangible as Fox's.
+- Yuya back air (Donkey Kong): f8, 13 % angle 361 KBG 97 BKB 20 on LFootJ 7.18 / LKneeJ 5.13 / HipN 4.48; f10 late
+  8 % KBG 100 BKB 10; landing window 8 - 32.
+- Yuya up air (Captain Falcon, flipped): f17, 14 % angle 90 (his 270) KBG 100 BKB 10 on RToeN 5.81 and 14 % angle 361
+  BKB 40 on RKneeJ 5.91; landing window 5 - 40.
+- Highway Star up tilt (Peach): f10, 8 % angle 94 KBG 84 BKB 40 (8.96, overhead) and 10 % angle 92 BKB 65 (a 5.60
+  capsule), both on bone 0.
+- Highway Star up smash (Ganondorf): f22, 24 % angle 85 KBG 71 BKB 40 (LLegJ 6.16), 24 % angle 78 (LLegJ 4.11), 21 %
+  angle 75 KBG 75 (bone 0, 4.86); charge frame 11 (Yuya's StandOn script); held, Highway Star holds his pose and shakes.
+- Highway Star back air (Ganondorf forward air, turned): f15, 17 % / 18 % angle 361 KBG 93 BKB 20 on RArmJ (2.63 /
+  3.61: his arm ratio 0.63), hitlag 1.1 on the sweet spot, FacingRestrict 4; landing window 8 - 56.
+- Highway Star up air (Zero Suit Samus): f7, 6.5 % angle 80 KBG 125 BKB 30 on RFootJ 4.67 and RLegJ 3.65 x 2; landing
+  window 1 - 26.
+
+### Approximated / not done
+
+- The retarget keeps the sources' bone motion; limbs of other proportions (Ganondorf's long arms on Highway Star,
+  Donkey Kong's on Yuya) reach less far, and their hitboxes are scaled down with them.
+- A bone-0 hit's offset scaled by k in model units (as a joint's): whether the game scales bone-0 offsets by the
+  model scale isn't checked.
+- Blend 4 on the tilts is ours (the sources' 0 follows their combo's first hit).
+- Highway Star's back air leaves the back of Yuya over 5 frames and returns over 12 (ours: the source has no Stand).
+- Not checked in game.
+
+### Checks
+
+- `tools/yuya_borrow_test.py` (new; game data: -I): every motion in its slot, finite, unit quaternions, no bone
+  turning much faster than the source's fastest, the grounded moves' feet on the ground, hits on the source's frames
+  with the source's values, each bone-anchored hit's direction from the hips the source's (cos >= 0.8; the flipped
+  kick's above, the turned chop's behind), the StandOn bodies on Highway Star's hit, shield damage >= 0, only common /
+  Yuya's effects, only the common swings, Highway Star's sound scripts empty, the chain prologue, the flags, the
+  mtable, the vl rows: 177 checks, 0 failed.
+- `tools/yuya_motion_test.py --stage 3` (with the mtables and vl): 0 failed; `--stage 2` on the chain's stage-2 output
+  reproduces d0e095e6.
+- `tools/yuya_msc_test.py`: 0 failed (new BM: landing lag on / off, the hold on Highway Star, the back air's place,
+  the new pairs); `tools/msc_stack_check.py` 0 problems; `tools/yuya_fx_test.py --hitfx`: 0 failed.
+- Rollback: check_gameplay_sites 0 of 3631 differ, check_loaded_words 0 ERROR (release and diag 3),
+  `rpx_reloc_at.py` on every changed word: no relocation in v288, be400445 or d0e095e6.
+- `tools/port_check.py` over the full install with the package: 0 errors, 62 warnings, 20 notes (as before; S7 now 12
+  base moves, was 16).
+
+    python3 -I tools/yuya_borrow.py motions SOURCES BODY_VBN TICO_VBN BODY_PAC TICO_PAC MOT
+    python3 -I tools/yuya_borrow.py scripts SOURCES MODEL MOT ANIMCMD OUT
+    python3 -I tools/yuya_borrow.py vl fighter_param_vl_yuya.bin OUT_VL
+    python3 -I tools/yuya_borrow.py preview SOURCES MODEL MOT PREVIEWS --animcmd OUT
+    python3 tools/exe_chain.py BASE cross_f.rpx      (step yuya_motions3)
