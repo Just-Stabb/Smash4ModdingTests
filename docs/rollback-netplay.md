@@ -3246,6 +3246,11 @@ In priority order; a "round" is a patch plus a test run by the user (about half 
 
 ## A console version (future; the user, 2026-12-13)
 
+**The feasibility study (2026-12-19): `docs/rollback-console.md`.** It covers what a console has in place of each Cemu patch, the
+memory and time budget at delay 2, cross-play with Cemu, 0228 / 0229 on a console, and a phased plan with go / no-go gates. Its
+first step, the measurement plugin, is `tools/wiiu_rb_probe/`. In short: feasible only with conditions, and on today's estimates
+only on short links, unless the rollback is skewed towards the Cemu side.
+
 Not planned work: the assumption above (PC only) still holds. If a Wii U version is tried later:
 - **1v1 only**, and **cross-compatible with Cemu**: a console player and a Cemu player in the same match.
 - Pretendo's own online already works between Cemu and consoles. That is evidence that Cemu's game simulation
