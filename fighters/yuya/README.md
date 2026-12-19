@@ -335,8 +335,8 @@ Smash units, x his size); ASBR speeds are cm per 1/30 s (Smash units a frame = s
 | Group [13] > Entries [0]-[3] > 15 | `0x1500000F` (u32) | Stand off: drain tick interval | 20 | frames | `yuya.c yy_dr_every()` |
 | Group [16] > Entries [0]-[3] > 5 | `0x18000005` (u32) | Stand toggle: switch frame | 6 | frames | `yy_toggle_startup()` |
 | Group [16] > Entries [0]-[3] > 11 | `0x1800000B` (u32) | Stand toggle: total frames | 16 | frames | `yy_toggle_total()` |
-| Group [16] > Entries [0]-[3] > 6 | `0x08000006` | Up special: shortest travel (both Stands' flight speed is slowest here) | 33 | units x size | `yy_hi_dist_min()`, `tico.c yy_tv_dmin()` |
-| Group [16] > Entries [0]-[3] > 8 | `0x08000008` | Up special: longest travel (full charge, both Stands) | 139.297 | units x size | `yy_hi_dist_max()`, `tico.c yy_tv_dmax()` |
+| Group [16] > Entries [0]-[3] > 6 | `0x08000006` | Up special: shortest travel (Stand on; its flight speed is slowest here) | 40 (was 33: "Stand-on tuning") | units x size | `yy_hi_dist_min()`, `tico.c yy_tv_dmin()` |
+| Group [16] > Entries [0]-[3] > 8 | `0x08000008` | Up special: longest travel (full charge, Stand on; the Stand off keeps 139.297, the constant `yy_hio_dist_max` / `tico.c yy_tvo_dmax`) | 110 (was 139.297 for both: "Stand-on tuning") | units x size | `yy_hi_dist_max()`, `tico.c yy_tv_dmax()` |
 | Group [16] > Entries [0]-[3] > 9 | `0x08000009` | Stand off: up special shortest travel | 23.5 | units x size | `yy_hio_dist_min()`, `tico.c yy_tvo_speed_of()` |
 | Group [16] > Entries [0]-[3] > 10 | `0x0800000A` | Stand off: side stomps, nearest (uncharged) | 13 | units x size ahead | `yy_fs_dmin()` |
 | Group [16] > Entries [0]-[3] > 12 | `0x0800000C` | Stand off: side stomps, farthest (full charge) | 69.6 | units x size ahead | `yy_fs_dmax()` |
@@ -1176,8 +1176,8 @@ grab.**
 | command grab in the air | no grab box | `yuya_specials_acmd.py` |
 | command grab grabs invincible fighters | no (CanGrabInvincible 0) | `yuya_specials_acmd.py` |
 | command grab's throw | ThrowF's status 0x78 playing StandOnSpecialNHit 0x265 (spa_08_hit; bug 1216 G1) | `yy_cmd_throw_pick`, `yy_standon_motion` |
-| up special charge / distance | 60 frames; 33 - 139.297 | `yy_hi_charge_max`, `yy_hi_dist_min / _max` (vl group 16 fields 17, 6, 8) |
-| up special travel speed | 1.0 (33 away) - 2.0 (139.297 away) a frame x his size, ASBR's L / H (phase 4 fix; was 4); max 120 frames | tico `yy_tv_speed_l / _h` (vl group 17 fields 35 / 37), `yy_tv_max` |
+| up special charge / distance | 40 frames; 40 - 110 ("Stand-on tuning"; were 60, 33 - 139.297) | `yy_hi_on_charge_max`, `yy_hi_dist_min / _max` (vl group 16 fields 6, 8) |
+| up special travel speed | 1.5 (40 away) - 3.0 (110 away) a frame x his size (bug 1216 G2; "Stand-on tuning" distances); max 120 frames; back to Yuya at 4 a frame ("Stand-on tuning") | tico `yy_tv_speed_l / _h` (vl group 17 fields 35 / 37), `yy_tv_max`, `yy_ur_speed` |
 | up special neutral stick | up; straight down slides along his facing | `yy_hi_launch`, tico `yy_fly` |
 | ledge pull from a ground start | no | `yy_hi_ledge_ground()` |
 | ledge box (phase 4 fix; was a point and 25 over a wall) | 15 in front, 9 behind, 4 under to 23 over his feet, a probe every 2.5, x his size | tico `yy_tv_box_front / _back / _low / _high / _step` (front / back / high: vl group 17 fields 41 / 42 / 43) |
