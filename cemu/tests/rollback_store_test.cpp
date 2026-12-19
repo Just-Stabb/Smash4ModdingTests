@@ -199,7 +199,11 @@
 // 'S' / 's'; the other PC's Mii Fighter written at M1 as its own PC built it, the two PCs' first-frame fighters the same (without the fix
 // they differ: the field run's desync on frame 1); the restore after the battle, the save untouched; a kind mismatch, a leave mid-select,
 // a late 'F', a non-Mii pick, a bad 'F', a word not as read, CEMU_SMASH4_ROOM_MII=game).
-// Build and run against a Cemu tree with patches 0101-0235 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0236: the room check before any match (TestRoomCheck0236: Smash 4's CPU mode forced to the single-core recompiler, its opt-out; this
+// PC's 'V' to the other PC, the field run's files and packs shown before the match, again every 10 s, off when fixed or the room left; an
+// older build's PC: nothing shown; a PC that can't run rollback: shown, its 'v' ends the match's session at once on the other PC or it
+// never starts; this PC's own 'v' at M1 and at Rb_SessionInit's failure; CEMU_SMASH4_ROOM_CHECK=off, CEMU_SMASH4_CPU_MODE=profile).
+// Build and run against a Cemu tree with patches 0101-0236 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -225,7 +229,8 @@ MMURange mmuRange_MEM2{ 0x10000000, 0x40000000, MMU_MEM_AREA_ID::MEM2_DATA, "MEM
 MMURange mmuRange_MEM1{ 0xF4000000, 0x02000000, MMU_MEM_AREA_ID::MEM1, "MEM1" };
 MMURange mmuRange_FGBUCKET{ 0xE0000000, 0x04000000, MMU_MEM_AREA_ID::FGBUCKET, "FGBUCKET" };
 MMURange::MMURange(const uint32 baseAddress, const uint32 size, MMU_MEM_AREA_ID areaId, const std::string_view name, MFLAG flags) : baseAddress(baseAddress), size(size), initSize(size), areaId(areaId), name(name), flags(flags) {}
-CPUMode ActiveSettings::GetCPUMode() { return CPUMode::SinglecoreRecompiler; }
+static CPUMode g_cpuModeTest = CPUMode::SinglecoreRecompiler;   // 0236: TestRoomCheck0236 sets the multi-core recompiler
+CPUMode ActiveSettings::GetCPUMode() { return g_cpuModeTest; }
 fs::path ActiveSettings::GetMlcPath() { return ActiveSettings::GetUserDataPath("rbtest_mlc01"); }   // 0193: the word list's check
 // 0202: a fake write watch for TestCopy0202 (off: none, as before)
 static bool g_wwFake = false;
@@ -36859,6 +36864,471 @@ static void TestMiiFighters0235()
 		"leave mid-select, a late 'F', a non-Mii pick, a bad 'F', a word not as read; without the fix %u expectations fail: %s\n", fails, failText.c_str());
 }
 
+// 0236: the room check before any match, and a match whose rollback can't run on one PC ended on both (TestRoomCheck0236). The user,
+// after a field run whose two PCs never got into a match (the guest's game profile said Multi-core recompiler: its battle ran locally, the
+// host waited for its hello; their game files and packs differed too): "Force and warn". A. Cemu's CPU mode for Smash 4 forced to the
+// single-core recompiler (Smash4CpuMode::Resolve: the three title ids, the profile's mode, Auto, other titles, CEMU_SMASH4_CPU_MODE=profile).
+// B - D. The guest on the probe, the host as Fp7Other over a real RoomLink: this PC's 'V' at the link's start; an older build's PC (no 'V'):
+// nothing shown; the host's 'V' with the field run's files and the Extended Memory pack's content folder: the message on screen, again
+// every 10 s, off when fixed or when the room is left; a PC that can't run rollback ('V' rb=no); 'v' while marked: the session asked to end
+// (0190's Abort), before the mark: the session never started, during the Start: ended after it; this PC on the multi-core recompiler: its
+// 'v' at M1 and at the battle's first frame (Rb_SessionInit's failure), its own 'V' rb=no. E. CEMU_SMASH4_ROOM_CHECK=off and
+// CEMU_SMASH4_CPU_MODE=profile: without the fix.
+static void TestRoomCheck0236()
+{
+	using namespace Smash4RoomMatch;
+	const auto cfg0 = s_netCfg;
+	const bool det0 = s_detOn;
+	const uint32 rbMode0 = s_rbMode;
+	const bool remap0 = s_netRemap, places0 = s_f2PlacesOn, ce0 = s_ceOn;
+	const auto standin0 = s_netStandin, local0 = s_netLocal;
+	std::string hashes0;
+	{
+		std::unique_lock _l(s_netHashMutex);
+		hashes0 = s_netHashes;
+	}
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0236_check.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	std::string failText;
+	uint32 fails = 0;
+	auto without = [&](const char* what, bool failsWithout) {
+		if (!failsWithout)
+			return;
+		fails++;
+		failText += failText.empty() ? what : std::string("; ") + what;
+	};
+	// a player's message as drawn (its lines joined again: WrapText's continuation lines are indented 2 spaces)
+	auto unwrap = [](std::string s) {
+		for (size_t at; (at = s.find("\n  ")) != std::string::npos;)
+			s.replace(at, 3, " ");
+		return s;
+	};
+	auto notes = [&](const std::string& start, const std::string& part = std::string()) {
+		uint32 n = 0;
+		for (const auto& t : g_notes)
+		{
+			const std::string u = unwrap(t);
+			if (u.find(start) == 0 && (part.empty() || u.find(part) != std::string::npos))
+				n++;
+		}
+		return n;
+	};
+
+	// A. the CPU mode Cemu runs Smash 4 with (ActiveSettings::GetCPUMode's Resolve)
+	{
+		using Smash4CpuMode::Resolve;
+		Smash4CpuMode::Choice c;
+		for (uint64 t : { 0x0005000010144F00ull, 0x0005000010145000ull, 0x0005000010110E00ull })
+		{
+			CHECK(Resolve(CPUMode::MulticoreRecompiler, 8, t, nullptr, &c) == CPUMode::SinglecoreRecompiler && c.forced && c.smash4 && !c.optOut &&
+				c.profile == CPUMode::MulticoreRecompiler && c.profileSet);
+			CHECK(Smash4CpuMode::Text(c) == "[net] 0236: CPU mode forced to single-core recompiler (the profile said Multi-core recompiler (the "
+				"game profile's cpuMode); rollback netplay needs every guest thread on one host thread; CEMU_SMASH4_CPU_MODE=profile keeps the profile's)");
+		}
+		CHECK(Resolve(std::nullopt, 8, 0x0005000010144F00ull, "single", &c) == CPUMode::SinglecoreRecompiler && c.forced && c.profileAuto &&
+			Smash4CpuMode::Text(c).find("the profile said Multi-core recompiler (Auto: no cpuMode in the game profile)") != std::string::npos);
+		CHECK(Resolve(CPUMode::DualcoreRecompiler, 2, 0x0005000010145000ull, nullptr, &c) == CPUMode::SinglecoreRecompiler && c.forced);
+		CHECK(Resolve(CPUMode::SinglecoreInterpreter, 8, 0x0005000010110E00ull, nullptr, &c) == CPUMode::SinglecoreRecompiler && c.forced);
+		CHECK(Resolve(CPUMode::SinglecoreRecompiler, 8, 0x0005000010144F00ull, nullptr, &c) == CPUMode::SinglecoreRecompiler && !c.forced &&
+			Smash4CpuMode::Text(c).find("nothing to change") != std::string::npos);
+		// the opt-out: the profile's mode, a WARNING
+		CHECK(Resolve(CPUMode::MulticoreRecompiler, 8, 0x0005000010144F00ull, "PROFILE", &c) == CPUMode::MulticoreRecompiler && c.optOut && !c.forced &&
+			Smash4CpuMode::Text(c) == "[net] 0236: CPU mode as the profile says: Multi-core recompiler (the game profile's cpuMode) "
+			"(CEMU_SMASH4_CPU_MODE=profile): WARNING: rollback netplay can't run on this PC (it needs the single-core recompiler); the other player "
+			"is told in the room");
+		CHECK(Resolve(std::nullopt, 2, 0x0005000010144F00ull, "profile", &c) == CPUMode::SinglecoreRecompiler && c.optOut && !c.forced);
+		// other titles: as before (Auto: multi-core on 4 cores or more; Dual-core read as multi-core); no line
+		CHECK(Resolve(CPUMode::MulticoreRecompiler, 8, 0x0005000010101C00ull, nullptr, &c) == CPUMode::MulticoreRecompiler && !c.smash4 && !c.forced &&
+			Smash4CpuMode::Text(c).empty());
+		CHECK(Resolve(std::nullopt, 8, 0x000500001010EC00ull, nullptr, &c) == CPUMode::MulticoreRecompiler && !c.forced);
+		CHECK(Resolve(std::nullopt, 2, 0x000500001010EC00ull, nullptr, &c) == CPUMode::SinglecoreRecompiler);
+		CHECK(Resolve(CPUMode::DualcoreRecompiler, 8, 0, nullptr, &c) == CPUMode::MulticoreRecompiler && !c.smash4);
+		CHECK(Smash4CpuMode::OptOut("profile") && Smash4CpuMode::OptOut("Game") && !Smash4CpuMode::OptOut("force") && !Smash4CpuMode::OptOut(nullptr));
+	}
+
+	// the room (as TestMiiFighters0235's): the guest on the probe, the host over a RoomLink
+	const fs::path idFile = ActiveSettings::GetConfigPath("smash4_net_fake_id.txt");
+	std::error_code ec;
+	for (const char* v : { "CEMU_SMASH4_NET", "CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS", "CEMU_SMASH4_ROOM_QUIT", "CEMU_SMASH4_ROOM_MATCH",
+		"CEMU_SMASH4_NET_DELAY", "CEMU_SMASH4_NET_TRANSPORT", "CEMU_SMASH4_NET_PADS", "CEMU_SMASH4_NET_COUNTDOWN", "CEMU_SMASH4_ROOM_PLAYERS",
+		"CEMU_SMASH4_ROOM_MII", "CEMU_SMASH4_ROOM_CHECK", "CEMU_SMASH4_CPU_MODE" })
+		unsetenv(v);
+	setenv("CEMU_SMASH4_NET_CLOCK", "off", 1);
+	{
+		std::ofstream fo(idFile, std::ios::trunc);
+		fo << "Smash 4 netplay (patch 0172): this player's made-up id, a random value (no account's): 00123456\n";
+	}
+	s_fp3ProfDone = false;
+	setenv("CEMU_SMASH4_NET_NAME", "GUESTY", 1);
+	const uint32 bob = 0x7E00B0B0;
+	Fp4Room();
+	auto room = [&](uint32 self) {
+		memory_writeU8(FP4_NETROOM + 0x48, 0);
+		memory_writeU8(FP4_NETROOM + 0x49, (uint8)self);
+		memory_writeU8(FP4_NETROOM + RB_RC_NR_VALID, 1);
+		memory_writeU8(FP4_NETROOM + RB_RC_NR_SLOTS + 0, 0);
+		memory_writeU8(FP4_NETROOM + RB_RC_NR_SLOTS + 1, 0xFF);
+		memory_writeU8(FP4_NETROOM + RB_RC_NR_SLOTS + 2, 1);
+		memory_writeU8(FP4_NETROOM + RB_RC_NR_SLOTS + 3, 0xFF);
+	};
+	s_fp7MuxTest.reset();
+	s_fp7Call = Fp7Call;
+	s_fp7NoThread = true;
+	s_fp7OnCall = nullptr;
+	s_fp7Calls.clear();
+	auto other = std::make_unique<Fp7Other>(bob, "HOSTO", 0xC1C1);
+	s_fp7MuxTest = other->mine;
+	setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", "rooms", 1);
+	setenv("CEMU_SMASH4_NET_FRIENDS_ROLE", "join", 1);
+	RbNetReadSettings();
+	CHECK(s_fpLevel == 7 && s_rmmNetOn && RbNetGameKind());
+	s_detOn = true;
+	auto code = [&] {
+		Fp7Code();
+		Fp185Code();
+		RmqCode();
+		RmmCode();
+		RcCode();
+		MfCode();
+		s_f2CtlHooked = false;
+	};
+	auto bridge = [&](uint32 phase, uint32 state, uint32 host) {
+		{
+			std::unique_lock _l(s_fpMutex);
+			s_fp6Room = true;
+			s_fp6Phase = phase;
+		}
+		std::unique_lock _l7(s_fp7Mu);
+		s_fp7MyState = state;
+		s_fp7RoomHost = host;
+	};
+	auto takeRaw = [&](uint8 kind) {
+		std::vector<std::vector<uint8>> out;
+		for (const auto& d : other->raw)
+			if (!d.empty() && d[0] == kind)
+				out.push_back(d);
+		other->raw.clear();
+		return out;
+	};
+	auto text = [](const std::vector<uint8>& d) { return d.size() < 2 ? std::string() : std::string((const char*)d.data() + 2, d.size() - 2); };
+	auto setKey = [](std::string t, const std::string& k, const std::string& v) {
+		const size_t at = t.find("\n" + k + "=");
+		if (at == std::string::npos)
+			return t + k + "=" + v + "\n";
+		const size_t end = t.find('\n', at + 1);
+		return t.replace(at + 1, end - at - 1, k + "=" + v);
+	};
+	auto sendV = [&](const std::string& t) {
+		std::vector<uint8> d{ (uint8)'V', 1 };
+		d.insert(d.end(), t.begin(), t.end());
+		CHECK(other->link->Send(d.data(), d.size()));
+		Fp7Pump(*other);
+	};
+	auto sendOff = [&](uint32 k, const std::string& why) {
+		std::vector<uint8> d{ (uint8)'v', 1 };
+		RbFp7Put32(d, k);
+		d.insert(d.end(), why.begin(), why.end());
+		CHECK(other->link->Send(d.data(), d.size()));
+		Fp7Pump(*other);
+	};
+	// the time on (both links ticked every 200 ms: the room link stays up)
+	auto wait = [&](uint64 ms) {
+		for (uint64 t = 0; t < ms; t += 200)
+		{
+			s_fp7TestNow += 180;
+			Fp7Pump(*other, 1);
+		}
+	};
+	auto together = [&] {
+		room(1);
+		bridge(7, 2, bob);
+		other->Hello(1, bob);
+		Fp7Pump(*other);
+	};
+	// 0147's hashes as the field run's host computed them (this PC's: s_netHashes once its thread is done)
+	{
+		std::unique_lock _l(s_netHashMutex);
+		s_netHashes = "exe=be400445:22210721:f3f8810d:0123456789abcdef\nfiles=b1815b1cfc9efa19\n~code=0b0e92113c61b829\n~files_regional=00000000000000aa\n"
+			"~content=00000000000000bb\n~code_files=5\n~patch_files=10781\n~patch_gp_files=0\n";
+	}
+	g_cpuModeTest = CPUMode::SinglecoreRecompiler;
+	code();
+	RbFpInstall();
+	CHECK(s_rmmOn && s_rvOn && has("[net] 0236: the room check on: this PC's CPU mode (Single-core recompiler)"));
+	g_notes.clear();
+
+	// B. the link up and both in one room: this PC's 'V' sent (its CPU mode, rollback ok, the builds, the hashes, the packs, the settings)
+	together();
+	auto vs = takeRaw('V');
+	CHECK(vs.size() == 1 && vs[0][1] == 1);
+	const std::string own = vs.empty() ? std::string() : text(vs[0]);
+	CHECK(own.find("v=1\ncpu=Single-core recompiler\n") == 0 && own.find("\nrb=ok\nrbwhy=\n") != std::string::npos && own.find("\nproto=s4net2\n")
+		!= std::string::npos && own.find("\nexe=be400445:22210721:") != std::string::npos && own.find("\n~patch_files=10781\n") != std::string::npos &&
+		own.find("\nmem2=") != std::string::npos && own.find("\nlooptop=") != std::string::npos && own.find("\npads=") != std::string::npos);
+	CHECK(has("this PC's room check SENT to the other PC ('V' 1, ") && has("CPU mode Single-core recompiler, rollback can run"));
+	CHECK(!other->hellos.empty());                    // (the hello as before: an older build reads it)
+	// the same text a second later: not sent again
+	wait(1500);
+	CHECK(takeRaw('V').empty());
+
+	// D. an older build's PC (no 'V'): nothing shown, one log line after 5 s
+	wait(5000);
+	CHECK(notes("Room: Before you play") == 0 && has("no room check ('V') from the other PC 5 s after both were in one room (its build, 0183 "
+		"other, is before 0236): nothing compared before the match (nothing shown)"));
+
+	// B. the other PC's 'V': the field run's guest's files (12181, 1410 from graphic packs) and its Extended Memory pack with a content folder
+	std::string theirs = setKey(setKey(setKey(setKey(own, "files", "1d4085edf59e70b8"), "~patch_files", "12181"), "~patch_gp_files", "1410"),
+		"~code_files", "7");
+	theirs = setKey(theirs, "~gpacks_all", "Super Smash Bros. for Wii U/Mods/Extended Memory [ram, content]");
+	sendV(theirs);
+	CHECK(notes("Room: Before you play: Your game files differ from the other player's: the mod files (/vol/content/patch: here 10781 files, "
+		"there 12181 files, 1410 of them from graphic packs); the graphic pack 'Extended Memory'", "replaces game files") == 1);
+	CHECK(notes("Room: Before you play: ", "Install the same mod pack and the same graphic packs on both PCs") == 1);
+	CHECK(has("the other PC's room check ('V' 1, ") && has("the room check: WARNING (on screen until it's fixed or the room is left): \"Your game "
+		"files differ"));
+	for (const auto& t : g_notes)
+		for (size_t at = 0, end; t.find("Room: Before you play") == 0 && at < t.size(); at = end + 1)
+		{
+			end = t.find('\n', at);
+			if (end == std::string::npos)
+				end = t.size();
+			CHECK(end - at <= 92);                    // (wrapped: LatteOverlay draws each line as it is)
+		}
+	// again every 10 s while it differs
+	wait(9000);
+	CHECK(notes("Room: Before you play: Your game files differ") == 1);
+	wait(1500);
+	CHECK(notes("Room: Before you play: Your game files differ") == 2);
+	// fixed (the other PC's new 'V' the same as this PC's): the message off, said once
+	sendV(own);
+	CHECK(notes("Room: the other player's setup matches yours now: ready to play") == 1 && has("the room check: nothing a match would refuse "
+		"differs now, and rollback can run on both PCs (the message on screen FIXED: off)"));
+	wait(11000);
+	CHECK(notes("Room: Before you play: Your game files differ") == 2);
+	// it differs again, then this PC leaves the room: the message off (not shown again)
+	sendV(theirs);
+	CHECK(notes("Room: Before you play: Your game files differ") == 3);
+	bridge(4, 0, 0);
+	Fp7Pump(*other);
+	CHECK(has("the room check's message off: the two PCs aren't in one room now"));
+	wait(11000);
+	CHECK(notes("Room: Before you play: Your game files differ") == 3);
+
+	// back in the room with the other PC's files still different: shown again
+	together();
+	CHECK(notes("Room: Before you play: Your game files differ") == 4);
+	// C. a PC that can't run rollback ('V' rb=no, in its own words): shown before the match
+	const std::string cpuWhy = "the CPU mode is Multi-core recompiler (CEMU_SMASH4_CPU_MODE=profile keeps the game profile's): set CPU mode to "
+		"Single-core recompiler (right-click the game in Cemu's list, Edit game profile), or remove CEMU_SMASH4_CPU_MODE=profile, and restart Cemu";
+	sendV(setKey(setKey(setKey(own, "cpu", "Multi-core recompiler"), "rb", "no"), "rbwhy", cpuWhy));
+	CHECK(notes("Room: Before you play: The other player's Cemu can't run rollback: " + cpuWhy + ".") == 1);
+	// 'v' for the match this PC marked: its session asked to end at once (0190's Abort: its agreement wait ends); the reason on screen
+	s_net.ForgetAbort();
+	s_rmmMark = true;
+	s_rvMarkK = 5;
+	sendOff(5, cpuWhy);
+	CHECK(s_net.AbortAsked() && has("'v' from the other PC: it can't run rollback in the room match 5 (") && has("this PC's session asked to "
+		"end now (0190's Session::Abort"));
+	CHECK(notes("Room: No rollback netplay this match: the other player's Cemu can't run rollback: " + cpuWhy + ".") == 1);
+	// ... its session's start (RbNetBoundary): not started (no wait for the other PC's inputs), the results armed, 0177's notice
+	s_netGameOver = false;
+	const uint32 rres0 = s_rresArms;
+	CHECK(RvPeerSaidOff() && s_netGameOver && s_rresArms == rres0 + 1 && has("the room match 5's session NOT started: the other PC can't run "
+		"rollback"));
+	CHECK(s_rfNotice.find("No rollback netplay this match: the other player's Cemu can't run rollback: the CPU mode is Multi-core") == 0 &&
+		notes("Netplay: No rollback netplay this match: the other player's Cemu can't run rollback") == 1);
+	CHECK(RbRfRefusedWords("0236: the other PC can't run rollback this match: " + cpuWhy).find("Each PC plays this battle alone") != std::string::npos);
+	// 'v' before this PC's mark: kept; the mark (M1) then the session's start: not started; a 'v' during the Start: ended right after it
+	s_net.ForgetAbort();
+	s_netGameOver = false;
+	s_rmmMark = false;
+	s_rvMarkK = RV_NONE;
+	sendOff(7, "its rollback netplay is off");
+	CHECK(!s_net.AbortAsked() && has("kept for that match: its session won't start here"));
+	RvAtMark(7);
+	s_rmmMark = true;
+	CHECK(RvPeerSaidOff() && s_netGameOver);
+	s_netGameOver = false;
+	RvAfterStart();
+	CHECK(s_net.AbortAsked());
+	s_net.ForgetAbort();
+	// another match's 'v' doesn't end this one
+	sendOff(8, "its rollback netplay is off");
+	CHECK(!s_net.AbortAsked() && !RvPeerSaidOff() && !s_netGameOver);
+	s_rmmMark = false;
+	takeRaw('v');
+
+	// C. this PC can't run rollback (its CPU mode: CEMU_SMASH4_CPU_MODE=profile and a multi-core profile): its own 'V' says so; at the
+	// match's mark (M1) the other PC told at once ('v': the match, the reason), the reason on screen here
+	g_cpuModeTest = CPUMode::MulticoreRecompiler;
+	wait(1500);
+	vs = takeRaw('V');
+	const std::string ownWhy = "the CPU mode is Multi-core recompiler: set CPU mode to Single-core recompiler (right-click the game in Cemu's "
+		"list, Edit game profile) and restart Cemu";
+	CHECK(vs.size() == 1 && text(vs[0]).find("cpu=Multi-core recompiler\n") != std::string::npos && text(vs[0]).find("\nrb=no\nrbwhy=" + ownWhy +
+		"\n") != std::string::npos);
+	CHECK(notes("Room: Before you play: ", "This PC's Cemu can't run rollback: " + ownWhy + ".") == 1);
+	RvAtMark(9);
+	Fp7Pump(*other);
+	auto offs = takeRaw('v');
+	CHECK(offs.size() == 1 && offs[0].size() > 6 && offs[0][1] == 1 && RbFp7Get32(&offs[0][2]) == 9 && std::string((const char*)offs[0].data() + 6,
+		offs[0].size() - 6) == ownWhy);
+	CHECK(notes("Netplay: No rollback netplay this match: this PC's Cemu can't run rollback: " + ownWhy + ". The other player was told") == 1 &&
+		has("this PC can't run rollback in the room match 9 (phase 9's enter (M1): ") && has("'v' SENT to the other PC"));
+	RvAtMark(9);                                      // (once per match)
+	Fp7Pump(*other);
+	CHECK(takeRaw('v').empty());
+	// the battle's first frame: Rb_SessionInit's failure (its reason) ends this PC's netplay, the other PC told ('v' for the match)
+	{
+		const bool stopped0 = s_rbStopped;
+		const uint32 mode0 = s_rbMode;
+		s_rbMode = RB_NET;
+		s_rbStopped = false;
+		s_rbSession = false;
+		s_netGameOver = false;
+		s_rmmMark = true;
+		s_rvMarkK = 10;
+		const uint32 rres1 = s_rresArms;
+		Rb_OnFrameStart(nullptr);
+		Fp7Pump(*other);
+		offs = takeRaw('v');
+		CHECK(s_rbStopped && s_netGameOver && s_rresArms == rres1 + 1 && s_rbOffWhy == ownWhy && offs.size() == 1 && offs[0].size() > 6 &&
+			RbFp7Get32(&offs[0][2]) == 10);
+		CHECK(has("this PC can't run rollback in the room match 10 (the battle's first frame (Rb_SessionInit): ") && s_netResult ==
+			"not started: this PC can't run rollback: " + ownWhy);
+		Rb_OnFrameStart(nullptr);                     // (stopped: nothing again)
+		Fp7Pump(*other);
+		CHECK(takeRaw('v').empty());
+		s_rbStopped = stopped0;
+		s_rbMode = mode0;
+		s_netGameOver = false;
+		s_rmmMark = false;
+	}
+	g_cpuModeTest = CPUMode::SinglecoreRecompiler;
+
+	// the summary
+	{
+		std::unique_lock _l(s_fpMutex);
+	}
+	RbFpWriteSummary("the test");
+	{
+		std::ifstream f(ActiveSettings::GetUserDataPath("smash4_friends_probe.txt"));
+		const std::string sm((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+		CHECK(sm.find("0236 (the room check): on; 'V' sent 2, from the other PC 4 (bad 0), an older build's PC 1 time(s); warnings shown 5 (pushed 6), fixed 1") !=
+			std::string::npos && sm.find("'v' sent 2, from the other PC 3; sessions not started 2, asked to end 2") != std::string::npos);
+	}
+
+	// E. without the fix (CEMU_SMASH4_ROOM_CHECK=off, CEMU_SMASH4_CPU_MODE=profile): nothing sent, shown or ended; the profile's mode
+	setenv("CEMU_SMASH4_ROOM_CHECK", "off", 1);
+	code();
+	RbFpInstall();
+	CHECK(!s_rvOn && has("[net] 0236: CEMU_SMASH4_ROOM_CHECK=off"));
+	g_notes.clear();
+	bridge(4, 0, 0);
+	Fp7Pump(*other);
+	together();
+	wait(6000);
+	CHECK(takeRaw('V').empty());
+	sendV(theirs);
+	without("the files and packs that differ are shown before the match", notes("Room: Before you play") == 0);
+	s_net.ForgetAbort();
+	s_rmmMark = true;
+	RvAtMark(12);
+	sendOff(12, cpuWhy);
+	without("a 'v' ends this PC's session at once (no hang)", !s_net.AbortAsked());
+	without("the match isn't started when the other PC can't run rollback", !RvPeerSaidOff());
+	g_cpuModeTest = CPUMode::MulticoreRecompiler;
+	RvAtMark(13);
+	Fp7Pump(*other);
+	without("this PC tells the other PC it can't run rollback", takeRaw('v').empty());
+	g_cpuModeTest = CPUMode::SinglecoreRecompiler;
+	s_rmmMark = false;
+	s_netGameOver = false;
+	s_net.ForgetAbort();
+	without("the multi-core profile is forced to the single-core recompiler", Smash4CpuMode::Resolve(CPUMode::MulticoreRecompiler, 8,
+		0x0005000010144F00ull, "profile") == CPUMode::MulticoreRecompiler);
+	CHECK(fails == 5);
+	unsetenv("CEMU_SMASH4_ROOM_CHECK");
+
+	// put back
+	{
+		std::unique_lock _l(s_fpMutex);
+		s_fp6Room = false;
+		s_fp6Phase = 0xFFFFFFFF;
+	}
+	{
+		std::unique_lock _l(s_netHashMutex);
+		s_netHashes = hashes0;
+	}
+	unsetenv("CEMU_SMASH4_NET_FRIENDS_PROBE");
+	unsetenv("CEMU_SMASH4_NET_FRIENDS_ROLE");
+	RbNetReadSettings();
+	Fp7Code();
+	Fp185Code();
+	RbFpInstall();
+	CHECK(!s_fpOn && !s_rmmOn && !s_rvOn);
+	RmqCode();
+	RmmCode();
+	RcCode();
+	MfCode();
+	s_f2CtlHooked = false;
+	RbF2Disarm("the test's end");
+	memory_writeU32(RB_FP_T1, RB_FP_T1_WORD);
+	for (uint32 a : { RB_FP_NETSYS_PTR, RB_FP_NETROOM_PTR, RB_FP_SESSION_PTR, RB_FP4_NEXF, RB_FP4_SESSION, RB_FP4_TRANSPORT, RB_FP6_CTX_PTR,
+		RB_FP6_MSG_PTR, RB_FP6_SEQ, RB_CTL_TABLE, RB_CTL_MGR, RB_MF_DB_PTR })
+		memory_writeU32(a, 0);
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		s_fp7Link.reset();
+		s_fp7Mux.reset();
+		s_fp7Peer = RbFp7Peer();
+		s_fp7Inbox.clear();
+		s_fp7Leave = RbFp7Leave();
+		s_fp7Alive = false;
+		s_fp7MyState = s_fp7RoomHost = 0;
+	}
+	s_fp7MuxTest.reset();
+	s_fp7Call = RbFp7CallGuest;
+	s_fp7OnCall = nullptr;
+	s_rmmPhase = 0xFFFFFFFF;
+	s_rvMarkK = s_rvPeerOffK = s_rvOwnOffK = RV_NONE;
+	s_rbOffWhy.clear();
+	s_rfNotice.clear();
+	other.reset();
+	s_netCfg = cfg0;
+	s_detOn = det0;
+	s_rbMode = rbMode0;
+	s_netRemap = remap0;
+	s_f2PlacesOn = places0;
+	s_ceOn = ce0;
+	s_netStandin = standin0;
+	s_netLocal = local0;
+	s_netGameOver = false;
+	s_log.close();
+	std::remove(lp.c_str());
+	fs::remove(idFile, ec);
+	unsetenv("CEMU_SMASH4_NET_NAME");
+	unsetenv("CEMU_SMASH4_NET_CLOCK");
+	Smash4NetName::SetOverride(nullptr);
+	Smash4NetName::Reload();
+	s_fp3ProfDone = false;
+	std::remove(ActiveSettings::GetUserDataPath("smash4_friends_probe.txt").string().c_str());
+	std::remove(ActiveSettings::GetUserDataPath("smash4_net_result.txt").string().c_str());
+	printf("0236: the room check before any match (Smash 4's CPU mode forced to the single-core recompiler for the three title ids, Auto, "
+		"Dual-core, the interpreter; other titles as before; CEMU_SMASH4_CPU_MODE=profile; this PC's 'V' at the link's start, an older build's "
+		"PC: nothing shown; the field run's files and Extended Memory pack: the message, again every 10 s, off when fixed or when the room is "
+		"left; a PC that can't run rollback; 'v': the session asked to end, never started, ended after its Start; this PC's own 'v' at M1 and "
+		"at Rb_SessionInit's failure); without the fix %u expectations fail: %s\n", fails, failText.c_str());
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -37489,6 +37959,7 @@ int main()
 	TestEdgeHitches0231();                               // 0231
 	TestHoldAudio0234();                                 // 0234
 	TestMiiFighters0235();                               // 0235
+	TestRoomCheck0236();                                 // 0236
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

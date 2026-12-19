@@ -12,7 +12,7 @@ Rosalina / Luma effect left, Highway Star's effect commands only Smash's common 
 carriers only, the footprints: no AttackLine there, an impact each hit window, the stomps' prints on their frames).
 With the full bank (63 entries): the hit sets, the arm / foot-flame / move-aura / onomatopoeia models, the trail
 textures, the distortion emitters on Bayonetta's refraction shader. --hitfx: yuya_fx.py hitfx's output (no AttackImpact,
-every hit poll's blocks and sets, QUAKE on heavy hits only, the smears, body 0x266's bullet polls, the Stand Rush
+every hit poll's blocks and sets, QUAKE on heavy hits only, the smears, body 0x266 empty, the Stand Rush
 overlay, the onomatopoeia, the arm after-images). --msc: tico.c compiled (the flashes, the STAND ON letters and the aura
 through yy_vis, the foot flames and the move aura (yy_fx_moves), run in yuya_msc_test.py's interpreter with the game's
 modules mocked).
@@ -364,6 +364,27 @@ def feet_pure():
           FX.is_footprints([sphere]) and not FX.is_footprints([C('Special_Hitbox', *([0, 0, 5] + list(sphere.params[3:])))]))
 
 
+def near3(a, b, eps=0.03):
+    return all(abs(x - y) < eps for x, y in zip(a, b))
+
+
+def drawn_colours(md, meshes):
+    """each mesh's drawn colour: its texture's alpha-weighted mean rgb x its material's NU_effColorGain rgb"""
+    import nut
+    d, texs = nut.load(os.path.join(md, 'model.nut'))
+    img = {t.tex_id: nut.decode(d, t).astype(np.float64) / 255.0 for t in texs}
+    out = []
+    for m_ in meshes:
+        for q in m_.polygons:
+            mat = q.materials[0]
+            t = img[mat.textures[0]['hash']]
+            a = t[..., 3]
+            mean = (t[..., :3] * a[..., None]).sum((0, 1)) / max(a.sum(), 1e-6)
+            gain = dict(mat.props)['NU_effColorGain']
+            out.append(tuple(round(float(c * g), 3) for c, g in zip(mean, gain[:3])))
+    return out
+
+
 def bank(d):
     import efc as EFC
     import ptcl as P
@@ -371,10 +392,11 @@ def bank(d):
     p = P.Ptcl(open(stem + '.ptcl', 'rb').read())
     e = EFC.Efc(open(stem + '.efc', 'rb').read())
     check('bank: ptcl validates', p.validate() == [], str(p.validate()[:3]))
-    full = len(e.entries) == FX.OLD_ENTRIES + 21
+    full = len(e.entries) == FX.OLD_ENTRIES + 22
     feet = len(e.entries) == FX.OLD_ENTRIES + 6 or full
-    check('bank: 46 entries (42 + 4), 48 with the footprints, 63 with everything (the stomp volley 0x34A003E: report '
-          '2026-12-19)', len(e.entries) == FX.OLD_ENTRIES + 4 or feet, str(len(e.entries)))
+    check('bank: 46 entries (42 + 4), 48 with the footprints, 64 with everything (the stomp volley 0x34A003E: report '
+          '2026-12-19; the drain mark 0x34A003F: 1219l)', len(e.entries) == FX.OLD_ENTRIES + 4 or feet,
+          str(len(e.entries)))
     if full:
         bank_full(d, p, e)
     if feet:
@@ -399,11 +421,17 @@ def bank(d):
                 parts.setdefault(m_.name.rsplit('_', 1)[1].rstrip('0123456789'), []).append(m_)
             nfeet = 2 if name == 'EffYuyaFootSole' else 3
             dst = {k: {q.materials[0].dst for m_ in v for q in m_.polygons} for k, v in parts.items()}
-            check('bank: %s: %d feet (alpha blended), each in its glow rings (additive)%s' % (
+            check('bank: %s: %d feet (alpha blended), each in its glow rings (alpha blended in ASBR\'s violet, 1219l: '
+                  'additive drew white over bright floors)%s' % (
                 name, nfeet, '' if nfeet == 2 else ' and with its streak (additive): ASBR\'s foot0x volley'),
                 len(parts.get('foot', [])) == nfeet and len(parts.get('glow', [])) == nfeet and
                 len(parts.get('streak', [])) == (0 if nfeet == 2 else 3) and dst.get('foot') == {1} and
-                dst.get('glow') == {2} and dst.get('streak', {2}) == {2}, str({k: len(v) for k, v in parts.items()}))
+                dst.get('glow') == {FX.GLOW_DST} == {1} and dst.get('streak', {2}) == {2},
+                str({k: (len(v), dst.get(k)) for k, v in parts.items()}))
+            check('bank: %s: its glow rings draw ASBR\'s footprints01 violet %s (their texture\'s mean colour x the '
+                  'gain), alpha %g x %g' % (name, FX.GLOW_RGB, FX.GLOW_ALPHA, FX.GLOW_RING_ALPHA),
+                  all(near3(c, FX.GLOW_RGB) for c in drawn_colours(md, parts.get('glow', []))),
+                  str(drawn_colours(md, parts.get('glow', []))))
             ext = [np.ptp(np.concatenate([q.pos for q in m_.polygons]), 0) for m_ in parts['foot']]
             mid = [np.concatenate([q.pos for q in m_.polygons]).mean(0) for m_ in parts['foot']]
             if name == 'EffYuyaFootSole':
@@ -456,7 +484,33 @@ def bank_full(d, p, e):
               x[0] == flags and x[1] == 0 and x[2] and e.models[x[2] - 1] == name and
               all(os.path.exists(os.path.join(md, 'model.' + k)) for k in ('nud', 'nut', 'vbn', 'omo', 'mta', 'xmb')),
               str(x))
+    x = e.entries[FX.ID_DRAINMARK & 0xFFFF]
+    md = os.path.join(d, 'model', 'EffYuyaDrainMark')
+    ok = x[0] == FX.AURA_EFC_FLAGS and x[1] == 0 and x[2] and e.models[x[2] - 1] == 'EffYuyaDrainMark' and \
+        all(os.path.exists(os.path.join(md, 'model.' + k)) for k in ('nud', 'nut', 'vbn', 'omo', 'mta', 'xmb'))
+    check('bank: 0x%X -> the model EffYuyaDrainMark (flags 0x%X: drawn in front of the fighter), its files' %
+          (FX.ID_DRAINMARK, FX.AURA_EFC_FLAGS), ok, str(x))
+    if ok:
+        ms = nud.read(os.path.join(md, 'model.nud'))
+        kinds = sorted(m_.name.rsplit('_', 1)[1].rstrip('0123456789') for m_ in ms)
+        disc = [m_ for m_ in ms if m_.name.endswith('_disc')]
+        fr = (omo.Omo(open(os.path.join(md, 'model.omo'), 'rb').read()).frames,
+              struct.unpack_from('>I', open(os.path.join(md, 'model.mta'), 'rb').read(), 8)[0])
+        pos = np.concatenate([q.pos for m_ in ms for q in m_.polygons])
+        check('bank: EffYuyaDrainMark: a disc and 3 feet (ASBR\'s drained fighter: three bare feet on his chest), '
+              'facing the camera (flat in Z), %d frames (omo, mta: the tick pop)' % FX.MARK_LIFE,
+              kinds == ['disc', 'foot', 'foot', 'foot'] and fr == (FX.MARK_LIFE, FX.MARK_LIFE) and
+              np.ptp(pos[:, 2]) < 0.3 * min(np.ptp(pos[:, 0]), np.ptp(pos[:, 1])), str((kinds, fr, np.ptp(pos, 0))))
+        col = drawn_colours(md, disc)
+        check('bank: EffYuyaDrainMark: its disc alpha blended (dst 1) in ASBR\'s footprints01 violet %s' %
+              (FX.GLOW_RGB,), {q.materials[0].dst for m_ in disc for q in m_.polygons} == {1} and
+              all(near3(c, FX.GLOW_RGB) for c in col), str(col))
     md = os.path.join(d, 'model', 'EffYuyaFootFlame')
+    flames = nud.read(os.path.join(md, 'model.nud'))
+    col = drawn_colours(md, flames)
+    check('bank: EffYuyaFootFlame: alpha blended (dst %d) in ASBR\'s violet %s (1219l: additive drew white)' %
+          (FX.FLAME_DST, FX.GLOW_RGB), {q.materials[0].dst for m_ in flames for q in m_.polygons} == {1} and
+          col and all(near3(c, FX.GLOW_RGB) for c in col), str(col))
     check('bank: the foot flames one loop (%d frames: renewed every %d by tico.c)' % (FX.FLAME_FRAMES, FX.FLAME_LOOP),
           omo.Omo(open(os.path.join(md, 'model.omo'), 'rb').read()).frames == FX.FLAME_FRAMES)
     for name, _c in FX.GION_MODELS:
@@ -568,11 +622,9 @@ def hitfx(d):
                         c.params[0] in FX.INK_IDS)
     check('hitfx: Highway Star\'s hits carry no ink (PtcYuyaInk*), Yuya\'s do (%d)' % ink(body),
           ink(tico) == 0 and ink(body) > 0, str(ink(tico)))
-    tl = FX.timeline([c for c in b if c.name in ('FRAME', 'WAIT', 'Hit_Check', 'Position_Offset_Get')]) or []
-    frames = sorted({f for f, c in tl if c.name == 'Hit_Check'})
-    check('hitfx body 0x266 (the dash attack\'s follow-up): a heavy poll each frame 17 - 32 at the victim',
-          frames == [float(f) for f in range(FX.BULLET_WINDOW[0] + 1, FX.BULLET_WINDOW[1] + 2)] and
-          sum(c.name == 'Position_Offset_Get' for c in b) == len(frames), str(frames))
+    check('hitfx body 0x266 (the dash attack\'s follow-up): its effect script empty (1219l: the motion plays at a rate '
+          'and its impacts are drawn by yuya.c yy_dh_impact on each hit that lands)',
+          [c.name for c in b] == ['Script_End'] or [c.name for c in b] == [], str([c.name for c in b][:6]))
     for n in FX.RUSH_SCRIPTS:
         sc = body.scripts.get(acmd.crc(n), [])
         names = [c.name for c in sc]

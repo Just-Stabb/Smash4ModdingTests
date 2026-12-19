@@ -8,6 +8,9 @@ and the dash attack follow-up's hit schedule, from ASBR's data.
       (the dash follow-up's hit table as yuya.c's yy_dh_* functions)
   python3 -I tools/yuya_followups_acmd.py --asbr P220DEC --spc SPC_TXT --motions yuya_motions.json --check YUYA_C
       (exit 1 unless yuya.c holds exactly that table)
+  python3 -I tools/yuya_followups_acmd.py --asbr P220DEC --spc SPC_TXT --motions yuya_motions.json --patch BODY_DIR \
+      --out OUT   (1219l: StandOnSpecialNHit's and StandOnAttackDashHit's game scripts and the latter's empty effect
+      script onto a shipped body folder's game / effect.bin)
 
 P220DEC: ASBR's decrypted data (4fgm01prm.bin.xfbin, 4hws01prm.bin.xfbin); SPC_TXT: its skill objects as text
 (4fgm_skl_spa09_bullet01 - 07.xml); yuya_motions.json: tools/yuya_motions.py --follow-ups' report (the two body
@@ -125,15 +128,27 @@ def g1(a):
     ev.append((t['real_frame'](fin['frame']), 'throw', Y.convert(fin, 'throw'),
                '4hws01 SPA_S_14 anm %d DAMAGE_SET_DIRECT %s dmg %d (%.2g, %.2g)' % (
                    fin['frame'], fin['reaction'][10:], fin['dmg'], fin['h'], fin['v'])))
-    for _f, _w, c, _s in ev:
-        c['dmg'] = c['dmg'] * G1_DAMAGE_SCALE
+    for _f, w, c, _s in ev:
+        if w == 'throw':
+            c.update(dmg=G1_THROW_DMG, kbg=G1_THROW_KBG, bkb=G1_THROW_BKB)
+        else:
+            c['dmg'] = round(c['dmg'] * G1_DAMAGE_SCALE * 4) / 4.0
     return ev, t['length']
 
 
 # The user (2026-12-18): the grab's ASBR damage (36 % over its six hits) is too much for a Smash throw: every hit is
 # scaled by this, keeping ASBR's spread (0.5: 4 / 4.75 / 3 / 3 / 3 / 0.25 = 18 %, about Bowser's side special).
-# Knockback (angle, KBG, BKB) is unchanged.
-G1_DAMAGE_SCALE = 0.5
+# 1219l ("Please increase the strength and life steal on Stand on neutral special and make it do more knockback"):
+# picked, 0.65 (to the nearest 0.25: 5.25 / 6.25 / 4 / 4 / 4 = 23.5 % before the throw), and the launch (ASBR's 0.5 x
+# 0.5 = 0.25 %, KBG 95, BKB 60: knockback about 80 at 0 %, 95 at 100 %) its own damage / KBG / BKB, ASBR's angle kept:
+# 3 % / 100 / 70: knockback about 97 at 0 % (the pre-hits' 23.5 % on), 132 at 100 % (weight 100). 26.5 % in all.
+G1_DAMAGE_SCALE = 0.65
+G1_THROW_DMG, G1_THROW_KBG, G1_THROW_BKB = 3.0, 100, 70
+# 1219l ("Remove the hit sound and make it play its ASBR sound effects"): the pre-hits are the pummel's hitbox, whose
+# SFX (level 0, type 0x10 Magic) played Smash's hit sound on every hit; SFX level / type 0 (type 0 Nothing) here, so only
+# the ASBR sounds in its sound script (tools/yuya_asbr_sound.py: std_swing03, energy x 3) play. Special_Hitbox params
+# 19 / 20 (reference/spreadsheets Hitbox: SFX Level, SFX Type); the throw's Throw_Specifier SFX (11 / 12) are 0 already
+G1_SFX_LEVEL, G1_SFX_TYPE = 0, 0
 
 
 def g1_script(ev, ros_throwf, pummel):
@@ -160,6 +175,7 @@ def g1_script(ev, ros_throwf, pummel):
             hb = acmd.Command(tmpl.ident, list(tmpl.params))
             hb.params[2], hb.params[3] = THROWN, float(c['dmg'])
             hb.params[9:12] = [0.0, 0.0, 0.0]
+            hb.params[19], hb.params[20] = G1_SFX_LEVEL, G1_SFX_TYPE
             events.append((f - 1, 1, [hb]))
             events.append((f, 0, [cmd('Remove_All_Hitboxes')]))
         else:
@@ -232,29 +248,80 @@ def g7(a):
     return out, hits, t['length'], (off[0], t['real_frame'](off[0]))
 
 
+# 1219l, the user (clip 2): "Dash attack has its footprint attacks go by far too fast and the small hits do too low
+# knockback. They should be set knockback and send into tumble with the final hit being somewhat weak knockback with a
+# low kb cap but always sends into tumble with a decently high hitstun multiplier". Picked (ASBR's bullets are 13
+# flinches a frame apart, 361 / KBG 105 / BKB 30): G7_SMALL small hits G7_GAP frames apart from ASBR's first landing,
+# yuya.c's MSC boxes on the fighter (set knockback, tumble at every weight: 87 at weight 100, 83 at 135, 95 at 60),
+# the fighter carried in his tumble to G7_PLACE in front of Yuya (yuya.c yy_dh_carry, the up special's carry), where
+# the final hit, G7_GAP after the last small one, is this script's Extra_Special_Hitbox with the mod's own knockback
+# limits and extras (KBMin / KBMax: exe_v46z_ui13 / gkb24, tools/hitbox_kb_cave.py; HitstunMul: acmd_ext): weak growth,
+# at least G7_KBMIN (tumble) and at most G7_KBMAX (the low cap), hitstun x G7_STUN. Damage about ASBR's 25 %:
+# 5 x 3.5 + 7 = 24.5 %. The follow-up's motion (28 frames) plays at G7_RATE so it lasts to the final hit; this script's
+# frames are the motion's (FRAME(x) runs on follow-up frame t, 0 its first, when G7_RATE x t >= x: x = (t - 0.5) x rate)
+G7_SMALL, G7_GAP, G7_SMALL_DMG = 5, 5, 3.5
+G7_ANGLE, G7_KBG, G7_FKB, G7_BKB = 80, 100, 40, 40
+G7_RATE = 0.65
+G7_FINAL = dict(dmg=7.0, angle=45, kbg=60, bkb=60, size=7.0, kbmin=81.0, kbmax=100.0, stun=1.5)
+G7_PLACE = (14.0, 6.0)      # (forward, up) x his size: where the fighter is carried, his feet (the box 6 above them)
+
+
+def g7_final_t(first):
+    return first + G7_SMALL * G7_GAP
+
+
+def g7_frame(t):
+    return round((t - 0.5) * G7_RATE, 4)
+
+
+def g7_script(first, tmpl=None):
+    """StandOnAttackDashHit's game script: the final hit (Extra_Special_Hitbox with KBMin / KBMax, 49 parameters,
+    CRC 0x9E2AF15B), out for two follow-up frames"""
+    t = g7_final_t(first)
+    fx, fy = G7_PLACE
+    f = G7_FINAL
+    p = [0, 0, 0, f['dmg'], f['angle'], f['kbg'], 0, f['bkb'], f['size'], 0.0, fy + 6.0, fx,
+         0, 0.0, 1.0, 1.0, 1, 1, 0, 2, 2, 3, 1, 6, 63, 0, 15, 0, 1, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0,
+         f['stun'], 0.0, 0, 0.0, 0, 0.0, f['kbmin'], f['kbmax']]
+    assert len(p) == 49
+    return [cmd('FRAME', g7_frame(t)), acmd.Command(EXTRA_KB, p), cmd('FRAME', g7_frame(t + 2)),
+            cmd('Remove_All_Hitboxes'), acmd.Command(acmd.END)]
+
+
+EXTRA_KB = 0x9E2AF15B           # Extra_Special_Hitbox's 49-parameter (KBMin / KBMax) form
+
+
 def g7_c(hits, off):
-    """yuya.c's table: yy_dh_count(), yy_dh_frame(k) / yy_dh_dmg(k), the hits' shared values"""
-    vals = {(x['conv']['angle'], x['conv']['kbg'], x['conv']['bkb']) for x in hits}
-    assert len(vals) == 1, vals
-    ang, kbg, bkb = vals.pop()
+    """yuya.c's generated part: ASBR's first landing frame, the bullets' damage (converted), the Stand-off frame, and
+    1219l's picked pace / small hits / rate / final frame / place (above)"""
+    first = hits[0]['at'] - 1
     L = ['// --- generated by tools/yuya_followups_acmd.py --c (ASBR PL_ANM_SPA_S_16 spa_09_hit\'s bullets): begin',
-         'int yy_dh_count()', '{', '    return %d;' % len(hits), '}', '',
-         '// the follow-up\'s frame (from 0, its first frame) hit k lands on and its damage',
-         'float yy_dh_frame(int k)', '{']
-    for k, x in enumerate(hits):
-        L += ['    if (k == %d)' % k, '    {',
-              '        return %d.0f;    // game %d: %s' % (x['at'] - 1, x['at'], ', '.join(
-                  '%s anm %d' % (b['s']['name'], b['s']['anm']) for b in x['bullets'])), '    }']
-    L += ['    return 9999.0f;', '}', '', 'float yy_dh_dmg(int k)', '{']
-    for k, x in enumerate(hits):
-        L += ['    if (k == %d)' % k, '    {', '        return %.1ff;' % x['dmg'], '    }']
-    L += ['    return 0.0f;', '}', '',
-          'int yy_dh_angle()', '{', '    return %d;' % ang, '}', '',
-          'int yy_dh_kbg()', '{', '    return %d;' % kbg, '}', '',
-          'int yy_dh_bkb()', '{', '    return %d;' % bkb, '}', '',
-          '// ME_STAND_DISAPPEARANCE at anm %d (game %d): the Stand off on this follow-up frame (yy_dh_stand_off)' % off,
-          'float yy_dh_off_frame()', '{', '    return %d.0f;' % (off[1] - 1), '}',
-          '// --- generated: end']
+         '// the follow-up\'s frame (from 0) ASBR\'s first bullets land on (game %d: %s)' % (
+             hits[0]['at'], ', '.join('%s anm %d' % (b['s']['name'], b['s']['anm']) for b in hits[0]['bullets'])),
+         'float yy_dh_first()', '{', '    return %d.0f;' % first, '}', '',
+         '// the %d bullets\' damage (ASBR\'s, x 0.4, as %d hits two a tick: frames %d - %d)' % (
+             sum(len(x['bullets']) for x in hits), len(hits), hits[0]['at'], hits[-1]['at']),
+         'float yy_dh_asbr_dmg()', '{', '    return %.1ff;' % sum(x['dmg'] for x in hits), '}', '',
+         '// ME_STAND_DISAPPEARANCE at anm %d (game %d): the Stand off on this follow-up frame at rate 1 (yy_dh_stand_off)'
+         % off,
+         'float yy_dh_off_frame()', '{', '    return %d.0f;' % (off[1] - 1), '}', '',
+         '// 1219l, picked (G7_*): the small hits (MSC boxes), the motion\'s rate, the final hit\'s frame (the game',
+         '// script\'s Extra_Special_Hitbox, FRAME %g: %g %% / %d / KBG %d / BKB %d, KBMin %g, KBMax %g, HitstunMul %g) and' % (
+             g7_frame(g7_final_t(first)), G7_FINAL['dmg'], G7_FINAL['angle'], G7_FINAL['kbg'], G7_FINAL['bkb'],
+             G7_FINAL['kbmin'], G7_FINAL['kbmax'], G7_FINAL['stun']),
+         '// the place the fighter is carried to for it ((forward, up) x his size)',
+         'int yy_dh_small()', '{', '    return %d;' % G7_SMALL, '}', '',
+         'float yy_dh_gap()', '{', '    return %.1ff;' % G7_GAP, '}', '',
+         'float yy_dh_small_dmg()', '{', '    return %.1ff;' % G7_SMALL_DMG, '}', '',
+         'int yy_dh_angle()', '{', '    return %d;' % G7_ANGLE, '}', '',
+         'int yy_dh_kbg()', '{', '    return %d;' % G7_KBG, '}', '',
+         'int yy_dh_fkb()', '{', '    return %d;' % G7_FKB, '}', '',
+         'int yy_dh_bkb()', '{', '    return %d;' % G7_BKB, '}', '',
+         'float yy_dh_rate()', '{', '    return %gf;' % G7_RATE, '}', '',
+         'float yy_dh_final_t()', '{', '    return %d.0f;' % g7_final_t(first), '}', '',
+         'float yy_dh_px()', '{', '    return %.1ff;' % G7_PLACE[0], '}', '',
+         'float yy_dh_py()', '{', '    return %.1ff;' % G7_PLACE[1], '}',
+         '// --- generated: end']
     return '\n'.join(L) + '\n'
 
 
@@ -327,6 +394,34 @@ def build(a):
     return rows, hits
 
 
+def patch(a):
+    """1219l, onto a body folder as shipped (game / effect.bin with the follow-ups already in): StandOnSpecialNHit's game
+    script made again (G1's damage, knockback and SFX above; every other script as it was), StandOnAttackDashHit's
+    game script its final hit (g7_script), its effect script emptied (hitfx's per-frame hit polls: yuya.c yy_dh_impact draws the impacts, the hits no longer land
+    on the motion's frames 17 - 32)"""
+    ev, nlen = g1(a)
+    _b, hits, _n, _off = g7(a)
+    game = acmd.ACMDFile.load(os.path.join(a.patch, 'game.bin'))
+    eff = acmd.ACMDFile.load(os.path.join(a.patch, 'effect.bin'))
+    n, d = acmd.crc(BODY_N), acmd.crc(BODY_D)
+    assert n in game.scripts and d in eff.scripts
+    game.scripts[n] = g1_script(ev, game.scripts[acmd.crc('throwf')], game.scripts[acmd.crc('catchattack')])
+    eff.scripts[d] = [acmd.Command(acmd.END)]
+    game.scripts[d] = g7_script(hits[0]['at'] - 1)
+    os.makedirs(a.out, exist_ok=True)
+    game.save(os.path.join(a.out, 'game.bin'))
+    eff.save(os.path.join(a.out, 'effect.bin'))
+    rows = ['G1 %s (%d frames)' % (BODY_N, nlen)]
+    for f, w, c, s in ev:
+        rows.append('  game %3d  %-5s %5.2f%%  angle %3d  KBG %3d  BKB %3d   %s' % (f, w, c['dmg'], c['angle'],
+                                                                                  c['kbg'], c['bkb'], s))
+    rows.append('  total %.2f%%' % sum(c['dmg'] for _f, _w, c, _s in ev))
+    rows.append('G7 %s: effect script emptied (yuya.c yy_dh_impact); game script:' % BODY_D)
+    for c in game.scripts[d]:
+        rows.append('  %s %s' % (c.name, c.params))
+    return rows
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--asbr', required=True)
@@ -337,7 +432,11 @@ def main():
     ap.add_argument('--table')
     ap.add_argument('--c', action='store_true')
     ap.add_argument('--check')
+    ap.add_argument('--patch', help='a shipped body folder (game.bin, effect.bin): 1219l\'s G1 / G7 scripts into --out')
     a = ap.parse_args()
+    if a.patch:
+        print('\n'.join(patch(a)))
+        return 0
     if a.c or a.check:
         _b, hits, _n, off = g7(a)
         text = g7_c(hits, off)
