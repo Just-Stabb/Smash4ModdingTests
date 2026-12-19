@@ -844,3 +844,8 @@ HsAttackDashHit -> tico/FitRosettaTicoMainC00HsAttackDashHit.omo
 // voice line stopped on their frame 0)
 missfoot
 swallowed
+// The hit effects on the victim (fighters/yuya/README.md "Hit effects on the victim"; tools/yuya_fx.py hitfx /
+// hitfx-victim): an effect.bin sub-script each poll CALLs after its hit, finding the fighter hit and moving the effect's
+// offsets (VAR_14 forward, VAR_15 up) onto his body; no motion (body effect.bin, Highway Star's tico effect.bin)
+YuyaHitFxVictim
+HsHitFxVictim

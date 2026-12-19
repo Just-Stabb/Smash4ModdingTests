@@ -2345,8 +2345,8 @@ def build_scripts(a, log=print):
 #   Hit_Check(0, since the move started, a hurtbox) True{ the two effects, QUAKE(3) on a heavy hit, VAR_13 = 1 } }`,
 #   VAR_13 set to 0 at the window's start (VAR_13: free in his scripts and MSC, a per-object cave variable). Hit_Check
 #   since the move started: a later window plays on its first frame once anything has hit (Hit_Reset would cut the
-#   hit-cancels that read the same log). Placed where the box is that frame (forward kinematics of the slot's own
-#   animation), at HIT_SIZE. The shake: QUAKE kind 3 (M) on heavy (H) hits only (clip e3: the light and medium hits
+#   hit-cancels that read the same log). Placed on the victim hit, at the point of his body nearest the box's centre
+#   that frame (forward kinematics of the slot's own animation; VAR_PY below), at HIT_SIZE. The shake: QUAKE kind 3 (M) on heavy (H) hits only (clip e3: the light and medium hits
 #   don't shake the camera, the heavy one does); none on rush hits. No RNG, no knockback / damage / hitlag change.
 # - the swing smears: ASBR's nuccChunkTrail windows (TRAILS) as Sword_Glow between the two bones (each a joint and an
 #   offset by FK at the window's middle), Terminate_Sword_Glow at the off time; the AttackLine dropped where a smear
@@ -2358,7 +2358,45 @@ def build_scripts(a, log=print):
 #   (Change_Overlay to alpha 0), ended with Terminate_Overlays at the script's end. See-through is not possible from
 #   ACMD (no command sets a fighter's model alpha): the grey overlay alone.
 VAR_HIT = 0x0F00030D                     # VAR_13
-VAR_VX = 0x0F00030E                      # VAR_14: the victim's forward offset (body 0x266)
+VAR_VX = 0x0F00030E                      # VAR_14: the effect's forward offset (in: the box's; out: the victim's place)
+# The hit effect at the victim (report 2026-12-19: "many of Yuya and Highway Star's hit effects still happen on their
+# bodies rather than the opponent being hit"; README "Hit effects on the victim"). Two causes:
+# 1. The axes. Graphic_Effect2's last word (Terminate) is EffectModule's place flag (its handler 0x02BDEBAC passes
+#    `Terminate != 0` as vt +0x4C's flag): 0 = the bone's world position plus the offsets on the WORLD axes, X x the
+#    owner's facing (PostureModule vt +0x74), Z the world depth (0x02C2A514: no bone turn, no model scale); 1 = the
+#    bone's full matrix. Vanilla bone-0 calls agree (Rosalina / the borrowed fighters: Terminate 0 puts the forward
+#    offset in X, Terminate 1 in Z). Every hit poll had Terminate 0 with the forward offset in Z: drawn in the
+#    camera's depth, horizontally at his (or Highway Star's) own origin, so on his body whatever the box's reach.
+# 2. The place. Even forward, the strongest box's centre is often on or near him (a big box, a box on his arm), and a
+#    Stand-on hit polled in his own script, or Highway Star's offset from him, has no victim in it.
+# Now the effects (Terminate 0, so world units along his facing) go at the victim hit: the point of the victim's body
+# nearest the box's centre. His body is taken as a box VICTIM_R either side of his position (the PostureModule's, his
+# feet) and VICTIM_LO - VICTIM_HI above it; the box's centre (FK of the slot's animation that frame, x BOX_SCALE: the
+# model's size) is clamped into it: forward Vf + clamp(Bf - Vf, -R, R), up Vy + clamp(By - Vy, LO, HI). The box inside
+# him: the box's centre; the box beside him: his near side at the box's height. Worked out at the hit by a script of
+# its own each file CALLs (VICTIM_SCRIPT) with the box in VAR_14 / VAR_15; it leaves the place in VAR_14 / VAR_15:
+# - body (a fighter): the victim is Target 2 (the newest hit record of his attack, else the fighter whose last attacker
+#   he is: the poll runs after the hitlag, when the hit's record can already be gone), Position_Offset_Get
+#   RelativeTo 1 (forward along his facing, up); Target_Slot_Get 0: nobody, the box's centre kept.
+# - Highway Star (an article: Targets 1 / 2 / 12 find nobody from an article's script, position_vars_cave.py find_self
+#   matches fighters' WorkModules only): per player slot, Got_Hit_Check(slot, When, 513 = his body hit by a
+#   projectile, From 13 = by Yuya's slot: an article's hit counts as its owner's) and that slot's offset from Highway
+#   Star (slot targets do work from an article: position_vars ext_t_slot, acmd_ext h_poget's own posture). When 0
+#   first (hit since his status started), then When 1 (hit this frame) over it: a fighter hit this frame wins over one
+#   still in an earlier hit's status; highest slot last. None: the box's centre kept.
+# VAR_11 / VAR_12 / VAR_15 are free in both objects (their scripts and MSC: body VAR_16 - 31, VAR_20 / VAR_30 in his
+# game script; Highway Star VAR_0 - 3), as VAR_13 / VAR_14 were; each is set and read in the one frame of the hit.
+VAR_PY = 0x0F00030F                      # VAR_15: the effect's up offset (in: the box's; out: the victim's place)
+VAR_VF = 0x0F00030C                      # VAR_12: the victim's forward offset (and the body's slot / the not-found mark)
+VAR_VY = 0x0F00030B                      # VAR_11: the victim's up offset
+VAR_NEG = 0x00400000                     # acmd_vars: |NEG on a variable in a number field
+VICTIM_R = 3.5                           # half his width (Mario's / Marth's torso about 3 - 4 units)
+VICTIM_LO, VICTIM_HI = 2.0, 13.0         # his body's height range over his feet (Kirby's top 7, Mario's 11, Marth's 16)
+BOX_SCALE = 1.15                         # the boxes' FK (model units) -> world: fighter_param 44 (README "scale"); Highway
+#                                          Star's posture scale is Yuya's size (tico.c yy_scale: 1.15 without mushrooms)
+NOT_FOUND = 9999.0                       # Highway Star's search: VAR_12 untouched = no slot matched
+GOT_HIT_KINDS, GOT_HIT_FROM_OWNER = 513, 13   # body hit (1) + by a projectile (512); From 13: the owner's slot
+VICTIM_SCRIPT = {'body': 'YuyaHitFxVictim', 'tico': 'HsHitFxVictim'}   # new scripts (ModAnimNames.txt), CALLed
 TRUE_ID, ELSE_ID = 0xA5BD4F32, 0x895B9275
 HIT_ID = {HIT_L: (0x34A0030, 0x34A0034), HIT_M: (0x34A0031, 0x34A0035), HIT_H: (0x34A0032, 0x34A0036),
           HIT_RUSH: (0x34A0033, None)}
@@ -2506,27 +2544,147 @@ def window_level(boxes):
     return (HIT_L, HIT_M, HIT_H)[max(0, min(2, max(int(h.params[19]) for h in boxes)))]
 
 
-def hit_effect_cmds(level, pos, z_var=None, ink=True):
-    """the hit's two effects (+ the shake) at pos (model space: depth, up, forward); z_var: the forward offset from a
-    variable (the victim's). The ink (black, alpha blended) is made first and the flash (additive) after it, so the
-    flash draws over it as in ASBR (clip e3: the hit's middle bright on its first frames; eft draws a manager's sets in
-    the order they were made: not checked in game). ink False: the flash set alone (Highway Star's own hit,
-    4hws01_eff_hit01, never emits its splash / ink records: docs/asbr-particle-code.md section 6)"""
+def hit_effect_cmds(level, pos=None, z_var=None, ink=True):
+    """the hit's two effects (+ the shake) at the place the victim script left in VAR_14 (forward) / VAR_15 (up), on
+    bone 0 with Terminate 0: world axes, X along the facing (the game's x facing), Z the depth 0. (pos / z_var: kept for
+    the callers; the place is always the variables'.) The ink (black, alpha blended) is made first and the flash
+    (additive) after it, so the flash draws over it as in ASBR (clip e3: the hit's middle bright on its first frames;
+    eft draws a manager's sets in the order they were made: not checked in game). ink False: the flash set alone
+    (Highway Star's own hit, 4hws01_eff_hit01, never emits its splash / ink records: docs/asbr-particle-code.md
+    section 6)"""
     flash, ink = HIT_ID[level][0], HIT_ID[level][1] if ink else None
-    z = var_word(z_var) if z_var else r2(pos[2])
     out = []
     for gid in (ink, flash):
         if gid:
-            out.append(C('Graphic_Effect2', gid, 0, 0.0, r2(pos[1]), z, 0.0, 0.0, 0.0, HIT_SIZE,
+            out.append(C('Graphic_Effect2', gid, 0, var_word(VAR_VX), var_word(VAR_PY), 0.0, 0.0, 0.0, 0.0, HIT_SIZE,
                          0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0))
     if level in HIT_QUAKE:
         out.append(C('QUAKE', HIT_QUAKE[level]))
     return out
 
 
-def hit_poll(level, pos, z_var=None, pre=(), ink=True):
-    inner = list(pre) + hit_effect_cmds(level, pos, z_var, ink) + [C('SET_FLOAT', 1.0, VAR_HIT)]
+def box_world(pos):
+    """a box centre (model space: depth, up, forward) -> (forward, up) in world units from his origin"""
+    return r2(float(pos[2]) * BOX_SCALE), r2(float(pos[1]) * BOX_SCALE)
+
+
+def victim_call(pos, kind='body'):
+    """the box's centre into VAR_14 / VAR_15 and the victim script CALLed: the place in VAR_14 / VAR_15 after it"""
+    f, u = box_world(pos)
+    return [C('SET_FLOAT', f, VAR_VX), C('SET_FLOAT', u, VAR_PY), C('CALL', acmd.crc(VICTIM_SCRIPT[kind].lower()))]
+
+
+def hit_poll(level, pos, z_var=None, pre=(), ink=True, kind='body'):
+    """VAR_13 == 0 True{ Hit_Check(0, 0, 2) True{ the box into VAR_14 / 15, CALL the victim script, the effects there,
+    the shake, VAR_13 = 1 } }"""
+    inner = list(pre) + victim_call(pos, kind) + hit_effect_cmds(level, ink=ink) + [C('SET_FLOAT', 1.0, VAR_HIT)]
     return block([C('Float_Var_Compare', VAR_HIT, 0, 0.0)], block([C('Hit_Check', 0, 0, 2)], inner))
+
+
+def clamp_into(out_var, v_var, lo, hi):
+    """out_var = v + clamp(out_var - v, lo, hi), v the victim's offset in v_var (v_var is left as -v)"""
+    return ([C('SUB_FLOAT_2', out_var, v_var)] +
+            block([C('Float_Var_Compare', out_var, 5, float(hi))], [C('SET_FLOAT', float(hi), out_var)]) +
+            block([C('Float_Var_Compare', out_var, 4, float(lo))], [C('SET_FLOAT', float(lo), out_var)]) +
+            [C('SET_FLOAT', var_word(v_var | VAR_NEG), v_var), C('SUB_FLOAT_2', out_var, v_var)])
+
+
+def victim_offsets(target):
+    """the target's offset from this object: forward along this object's facing (VAR_12), up (VAR_11)"""
+    return [C('Position_Offset_Get', target, 0, 1, VAR_VF), C('Position_Offset_Get', target, 1, 1, VAR_VY)]
+
+
+def victim_place():
+    """VAR_14 / VAR_15 (the box) clamped into the victim's body: his offsets in VAR_12 / VAR_11"""
+    return (clamp_into(VAR_VX, VAR_VF, -VICTIM_R, VICTIM_R) + clamp_into(VAR_PY, VAR_VY, VICTIM_LO, VICTIM_HI))
+
+
+def victim_script(kind):
+    """the CALLed script: the victim's place from the box's in VAR_14 / VAR_15 (README "Hit effects on the victim")"""
+    if kind == 'body':
+        out = [C('Target_Slot_Get', 2, VAR_VF)] + block([C('Float_Var_Compare', VAR_VF, 1, 0.0)],
+                                                         victim_offsets(2) + victim_place())
+    else:
+        out = [C('SET_FLOAT', NOT_FOUND, VAR_VF)]
+        for when in (0, 1):
+            for slot in range(1, 9):
+                out += block([C('Got_Hit_Check', 2 + slot, when, GOT_HIT_KINDS, GOT_HIT_FROM_OWNER)],
+                             victim_offsets(2 + slot))
+        out += block([C('Float_Var_Compare', VAR_VF, 1, NOT_FOUND)], victim_place())
+    return out + [acmd.Command(acmd.END)]
+
+
+def add_victim_script(eff, kind):
+    eff.scripts[acmd.crc(VICTIM_SCRIPT[kind].lower())] = victim_script(kind)
+
+
+def old_poll_at(cmds, i):
+    """an hit poll starting at cmds[i] (any build: the box's centre in its effects, or the victim's call): (end index,
+    level, pos, ink) or None"""
+    c = cmds[i]
+    if not (c.name == 'Float_Var_Compare' and c.params == [VAR_HIT, 0, 0.0] and i + 4 < len(cmds) and
+            cmds[i + 1].ident == TRUE_ID and cmds[i + 2].name == 'Hit_Check' and cmds[i + 2].params == [0, 0, 2] and
+            cmds[i + 3].ident == TRUE_ID):
+        return None
+    j = i + 4
+    body = []
+    while j < len(cmds) and not (cmds[j].name == 'SET_FLOAT' and cmds[j].params == [1.0, VAR_HIT]):
+        body.append(cmds[j])
+        j += 1
+    if j >= len(cmds):
+        return None
+    ges = [x for x in body if x.name == 'Graphic_Effect2']
+    lv = {v[0]: k for k, v in HIT_ID.items()}
+    level = next((lv[x.params[0]] for x in ges if x.params[0] in lv), None)
+    if level is None:
+        return None
+    ink = any(x.params[0] in INK_IDS for x in ges)
+    sets = [x for x in body if x.name == 'SET_FLOAT' and x.params[1] in (VAR_VX, VAR_PY)]
+    if sets:                                     # already this build's: the box's centre back from its world value
+        f = next(x.params[0] for x in sets if x.params[1] == VAR_VX)
+        u = next(x.params[0] for x in sets if x.params[1] == VAR_PY)
+        pos = (0.0, u / BOX_SCALE, f / BOX_SCALE)
+    else:
+        g = ges[0].params
+        z = g[4]
+        if isinstance(z, float) and z == var_word(VAR_VX):      # body 0x266's bullets: no box (MSC hits)
+            pos = (0.0, BODY_CENTRE[1], 0.0)
+        else:
+            pos = (0.0, float(g[3]), float(z))
+    return j + 1, level, pos, ink
+
+
+def victim_rework(eff, kind, log=print):
+    """every hit poll of an effect.bin (hitfx's, any build) placed at the victim (the box's centre kept as the
+    input), the victim script added. Polls are top-level (hitfx merges them at their frames): one inside another block
+    is refused. The number of polls"""
+    n = 0
+    vh = acmd.crc(VICTIM_SCRIPT[kind].lower())
+    for h, sc in list(eff.scripts.items()):
+        if h == vh:
+            continue
+        inner = set()
+        for a, b in extents(sc):
+            inner.update(range(a, b))
+        out, i, k = [], 0, 0
+        while i < len(sc):
+            p = old_poll_at(sc, i)
+            if p is None:
+                out.append(sc[i])
+                i += 1
+                continue
+            if i in inner:
+                raise SystemExit('0x%08X: a hit poll inside another block (command %d): not reworked' % (h, i))
+            end, level, pos, ink = p
+            out += hit_poll(level, pos, ink=ink, kind=kind)
+            i = end
+            k += 1
+        if k:
+            eff.scripts[h] = out
+            n += k
+    add_victim_script(eff, kind)
+    log('victim: %s %d polls at the victim, %s added' % (kind, n, VICTIM_SCRIPT[kind]))
+    return n
 
 
 class Pose:
@@ -2715,7 +2873,7 @@ def hitfx_script(kind, h, eff, game, rec, rig, log, bullet=False, rush=False):
                 p = [float(x) for x in imp[0].params[2:5]]
             else:
                 p = hit_points(top)[0]
-            items.append((float(g), hit_poll(lvl, p, ink=kind != 'tico')))
+            items.append((float(g), hit_poll(lvl, p, ink=kind != 'tico', kind=kind)))
     if pose is not None:
         items += trail_items(rec, pose, windows, log)
         items += gion_items(rec, pose)
@@ -2820,6 +2978,7 @@ def build_hitfx(a, log=print):
             note = hitfx_script(kind, h, eff, game, byscript.get(h), rigs[kind], log, bullet=bullet, rush=rush)
             if note:
                 done.append((h, note))
+        add_victim_script(eff, kind)
         eff.save(os.path.join(d, 'effect.bin'))
         left = [hex(c.params[0]) for sc in eff.scripts.values() for c in sc
                 if is_effect(c) and c.params and c.params[0] == IMPACT]
@@ -2868,6 +3027,12 @@ def main():
     f.add_argument('in_efc')
     f.add_argument('foot_xfbin')
     f.add_argument('out_dir')
+    v = sub.add_parser('hitfx-victim', help="an effect.bin's hit polls (hitfx's, any build) placed at the victim hit, the "
+                       "victim script added (report 2026-12-19: hit effects on his body; README \"Hit effects on the "
+                       "victim\")")
+    v.add_argument('in_bin')
+    v.add_argument('out_bin')
+    v.add_argument('--kind', choices=('body', 'tico'), required=True)
     m = sub.add_parser('msc-feet', help="Highway Star's effect.bin with the carriers' prints dropped (tico.c draws them)")
     m.add_argument('in_bin')
     m.add_argument('out_bin')
@@ -2899,6 +3064,10 @@ def main():
         os.makedirs(a.out_dir, exist_ok=True)
         open(os.path.join(a.out_dir, 'yuya.010d0000.efc'), 'wb').write(e.build())
         write_feet(a.foot_xfbin, a.out_dir)
+    elif a.cmd == 'hitfx-victim':
+        eff = acmd.ACMDFile.load(a.in_bin)
+        victim_rework(eff, a.kind)
+        eff.save(a.out_bin)
     elif a.cmd == 'msc-feet':
         eff = acmd.ACMDFile.load(a.in_bin)
         strip_feet(eff)

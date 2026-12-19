@@ -247,10 +247,32 @@ def hitfx_pure():
         FX.HIT_L: [], FX.HIT_M: [], FX.HIT_H: [[3]], FX.HIT_RUSH: []}, str(quakes))
     poll = FX.hit_poll(FX.HIT_H, (0.0, 9.0, 4.0))
     names = [c.name for c in poll]
-    check('hitfx poll: VAR_13 == 0 True{ Hit_Check(0, 0, 2) True{ the effects, the shake, VAR_13 = 1 } }',
+    check('hitfx poll: VAR_13 == 0 True{ Hit_Check(0, 0, 2) True{ the box into VAR_14 / 15, CALL the victim script, '
+          'the effects, the shake, VAR_13 = 1 } }',
           names[:2] == ['Float_Var_Compare', 'True'] and names[2:4] == ['Hit_Check', 'True'] and
+          names[4:7] == ['SET_FLOAT', 'SET_FLOAT', 'CALL'] and
+          poll[6].params == [acmd.crc(FX.VICTIM_SCRIPT['body'].lower())] and
+          poll[4].params == [FX.r2(4.0 * FX.BOX_SCALE), FX.VAR_VX] and
+          poll[5].params == [FX.r2(9.0 * FX.BOX_SCALE), FX.VAR_PY] and
           names[-1] == 'SET_FLOAT' and poll[-1].params == [1.0, FX.VAR_HIT] and
           poll[0].params == [FX.VAR_HIT, 0, 0.0] and poll[2].params == [0, 0, 2], str(names))
+    ge = [c for c in poll if c.name == 'Graphic_Effect2']
+    check('hitfx poll: the effects on bone 0, Terminate 0 (world axes: X forward x the facing, Z the depth), at '
+          'X = VAR_14, Y = VAR_15, Z 0 (report 2026-12-19: Z was the forward offset, drawn in the camera\'s depth)',
+          ge and all(c.params[1] == 0 and c.params[15] == 0 and c.params[2] == FX.var_word(FX.VAR_VX) and
+                     c.params[3] == FX.var_word(FX.VAR_PY) and c.params[4] == 0.0 for c in ge),
+          str([c.params[1:5] for c in ge]))
+    tp = FX.hit_poll(FX.HIT_M, (0.0, 9.0, 4.0), ink=False, kind='tico')
+    check('hitfx poll (tico): its own victim script CALLed',
+          [c.params for c in tp if c.name == 'CALL'] == [[acmd.crc(FX.VICTIM_SCRIPT['tico'].lower())]])
+    for kind in ('body', 'tico'):
+        vs = FX.victim_script(kind)
+        check('hitfx victim script (%s): sound blocks (port_check S41), no FRAME / WAIT / CALL / effect in it' % kind,
+              not PC_errors(vs) and not [c for c in vs if c.name in ('FRAME', 'WAIT', 'CALL') or FX.is_effect(c)])
+    sims = victim_sim_cases()
+    check('hitfx victim script: the place is the point of the victim\'s body nearest the box (both facings, %d '
+          'cases: in front, behind, above, below, the box inside him, deep in him, the box on the attacker)' % len(sims),
+          all(ok for ok, _d in sims), str([d for ok, d in sims if not ok][:3]))
     check('hitfx poll: each True\'s offset (its own 2 words + its body) lands on the block\'s end',
           poll[1].params[0] == words(poll[1:]) and poll[3].params[0] == words(poll[3:]),
           '%d %d / %d %d' % (poll[1].params[0], words(poll[1:]), poll[3].params[0], words(poll[3:])))
@@ -266,9 +288,6 @@ def hitfx_pure():
     w = FX.flat_windows(xs)
     check('hitfx: Extra_Special_Hitbox / Extra_Extended_Special_Hitbox windows read (their SFX level as Special_\'s)',
           [(a, b, FX.window_level(bx)) for a, b, bx in w] == [(34.0, 36.0, FX.HIT_H), (44.0, 46.0, FX.HIT_M)], str(w))
-    z = FX.hit_effect_cmds(FX.HIT_H, (0.0, 9.5, 0.0), FX.VAR_VX)
-    check('hitfx: the bullets\' hits at the victim (the forward offset from VAR_14)',
-          z[0].params[4] == FX.var_word(FX.VAR_VX), str(z[0].params[2:5]))
 
     # the trail texture: ASBR's V (along, 0 the newest) -> Smash's U (along, the blade at 1), white
     img = np.zeros((64, 32, 4), np.uint8)
@@ -280,6 +299,203 @@ def hitfx_pure():
     check('trail ids: 53 - 55 named eff_enem_MI_porky_zanzo01 - 03', sorted(FX.TRAIL_NAMES) == [53, 54, 55] and
           sorted(FX.TRAIL_IDS.values()) == [53, 54, 55] and
           all(FX.TRAIL_NAMES[i] == 'eff_enem_MI_porky_zanzo0%d' % (i - 52) for i in (53, 54, 55)))
+
+
+def PC_errors(cmds):
+    import port_check as PC
+    return PC.acmd_block_errors(cmds)
+
+
+class Sim:
+    """the hit poll's commands run on a mock world (README "Hit effects on the victim"): this object at (sx, sy)
+    facing lr; fighters by player slot at world (x, y); `hit`: Got_Hit_Check's answers {(slot, when): True}; target 2
+    (the body's last fighter hit) a slot or None. Commands: Float_Var_Compare / True / Else (the offsets in words, as the
+    game jumps), SET_FLOAT (acmd_vars: a variable word in Value, |NEG), SUB_FLOAT_2, CALL (a script of the file),
+    Target_Slot_Get, Position_Offset_Get (RelativeTo 1), Got_Hit_Check, Hit_Check (True), Graphic_Effect2 (bone 0,
+    Terminate 0: the place in world = (sx + X x lr, sy + Y), Z the depth), QUAKE"""
+    def __init__(self, scripts, sx=0.0, sy=0.0, lr=1.0, slots=None, last=None, hit=None):
+        self.scripts, self.sx, self.sy, self.lr = scripts, sx, sy, lr
+        self.slots, self.last, self.hit = slots or {}, last, hit or {}
+        self.v, self.fx = {}, []
+
+    def val(self, x):
+        if isinstance(x, float):
+            w = struct.unpack('>I', struct.pack('>f', x))[0]
+            if 0x01000000 <= (w & ~0x00F00000) < 0x20000000 and w & 0x7F800000 and abs(x) < 1e-18:
+                r = self.v.get(w & ~0x00F00000, 0.0)
+                return -r if w & FX.VAR_NEG else r
+        return float(x)
+
+    def target(self, t):
+        if t == 2:
+            return self.last
+        if 3 <= t <= 10:
+            return t - 2 if (t - 2) in self.slots else None
+        return None
+
+    def run(self, cmds, depth=0):
+        pos, at = [], 0
+        for c in cmds:
+            pos.append(at)
+            at += FX.words(c)
+        byw = {w: i for i, w in enumerate(pos)}
+        i, cond = 0, True
+        while i < len(cmds):
+            c = cmds[i]
+            n = c.name
+            if c.ident == acmd.END:
+                return
+            if c.ident == FX.TRUE_ID:
+                if not cond:
+                    i = byw.get(pos[i] + int(c.params[0]), len(cmds))
+                    continue
+            elif c.ident == FX.ELSE_ID:
+                i = byw.get(pos[i] + int(c.params[0]), len(cmds))        # reached from True's body: jump over it
+                continue
+            elif n == 'Float_Var_Compare':
+                a, b = self.val(var(c.params[0])), float(c.params[2])
+                cond = [a == b, a != b, a <= b, a >= b, a < b, a > b][c.params[1]]
+            elif n == 'Hit_Check':
+                cond = True
+            elif n == 'Got_Hit_Check':
+                cond = bool(self.hit.get((c.params[0] - 2, c.params[1])) and c.params[2] == FX.GOT_HIT_KINDS and
+                            c.params[3] == FX.GOT_HIT_FROM_OWNER and (c.params[0] - 2) in self.slots)
+            elif n == 'SET_FLOAT':
+                self.v[c.params[1]] = self.val(c.params[0])
+            elif n == 'SUB_FLOAT_2':
+                self.v[c.params[0]] = self.v.get(c.params[0], 0.0) - self.v.get(c.params[1], 0.0)
+            elif n == 'CALL':
+                assert depth < 4
+                self.run(self.scripts[c.params[0]], depth + 1)
+            elif n == 'Target_Slot_Get':
+                t = self.target(c.params[0])
+                self.v[c.params[1]] = float(t or 0)
+            elif n == 'Position_Offset_Get':
+                t = self.target(c.params[0])
+                assert c.params[2] == 1 and c.params[1] in (0, 1)
+                if t is None:
+                    self.v[c.params[3]] = 0.0
+                else:
+                    x, y = self.slots[t]
+                    self.v[c.params[3]] = (x - self.sx) * self.lr if c.params[1] == 0 else y - self.sy
+            elif n == 'Graphic_Effect2':
+                assert c.params[1] == 0 and c.params[15] == 0
+                self.fx.append((self.sx + self.val(c.params[2]) * self.lr, self.sy + self.val(c.params[3]),
+                                self.val(c.params[4])))
+            i += 1
+
+
+def var(x):
+    """a Float_Var_Compare variable param (an int id) as SET_FLOAT's float word"""
+    return struct.unpack('>f', struct.pack('>I', x))[0] if isinstance(x, int) else x
+
+
+def near_point(box, vic):
+    """the expected place: the box (world x, y) clamped into the victim's body box"""
+    bx, by = box
+    vx, vy = vic
+    return (vx + max(-FX.VICTIM_R, min(FX.VICTIM_R, bx - vx)), vy + max(FX.VICTIM_LO, min(FX.VICTIM_HI, by - vy)))
+
+
+def sim_poll(kind, poll, box_fwd_up, rel, lr, extra=None):
+    """one poll run with the victim at `rel` (forward, up) from this object; (effects, expected, box world)"""
+    scripts = {acmd.crc(FX.VICTIM_SCRIPT[kind].lower()): FX.victim_script(kind)}
+    sx, sy = 50.0, 10.0
+    vic = (sx + rel[0] * lr, sy + rel[1])
+    slots = {1: (sx, sy), 2: vic}                      # slot 1 the attacker (Yuya), slot 2 the victim
+    if extra:
+        slots.update(extra[0])
+    hit = {(2, 0): True, (2, 1): True}
+    if extra:
+        hit.update(extra[1])
+    sm = Sim(scripts, sx, sy, lr, slots, last=2, hit=hit)
+    sm.v[FX.VAR_HIT] = 0.0
+    sm.run(poll)
+    bw = (sx + box_fwd_up[0] * lr, sy + box_fwd_up[1])
+    return sm.fx, near_point(bw, vic), bw
+
+
+def victim_sim_cases():
+    out = []
+    # (box forward, up) in model units, the victim (forward, up) in world units from the attacker
+    cases = [((6.0, 9.0), (12.0, 0.0)), ((-7.0, 8.0), (-13.0, 0.0)), ((3.0, 20.0), (4.0, 18.0)),
+             ((4.0, 1.0), (6.0, -15.0)), ((11.0, 7.0), (12.0, 0.0)), ((12.0, 5.0), (12.0, 0.0)),
+             ((0.0, 9.0), (10.0, 0.0)), ((0.0, 9.0), (2.0, 0.0))]
+    for kind in ('body', 'tico'):
+        for box, rel in cases:
+            for lr in (1.0, -1.0):
+                poll = FX.hit_poll(FX.HIT_H, (0.0, box[1], box[0]), ink=kind == 'body', kind=kind)
+                fx, want, bw = sim_poll(kind, poll, (box[0] * FX.BOX_SCALE, box[1] * FX.BOX_SCALE), rel, lr)
+                ok = fx and all(abs(x - want[0]) < 0.02 and abs(y - want[1]) < 0.02 and z == 0.0 for x, y, z in fx)
+                out.append((bool(ok), (kind, box, rel, lr, fx[:1], want)))
+    # nobody found (an item hit, an empty slot): the box's centre (the old place), never the attacker's origin
+    for kind in ('body', 'tico'):
+        poll = FX.hit_poll(FX.HIT_L, (0.0, 8.0, 6.0), kind=kind)
+        sm = Sim({acmd.crc(FX.VICTIM_SCRIPT[kind].lower()): FX.victim_script(kind)}, 50.0, 10.0, -1.0,
+                 {1: (50.0, 10.0)}, last=None, hit={})
+        sm.run(poll)
+        want = (50.0 - 6.0 * FX.BOX_SCALE, 10.0 + 8.0 * FX.BOX_SCALE)
+        out.append((bool(sm.fx) and all(abs(x - want[0]) < 0.02 and abs(y - want[1]) < 0.02 for x, y, _z in sm.fx),
+                    (kind, 'nobody', sm.fx[:1], want)))
+    # Highway Star: two fighters, one hit this frame (When 1) and one only earlier in its status (When 0): the one
+    # hit this frame wins whichever slot is higher
+    for fresh, stale in ((2, 5), (5, 2)):
+        poll = FX.hit_poll(FX.HIT_M, (0.0, 9.0, 5.0), ink=False, kind='tico')
+        sx, sy = 50.0, 10.0
+        slots = {1: (sx, sy), fresh: (sx + 12.0, sy), stale: (sx - 30.0, sy + 8.0)}
+        hit = {(fresh, 0): True, (fresh, 1): True, (stale, 0): True}
+        sm = Sim({acmd.crc(FX.VICTIM_SCRIPT['tico'].lower()): FX.victim_script('tico')}, sx, sy, 1.0, slots,
+                 hit=hit)
+        sm.run(poll)
+        want = near_point((sx + 5.0 * FX.BOX_SCALE, sy + 9.0 * FX.BOX_SCALE), slots[fresh])
+        out.append((bool(sm.fx) and all(abs(x - want[0]) < 0.02 and abs(y - want[1]) < 0.02 for x, y, _z in sm.fx),
+                    ('tico fresh', fresh, stale, sm.fx[:1], want)))
+    return out
+
+
+def victim_file(kind, eff):
+    """every hit poll of a built file run with a victim placed in front of the box (and behind / above, both
+    facings): the effects on the victim's body (the point nearest the box), never at the box's centre when the box is
+    outside him, never at the attacker's origin"""
+    vh = acmd.crc(FX.VICTIM_SCRIPT[kind].lower())
+    check('hitfx %s: the victim script (%s) in the file, as victim_script builds it' % (kind, FX.VICTIM_SCRIPT[kind]),
+          vh in eff.scripts and [c.encode() for c in eff.scripts[vh]] ==
+          [c.encode() for c in FX.victim_script(kind)])
+    bad, n, at_box, at_self = [], 0, 0, 0
+    for h, sc in eff.scripts.items():
+        if h == vh:
+            continue
+        i = 0
+        while i < len(sc):
+            p = FX.old_poll_at(sc, i)
+            if p is None:
+                i += 1
+                continue
+            end, level, pos, ink = p
+            poll = sc[i:end]
+            n += 1
+            calls = [c.params[0] for c in poll if c.name == 'CALL']
+            ge = [c for c in poll if c.name == 'Graphic_Effect2']
+            if calls != [vh] or any(c.params[2] != FX.var_word(FX.VAR_VX) or c.params[3] != FX.var_word(FX.VAR_PY) or
+                                    c.params[4] != 0.0 or c.params[15] != 0 for c in ge):
+                bad.append(('%08X' % h, i, 'structure'))
+            bf, bu = FX.box_world(pos)
+            sg = 1.0 if bf >= 0 else -1.0             # the victim beyond the box (away from the attacker)
+            for rel in ((bf + 8.0 * sg, bu - 9.0), (bf + 6.0 * sg, bu + 3.0), (bf + 6.0 * sg, bu - 20.0)):
+                for lr in (1.0, -1.0):
+                    fx, want, bw = sim_poll(kind, poll, (bf, bu), rel, lr)
+                    if not fx or any(abs(x - want[0]) > 0.02 or abs(y - want[1]) > 0.02 for x, y, _z in fx):
+                        bad.append(('%08X' % h, i, rel, lr, fx[:1], want))
+                    if fx and all(abs(x - bw[0]) < 0.02 and abs(y - bw[1]) < 0.02 for x, y, _z in fx):
+                        at_box += 1
+                    if fx and all(abs(x - 50.0) < 1.0 for x, _y, _z in fx):
+                        at_self += 1
+            i = end
+    check('hitfx %s: %d hit polls, each CALLs the victim script, its effects at X VAR_14 / Y VAR_15 / Z 0, '
+          'Terminate 0; run with a victim beside / behind / below each box (both facings): every effect on the '
+          'victim\'s body at the point nearest the box, none at the box\'s centre (%d), none at the attacker\'s '
+          'origin (%d)' % (kind, n, at_box, at_self), n > 50 and not bad and at_box == 0 and at_self == 0,
+          str(bad[:3]))
 
 
 def bits(v):
@@ -584,7 +800,7 @@ def hitfx(d):
                     pre = sc[i - 2:i + 2]
                     body = []
                     j = i + 2
-                    while j < len(sc) and sc[j].name != 'SET_FLOAT':
+                    while j < len(sc) and not (sc[j].name == 'SET_FLOAT' and sc[j].params == [1.0, FX.VAR_HIT]):
                         body.append(sc[j])
                         j += 1
                     gids = [x.params[0] for x in body if x.name == 'Graphic_Effect2']
@@ -625,6 +841,8 @@ def hitfx(d):
     check('hitfx body 0x266 (the dash attack\'s follow-up): its effect script empty (1219l: the motion plays at a rate '
           'and its impacts are drawn by yuya.c yy_dh_impact on each hit that lands)',
           [c.name for c in b] == ['Script_End'] or [c.name for c in b] == [], str([c.name for c in b][:6]))
+    for kind, f in (('body', body), ('tico', tico)):
+        victim_file(kind, f)
     for n in FX.RUSH_SCRIPTS:
         sc = body.scripts.get(acmd.crc(n), [])
         names = [c.name for c in sc]
