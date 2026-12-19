@@ -942,10 +942,9 @@ void func_61()
             var6 = 1.2000000476837158f;
         }
         SoundModule(0x2710, 0x4a40055);
-        if (!WorkModule(0x10, 0x20000013))
-        {
-            SoundModule(0x2710, 0x4a50066);
-        }
+        // voices pass: Luma's KO cry (Chico_Sad, vc row 0x4A5 label 0x66) taken out: that label is Yuya's air
+        // Stand-on line now
+        // (tools/yuya_asbr_voice.py), and Highway Star doesn't speak from here
         // effects pass: Luma's KO effect (Rosalina's bank id 0x3270012) taken out: nothing of Luma's on Highway Star
         MotionModule(0x4, 0);
         WorkModule(0x2710, 0x20000018);

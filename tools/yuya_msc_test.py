@@ -177,6 +177,20 @@ def names(cpath):
     return fns, gls
 
 
+
+def voice_calls(y):
+    """(vc row 0x4A5 lines played, the voice ids stopped before the first of them) of y.calls: SoundModule 0x2710 / 0x2714"""
+    import yuya_asbr_voice as V
+    said, stopped = [], []
+    for c in y.calls:
+        if c[0] != 0x1E or len(c[1]) < 2:
+            continue
+        if c[1][0] == 0x2710 and (c[1][1] >> 16) == V.VC_ROW:
+            said.append(c[1][1])
+        elif c[1][0] == 0x2714 and not said:
+            stopped.append(c[1][1])
+    return said, stopped
+
 def load_vl(path=None, edits=()):
     """VL from a fighter_param_vl_yuya.bin (custom slot 0's entries) or, by default, the repo's dump of the shipped one
     (reference/params/vl/Yuya_and_Highway_Star.csv: its Default column, generated from the file by
@@ -766,7 +780,7 @@ def yuya_checks(path, cpath):
     check('B a plain GuardOff is not held', y.run('yy_toggle_step') == 0)
     # SE (README "ASBR sound effects"): the flip plays S_std_appear (0x4A40028) to on, S_std_disappear (0x4A4002A) to
     # off, once, on the flip's frame
-    se = []
+    se, vc = [], []
     y = Yuya(path, cpath)
     y.gset('global1', 0x4A)
     y.shift(0x14F)
@@ -781,6 +795,15 @@ def yuya_checks(path, cpath):
             n_on, n_off = y.count(0x1E, (0x2710, 0x4A40028)), y.count(0x1E, (0x2710, 0x4A4002A))
             if n_on or n_off or y.var(0) != before:
                 se.append((fr, y.var(0), n_on, n_off))
+            said, stopped = voice_calls(y)
+            if said or stopped:
+                vc.append((fr, y.var(0), said, sorted(stopped)))
+    import yuya_asbr_voice as V
+    check('VC the ground toggle: Yuya\'s line once on the flip (frame %d; on: styleOn_01 0x4A50064, off: styleOff_01 '
+          '0x4A50065), every voice id of his stopped before it (yy_vc_stop: %d, yuya_asbr_voice.py\'s list)' % (
+              STARTUP - 1, len(V.STOPS)),
+          vc == [(STARTUP - 1, 1.0, [0x4A50064], V.STOPS), (STARTUP - 1, 0.0, [0x4A50065], V.STOPS)],
+          str([(f, st, [hex(x) for x in sd], len(sp)) for f, st, sd, sp in vc]))
     check('SE the ground toggle: S_std_appear once on the flip to on, S_std_disappear once on the flip to off (GuardOff '
           'frame %d), no other sound' % (STARTUP - 1), se == [(STARTUP - 1, 1.0, 1, 0), (STARTUP - 1, 0.0, 0, 1)],
           str(se))
@@ -969,8 +992,8 @@ def air_checks(path, cpath):
     y.requests = []
     y.run('func_503')
     check('K a plain Fall is not held', y.requests == [(0xD8, 0)], str(y.requests))
-    # SE: the air switch's flip, the same sounds
-    se = []
+    # SE: the air switch's flip, the same sounds (and VC: Yuya's line, the air alternates)
+    se, vc = [], []
     for stand in (0.0, 1.0):
         y = yuya(stand)
         switch(y)
@@ -982,6 +1005,14 @@ def air_checks(path, cpath):
             n_on, n_off = y.count(0x1E, (0x2710, 0x4A40028)), y.count(0x1E, (0x2710, 0x4A4002A))
             if n_on or n_off or y.var(0) != before:
                 se.append((run + 1, y.var(0), n_on, n_off))
+            said, stopped = voice_calls(y)
+            if said or stopped:
+                vc.append((run + 1, y.var(0), said, sorted(stopped)))
+    import yuya_asbr_voice as V
+    check('VC the air switch (Fall): Yuya\'s line once on the flip (frame %d; on: styleOn_02 0x4A50066, off: '
+          'styleOff_02 0x4A50067, ASBR\'s alternates), every voice id of his stopped before it' % STARTUP,
+          vc == [(STARTUP, 1.0, [0x4A50066], V.STOPS), (STARTUP, 0.0, [0x4A50067], V.STOPS)],
+          str([(f, st, [hex(x) for x in sd], len(sp)) for f, st, sd, sp in vc]))
     check('SE the air switch (Fall): S_std_appear once on the flip to on, S_std_disappear once on the flip to off '
           '(the switch\'s frame %d)' % STARTUP, se == [(STARTUP, 1.0, 1, 0), (STARTUP, 0.0, 0, 1)], str(se))
 
@@ -4795,6 +4826,9 @@ def main():
     yuya_checks(a[0], yc)
     air_checks(a[0], yc)
     luma_checks(a[1], tc)
+    t = open(tc).read()
+    check('VC Highway Star (tico.c) plays no voice: no vc row 0x4A5 id (Luma\'s Chico_Sad KO cry out, README "ASBR voices")',
+          not re.search(r'0x4a5[0-9a-f]{4}\b', t, re.I), str(re.findall(r'0x4a5[0-9a-f]{4}', t, re.I)))
     motion_checks(a[0], yc)
     pair_checks(a[1], tc)
     scale_checks(a[1], tc)

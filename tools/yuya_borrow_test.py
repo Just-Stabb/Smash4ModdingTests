@@ -32,6 +32,7 @@ sys.path.insert(0, HERE)
 import omo  # noqa: E402
 import yuya_borrow as Y  # noqa: E402
 import yuya_asbr_sound as ASBR  # noqa: E402
+import yuya_asbr_voice as VOICE  # noqa: E402
 
 # a bone's turn in one frame (the angle between the frames' rotations, either quaternion sign: a "flipped" quaternion,
 # the same rotation, counts 0) against the source motion's fastest: the sources snap too (Ganondorf's up smash's knee 94
@@ -253,12 +254,16 @@ def scripts(a, report):
         else:
             snd = F[('body', 'sound')].scripts[h]
         sids = [(c.name, int(c.params[0])) for c in snd if 'sound' in c.name.lower()]
-        # (on the install: tools/yuya_asbr_sound.py, run after, has swapped them for ASBR's swings)
+        # (on the install: tools/yuya_asbr_sound.py, run after, has swapped them for ASBR's swings, and
+        # tools/yuya_asbr_voice.py added his voice line with the stops of every voice id before it)
         swings = (Y.SWING_L, Y.SWING_H) + tuple(ASBR.SND.values())
-        ok = all((n == 'Sound_Effect' and i in swings) or (n == 'Stop_Sound_Effect' and
-                                                          i == Y.SMASH_HOLD_SND) for n, i in sids)
-        check('%s: sounds the common swings or ASBR\'s (and the hold sound\'s stop) only: %s' % (
-            key, [(n, hex(i)) for n, i in sids]), ok and len(sids) >= 1)
+        voices = set(VOICE.LINE.values())
+        ok = all((n == 'Sound_Effect' and (i in swings or i in voices)) or
+                 (n == 'Stop_Sound_Effect' and (i == Y.SMASH_HOLD_SND or i in VOICE.STOPS)) for n, i in sids)
+        said = [i for n, i in sids if n == 'Sound_Effect' and i in voices]
+        check('%s: sounds the common swings or ASBR\'s, at most one voice line (and the hold sound\'s / voices\' '
+              'stops) only: %s' % (key, [(n, hex(i)) for n, i in sids if i not in VOICE.STOPS or i in said]),
+              ok and len(sids) >= 1 and len(said) <= 1)
         if spec['slot'].startswith('C04AttackHi4'):
             check('%s: the hold sound stopped on the release' % key, ('Stop_Sound_Effect', Y.SMASH_HOLD_SND) in sids)
     import struct

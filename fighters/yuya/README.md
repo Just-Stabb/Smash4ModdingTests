@@ -3366,7 +3366,7 @@ steps -24. Every tone's loudness + volume comes out at its target.
 ### Not done / guessed
 
 - Hit sounds: still the hitboxes' (game.bin, being changed by the hitbox fix).
-- Voice, code-played PL sounds: unchanged (asked for SE only).
+- Voice: see "ASBR voices" below.
 - Footsteps / landings: ASBR has no shoe type for him; `S_4fgm_warp`, the entry's `std_appear`, the air recovery /
   step / body-fall events: not placed.
 - The guesses above; the footprints' interval read as 10 ticks of 2 frames (20 frames).
@@ -3391,6 +3391,154 @@ steps -24. Every tone's loudness + volume comes out at its target.
 
 FIGHTER_DIR is fighter/yuya as installed before this step: it runs after `yuya_borrow.py scripts` and
 `yuya_hs_sound.py`. The MSC is built from `fighters/yuya/yuya.c` and `weapons/tico.c` as usual.
+
+## ASBR voices (request 2026-12-19: "add Yuya and Highway Star's voices")
+
+`tools/yuya_asbr_voice.py` (run after `yuya_asbr_sound.py`) adds Yuya's and Highway Star's voices from ASBR's player
+bank (`4fgm01_pl.xfbin`, PL_4fgm01: Yuya's `S_PL_*`, Highway Star's `S_STA_*`; G.722.1 decoded with `tools/g7221`).
+ASBR's `v_btl` / `v_sys` ACB / AWB banks were not used: they're keyed HCA. His intro, taunt, victory and select-screen
+lines are there, so those slots are missing (the guesses below fill them). The cheer bank is unchanged (ASBR has
+nothing for it).
+
+### The labels (vc row 0x4A5, bank snd_vc_Yuya; replaced in place)
+
+Labels, ids, tone order and the soundlabeltable are unchanged. Every label that held a Rosalina or Luma voice now
+holds Yuya's line or her own silent placeholder (`rules()` checks this). Sources: `ev` = the line ASBR's sound event
+table puts on the move (4fgm01_ev / 4hws01_ev record), `ALT` = that line's `_02` alternate, `GUESS` = picked by use.
+
+| Label | Rosalina's tone | Line | Plays on |
+|---|---|---|---|
+| 0x30 / 0x31 | 001 / 002 | atkSM_01 / atkSM_02 | jab 1 (ev #10 ATK_5M) / jab 2 (ALT) |
+| 0x32 | 003 | atkGM_02 | down tilt (ev #16 ATK_2M) |
+| 0x33 | 004 | atkJM_01 | down air (ev #22 ATK_8M); up air GUESS |
+| 0x34 | 005 | throwA_01 | grabs (ev #26 / #28 NAGE_STR) |
+| 0x35 / 0x36 | 006 / 007 | throwB_01 / throwB_02 | forward / back throw (ev #27 / #30 NAGE_HIT); up / down throw GUESS |
+| 0x37 / 0x38 | 008 / 009 | skill_01 / 02 | down special (ev #32 SPA_01) / air (ALT) |
+| 0x39 / 0x3A | 010 / 011 | skill_03 / 04 | side special (ev #33 SPA_02) / air (ALT) |
+| 0x3B / 0x3C | 012 / 013 | skill_05 / 06 | neutral up and low (ev #36 - #38) / forward (ALT) |
+| 0x3D | 014 | skill_07 | up special (ev #35 SPA_04) |
+| 0x3E / 0x3F | 046 / 047 | skill_09 / 10 | Stand side special (ev #39 SPA_S_10) / air (ALT) |
+| 0x40 | 048 | skill_11 | Stand down special (4hws01 ev #24 SPA_S_12) |
+| 0x41 | 049 | skill_13 | Stand neutral special (4hws01 ev #26 SPA_S_13) |
+| 0x60 | Chico_Angry | skill_15 | Stand neutral special hit (4hws01 ev #31 SPA_S_14) |
+| 0x61 | Chico_ChiChi | skill_17 | Stand up special (ev #40 SPA_S_11) |
+| 0x62 | Chico_Chico | skill_19 | Stand dash attack (ev #41 SPA_S_15) |
+| 0x63 | Chico_Glad | hha_01 | Final Smash (ev #43 HHA_01, anm 9) |
+| 0x64 / 0x65 | Chico_Meta / Myu | styleOn_01 / styleOff_01 | Stand toggle on / off, ground (ev #46 / #47) |
+| 0x66 / 0x67 | Chico_Sad / Win01_02 | styleOn_02 / styleOff_02 | the air switch (ALT) |
+| 0x43 / 0x44 / 0x45 | Appeal01 / 02 / 03 | gogogo_01 / gogogo_02 / move_01 | up / side / down taunt (GUESS) |
+| 0x46 - 0x49 | Attack01 - 04 | atkSS_01, atkGS_01, atkJS_01, atkGS_02 | seq 7 pool (item throws); up tilt, forward tilt GUESS, neutral air (ev #20), dash attack GUESS |
+| 0x4A - 0x4C | Attack05 - 07 | atkSL_01, atkGL_01, atkJL_01 | forward smash (ev #12), down smash (ev #18; up smash GUESS), forward air (ev #24; back air GUESS) |
+| 0x4D | CliffCatch | sideA_01 | ledge catch (GUESS) |
+| 0x4E | Damage_hoshikie | dead_02 | star KO (commonsoundtable) |
+| 0x4F / 0x50 | Damage01 / 02 | dmgS_03 / dmgS_05 | the game's damage pick (seq 8) |
+| 0x51 / 0x52 | DamageFly01 / 02 | dmgL_01 / dmgL_02 | the game's launched pick (seq 9) |
+| 0x53 | FuraFura | gdcrash_02 | shield break landing |
+| 0x55 | HeavyGet | throwA_02 | heavy item lift (GUESS) |
+| 0x58 / 0x59 | MissFoot01 / 02 | dead_01 / dmgL_06 | KO screams (commonsoundtable) |
+| 0x5B | Passive | getup_01 | tech, wake-up |
+| 0x5D / 0x5E / 0x5F | Win01 / 02 / 03 | ghha_01 / ghha_05 / move_02 | victories (GUESS; PLAY_SE_NO_3D at vanilla's frames 35 / 20 / 75) |
+| 0x54 / 0x5A / 0x5C | FuraSleep / Ottotto / SwimUp | silence | ASBR has none |
+| 0x42, 0x56 / 0x57 | ouen_Rosetta, Jump01 / 02 | unchanged | already silent |
+
+Highway Star's lines go on six of Rosalina's silent se placeholders (row 0x4A4, bank snd_se_Yuya). The vc row has no
+free label left, and they are the Stand's own sounds:
+
+| Label | Placeholder | Line | Plays on (StandOn body scripts) |
+|---|---|---|---|
+| 0x2B | Special_L03 | STA_atkSS_01 | jab (4hws01 ev #1); up air GUESS |
+| 0x2C | Special_L04 | STA_atkSS_02 | neutral air (ALT of #13) |
+| 0x2D | Special_L05 | STA_atkSM_01 | forward tilt (#3), forward air (#16) |
+| 0x34 | Special_S03 | STA_atkSM_02 | down tilt (ALT of #9); up tilt GUESS |
+| 0x36 | Special_S05 | STA_atkSL_01 | forward smash (#5), down air (#18); back air GUESS |
+| 0x3C | swing_ll | STA_atkSL_02 | down smash (ALT of #11); up smash GUESS |
+
+These play from Yuya's StandOn body sound scripts, one-shot `Sound_Effect`s, never from a tico status sound (W18).
+
+### Frames and levels
+
+- Each line plays on its event's anm frame through the slot's baked rates (`yuya_asbr_sound.gf`).
+- The smashes play on the charge's release (frame 7 / 10, as the SE do).
+- The borrowed moves and the Stand's guessed moves play on their swing's SE frame.
+- Natives play at Rosalina's vanilla frames: the launched pick (PLAY_FLY_VOICE) back at frame 10 on damageflyhi / n /
+  lw / roll (an earlier pass had dropped it); her shield-break launch's damage pick (seq 8, motion 0xF0, frame 10).
+- Levels (loudness + tone volume) match Rosalina's tones of the same use, measured the same way:
+
+| Use | Target (dB) |
+|---|---|
+| attack / throw / STA shouts | -14.5 (her Attack01 - 07: -12.5 to -16.3) |
+| skill / hha / style lines | -13.5 (002, her up special: -13.1) |
+| dmgS | -17.5 (Damage01 / 02: -18.0 / -17.4) |
+| dmgL | -15.5 (DamageFly: -14.6 / -17.6) |
+| KO screams | -13.5 (MissFoot: -14.0 / -13.0) |
+| star KO | -16 (-17.4) |
+| CliffCatch / FuraFura | -17.5 |
+| HeavyGet / Passive | -16.5 |
+| taunts | -12.5 (Appeal03 -12.1) |
+| victories | -14 (Win01 - 03: -15.0 / -11.2 / -16.4) |
+
+### One voice at a time
+
+The exe does not limit a fighter to one voice line. His SoundModule's voice player keeps 3 sequence slots
+(cross_f `0x02762188`: `li r4, 3; bl 0x03121D68`). A sequence pick (`Low_Voice_Clip`, SoundModule vt+0x7C =
+`0x02C72848` -> `0x03121080`) takes a free slot and stops nothing. Only the stop-all paths (`0x031221D0(-1)`) end them,
+and no ACMD or MSC command reaches those. So:
+
+- Every line he starts is a `Sound_Effect` (PLAY_SE: stoppable by id), and the 46 voice ids he has are each stopped
+  (`Stop_Sound_Effect`) on the frame just before it. Those are the 40 vc labels his scripts and MSC play, plus Highway
+  Star's 6 se lines; Yuya and Highway Star share one voice.
+- In cliffcatch the stops go inside vanilla's `IS_RANDOM(2)` True block, so they run only when he speaks: True's
+  Offset grows to 96 words.
+- The damage, capture, swallowed and missfoot scripts stop all 46 on frame 0, so a hit cuts his line. damagehi1 - 3,
+  n1 - 3, lw1 - 3, air1 - 3, damageelec, missfoot and swallowed are new sound scripts on vanilla slots; missfoot and
+  swallowed are added to ModAnimNames.txt.
+- The game's own picks stay as vanilla. That covers seq 7 for the item throws, seq 8 / 9 for damage / launched and
+  seq A for the teeter (now silent). They keep the game's own RNG and can't be stopped by id; the stops still run
+  before the item throws' pick.
+- The KO screams are the game's (commonsoundtable).
+- MSC: `yuya.c yy_vc_stop()` stops the same 46 ids (`yuya_asbr_voice.py ids`). `yy_snd_stand(on, air)` calls it
+  before the toggle's line: 0x64 / 0x65 on the ground (`yy_toggle_step`), 0x66 / 0x67 in the air (`yy_air_step`).
+- No new randomness: ASBR's random `_01` / `_02` pair is split across move variants.
+- Luma's voices are gone from Highway Star. tico's sound.bin loses its Chico_Angry / ChiChi plays (5 scripts; 3 of
+  them inside Float_Var_Compare True / Else blocks, shortened by `drop()`). tico.c loses Luma's KO cry
+  (Chico_Sad: that label is Yuya's now).
+
+### Not done / guessed
+
+- Missing (keyed banks): entry / intro, taunt, victory, select-screen and results lines. The taunts and victories
+  use the GUESS lines above.
+- No line (silent): jumps (Rosalina's were already silent), teeter, swimming, sleep, the dizzy loop.
+- ASBR's stun lines are empty in the bank, so shield break gets the guard-crash line once, on the landing.
+- GUESS rows above: ledge, heavy lift, up / down throw, dash attack, the borrowed moves and the Stand's guessed moves.
+  The taunts' and victories' frames are their scripts' (vanilla) frames.
+- The game's sequence picks and KO screams can overlap a line he is already saying (vanilla behaviour, not reachable
+  from scripts).
+
+### Checks
+
+- `python3 -I tools/yuya_asbr_voice.py check ...`: all four files as built (deterministic). `rules()`: every line
+  played; no Rosalina or Luma tone left in row 0x4A5; no voice on tico; the stops before every voice; port_check
+  S41 on every True / Else.
+- `tools/yuya_hs_sound.py --check` on the new tico sound.bin: as written.
+- `tools/yuya_msc_test.py`: 522 ok, 0 failed. New VC checks: the ground and air toggle lines, the 46 stops before
+  them, no vc id in tico.c.
+- `tools/msc_stack_check.py`: 0 problems (yuya 2468 scripts, tico 483; globals 112 / 128).
+- `tools/yuya_fx_test.py --hitfx --msc`: 98 ok, 0 failed.
+- `tools/yuya_borrow_test.py`: 186 checks, 0 failed. Its sound check now also takes at most one voice line and the
+  voices' stops.
+- `tools/hitbox_plane_test.py --vanilla`: 20 ok, 0 failed.
+- Sm4shCommand round trip: body sound.bin 264 / 264 and tico 33 / 33 byte-identical, files export byte-identical.
+- `tools/port_check.py` over the 14 installs, 1219f, 1219g and this package: 0 errors, 62 warnings, 20 notes (as
+  without it).
+
+### Build
+
+    python3 -I tools/yuya_asbr_voice.py build PL_XFBIN FIGHTER_DIR SOUNDLABELTABLE OUT --previews PREVIEWS
+    python3 -I tools/yuya_asbr_voice.py check PL_XFBIN FIGHTER_DIR SOUNDLABELTABLE OUT
+    python3 -I tools/yuya_asbr_voice.py ids          # yy_vc_stop()'s list
+
+FIGHTER_DIR is fighter/yuya as installed after `yuya_asbr_sound.py`. The MSC is built from `fighters/yuya/yuya.c` and
+`weapons/tico.c` as usual.
 
 ## Hitbox plane: Highway Star's joints (report 2026-12-19: "hitboxes being in the camera's back axis")
 

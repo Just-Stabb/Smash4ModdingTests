@@ -37439,15 +37439,89 @@ void yy_spawn()
 // S_std_disappear (off), ASBR's common battle sounds by name (std_appear is what his entry's sound event plays as
 // Highway Star appears), which tools/yuya_asbr_sound.py puts in his se bank on row 0x4A4's labels 0x28 / 0x2A (Rosalina's
 // silent Special_H05 / Special_L02). One-shots on Yuya's own SoundModule. Presentation only.
-void yy_snd_stand(int on)
+// ASBR's voices (fighters/yuya/README.md "ASBR voices"): Smash 4 doesn't keep a fighter to one voice line (his voice
+// player has 3 slots and a new line takes a free one), so every line he starts first stops every voice id he has: his
+// scripts do it with Stop_Sound_Effect (tools/yuya_asbr_voice.py), the toggle here. The list is the tool's `ids` (yuya_msc_test
+// checks it): his vc row 0x4A5 lines and Highway Star's six se row 0x4A4 lines. Presentation only (no game state).
+void yy_vc_stop()
 {
+    SoundModule(0x2714, 0x4a4002b);
+    SoundModule(0x2714, 0x4a4002c);
+    SoundModule(0x2714, 0x4a4002d);
+    SoundModule(0x2714, 0x4a40034);
+    SoundModule(0x2714, 0x4a40036);
+    SoundModule(0x2714, 0x4a4003c);
+    SoundModule(0x2714, 0x4a50030);
+    SoundModule(0x2714, 0x4a50031);
+    SoundModule(0x2714, 0x4a50032);
+    SoundModule(0x2714, 0x4a50033);
+    SoundModule(0x2714, 0x4a50034);
+    SoundModule(0x2714, 0x4a50035);
+    SoundModule(0x2714, 0x4a50036);
+    SoundModule(0x2714, 0x4a50037);
+    SoundModule(0x2714, 0x4a50038);
+    SoundModule(0x2714, 0x4a50039);
+    SoundModule(0x2714, 0x4a5003a);
+    SoundModule(0x2714, 0x4a5003b);
+    SoundModule(0x2714, 0x4a5003c);
+    SoundModule(0x2714, 0x4a5003d);
+    SoundModule(0x2714, 0x4a5003e);
+    SoundModule(0x2714, 0x4a5003f);
+    SoundModule(0x2714, 0x4a50040);
+    SoundModule(0x2714, 0x4a50041);
+    SoundModule(0x2714, 0x4a50043);
+    SoundModule(0x2714, 0x4a50044);
+    SoundModule(0x2714, 0x4a50045);
+    SoundModule(0x2714, 0x4a50046);
+    SoundModule(0x2714, 0x4a50047);
+    SoundModule(0x2714, 0x4a50048);
+    SoundModule(0x2714, 0x4a50049);
+    SoundModule(0x2714, 0x4a5004a);
+    SoundModule(0x2714, 0x4a5004b);
+    SoundModule(0x2714, 0x4a5004c);
+    SoundModule(0x2714, 0x4a5004d);
+    SoundModule(0x2714, 0x4a50053);
+    SoundModule(0x2714, 0x4a50055);
+    SoundModule(0x2714, 0x4a5005b);
+    SoundModule(0x2714, 0x4a50060);
+    SoundModule(0x2714, 0x4a50061);
+    SoundModule(0x2714, 0x4a50062);
+    SoundModule(0x2714, 0x4a50063);
+    SoundModule(0x2714, 0x4a50064);
+    SoundModule(0x2714, 0x4a50065);
+    SoundModule(0x2714, 0x4a50066);
+    SoundModule(0x2714, 0x4a50067);
+}
+
+// The toggle's flip: the SE as above, and Yuya's line (ASBR's STY_S_IN / STY_S_OUT events: S_PL_styleOn_01 / styleOff_01,
+// on the ground; their _02 alternates in the air, so both are heard and nothing is random): vc row 0x4A5 labels 0x64 /
+// 0x65 (ground), 0x66 / 0x67 (air).
+void yy_snd_stand(int on, int air)
+{
+    yy_vc_stop();
     if (on)
     {
         SoundModule(0x2710, 0x4a40028);
+        if (air)
+        {
+            SoundModule(0x2710, 0x4a50066);
+        }
+        else
+        {
+            SoundModule(0x2710, 0x4a50064);
+        }
     }
     else
     {
         SoundModule(0x2710, 0x4a4002a);
+        if (air)
+        {
+            SoundModule(0x2710, 0x4a50067);
+        }
+        else
+        {
+            SoundModule(0x2710, 0x4a50065);
+        }
     }
 }
 
@@ -37517,13 +37591,13 @@ int yy_toggle_step()
         if (yy_var(0) > 0.5f)
         {
             yy_set(0, 0.0f);
-            yy_snd_stand(0);
+            yy_snd_stand(0, 0);
         }
         else
         {
             yy_set(0, 1.0f);
             yy_fp_stand_on();               // Stand on: every Stand-off footprint over on this frame
-            yy_snd_stand(0x1);
+            yy_snd_stand(0x1, 0);
         }
     }
     if (yy_tog_t >= yy_toggle_total())
@@ -37586,13 +37660,13 @@ int yy_air_step()
         if (yy_var(0) > 0.5f)
         {
             yy_set(0, 0.0f);
-            yy_snd_stand(0);
+            yy_snd_stand(0, 0x1);
         }
         else
         {
             yy_set(0, 1.0f);
             yy_fp_stand_on();               // Stand on: every Stand-off footprint over on this frame
-            yy_snd_stand(0x1);
+            yy_snd_stand(0x1, 0x1);
         }
     }
     if (yy_tog_t >= yy_toggle_total())
