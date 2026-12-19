@@ -11993,6 +11993,26 @@ judged from R229's restore timings first. (Judged in 0234's section: R229 run 3'
   (R230_present_ab.bat among them). Sent as `cemu-smash4-0230.zip` (the main artifact).
 - Not yet run in the game: Sudden Death's effects with rollbacks (a tied timed match, `[rb] 0230:` at its start), the R230 A/B.
 
+### Build record: 0236 (Smash 4 forced onto the single-core recompiler; the room's check before any match)
+
+- 0236: Smash 4's three title ids resolve to the single-core recompiler whatever the profile says (`CEMU_SMASH4_CPU_MODE=profile`
+  keeps the profile's); each PC sends 'V' on the room link (CPU mode, whether rollback can run, builds, 0147's hashes, MEM2, packs)
+  and both screens show what differs before any match; a PC that can't run rollback sends 'v' and both end that match's netplay at
+  once (no hang). The field run that asked for it: the tester's profile on the multi-core recompiler ("rollback OFF for this
+  session"), 10781 against 12181 mod files and the Extended Memory pack on one PC only.
+- Also in 0236: a link's hello answered by the other PC's earlier (still open) link is sent again (0158's Sudden Death agreement:
+  3 of 40 runs failed on 0235 and on 0236 before the fix, 0 of 40 after; TestStaleLink0236 in net_mapping_test.cpp).
+- Agent commits d1ecc63 and 1dc4b22 (merged 032bf0c). Mine, on a clean 29f2f1f checkout: 0101 - 0236 (132) apply; the store test all
+  passed run alone, twice (the first try before 1dc4b22 failed 15 expectations, all in 0158's Sudden Death case, which sent it back);
+  check_gameplay_sites 0 of 3676 differ on v288, be400445 and a9ff5d8f; 311 bats 0 ERROR. The agent's pace / net mapping / iroh
+  runs passed.
+- Actions run 50493284498 (032bf0c): success on the first attempt. Main artifact 17312459654 (sha256 a523846f...), kit artifact
+  17312439728 (sha256 b820965b...). Cemu.exe sha1 8ad3c918... in both; built-from-commit 032bf0c; patches-applied ends with 0236;
+  the 0236 strings (`CEMU_SMASH4_CPU_MODE`) in Cemu.exe; the main artifact's 311 bats match the repo. Sent as `cemu-smash4-0236.zip`
+  and `cemu-smash4-friend-kit-0236.zip`.
+- Not yet run in the game: the forced CPU mode at Cemu's real start; the room message's layout on screen; a PC on the multi-core
+  recompiler (with the opt-out) against a 0236 PC; a Sudden Death after a tie on two PCs.
+
 ### Build record: 0234 - 0235 (the AX hold's stall breaker; Mii Fighters in the room's rollback battles)
 
 - 0234 (held since its port until a real Cemu change came): the AX hold's stall breaker from Cemu-Poyo, R234 in the 0226 bat rule.
