@@ -3764,6 +3764,72 @@ static void TestPeersOwn0212()
 	printf("0212: two sessions paced own (each frame through it, the lag asked back, stretched only at the window, the same states) and off\n");
 }
 
+// 0236: a session's link that starts while the other PC's previous link is still open on its port (0158's Sudden Death session right
+// after the match's, the other PC a few frames behind). The store test's two-process Sudden Death case failed about 1 run in 13 (on 0235
+// too): the host's new link had its hello and descriptor answered by the guest's old one, so it stopped sending them, and the guest's
+// new link waited for the host's hello for good ("no agreement ... the hello sent 1 times"). Now the side whose hello was acknowledged
+// with none back sends it again, and the side that gets the same hello again sends its own again: both agree.
+static void TestStaleLink0236()
+{
+	const uint16_t pa = s_portBase, pb = (uint16_t)(s_portBase + 1);
+	const std::string toB = "127.0.0.1:" + std::to_string(pb), toA = "127.0.0.1:" + std::to_string(pa);
+	const std::string hh = Hello("host", "vpad0"), hg = Hello("join", "kpad0"), desc = "g=1\n";
+	auto pump = [](std::vector<Link*> ls, int ms, const std::function<bool()>& until) {
+		const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+		while (std::chrono::steady_clock::now() < end)
+		{
+			for (Link* l : ls)
+			{
+				l->Pump();
+				l->Receive();
+			}
+			if (until && until())
+				return true;
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
+		return false;
+	};
+	std::string err;
+	// the match's links: agreed
+	Link hostOld, guestOld;
+	CHECK(hostOld.Open(pa, toB, SimLink(), 1, err) && guestOld.Open(pb, toA, SimLink(), 2, err));
+	hostOld.SetTexts(hh, desc);
+	guestOld.SetTexts(hg, desc);
+	CHECK(pump({ &hostOld, &guestOld }, 2000, [&] { return hostOld.Agreed() && guestOld.Agreed(); }));
+	// the host's Sudden Death link on the same port while the guest's match link is still open (the guest a few frames behind): the old
+	// link answers its hello and descriptor
+	hostOld.Close();
+	Link hostNew;
+	CHECK(hostNew.Open(pa, toB, SimLink(), 1, err));
+	hostNew.SetTexts(hh, desc);
+	pump({ &hostNew, &guestOld }, 150, nullptr);
+	// the guest's Sudden Death link: both agree (without the fix the guest never gets the host's hello)
+	guestOld.Close();
+	Link guestNew;
+	CHECK(guestNew.Open(pb, toA, SimLink(), 2, err));
+	guestNew.SetTexts(hg, desc);
+	const bool both = pump({ &hostNew, &guestNew }, 3000, [&] { return hostNew.Agreed() && guestNew.Agreed(); });
+	CHECK(both);
+	if (!both)
+		printf("  (0236's stale link: the guest's new link: %s)\n", guestNew.Progress().c_str());
+	CHECK(guestNew.Stats().helloNudges + hostNew.Stats().helloNudges + hostNew.Stats().helloEchoes + guestNew.Stats().helloEchoes >= 1 &&
+		guestNew.PeerHello() == hh && hostNew.PeerHello() == hg);
+	// a normal agreement: nothing sent again
+	Link a, b;
+	CHECK(a.Open((uint16_t)(pa + 2), "127.0.0.1:" + std::to_string(pa + 3), SimLink(), 1, err) && b.Open((uint16_t)(pa + 3),
+		"127.0.0.1:" + std::to_string(pa + 2), SimLink(), 2, err));
+	a.SetTexts(hh, desc);
+	b.SetTexts(hg, desc);
+	CHECK(pump({ &a, &b }, 2000, [&] { return a.Agreed() && b.Agreed(); }));
+	pump({ &a, &b }, 400, nullptr);
+	CHECK(a.Stats().helloNudges == 0 && b.Stats().helloNudges == 0 && a.Stats().helloEchoes == 0 && b.Stats().helloEchoes == 0);
+	s_portBase += 4;
+	printf("0236: a session's link that starts while the other PC's previous link is still open on its port: the hello sent again, both agree "
+		"(the hello sent again %llu / %llu, answered with this side's %llu / %llu: the host / the guest); a normal agreement sends nothing again\n",
+		(unsigned long long)hostNew.Stats().helloNudges, (unsigned long long)guestNew.Stats().helloNudges, (unsigned long long)hostNew.Stats().helloEchoes,
+		(unsigned long long)guestNew.Stats().helloEchoes);
+}
+
 // 0236: the room's check (Smash4Net::RoomCheckCompare: each PC's 'V' text compared on each PC, from its own side) and its words wrapped
 static void TestRoomCheck0236()
 {
@@ -3940,6 +4006,7 @@ int main()
 	TestPartsAll0225();                              // 0225
 	TestLingerOnFrames0231();                        // 0231
 	TestRoomCheck0236();                             // 0236
+	TestStaleLink0236();                             // 0236
 	printf(s_fail ? "%d FAILED\n" : "net mapping test: all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

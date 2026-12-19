@@ -168,7 +168,7 @@ index 00000000..cfa522bb
 +	}
 +}
 diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
-index 5bf277d2..6e33a39b 100644
+index 5bf277d2..ffbc0d69 100644
 --- a/src/Cafe/Smash4/Smash4Net.cpp
 +++ b/src/Cafe/Smash4/Smash4Net.cpp
 @@ -1165,6 +1165,222 @@ namespace Smash4Net
@@ -394,11 +394,83 @@ index 5bf277d2..6e33a39b 100644
  	std::string PadId::Name() const
  	{
  		return kind == PAD_VPAD ? Fmt("vpad%u", channel) : kind == PAD_KPAD ? Fmt("kpad%u", channel) : std::string("none");
+@@ -1422,6 +1638,13 @@ namespace Smash4Net
+ 		std::string holdWhy, holdOver;
+ 		uint64_t helloSent = 0, descSent = 0;
+ 		std::chrono::steady_clock::time_point lastHello{}, lastDesc{};
++		// 0236: a session's link that starts while the other PC's previous one is still open on the same port (0158's Sudden Death
++		// session right after the match's, the other PC a few frames behind): that link answers this side's hello and descriptor, so this
++		// side stops sending them, and the other PC's new link never gets them (its agreement waited for good). This side's hello
++		// acknowledged but no hello from the other side HELLO_NUDGE_MS later: sent again; the other side's same hello again after its
++		// own was agreed: this side's hello and descriptor sent again (at most every HELLO_NUDGE_MS). No new message or text: an older
++		// build answers the hello as before
++		std::chrono::steady_clock::time_point helloAckedAt{}, lastEcho{};
+ 		std::vector<Packet> queue;                  // GekkoNet's datagrams not taken yet
+ 		// 0143: the side channel: a datagram waiting for GekkoNet's next one (the simulated link), the other side's records by frame
+ 		std::vector<uint8_t> armed;
+@@ -1578,6 +1801,7 @@ namespace Smash4Net
+ 		// the other side's hello / descriptor: compared with this side's, answered (agreed) or refused
+ 		void OnText(bool isHello, const std::string& text)
+ 		{
++			const bool again = isHello && peerHelloOk && text == peerHello;   // 0236: the other side's hello again after it was agreed
+ 			std::string& theirs = isHello ? peerHello : peerDesc;
+ 			theirs = text;
+ 			const std::string& ours = isHello ? hello : desc;
+@@ -1635,6 +1859,16 @@ namespace Smash4Net
+ 			}
+ 			(isHello ? peerHelloOk : peerDescOk) = true;
+ 			Control(isHello ? 'h' : 'd', isHello ? std::string("ok") : "ok " + TextHash(text));
++			const auto now = std::chrono::steady_clock::now();
++			if (again && helloAcked && now - lastEcho >= std::chrono::milliseconds(HELLO_NUDGE_MS))
++			{
++				// 0236: it has this side's acknowledgement but not this side's hello (an earlier link on its port took it): sent again
++				lastEcho = now;
++				st.helloEchoes++;
++				Control('H', hello);
++				if (!desc.empty())
++					Control('D', desc);
++			}
+ 		}
+ 
+ 		void OnControl(char type, const std::string& text)
+@@ -1705,6 +1939,8 @@ namespace Smash4Net
+ 				OnText(type == 'H', text);
+ 				break;
+ 			case 'h':
++				if (!helloAcked)
++					helloAckedAt = std::chrono::steady_clock::now();   // 0236
+ 				helloAcked = true;
+ 				break;
+ 			case 'd':
+@@ -2029,6 +2265,15 @@ namespace Smash4Net
+ 			m->helloSent++;
+ 			m->Control('H', m->hello);
+ 		}
++		else if (m->helloAcked && m->peerHello.empty() && m->refused.empty() && !m->hello.empty() &&
++			now - m->helloAckedAt >= std::chrono::milliseconds(HELLO_NUDGE_MS) && now - m->lastHello >= std::chrono::milliseconds(HELLO_NUDGE_MS))
++		{
++			// 0236: this side's hello acknowledged, the other side's never came: sent again (the other side then sends its own again)
++			m->lastHello = now;
++			m->helloSent++;
++			m->st.helloNudges++;
++			m->Control('H', m->hello);
++		}
+ 		if (!m->descAcked && !m->desc.empty() && now - m->lastDesc >= every)
+ 		{
+ 			m->lastDesc = now;
 diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
-index bad75b4d..93ea7efe 100644
+index bad75b4d..0d65ea97 100644
 --- a/src/Cafe/Smash4/Smash4Net.h
 +++ b/src/Cafe/Smash4/Smash4Net.h
-@@ -1446,6 +1446,15 @@ namespace Smash4Net
+@@ -1091,6 +1091,7 @@ namespace Smash4Net
+ 		// received, the records they carried, datagrams that aren't one
+ 		uint64_t sideSent = 0, sideWithGekko = 0, sideOwnDraw = 0, sideDropped = 0, sideReceived = 0, sideRecords = 0, sideBad = 0;
+ 		uint64_t pingsSent = 0, pongs = 0, holdSent = 0, holdReceived = 0;   // 0145
++		uint64_t helloNudges = 0, helloEchoes = 0;   // 0236: this side's hello sent again after its acknowledgement (HELLO_NUDGE_MS)
+ 	};
+ 	class Link
+ 	{
+@@ -1446,6 +1447,15 @@ namespace Smash4Net
  	// side's words, so "the Extended Memory pack is on for the guest's PC, off for the host's PC" reads right on both PCs)
  	std::string Mem2Words(const std::string& here, const std::string& there, const std::string& hereRole = "", const std::string& thereRole = "");
  	std::string GpacksWords(const std::string& here, const std::string& there, const std::string& hereRole = "", const std::string& thereRole = "");
@@ -414,6 +486,15 @@ index bad75b4d..93ea7efe 100644
  
  	// 0159 (run 98's four desyncs): the battle's SETTINGS (0x10470D30, 0x23C bytes, built by 0x03013858 at the set-up) the same on both
  	// PCs. 0148 wrote only the stage and item switches (+0x70 - +0x9F) on the guest; +0x6C, the item frequency (0x03013A98 / 0x03013AA0:
+@@ -1514,6 +1524,8 @@ namespace Smash4Net
+ 	// hold lasts TAKE_HOLD_MS at most: then the match is refused, with what was waited for
+ 	std::string TakeHeldWhy(const std::string& mine, const std::string& theirs);
+ 	constexpr uint32_t TAKE_HOLD_MS = 2000;
++	// 0236: a hello acknowledged with no hello back this long: sent again; the other side's hello again: this side's sent again (at most this often)
++	constexpr uint32_t HELLO_NUDGE_MS = 300;
+ 	// 0177 (the user: "let each player see which build the other runs"): the hello's "~build" (info, not compared: builds of one protocol
+ 	// play together): "0177 abc1234" (the last patch applied, the commit built from; "local" without one); its words for the logs and the
+ 	// screen ("patches 0101-0177, commit abc1234"), and the two sides' builds compared ("the same build" / "different builds (...)")
 diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
 index df82863e..06d19d73 100644
 --- a/src/Cafe/Smash4/Smash4Probe.cpp
