@@ -4307,3 +4307,12 @@ The user: "Can you fix the refresh rate issue?" (R229 run 3 at 160 Hz: "Some pic
   0.1 % difference). `[pace] 0233:` lines, every 600 emulated vsyncs in normal play too. Details: `cemu/README.md`, "0233".
 - **To run**: `R233_pacing_check.bat` at the usual 160 Hz: 1 the new pacing, no rollbacks; 2 the new pacing with R229 run 3's
   rollbacks; 3 Cemu's own pacing (`display`) with the same rollbacks.
+
+### The input delay compared on the user's link (R234, no patch)
+
+The user: "2 frames of delay and below has given us the best results historically"; with 0228 / 0229 making rollbacks cheaper, is
+capping Auto at 2 still the right call? The delay stays as low as possible (never raised for smoothness alone), so it is measured.
+- **To run**: `R234_delay_compare.bat` on both PCs, played as normal (With Friends, the preset, iroh): 1 = Auto, 2 = a fixed 2, 3 = a
+  fixed 1, one match each in one Cemu session (the lobby's Delay box, both PCs), or one Cemu start per run. Read with
+  `python3 -I tools/rollback/delay_compare.py -a HOST_ZIP... -b GUEST_ZIP...`. Ships with the next larger build. Details:
+  `cemu/README.md`, "R234".
