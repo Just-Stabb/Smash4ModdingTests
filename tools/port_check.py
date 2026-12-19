@@ -2280,6 +2280,42 @@ def check_weapon_step(inst, name, rec, rep):
                     'long as the step, Extended_Special_Hitbox) or slow it' % (art, max(speeds), speeds, worst[1], worst[0]))
 
 
+def check_article_status_sounds(inst, name, rep, srcs=None):
+    """W18: an article whose MSC pins every status to one handler (sv_set_mem(0x1, 0x1, s, ...) in a loop: its status
+    never ends) with Transient_Sound_Effect (PLAY_STATUS: the game stops it only at a status end) left in its sound.bin,
+    and no SoundModule(0x2714, id) stop in that MSC for the id: a loop it starts plays for ever, through a Training
+    reset too (Yuya's Highway Star, report 2026-12-19: "Neutral special causes an infinitely whirling Luma sound": Luma's
+    Attack100 sound script, the Stand-off neutral's low carrier, started snd_se_Chico_Attack100; tools/yuya_hs_sound.py
+    takes them out, tico.c yy_snd_guard). srcs: {article: MSC text} for the tests."""
+    import tempfile
+    if srcs is None:
+        srcs = {}
+        for path in sorted(glob.glob(os.path.join(ROOT, 'fighters', name, 'weapons', '*.c'))):
+            srcs[os.path.basename(path)[:-2]] = open(path, errors='replace').read()
+    for art, text in sorted(srcs.items()):
+        if not re.search(r'sv_set_mem\(0x1, 0x1, [a-z_]\w*, ', text):
+            continue
+        rel = 'fighter/%s/script/animcmd/weapon/%s/sound.bin' % (name, art)
+        data = inst.get(rel) if inst is not None else None
+        if data is None:
+            continue
+        with tempfile.NamedTemporaryFile() as f:
+            f.write(data)
+            f.flush()
+            try:
+                scr = acmd.ACMDFile.load(f.name).scripts
+            except Exception:                 # noqa: BLE001
+                continue
+        stopped = {int(x, 16) for x in re.findall(r'SoundModule\(0x2714, (0x[0-9a-fA-F]+)', text)}
+        left = sorted({c.params[0] for cmds in scr.values() for c in cmds
+                       if c.ident == 0xFB98EE28 and c.params and isinstance(c.params[0], int)} - stopped)
+        if left:
+            rep.add('ERROR', 'W18 article-status-sounds', '%s: Transient_Sound_Effect (PLAY_STATUS) %s while %s.c pins '
+                    'every status (its status never ends, so neither does the sound: Highway Star\'s endless Luma '
+                    'whirl): take them out (tools/yuya_hs_sound.py) or stop them in the MSC (SoundModule 0x2714)' % (
+                        rel, ', '.join('0x%X' % x for x in left), art))
+
+
 def check_weapon_endless_effects(inst, name, rec, vanilla, rep):
     """E10: an article's script starting an effect with endless emitters (one_time 0) or never-dying particles
     (life 0x7FFFFFFF) that no script of that article ends (Terminate_Graphic_Effect) and its MSC doesn't kill
@@ -5952,6 +5988,7 @@ def main():
     check_weapon_custom_source(a.name, rep)
     check_article_travel_hitlag(a.name, rep)
     check_article_hit_since_start(inst, a.name, rep)
+    check_article_status_sounds(inst, a.name, rep)
     check_weapon_endless_effects(inst, a.name, rec, vanilla, rep)
     check_body_effect_leaks(inst, a.name, rec, rep)
     check_base_effects(inst, a.name, rec, rep)
