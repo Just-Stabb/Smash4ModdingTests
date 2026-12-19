@@ -3559,6 +3559,81 @@ def check_acmd_blocks(inst, name, rep):
                 (' (+%d)' % (len(bad) - 12) if len(bad) > 12 else ''))
 
 
+PLANE_ERROR, PLANE_WARN = 6.0, 4.0     # S42: a sphere this far off the plane (model units) at every live frame
+
+
+def check_hitbox_plane(inst, name, rep):
+    """S42 hitbox-plane (Yuya 1219f, user: "hitboxes being in the camera's back axis (and not hitting opponents)"):
+    every hitbox / grab of the body's and each weapon's game.bin placed as the game does (tools/hitbox_plane.py: its
+    joint's bone by the exe's numbering, FK of the script's own animation, the offset through the joint's matrix).
+    A body joint n is jtb table 0 entry n - 1 (1000 + k table 1); a weapon's is 2000 + its jtb entry (the exe's
+    converter 0x030B63A0, no count check). Yuya's Highway Star boxes were written at 2000 + entry + 1, each on the
+    next bone: TransN's on RotN (forward smash 11.5 units into the screen), RHandN's at 2014, past his 14 entries.
+    ERROR: a joint the converter can't resolve (a weapon id under 2000 or past its jtb, a body id past its tables;
+    for a weapon also any other command's joint in its game / effect / sound / expression.bin: effects, Sword_Glow),
+    or a sphere more than 6 units off the plane on every frame it is out; WARN 4 - 6 (vanilla moves reach 5.6: DK's
+    up special, ZSS's down forward tilt: check them in the Hitbox Viewer)"""
+    import tempfile
+    import hitbox_plane as HP
+    import omo
+    kinds = [('body', 'body', 'body', False)]
+    for rel in inst.glob(r'fighter/%s/script/animcmd/weapon/[^/]+/game\.bin' % re.escape(name)):
+        w = rel.split('/')[-2]
+        kinds.append((w, 'weapon/' + w, w, True))
+    bad, far, near, total = [], [], [], 0
+    for label, sdir, mdir, weapon in kinds:
+        game = inst.get('fighter/%s/script/animcmd/%s/game.bin' % (name, sdir))
+        pac = inst.get('fighter/%s/motion/%s/main.pac' % (name, mdir))
+        vbn = inst.get('fighter/%s/model/%s/c00/model.vbn' % (name, mdir))
+        jtb = inst.get('fighter/%s/model/%s/c00/model.jtb' % (name, mdir))
+        if game is None or pac is None or vbn is None or jtb is None:
+            continue
+        with tempfile.TemporaryDirectory() as tmp:
+            for fn, d in (('game.bin', game), ('model.vbn', vbn), ('main.pac', pac)):
+                open(os.path.join(tmp, fn), 'wb').write(d)
+            try:
+                rows = HP.evaluate(os.path.join(tmp, 'game.bin'), omo.pac_read(os.path.join(tmp, 'main.pac')),
+                                   os.path.join(tmp, 'model.vbn'), jtb, weapon)
+            except Exception as e:                  # noqa: BLE001 (a file the evaluator can't read: say so)
+                rep.add('NOTE', 'S42 hitbox-plane', '%s: not evaluated (%s: %s)' % (label, type(e).__name__, e))
+                continue
+        total += len(rows)
+        if weapon:
+            # every other joint his ACMD names (effects: Graphic_Effect2, Sword_Glow ...; Set_Bone_Intangibility): Yuya's
+            # Highway Star had 51 effects on 2014, past his 14 entries, and the rest one bone down (1219f)
+            for fn in ('game', 'effect', 'sound', 'expression'):
+                rel = 'fighter/%s/script/animcmd/%s/%s.bin' % (name, sdir, fn)
+                sc = scripts(inst, rel)
+                if not sc:
+                    continue
+                t0s, t1s = HP.read_jtb(jtb, weapon)
+                for h, _t, c, slot, j, _o in HP.command_joints(acmd.ACMDFile(sc)):
+                    if HP.joint_bone(j, t0s, t1s, weapon) is None and not (fn == 'game' and HP.is_box(c)):
+                        bad.append('%s %s.bin %08X %s %s %d' % (label, fn, h, c.name, slot, j))
+        for r in rows:
+            where = '%s %s %s id %s f%g joint %d' % (label, r['script'], r['cmd'], r['id'], r['t0'], r['bone'])
+            if r['bad_joint']:
+                bad.append(where)
+            elif r['gap'] is not None and r['gap'] > PLANE_ERROR:
+                far.append('%s (%s): %.1f off, depth %.1f' % (where, r['bone_name'], r['gap'], r['depth']))
+            elif r['gap'] is not None and r['gap'] > PLANE_WARN:
+                near.append('%s (%s): %.1f off, depth %.1f' % (where, r['bone_name'], r['gap'], r['depth']))
+    bad = list(dict.fromkeys(bad))              # a JUMPed-to script's commands come up once per script reaching them
+    if bad:
+        rep.add('ERROR', 'S42 hitbox-plane', 'hitbox joints the game can\'t resolve to a bone (a weapon\'s joint is '
+                '2000 + its jtb entry, a body\'s n = table 0 entry n - 1; past the table the exe reads a garbage bone): '
+                '%s' % '; '.join(bad[:12]) + (' (+%d)' % (len(bad) - 12) if len(bad) > 12 else ''))
+    if far:
+        rep.add('ERROR', 'S42 hitbox-plane', 'hitboxes more than %g units off the fighters\' plane on every frame '
+                'they are out (into / out of the screen: they whiff; a joint numbered for another table?): %s'
+                % (PLANE_ERROR, '; '.join(far[:12]) + (' (+%d)' % (len(far) - 12) if len(far) > 12 else '')))
+    if near:
+        rep.add('WARN', 'S42 hitbox-plane', 'hitboxes %g - %g units off the plane on every frame they are out (a '
+                'vanilla move can, DK\'s up special: check them in the Hitbox Viewer): %s' % (
+                    PLANE_WARN, PLANE_ERROR, '; '.join(near[:12]) + (' (+%d)' % (len(near) - 12) if len(near) > 12
+                                                                    else '')))
+
+
 def check_assets(inst, name, base, rep):
     ui = (base.get('ui') or {}).get('name') or base.get('cap') or name.capitalize()
     # an Ultimate port (fighters/NAME/port.json) whose packages ship none of a set: the game shows tools/add_fighter.py's
@@ -6019,6 +6094,7 @@ def main():
     check_loop_spin(inst, a.name, rep)
     check_jump_missing(inst, a.name, base, vanilla, rep)
     check_acmd_blocks(inst, a.name, rep)
+    check_hitbox_plane(inst, a.name, rep)
     check_sound_tables(inst, a.name, kind, rep)
     check_sound_ids(inst, a.name, rep)
     check_sound_bank_ids(inst, a.name, kind, vanilla, rep)

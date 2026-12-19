@@ -165,6 +165,20 @@ def hit_frames(a, tgts, pacs, report):
             # Yuya's StandOn body: re-timed so his own hit pose lands on Highway Star's first hit
             check('%s: Yuya\'s StandOn body re-timed to Highway Star\'s first hit (%d)' % (key, min(want)),
                   Y.HIT_FRAME[key] + 1 == min(want), Y.HIT_FRAME[key])
+        # the joint ids the game reads (a body's id n = jtb entry n - 1; Highway Star's 2000 + entry, the exe's weapon
+        # converter 0x030B63A0: 2001 + entry, up to 1219e, put each box on his next bone)
+        cmds = [c for c in games[kind].scripts[acmd.crc(spec['our'])] if 'Hitbox' in c.name and 'Bone' in Y.syn(c)]
+        wrong = []
+        for h in hits:
+            want_id = 0 if h['anchor'] == 'bone 0' else (Y.STD_JTB.index(h['joint']) + 1 if kind == 'body' else
+                                                         2000 + Y.TICO_JOINTS.index(h['joint']))
+            for c in cmds:
+                p = dict(zip(Y.syn(c), c.params))
+                if int(p['ID']) == h['id'] and np.allclose([float(p['X']), float(p['Y']), float(p['Z'])], h['off'],
+                                                           atol=1e-3) and int(p['Bone']) != want_id:
+                    wrong.append((h['frame'], h['id'], h['joint'], int(p['Bone']), want_id))
+        check('%s: every hit on the joint id the game reads for its bone (%s)' % (
+            key, 'jtb entry n - 1' if kind == 'body' else '2000 + jtb entry'), not wrong, wrong)
         tg = tgts[kind]
         o = omo.Omo(pacs[kind][anim_name(spec)])
         so = Y.Source(a.sources, spec['src'], spec['motion'])

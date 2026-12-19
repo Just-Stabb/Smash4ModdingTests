@@ -591,9 +591,16 @@ def hitfx(d):
             if c.name == 'Graphic_Effect2' and c.params[0] == g))
     arms = [(c.params[0], c.params[1]) for sc in tico.scripts.values() for c in sc if c.name == 'Graphic_Effect2' and
             c.params[0] in (FX.ID_ARM_L, FX.ID_ARM_R)]
-    check('hitfx tico: the side special\'s fist after-images on his hands (LHandN 0x7DC / RHandN 0x7DE), one of '
-          'each every 2 frames 16 - 38', len(arms) % (2 * len(FX.ARM_FRAMES)) == 0 and arms and
-          set(arms) == {(FX.ID_ARM_L, 0x7DC), (FX.ID_ARM_R, 0x7DE)}, str((len(arms), set(arms))))
+    check('hitfx tico: the side special\'s fist after-images on his hands (LHandN 0x7DB / RHandN 0x7DD: 0x7D0 + jtb '
+          'entry, 0x7DC / 0x7DE up to 1219e), one of each every 2 frames 16 - 38',
+          len(arms) % (2 * len(FX.ARM_FRAMES)) == 0 and arms and
+          set(arms) == {(FX.ID_ARM_L, 0x7DB), (FX.ID_ARM_R, 0x7DD)}, str((len(arms), set(arms))))
+    # every joint his effects name in the game's numbering: 0 or 0x7D0 + one of his 14 jtb entries (the exe's weapon
+    # converter 0x030B63A0 reads past the table on 2014: up to 1219e 51 effects were there, the rest one bone down)
+    import hitbox_plane as HP
+    js = HP.command_joints(tico)
+    past = sorted({(c.name, n, j) for _h, _t, c, n, j, _o in js if j and not 2000 <= j <= 2013})
+    check('hitfx tico: every effect joint 0 or 2000 - 2013 (%d named)' % len(js), not past, str(past[:8]))
 
 
 def scripts(d):
