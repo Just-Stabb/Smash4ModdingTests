@@ -74,15 +74,17 @@ MOVES = {
     'body_ftilt': dict(kind='body', slot='C01AttackS3S', src='littlemac', motion='C00Attack12', script='attack12',
                        our='attacks3', vl=0x58, cancel=22, blend=4),
     'body_usmash': dict(kind='body', slot='C04AttackHi4', src='fox', motion='C04AttackHi4', script='attackhi4',
-                        our='attackhi4', vl=0x63, cancel=56),
+                        our='attackhi4', vl=0x63, cancel=50),      # Fox's 56, 6 frames less (request 2026-12-19)
     'body_usmash_hold': dict(kind='body', slot='C04AttackHi4Charge', src='fox', motion='C04AttackHi4Charge',
                              script=None, our=None, vl=0x64),
     'body_bair': dict(kind='body', slot='C05AttackAirB', src='donkey', motion='C05AttackAirB', script='attackairb',
-                      our='attackairb', vl=0x6A, cancel=32, landing=('donkey', 'b')),
+                      our='attackairb', vl=0x6A, cancel=32, landing=('donkey', 'b'),
+                      retune={('Damage', 13.0): dict(Damage=12.0, KBG=92), ('Damage', 8.0): dict(Damage=7.0, KBG=95)}),
     'body_bair_land': dict(kind='body', slot='C05LandingAirB', src='donkey', motion='C05LandingAirB', script=None,
                            our=None, vl=0x6F),
     'body_uair': dict(kind='body', slot='C05AttackAirHi', src='captain', motion='C05AttackAirLw', script='attackairlw',
-                      our='attackairhi', vl=0x6B, cancel=45, flip=(0, 6, 24, 40), landing=('captain', 'lw')),
+                      our='attackairhi', vl=0x6B, cancel=45, flip=(0, 6, 24, 40), landing=('captain', 'lw'),
+                      retune={('ID', 1): dict(Angle=270, BKB=10)}),
     'body_uair_land': dict(kind='body', slot='C05LandingAirHi', src='captain', motion='C05LandingAirLw', script=None,
                            our=None, vl=0x70),
     # Highway Star (Stand on): his tico slots (Luma's names), Yuya's StandOn body motion beside each
@@ -804,7 +806,7 @@ class Mover:
         """a source hitbox command -> ours (Special_Hitbox / Extended_Special_Hitbox)"""
         import acmd
         names = syn(c)
-        p = dict(zip(names, c.params))
+        p = retuned(self.spec, dict(zip(names, c.params)))
         ext = 'X2' in p
         pts = [(p['X'], p['Y'], p['Z'])] + ([(p['X2'], p['Y2'], p['Z2'])] if ext else [])
         placed = [self.place(int(p['Bone']), q, fs) for q in pts]
@@ -838,6 +840,17 @@ class Mover:
                           size=out[8], ratio=round(r, 3), off=out[9:12], hitlag=float(p['Hitlag']),
                           sdi=float(p['SDI']), facing=tail[10], capsule=ext))
         return cmd
+
+
+def retuned(spec, p):
+    """a source hitbox's params with the move's `retune` (request 2026-12-19): {(field, source value): {field: new}}
+    for each box whose field has that value. Up air (Falcon's down air): box 1, the sideways sourspot (361, BKB 40),
+    takes box 0's 270 (90 flipped) / BKB 10; back air (DK's): 13 % KBG 97 -> 12 % KBG 92, 8 % KBG 100 -> 7 % KBG 95.
+    tools/yuya_autocombo_acmd.py made the same change on the shipped game.bin"""
+    for (field, val), new in spec.get('retune', {}).items():
+        if float(p[field]) == float(val):
+            p = dict(p, **new)
+    return p
 
 
 def src_script(sources, fighter, fname, name):
@@ -964,6 +977,7 @@ def build_scripts(a, log=print):
     """the borrowed moves' game / effect / sound / expression scripts; body motion.mtable + 3 (0x267 - 0x269)"""
     import acmd
     import yuya_chain_acmd as CH
+    import yuya_autocombo_acmd as AC
     tgts = {'body': Skel(os.path.join(a.model, 'body', 'model.vbn')),
             'tico': Skel(os.path.join(a.model, 'tico', 'model.vbn'))}
     pacs = {k: dict(omo.pac_read(os.path.join(a.motion, k, 'main.pac'))) for k in ('body', 'tico')}
@@ -986,6 +1000,8 @@ def build_scripts(a, log=print):
             # (the chain's knockback test: tilts and smashes; Highway Star's back air plays Luma's attacks4hi, an
             # aerial now: no chain)
             g_cmds = CH.prologue(CH.BODY_VAR if kind == 'body' else CH.TICO_VAR) + g_cmds
+            if kind == 'body' and spec['our'] in AC.STUN_SCRIPTS:
+                AC.stun(g_cmds)             # the autocombo's hitstun after the hits (tools/yuya_autocombo_acmd.py)
         files[(kind, 'game')].scripts[acmd.crc(spec['our'])] = g_cmds
         eff, edrop = effect_items(mv, src_script(a.sources, spec['src'], 'effect', spec['script']))
         polls = hit_polls(mv, g_cmds, ink=kind == 'body')
