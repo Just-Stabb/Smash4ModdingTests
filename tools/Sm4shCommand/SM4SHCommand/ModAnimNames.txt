@@ -839,3 +839,8 @@ HsAttackDashHit -> tico/FitRosettaTicoMainC00HsAttackDashHit.omo
 // attack13 / attack100 / attackairb are the footprint carriers (hidden, his hits on bone 0 at the footprints' place:
 // neutral up / forward / low, the side's five stomps; tools/yuya_specials_acmd.py --asbr, effects tools/yuya_fx.py).
 // They play Luma's own animations in motion/tico, so the Hitbox Viewer needs no "->" line for them.
+// The voices (fighters/yuya/README.md "ASBR voices"; tools/yuya_asbr_voice.py): sound.bin scripts on two of
+// Rosalina's vanilla slots that had none, missing from AnimNames.txt (tripped, inhaled by Kirby / King Dedede: his
+// voice line stopped on their frame 0)
+missfoot
+swallowed
