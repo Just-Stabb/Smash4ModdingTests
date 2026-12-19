@@ -39345,7 +39345,9 @@ float yy_slot_q(int s, int q)
     return WorkModuleF(0, 0x0f000100 + 0x20 * (s + 0x3) + q);
 }
 
-// a print each tick, flat at the victim's feet (tico.c yy_fp_print: the same turn), toes Yuya's way
+// a print each tick, flat at the victim's feet (tico.c yy_fp_print: the same turn), toes Yuya's way: report 2026-12-19,
+// EffYuyaFootSole (0x34A002F: his two feet in their purple glow, the down special's prints), no longer EffYuyaFootmark
+// (0x34A002E is the neutral's kick volley now: yuya_fx.py write_volley)
 float yy_fp_tilt()
 {
     return 25.0f;           // tico.c yy_fp_tilt, tools/yuya_fx.py FOOT_TILT
@@ -39407,7 +39409,7 @@ void yy_drain()
     }
     sc = yy_size();
     lr = PostureModuleF(0);
-    EffectModule(0x3, 0x34a002e, WorkModuleF(0, 0x0f000020 + 0x4 * s), WorkModuleF(0, 0x0f000021 + 0x4 * s) + 0.3f * sc,
+    EffectModule(0x3, 0x34a002f, WorkModuleF(0, 0x0f000020 + 0x4 * s), WorkModuleF(0, 0x0f000021 + 0x4 * s) + 0.3f * sc,
                  WorkModuleF(0, 0x0f000022 + 0x4 * s), 1.5708f, (90.0f - yy_fp_tilt()) * 0.0174533f * lr,
                  1.5708f * lr, sc, 0, 0xffffffff);
 }
@@ -39421,7 +39423,7 @@ void yy_fp_stand_on()
     if (yy_var(7) > 10.5f)
     {
         yy_mode_reset();
-        EffectModule(0x2723, 0x34a002e, 0x1, 0x1);
+        EffectModule(0x2723, 0x34a002f, 0x1, 0x1);
     }
     yy_dr_on = 0;
 }

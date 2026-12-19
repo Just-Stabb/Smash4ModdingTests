@@ -2010,8 +2010,10 @@ FS_LIFE = 30.0                                     # tico.c yy_fs_life: spa02's 
 FS_WALK, FS_PATH_FROM, FS_PATH_END = 16.0, 9.0, 25.0   # tico.c yy_fs_walk / _path_from / _path_end (report 2026-12-18:
                           # the side's stomps walk on from their place, first to last stomp)
 FN_LEN = 12.0                                      # tico.c yy_fn_len: the neutral's travel uncharged (report 2026-12-18)
-FOOT_LIFE = {0x34A002E: 30, 0x34A002F: 40}         # yuya_fx.py FOOTMARK_LIFE / FOOTSOLE_LIFE (one-shot model effects)
+FOOT_LIFE = {0x34A002E: 13, 0x34A003E: 13, 0x34A002F: 40}   # yuya_fx.py VOLLEY_LIFE / FOOTSOLE_LIFE (one-shot models)
+DRAIN_PRINT = 0x34A002F   # yuya.c's drain print (report 2026-12-19: his glowing feet, EffYuyaFootSole; was 0x34A002E)
 FN_PATH = {0x215: (20.0, 36.0), 0x21D: (28.0, 44.0), 0x225: (20.0, 36.0)}   # tico.c yy_fn_path_from / _to (G5)
+FV_FLY = 10                                        # tico.c yy_fv_fly / yuya_fx.py VOLLEY_FLY (report 2026-12-19)
 SLOTIN = 0x0F000100                                # slot input / state vars: + 0x20 (slot + 3) + quantity
 
 
@@ -2346,7 +2348,7 @@ def standoff_checks(path, cpath):
                 y.floats[KIND + 8 * (s + 3) + 2] = float(0xB1)
             y.calls = []
             y.run('func_82')
-            fx += y.count(0x1C, (0x3, 0x34A002E))
+            fx += y.count(0x1C, (0x3, DRAIN_PRINT))
         return y, y.floats[SLOTIN + 0x20 * (s + 3) + 0x17], fx
     def close(a, b):
         return abs(a - b) < 1e-3
@@ -2364,7 +2366,7 @@ def standoff_checks(path, cpath):
     check('U drain: no time limit (ASBR\'s ailment has none): 1200 frames, %d ticks, still on' % n,
           close(dmg, 50 + n * DR_TICK) and fx == n and y.var(7) == 13.0, str((dmg, fx, y.var(7))))
     y, dmg, fx = drain(DR_EVERY)
-    pr = [tuple(round(i2f(w), 4) for w in c[1][2:9]) for c in y.calls if c[0] == 0x1C and c[1][:2] == (0x3, 0x34A002E)]
+    pr = [tuple(round(i2f(w), 4) for w in c[1][2:9]) for c in y.calls if c[0] == 0x1C and c[1][:2] == (0x3, DRAIN_PRINT)]
     want = (30.0, 0.0, 0.0, 1.5708, round((90.0 - FP_TILT) * 0.0174533, 4), 1.5708, 1.0)
     check('U drain: its print flat at the victim\'s feet (30, 0 + 0.3 x his size), turned (90, %g, 90) as the runner\'s'
           % (90 - FP_TILT), len(pr) == 1 and pr[0][0] == want[0] and abs(pr[0][1] - 0.3 * y.var(5) if y.var(5) > 0.3
@@ -2397,7 +2399,7 @@ def standoff_checks(path, cpath):
         for _ in range(3 * DR_EVERY):
             y.calls = []
             y.run('func_82')
-            fx += y.count(0x1C, (0x3, 0x34A002E))
+            fx += y.count(0x1C, (0x3, DRAIN_PRINT))
         dmg = y.floats[SLOTIN + 0x20 * (s + 3) + 0x17]
         got.append((way, close(dmg0, 50 + DR_TICK), dmg == dmg0, y.damage_added == heal0, fx, y.var(7)))
     check('U drain: Yuya hit while clinging (mode 13): the drain stops on that frame (the tick due then and every one '
@@ -2431,14 +2433,14 @@ def standoff_checks(path, cpath):
             y.gset('global18', 2)
         y.calls = []
         y.run('func_82')                            # the flip frame's per-frame hook first (a tick due on it)
-        fx = y.count(0x1C, (0x3, 0x34A002E))
+        fx = y.count(0x1C, (0x3, DRAIN_PRINT))
         y.run('yy_air_step' if air else 'yy_toggle_step')
-        kill = y.count(0x1C, (0x2723, 0x34A002E, 1, 1))
+        kill = y.count(0x1C, (0x2723, DRAIN_PRINT, 1, 1))
         flip = (y.var(0), y.var(7))
         for _ in range(3 * DR_EVERY):
             y.calls = []
             y.run('func_82')
-            fx += y.count(0x1C, (0x3, 0x34A002E))
+            fx += y.count(0x1C, (0x3, DRAIN_PRINT))
         dmg = y.floats.get(SLOTIN + 0x20 * (s + 3) + 0x17, 0.0)
         return flip, kill, dmg == dmg0, y.damage_added == heal0, fx, y.var(7)
     got = [(md, air, tick) + stand_on(md, air, tick) for md, air, tick in (
@@ -2541,48 +2543,62 @@ def standoff_hs_checks(path, cpath):
           '0 and the first hit), half the way at the middle hit, all of it (%g / %g / %g) on the last hit and after: '
           'uncharged it travels too, the charge makes it go farther in the same frames (faster)' % (
               FN_LEN, FN_LEN + 0.5 * FN_DIST, FN_LEN + 0.75 * FN_DIST), ok, str(got))
-    # report 2026-12-18: the neutral's prints move with him (op 3 on the first hit, op 0x17 every frame after)
-    pts = {0x215: [(4.0, 13.5), (11.0, 20.5), (18.0, 28.0)], 0x21D: [(7.83, 12.0), (24.17, 12.0)],
+    # report 2026-12-19 ("All of the footprints from neutral special and side special don't move as a group with
+    # layers of footprints, they just slide"): the cause in game was the prints' layout, not their motion: one footmark
+    # per hit box (op 3 once on the first hit), all slid together with the carrier (op 0x17), the same rigid row the whole
+    # move. Now volleys (EffYuyaFootmark: three layered feet in their rings): one a hit, from frame path_from - 2 every 4
+    # frames, each made at the line's start (the first box's place, Yuya's hand, whatever the charge) and flown in
+    # FV_FLY frames to the line's end at its full length (12 + the charge x 40, x his size, plus the last box): several
+    # in flight at once, at different points of the way (the layers), the charge making them go farther and faster
+    pts = {0x215: [(4.0, 13.5), (11.0, 20.5), (18.0, 27.5)], 0x21D: [(7.83, 12.0), (24.17, 12.0)],
            0x225: [(7.83, 6.0), (24.17, 6.0)]}
-    got, ok = [], True
+    got, ok, speed = [], True, {}
     for m, (ux, uy) in ((0x215, (0.695, 0.719)), (0x21D, (1.0, 0.0)), (0x225, (1.0, 0.0))):
         f0, f1 = FN_PATH[m]
         for q, lr in ((0.0, 1.0), (1.0 - 1e-3, 1.0), (0.5, -1.0)):
             L = hs(10.0, 20.0, m, 0.0, lr=lr, scale=1.15)
             L.floats[SHARED + 8 + 3] = m + q
-            made, moves, track = [], 0, []
-            for f in range(int(f0) - 3, int(f1) + 4):
+            made, at, alive = [], {}, []
+            for f in range(int(f0) - 4, int(f0) + 32):
                 L.floats[SHARED + 8 + 4] = float(f)
                 L.frame()
-                made += [(f, c[1]) for c in L.calls if c[0] == 0x1C and c[1][:2] == (0x3, 0x34A002E)]
-                moves += L.count(0x1C, (0x17,))
+                made += [(f, None, c[1]) for c in L.calls
+                         if c[0] == 0x1C and c[1][:2] == (0x3, 0x34A002E)]
                 hs_ = sorted(h for h, i in L.fx.items() if i == 0x34A002E)
-                track.append([L.fxpos.get(h) for h in hs_])
-            first = [i2f(w) for w in made[0][1][2:4]] if made else None     # (VAR_27 holds m + q as a float:
-            # q to about 3e-5, so the full charge's end within 5e-3)
-            want0 = (10.0 + lr * pts[m][0][0] * 1.15, 20.0 + pts[m][0][1] * 1.15)
-            far = track[-1][0]
-            d = (FN_LEN + q * FN_DIST) * 1.15
-            want1 = (want0[0] + lr * ux * d, want0[1] + uy * d)
-            steps = [round(math.hypot(track[i][0][0] - track[i - 1][0][0], track[i][0][1] - track[i - 1][0][1]), 3)
-                     for i in range(4, len(track))]
-            r = (hex(m), q, lr, len(made), made[0][0] if made else None, first and tuple(round(v, 2) for v in first),
-                 tuple(round(v, 2) for v in far), moves, steps[:3])
+                for h in hs_:
+                    at.setdefault(h, []).append((f, L.fxpos.get(h)))
+            sc = 1.15
+            S = (10.0 + lr * pts[m][0][0] * sc, 20.0 + pts[m][0][1] * sc)
+            full = (FN_LEN + q * FN_DIST) * sc
+            E = (10.0 + lr * (ux * full + pts[m][-1][0] * sc), 20.0 + uy * full + pts[m][-1][1] * sc)
+            frames = [mf for mf, _h, _c in made]
+            alive = [sum(1 for t in frames if t <= f < t + FV_FLY) for f in range(int(f0) - 4, int(f0) + 32)]
+            starts = [tuple(i2f(w) for w in c[2:4]) for _f, _h, c in made]
+            hs_all = sorted(at)
+            ends, mids = [], []
+            for h in hs_all:
+                tr = dict(at[h])
+                t0 = at[h][0][0]
+                ends.append(tr.get(t0 + FV_FLY))
+                mids.append(tr.get(t0 + FV_FLY // 2))
+            want_mid = ((S[0] + E[0]) / 2.0, (S[1] + E[1]) / 2.0)
+            step = math.hypot(E[0] - S[0], E[1] - S[1]) / FV_FLY
+            speed.setdefault(hex(m), {})[q] = round(step, 3)
+            r = (hex(m), q, lr, frames, starts and tuple(round(v, 2) for v in starts[0]),
+                 ends[:1] and ends[0] and tuple(round(v, 2) for v in ends[0][:2]), max(alive))
             got.append(r)
-            ok = ok and (len(made) == len(pts[m]) and made[0][0] == f0 and near(first, want0) and
-                         all(mf == f0 for mf, _c in made) and near(far[:2], want1, 5e-3) and
-                         moves == len(pts[m]) * (int(f1) + 4 - int(f0) - 1) and
-                         abs(steps[0] - d / (f1 - f0)) < 2e-3)
-    check('V neutral (report 2026-12-18): its footmarks (2 / 3 on the kicks\' line: the boxes) made once, on the first hit '
-          '(frame %g / %g), at the same place whatever the charge, then moved with him every frame (op 0x17): %g + '
-          'the charge x %g (x his size 1.15) by the last hit, faster with more charge, both facings' % (
-              FN_PATH[0x215][0], FN_PATH[0x21D][0], FN_LEN, FN_DIST), ok, str(got))
-    by = {}
-    for g in got:
-        by.setdefault(g[0], {})[g[1]] = g[8][0]
-    check('V neutral (report 2026-12-18): a frame\'s travel uncharged %.3f, full %.3f (x his size 1.15): the charge '
-          'raises the speed at every angle' % (FN_LEN / 16 * 1.15, (FN_LEN + FN_DIST) / 16 * 1.15),
-          all(v[1.0 - 1e-3] > v[0.0] * 3.0 for v in by.values()), str(by))
+            ok = ok and (frames == [f0 - 2 + 4 * k for k in range(5)] and all(near(st, S) for st in starts) and
+                         all(e is not None and near(e[:2], E, 5e-3) for e in ends) and
+                         all(md is not None and near(md[:2], want_mid, 5e-3) for md in mids) and
+                         max(alive) == 3)
+    check('V neutral (report 2026-12-19): five volleys (EffYuyaFootmark), one a hit from frame %g / %g (path_from - 2, '
+          'every 4), each made at the line\'s start (the first box, the same whatever the charge), half way at %d frames, '
+          'at the line\'s end (%g + the charge x %g, x his size 1.15, plus the last box) at %d, three in flight at once '
+          '(layered along the way), both facings' % (FN_PATH[0x215][0] - 2, FN_PATH[0x21D][0] - 2, FV_FLY // 2,
+                                                       FN_LEN, FN_DIST, FV_FLY), ok, str(got))
+    check('V neutral (report 2026-12-19): the charge raises the volleys\' speed and their way\'s length at every angle '
+          '(the user: "neutral special at all angles when charged should increase speed and length of the feet")',
+          all(v[1.0 - 1e-3] > v[0.0] * 2.0 and v[0.5] > v[0.0] for v in speed.values()), str(speed))
     got = []
     for lr in (1.0, -1.0):
         L = hs(10.0, 20.0, 0x21D, 21.0, lr=lr)
@@ -2682,31 +2698,47 @@ def standoff_hs_checks(path, cpath):
         ed.append(round(L.pos[0], 3))
     check('V side near the floor\'s end (60, its edge 70): it walks on to the edge and is held there (on the floor)',
           max(ed) <= 70.0 and ed[-1] >= 69.0 and L.pos[1] == 0.0, str(ed))
-    # report 2026-12-18: the side's prints: a sole pair left on the ground on each stomp (the steps, farther each time),
-    # the footmark at the stomps' top made on the first stomp and moved with them every frame
+    # report 2026-12-19 ("side special releases feet sideways like unangled neutral special rather than a group of
+    # diagonally descending feet"): the cause in game: the side drew the neutral's footmark (EffYuyaFootmark, turned
+    # as the neutral's: its way ahead) slid along the walk at the stomps' top. Now ASBR's spa02 volleys
+    # (EffYuyaFootStomp, turned -70: down its way): one a stomp, made 6 frames before it at the way's top (24.3 x his
+    # size up the way from the spot, 20 degrees off straight down from behind: attackairb's capsule, ASBR's RotPitch
+    # -20), landing on the walk's spot FV_FLY frames later, a sole pair left there on landing (the steps)
     got = []
     for lr in (1.0, -1.0):
-        L = hs(0.0, 0.0, 0x231, 30.0, mode=11.0, lr=lr, scale=1.15)
+        sc = 1.15
+        L = hs(0.0, 0.0, 0x231, 30.0, mode=11.0, lr=lr, scale=sc)
         L.floats[SHARED + 8 + 4], L.floats[SHARED + 8 + 6] = 30.0 * lr, 0.0
-        soles, marks, mv, top = [], [], 0, []
+        soles, made, at, spot, old = [], [], {}, {}, 0
         for f in range(0, 31):
             if f:
                 L.mframe = float(f)
             L.frame()
             soles += [(f, round(i2f(c[1][2]), 2)) for c in L.calls if c[0] == 0x1C and c[1][:2] == (0x3, 0x34A002F)]
-            marks += [f for c in L.calls if c[0] == 0x1C and c[1][:2] == (0x3, 0x34A002E)]
-            mv += L.count(0x1C, (0x17,))
-            h = [k for k, i in L.fx.items() if i == 0x34A002E]
-            top.append(round(L.fxpos[h[0]][0], 2) if h else None)
+            made += [(f, tuple(round(i2f(w), 3) for w in c[1][2:8])) for c in L.calls
+                     if c[0] == 0x1C and c[1][:2] == (0x3, 0x34A003E)]
+            old += L.count(0x1C, (0x3, 0x34A002E))
+            spot[f] = (L.pos[0] - lr * 1.08 * sc, L.pos[1] + 0.7 * sc)
+            for h in sorted(h for h, i in L.fx.items() if i == 0x34A003E):
+                at.setdefault(h, {})[f] = L.fxpos.get(h)
+        way = (-lr * 0.342 * 24.3 * sc, 0.94 * 24.3 * sc)
+        tops = [near(m[:2], (spot[f][0] + way[0], spot[f][1] + way[1]), 2e-3) for f, m in made]
+        turn = [m[3:6] for _f, m in made]
+        lands = []
+        for (f, _m), h in zip(made, sorted(at)):
+            e = at[h].get(f + FV_FLY)
+            lands.append(e is not None and near(e[:2], spot[f + FV_FLY], 2e-3))
         sx = [x for _f, x in soles]
-        got.append((lr, [f for f, _x in soles], sx, marks, mv, top[9], top[25], top[30]))
-    exp_top = lambda lr, w: round(lr * (30.0 + w * 1.15) - lr * 5.76 * 1.15, 2)
-    check('V side (report 2026-12-18): a sole pair on each stomp (frames 9 / 13 / 17 / 21 / 25), each farther along the '
-          'walk (the steps); the footmark made on the first stomp and moved every frame (op 0x17) to the end of the '
-          'walk (%g x his size 1.15), then left; both facings' % FS_WALK,
-          all(g[1] == [9, 13, 17, 21, 25] and all(g[0] * (b - a) > 3.0 for a, b in zip(g[2], g[2][1:])) and
-              g[3] == [9] and g[4] >= 25 - 9 and g[6] == exp_top(g[0], FS_WALK) and g[7] == g[6] for g in got),
-          str(got))
+        got.append((lr, [f for f, _m in made], all(tops), all(lands), [f for f, _x in soles], sx, old, turn[0]))
+    want_turn = lambda lr: (1.5708, round((90.0 - FP_TILT) * 0.0174533 * lr, 3), round(20.0 * 0.0174533 * lr, 3))
+    check('V side (report 2026-12-19): five stomp volleys (EffYuyaFootStomp 0x34A003E, not the neutral\'s footmark), '
+          'made 6 frames before each stomp (3 / 7 / 11 / 15 / 19) at the way\'s top (24.3 x his size 1.15 up, 20 '
+          'degrees off straight down from behind), turned down their way (ZRot (90 - 70) x lr), each landing on the '
+          'walk\'s spot %d frames later, a sole pair left there on each landing (13 / 17 / 21 / 25 / 29, farther each '
+          'time: the steps); both facings' % FV_FLY,
+          all(g[1] == [3, 7, 11, 15, 19] and g[2] and g[3] and g[4] == [13, 17, 21, 25, 29] and
+              all(g[0] * (b - a) > 3.0 for a, b in zip(g[5], g[5][1:4])) and g[6] == 0 and
+              near(g[7], want_turn(g[0]), 2e-3) for g in got), str(got))
     # V down: the runner
     def runner(tx, ty, frames, x0=0.0, y0=0.0, status=0, sit=0, inv=0.0, tlr=1.0):
         L = hs(-60.0, 0.0, 0x249, 2.0, mode=12.0)

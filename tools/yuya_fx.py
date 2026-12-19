@@ -15,8 +15,12 @@ OUT_EFFECT_DIR gets the new .ptcl / .efc and model/EffYuyaStandAura/. Appended (
   0x34A002D EffYuyaStandAura  ecmn_stand_aura00's two shells (effect model, model-only entry): the gold aura
 With FOOT_XFBIN (ASBR's data/spc/4fgm01eff1.xfbin, Highway Star's effect file) also his Stand-off footprints
 (README "Stand-off specials"), two effect models (model-only, one-shot):
-  0x34A002E EffYuyaFootmark   4hws01_eff_footmark00: his three bare footprints, skin t_4hws01_eff_footmark00_d
-  0x34A002F EffYuyaFootSole   4hws01_eff_l_sole00 / r_sole00: a left and a right footprint, 4hws01_eff_sole00
+  0x34A002E EffYuyaFootmark   the neutral's kick volley: footmark00's three bare feet (skin t_4hws01_eff_footmark00_d)
+                              layered as ASBR's 4hws01_eff_foot03, each in aura03's purple rings, with a streak
+  0x34A002F EffYuyaFootSole   a left and a right bare foot flat on the ground, each in its purple glow (the down
+                              special's prints; report 2026-12-19)
+(report 2026-12-19: EffYuyaFootmark is the neutral's kick volley, three feet with their glow rings and streaks; the
+full bank adds 0x34A003E EffYuyaFootStomp, the side's stomp volley)
 and Rosalina's 42 entries pointed at PtcYuyaNone (one emitter that draws nothing): whatever still asks for one of
 them (Luma's native code: his twinkles, his attack glow; a script missed) gets nothing. No emitter brings a shader:
 every new emitter is a copy of one already in the bank (TicoImpactLight/flare1, TicoDead2/DeadLine1), with ASBR's
@@ -37,6 +41,8 @@ body/effect.bin and weapon/tico/effect.bin changed:
     toward the camera (tico.c yy_fp_tilt, the same).
 
   python3 -I tools/yuya_fx.py msc-feet IN_TICO_EFFECT_BIN OUT_TICO_EFFECT_BIN
+  python3 -I tools/yuya_fx.py feet BUILT_EFC FOOT_XFBIN OUT_EFFECT_DIR   (the feet's models and the stomp's entry
+      only, onto a built bank: report 2026-12-19)
 
 msc-feet: the same change on a built tico effect.bin (one with the old ACMD prints): the carriers' prints dropped,
 their impacts kept on their frames (what `scripts` makes now). Run it on the pre-hitfx effect.bin, then hitfx.
@@ -927,17 +933,190 @@ def write_foot_model(name, meshes, tex_id, rgba, life, pop, fade, alpha, out_dir
 
 
 def write_feet(foot_xfbin, out_dir):
+    """the Stand-off feet as ASBR draws them (report 2026-12-19, write_volley / write_soles): EffYuyaFootmark the
+    neutral's kick volley, EffYuyaFootStomp the side's stomp volley, EffYuyaFootSole the down special's (and the
+    side's landing) prints, glowing"""
     fm = foot_meshes(foot_xfbin)
-    tex = asbr_textures(foot_xfbin, FOOT_TEXTURES)
-    mark = fm[FOOT_CLUMPS[0]]
-    left, right = fm[FOOT_CLUMPS[1]][0], fm[FOOT_CLUMPS[2]][0]
-    right = dict(right, pos=right['pos'] + [SOLE_STEP[0], 0.0, SOLE_STEP[1]])
-    toes_forward(mark + [left, right])
-    a = write_foot_model('EffYuyaFootmark', mark, FOOT_TEX[0], np.asarray(tex[FOOT_TEXTURES[0]], np.uint8),
-                         FOOTMARK_LIFE, FOOTMARK_POP, FOOTMARK_FADE, 1.0, out_dir)
-    b = write_foot_model('EffYuyaFootSole', [left, right], FOOT_TEX[1], np.asarray(tex[FOOT_TEXTURES[1]], np.uint8),
-                         FOOTSOLE_LIFE, FOOTSOLE_POP, FOOTSOLE_FADE, FOOTSOLE_ALPHA, out_dir)
-    return a, b
+    toes_forward(fm[FOOT_CLUMPS[0]] + [fm[FOOT_CLUMPS[1]][0], fm[FOOT_CLUMPS[2]][0]])
+    return (write_volley('EffYuyaFootmark', VOLLEY_KICK, foot_xfbin, out_dir),
+            write_soles(foot_xfbin, out_dir),
+            write_volley('EffYuyaFootStomp', VOLLEY_STOMP, foot_xfbin, out_dir))
+
+
+# ---- the feet as ASBR draws them (report 2026-12-19: "the footprints for down special don't have a purple outline
+# and glow, side special releases feet sideways like unangled neutral special rather than a group of diagonally
+# descending feet. All of the footprints from neutral special and side special don't move as a group with layers of
+# footprints, they just slide")
+# ASBR's footprint bullets (4fgm_skl_spa03_bullet_l / m / h: the neutral; spa02_bullet: the side) play
+# 4hws01_eff_foot03(_st) / foot02(_st) of 4fgm01eff1.xfbin: three bare feet (clump 4hws01leg1_l), each in a purple
+# glow (clump 4hws01_eff_aura03: three crossed rings, vertex alpha 0 at 12.5 cm, 0.25 / 0.5 - 1 / 0.62 - 0.75 /
+# 0.25 - 0.5 out to 50 cm, 0 there; material aura03 #7566E0 x aura04 #4947BC .. #4ACAFF, additive, glare 0.2) and a
+# streak (clump 4hws01_eff_l_legline00, texture legline00, vertex colour mean (0.52, 0.41, 0.30), additive), flying
+# together along the bullet's axis from 250 / 300 / 270 cm out (x, y 0 0 / 15 -5 / -15 20 cm aside: three layers) to
+# 7 / 57 / 27 cm, 44 cm an ASBR frame over its last six frames (12 game frames). The feet's turn about that axis:
+# 50 / 50 / 10 degrees (foot03's trall quaternions; foot02's are the same turns after a -90 turn about X: the side's
+# feet come down sole first). Every bullet a volley; the clips show volleys one after another.
+# Here: a volley is one model (its feet, rings and streaks laid out as ASBR's, in the volley's frame: +Z its way, +Y
+# up off its way, the effect commands' turn as the prints': tico.c yy_pm_new), moved by tico.c along the way (op 0x17)
+# while its model pops in, holds and fades. The feet are footmark00's three (ASBR's own footprint feet: the same
+# foot, flattened, on its skin texture t_4hws01_eff_footmark00_d) at FOOT_SCALE. From the clips, approximated: the kick
+# volley's soles toward the camera, toes up (leaning ahead by the turns), the stomp's soles down its way, toes
+# ahead; the ring's size (ASBR's scale 0.13, 0.13, 0.32 of a 50 cm ring would sit inside the foot; drawn round each
+# foot as the clips show, its 0.32 / 0.13 stretch along the way kept); the streaks (quads behind each foot, the
+# legline texture and colour: ASBR's legline mesh stands across the way, the clips' streaks trail along it)
+ID_FOOTSTOMP = 0x34A003E
+VOLLEY_FLY = 10           # frames a volley flies (tico.c yy_fv_fly(); ASBR 12, shortened so the side's last volley
+#                           lands within its 30 frames)
+VOLLEY_LIFE, VOLLEY_POP, VOLLEY_FADE = 13, 2, 10   # one-shot: popped in over 2 frames, faded from frame 10 (ASBR's
+#                                                     feet are hidden on its last two frames: the visibility track)
+VOLLEY_LAYERS = ((0.0, 0.0, 250.0), (15.0, -5.0, 300.0), (-15.0, 20.0, 270.0))   # foot03 / foot02 trall starts (cm)
+VOLLEY_TURNS = (49.6, 49.6, 10.3)                  # degrees about the way (the trall quaternions)
+VOLLEY_MESH = (0, 1, 2)   # footmark00's meshes l_leg01, r_leg01, r_leg02 for the three feet
+VOLLEY_TEX = (0x154AFA10, 0x154AFA11, 0x154AFA12)  # skin, glow, streak
+GLOW_STRETCH = 0.32 / 0.13                         # aura03's scale along the way / across (foot0x's aura instances)
+GLOW_PEAK = 28.0          # cm: the aura03 rings' brightest radius (alpha 1 at 25, 0.75 at 31.25)
+GLOW_ACROSS = 0.35        # the ring's brightest radius across the way, x the foot's length (clips; approximated)
+GLOW_GAIN = (1.5, 1.0)    # rgb (glare 0.2: as FLAME_GAIN), alpha
+GLOW_V = 0.99             # the rings' V (ASBR's 1.0 on every vertex) kept inside the texture's last row
+STREAK_LEN, STREAK_W = 2.5, 0.4    # a streak: x the foot's length behind it, half as wide (clips; approximated)
+STREAK_RGB = (0.52, 0.41, 0.30)    # legline00's vertex colour (mean)
+STREAK_ALPHA = 0.8
+# the kick (neutral): the mesh (sole normal Y, toes Z) to the volley's frame: sole -X (toward the camera after the
+# prints' turn), toes +Y; then turned about X (toes lean ahead). The stomp (side): sole +Z (down its way), toes +Y,
+# turned about Z (its way), then tipped STOMP_TIP about Y toward the camera (a sole straight down its way is edge-on
+# to it: a sliver; the clip's falling feet show their soles' shape)
+STOMP_TIP = -45.0
+VOLLEY_KICK = dict(base=np.array([[0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]]), axis='x', tip=0.0)
+VOLLEY_STOMP = dict(base=np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]]), axis='z', tip=STOMP_TIP)
+SOLE_GLOW = (0.3, 0.45)   # the prints' rings: across / along the toes, x the foot's length (clips; approximated)
+
+
+def _rx(deg):
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]])
+
+
+def _rz(deg):
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+
+
+def glow_rings(foot_xfbin):
+    """aura03's mesh: (pos [n, 3] cm, uv, faces, vertex alpha)"""
+    me = eff_meshes(foot_xfbin, '4hws01_eff_aura03')
+    assert len(me) == 1, len(me)
+    me = me[0]
+    uv = me['uv'].copy()
+    uv[:, 1] = np.minimum(uv[:, 1], GLOW_V)   # ASBR's V 1.0: the texture's last row, not the wrap onto its first
+    return me['pos'], uv, me['faces'], me['col'][:, 3]
+
+
+def glow_texture(foot_xfbin):
+    """the rings' texture: aura03's colour (#7566E0: the clips' glow is that violet, median (92, 65, 148) over
+    ASBR's stage, not aura04's blue; aura03 x aura04's product is a dark blue), its alpha times aura04's brightness
+    (the second map read as the ring's mottling; how ASBR's shader mixes them is not decoded)"""
+    tex = asbr_textures(foot_xfbin, ('4hws01_eff_aura03', '4hws01_eff_aura04'))
+    a3 = np.asarray(tex['4hws01_eff_aura03'], np.float64)
+    a4 = intensity(tex['4hws01_eff_aura04'])
+    a4 = a4 / max(float(a4.max()), 1e-6)
+    h, w = a4.shape[:2]
+    yy, xx = np.mgrid[0:h, 0:w]
+    m = bilinear(a3 / 255.0, (xx + 0.5) / w, (yy + 0.5) / h)
+    a = m[..., 3] * (0.5 + 0.5 * a4)
+    return np.clip(np.concatenate([m[..., :3], a[..., None]], -1) * 255, 0, 255).astype(np.uint8)
+
+
+def streak_texture(foot_xfbin):
+    t = np.asarray(asbr_textures(foot_xfbin, ('4hws01_eff_legline00',))['4hws01_eff_legline00'], np.float64)
+    rgb = t[..., :3] * np.asarray(STREAK_RGB)
+    return np.clip(np.concatenate([rgb, t[..., 3:4]], -1), 0, 255).astype(np.uint8)
+
+
+def _centred(me):
+    p = me['pos']
+    return p - (p.min(0) + p.max(0)) / 2.0
+
+
+def _gain_track(life, pop, fade, alpha, rgb=1.0):
+    return [[rgb, rgb, rgb, alpha * (1.0 if f < fade else max(0.0, 1.0 - (f - fade) / float(life - 1 - fade)))]
+            for f in range(life)]
+
+
+def _volley_parts(foot_xfbin, kind):
+    """[(part, mesh name, pos, nrm, uv, faces, alpha)] of a volley in its frame (units)"""
+    marks = foot_meshes(foot_xfbin)[FOOT_CLUMPS[0]]
+    rp, ruv, rf, ra = glow_rings(foot_xfbin)
+    out = []
+    for k, (lay, turn, mi) in enumerate(zip(VOLLEY_LAYERS, VOLLEY_TURNS, VOLLEY_MESH)):
+        me = marks[mi]
+        R = _ry(kind['tip']) @ (_rx(turn) if kind['axis'] == 'x' else _rz(turn)) @ kind['base']
+        at = np.array([lay[1], lay[0], -(lay[2] - VOLLEY_LAYERS[0][2])]) * FOOT_SCALE
+        length = float(np.ptp(me['pos'][:, 2]))
+        out.append(('skin', 'foot%d' % k, _centred(me) @ R.T + at, me['nrm'] @ R.T, me['uv'], me['faces'], None))
+        across = GLOW_ACROSS * length / GLOW_PEAK
+        scale = np.array([across, across, across * GLOW_STRETCH])
+        out.append(('glow', 'glow%d' % k, rp * scale + at, np.zeros_like(rp), ruv, rf, ra))
+        w, ln = STREAK_W * length, STREAK_LEN * length
+        q = np.array([[0.0, -w, 0.0], [0.0, w, 0.0], [0.0, w, -ln], [0.0, -w, -ln]]) + at
+        out.append(('streak', 'streak%d' % k, q, np.tile([1.0, 0.0, 0.0], (4, 1)),
+                    np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]]), np.array([[0, 1, 2], [0, 2, 3]]),
+                    np.array([1.0, 1.0, 0.0, 0.0])))
+    return out
+
+
+def _write_parts(name, parts, textures, life, pop, fade, alpha, out_dir):
+    import nud
+    meshes, mats = [], []
+    tex_of = {'skin': (VOLLEY_TEX[0], 1, [1.0, 1.0, 1.0, alpha]),
+              'glow': (VOLLEY_TEX[1], 2, [GLOW_GAIN[0]] * 3 + [GLOW_GAIN[1]]),
+              'streak': (VOLLEY_TEX[2], 2, [1.0, 1.0, 1.0, STREAK_ALPHA])}
+    for part, mname, pos, nrm, uv, faces, va in parts:
+        tid, dst, g = tex_of[part]
+        poly = mesh_poly(pos, nrm, uv, faces, va)
+        mname = '%s_%s' % (name, mname)
+        mat, hbits = effect_material(mname, FOOT_FLAGS, dst, tid, g)
+        poly.materials = [mat]
+        mesh = nud.Mesh(mname, [poly], bone=0, bind=8)
+        mesh.sphere = nud._sphere(poly.pos)
+        meshes.append(mesh)
+        gain = _gain_track(life, pop, fade, g[3], g[0])
+        mats.append(dict(name=mname, hash=hbits, props=[dict(name='NU_effColorGain', values=gain, u2=0)]))
+    # the skin first, then the streaks, the rings last (the additive parts over the feet)
+    order = sorted(range(len(meshes)), key=lambda i: ('skin', 'streak', 'glow').index(parts[i][0]))
+    sc = [(v, v, v) for v in (0.6 + 0.4 * min(1.0, f / float(pop)) for f in range(life))]
+    return model_files(os.path.join(out_dir, 'model', name), [meshes[i] for i in order], [mats[i] for i in order],
+                       textures, [('TopN', -1)], life, {'TopN': ([(0, 0, 0)] * life, sc)})
+
+
+def foot_textures(foot_xfbin):
+    tex = asbr_textures(foot_xfbin, FOOT_TEXTURES[:1])
+    return [(VOLLEY_TEX[0], np.asarray(tex[FOOT_TEXTURES[0]], np.uint8)),
+            (VOLLEY_TEX[1], glow_texture(foot_xfbin)), (VOLLEY_TEX[2], streak_texture(foot_xfbin))]
+
+
+def write_volley(name, kind, foot_xfbin, out_dir):
+    """model/NAME: a volley (three feet, their rings and streaks), VOLLEY_LIFE frames, one-shot"""
+    return _write_parts(name, _volley_parts(foot_xfbin, kind), foot_textures(foot_xfbin)[:3], VOLLEY_LIFE,
+                        VOLLEY_POP, VOLLEY_FADE, 1.0, out_dir)
+
+
+def write_soles(foot_xfbin, out_dir):
+    """model/EffYuyaFootSole: a left and a right bare foot flat on the ground (footmark00's l_leg01 / r_leg01, toes
+    +Z, the right one SOLE_STEP on), each in its glow (aura03's rings, stretched along the foot): ASBR's down special
+    leaves its running feet, purple-ringed (the clip; ASBR's runner, 4hws01_eff_spa_bullet00_lp, is leg1_l / leg1_r in
+    aura02 flames: the flames are EffYuyaFootFlame), FOOTSOLE_LIFE frames"""
+    marks = foot_meshes(foot_xfbin)[FOOT_CLUMPS[0]]
+    rp, ruv, rf, ra = glow_rings(foot_xfbin)
+    parts = []
+    for k, (mi, at) in enumerate(((0, (0.0, 0.0, 0.0)), (1, (SOLE_STEP[0], 0.0, SOLE_STEP[1])))):
+        me = marks[mi]
+        pos = _centred(me) + at
+        length = float(np.ptp(me['pos'][:, 2]))
+        parts.append(('skin', 'foot%d' % k, pos, me['nrm'], me['uv'], me['faces'], None))
+        s = np.array([SOLE_GLOW[0], SOLE_GLOW[0] * 0.6, SOLE_GLOW[1]]) * length / GLOW_PEAK
+        parts.append(('glow', 'glow%d' % k, rp * s + at, np.zeros_like(rp), ruv, rf, ra))
+    return _write_parts('EffYuyaFootSole', parts, foot_textures(foot_xfbin)[:2], FOOTSOLE_LIFE, FOOTSOLE_POP,
+                        FOOTSOLE_FADE, FOOTSOLE_ALPHA, out_dir)
 
 
 # ================================================================ Highway Star's effect models (4fgm01eff1.xfbin)
@@ -1113,13 +1292,14 @@ def flame_tracks(foot_xfbin):
     raise KeyError(FLAME_ANIM)
 
 
-def flame_texture(foot_xfbin):
+def flame_texture(foot_xfbin, uv=2.0):
+    """aura03 (at UV x uv: aura02's material 2, aura03's 1) times aura04, baked"""
     tex = asbr_textures(foot_xfbin, ('4hws01_eff_aura03', '4hws01_eff_aura04'))
     a3 = np.asarray(tex['4hws01_eff_aura03'], np.float64) / 255.0
     a4 = np.asarray(tex['4hws01_eff_aura04'], np.float64) / 255.0
     h, w = a4.shape[:2]
     yy, xx = np.mgrid[0:h, 0:w]
-    m = bilinear(a3, (xx + 0.5) / w * 2.0, ((yy + 0.5) / h * 2.0) % 1.0)          # aura03 at UV scale 2
+    m = bilinear(a3, (xx + 0.5) / w * uv, ((yy + 0.5) / h * uv) % 1.0)            # aura03 at UV scale uv
     return np.clip(np.concatenate([a4[..., :3] * m[..., :3], (a4[..., 3] * m[..., 3])[..., None]], -1) * 255,
                    0, 255).astype(np.uint8)
 
@@ -1370,6 +1550,14 @@ def write_trails(ecmn, out_dir):
 
 
 # ================================================================ bank
+def add_stomp(e):
+    """the side's stomp volley (0x34A003E, report 2026-12-19): model-only, one-shot; also on its own onto a built bank
+    (yuya_fx.py stomp-entry)"""
+    i = e.add(0, 'EffYuyaFootStomp', FOOT_EFC_FLAGS)
+    assert BANK << 16 | i == ID_FOOTSTOMP, hex(BANK << 16 | i)
+    return i
+
+
 def build_bank(in_dir, xfbin_path, out_dir, log=print, foot_xfbin=None, body_xfbin=None, bayo=None, gion=None):
     """the bank: Rosalina's 42 entries emptied, then (in this order, each id asserted) the Stand on / off / rush flashes
     and the aura (0x2A - 0x2D), the Stand-off footprints (0x2E / 0x2F: foot_xfbin), and with the full set of inputs
@@ -1425,8 +1613,9 @@ def build_bank(in_dir, xfbin_path, out_dir, log=print, foot_xfbin=None, body_xfb
         more += [e.add(0, 'EffYuyaArmL', FOOT_EFC_FLAGS), e.add(0, 'EffYuyaArmR', FOOT_EFC_FLAGS),
                  e.add(0, 'EffYuyaFootFlame', FOOT_EFC_FLAGS), e.add(0, 'EffYuyaMoveAura', AURA_EFC_FLAGS)]
         more += [e.add(0, n, FOOT_EFC_FLAGS) for n, _c in GION_MODELS]
+        more += [add_stomp(e)]
         want = list(ID_HITS) + [ID_ARM_L, ID_ARM_R, ID_FOOTFLAME, ID_MOVEAURA, ID_GION_SWING, ID_GION_ATTACK,
-                                ID_GION_STANDON]
+                                ID_GION_STANDON, ID_FOOTSTOMP]
         assert [BANK << 16 | i for i in more] == want, [hex(BANK << 16 | i) for i in more]
     os.makedirs(out_dir, exist_ok=True)
     open(os.path.join(out_dir, stem + '.ptcl'), 'wb').write(p.build())
@@ -2283,11 +2472,26 @@ def main():
     for k in ('base', 'out', 'rpx', 'model', 'motion', 'skeleton', 'tico_skeleton'):
         x.add_argument('--' + k.replace('_', '-'), required=True)
     x.add_argument('--motions', nargs='+', required=True, help="yuya_motions.py's json files (the clips and rates)")
+    f = sub.add_parser('feet', help="the Stand-off feet's models (EffYuyaFootmark / Sole / Stomp) and a built bank's "
+                       "efc with the stomp's entry (0x34A003E) added if it lacks it (report 2026-12-19)")
+    f.add_argument('in_efc')
+    f.add_argument('foot_xfbin')
+    f.add_argument('out_dir')
     m = sub.add_parser('msc-feet', help="Highway Star's effect.bin with the carriers' prints dropped (tico.c draws them)")
     m.add_argument('in_bin')
     m.add_argument('out_bin')
     a = ap.parse_args()
-    if a.cmd == 'msc-feet':
+    if a.cmd == 'feet':
+        import efc as EFC
+        e = EFC.Efc(open(a.in_efc, 'rb').read())
+        if len(e.entries) == (ID_FOOTSTOMP & 0xFFFF):
+            add_stomp(e)
+        assert len(e.entries) > (ID_FOOTSTOMP & 0xFFFF) and e.models[e.entries[ID_FOOTSTOMP & 0xFFFF][2] - 1] == \
+            'EffYuyaFootStomp', len(e.entries)
+        os.makedirs(a.out_dir, exist_ok=True)
+        open(os.path.join(a.out_dir, 'yuya.010d0000.efc'), 'wb').write(e.build())
+        write_feet(a.foot_xfbin, a.out_dir)
+    elif a.cmd == 'msc-feet':
         eff = acmd.ACMDFile.load(a.in_bin)
         strip_feet(eff)
         eff.save(a.out_bin)

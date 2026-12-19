@@ -10,7 +10,7 @@ geometry, the Stand Rush call). --bank: yuya_fx.py bank's output (ids, sets, the
 the aura model; with the footprints, 0x34A002E / 2F their models, one-shot). --scripts: yuya_fx.py scripts' output (no
 Rosalina / Luma effect left, Highway Star's effect commands only Smash's common attack effects and, in the footprint
 carriers only, the footprints: no AttackLine there, an impact each hit window, the stomps' prints on their frames).
-With the full bank (62 entries): the hit sets, the arm / foot-flame / move-aura / onomatopoeia models, the trail
+With the full bank (63 entries): the hit sets, the arm / foot-flame / move-aura / onomatopoeia models, the trail
 textures, the distortion emitters on Bayonetta's refraction shader. --hitfx: yuya_fx.py hitfx's output (no AttackImpact,
 every hit poll's blocks and sets, QUAKE on heavy hits only, the smears, body 0x266's bullet polls, the Stand Rush
 overlay, the onomatopoeia, the arm after-images). --msc: tico.c compiled (the flashes, the STAND ON letters and the aura
@@ -343,15 +343,18 @@ def bank(d):
     p = P.Ptcl(open(stem + '.ptcl', 'rb').read())
     e = EFC.Efc(open(stem + '.efc', 'rb').read())
     check('bank: ptcl validates', p.validate() == [], str(p.validate()[:3]))
-    full = len(e.entries) == FX.OLD_ENTRIES + 20
+    full = len(e.entries) == FX.OLD_ENTRIES + 21
     feet = len(e.entries) == FX.OLD_ENTRIES + 6 or full
-    check('bank: 46 entries (42 + 4), 48 with the footprints, 62 with everything',
-          len(e.entries) == FX.OLD_ENTRIES + 4 or feet, str(len(e.entries)))
+    check('bank: 46 entries (42 + 4), 48 with the footprints, 63 with everything (the stomp volley 0x34A003E: report '
+          '2026-12-19)', len(e.entries) == FX.OLD_ENTRIES + 4 or feet, str(len(e.entries)))
     if full:
         bank_full(d, p, e)
     if feet:
-        for g, name, life in ((FX.ID_FOOTMARK, 'EffYuyaFootmark', FX.FOOTMARK_LIFE),
-                              (FX.ID_FOOTSOLE, 'EffYuyaFootSole', FX.FOOTSOLE_LIFE)):
+        import nud
+        want = [(FX.ID_FOOTMARK, 'EffYuyaFootmark', FX.VOLLEY_LIFE), (FX.ID_FOOTSOLE, 'EffYuyaFootSole', FX.FOOTSOLE_LIFE)]
+        if full:
+            want.append((FX.ID_FOOTSTOMP, 'EffYuyaFootStomp', FX.VOLLEY_LIFE))
+        for g, name, life in want:
             x = e.entries[g & 0xFFFF]
             md = os.path.join(d, 'model', name)
             o = open(os.path.join(md, 'model.omo'), 'rb').read()
@@ -362,12 +365,32 @@ def bank(d):
                   e.models[x[2] - 1] == name and frames == (life, life) and
                   all(os.path.exists(os.path.join(md, 'model.' + k)) for k in ('nud', 'nut', 'vbn', 'omo', 'mta', 'xmb')),
                   str((x, frames)))
-            import nud
-            pos = np.concatenate([q.pos for m_ in nud.read(os.path.join(md, 'model.nud')) for q in m_.polygons])
-            ext = pos.max(0) - pos.min(0)
-            check('bank: %s lies flat (Y, its sole\'s normal, %.2f thick: under a fifth of X %.2f, Z %.2f; the '
-                  'effect commands tilt it)' % (name, ext[1], ext[0], ext[2]), ext[1] < 0.2 * min(ext[0], ext[2]),
-                  str(ext))
+            ms = nud.read(os.path.join(md, 'model.nud'))
+            parts = {}
+            for m_ in ms:
+                parts.setdefault(m_.name.rsplit('_', 1)[1].rstrip('0123456789'), []).append(m_)
+            nfeet = 2 if name == 'EffYuyaFootSole' else 3
+            dst = {k: {q.materials[0].dst for m_ in v for q in m_.polygons} for k, v in parts.items()}
+            check('bank: %s: %d feet (alpha blended), each in its glow rings (additive)%s' % (
+                name, nfeet, '' if nfeet == 2 else ' and with its streak (additive): ASBR\'s foot0x volley'),
+                len(parts.get('foot', [])) == nfeet and len(parts.get('glow', [])) == nfeet and
+                len(parts.get('streak', [])) == (0 if nfeet == 2 else 3) and dst.get('foot') == {1} and
+                dst.get('glow') == {2} and dst.get('streak', {2}) == {2}, str({k: len(v) for k, v in parts.items()}))
+            ext = [np.ptp(np.concatenate([q.pos for q in m_.polygons]), 0) for m_ in parts['foot']]
+            mid = [np.concatenate([q.pos for q in m_.polygons]).mean(0) for m_ in parts['foot']]
+            if name == 'EffYuyaFootSole':
+                check('bank: %s lies flat (Y, its soles\' normal, under a quarter of its length; the effect commands '
+                      'tilt it)' % name, all(x_[1] < 0.25 * max(x_[0], x_[2]) for x_ in ext), str(ext))
+            elif name == 'EffYuyaFootmark':
+                check('bank: %s, the kick volley: soles toward the camera (thin in X), toes up (long in Y), layered '
+                      'along its way (Z: 0 / -7.5 / -3, ASBR\'s 250 / 300 / 270 cm x FOOT_SCALE)' % name,
+                      all(x_[0] < 0.3 * x_[1] for x_ in ext) and
+                      np.allclose([c[2] - mid[0][2] for c in mid], [0.0, -7.5, -3.0], atol=0.6), str((ext, mid)))
+            else:
+                check('bank: %s, the stomp volley: soles down its way (thin along Z, tipped %g toward the camera), '
+                      'layered along it as the kick' % (name, FX.STOMP_TIP),
+                      all(x_[2] < 0.8 * max(x_[0], x_[1]) for x_ in ext) and
+                      np.allclose([c[2] - mid[0][2] for c in mid], [0.0, -7.5, -3.0], atol=1.2), str((ext, mid)))
     none = p.find_set('PtcYuyaNone')
     old = e.entries[:FX.OLD_ENTRIES]
     check('bank: every old entry (0x34A0000 - 0x34A0029) on PtcYuyaNone, no model',
