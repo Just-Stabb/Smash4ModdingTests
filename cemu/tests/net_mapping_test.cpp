@@ -3764,6 +3764,114 @@ static void TestPeersOwn0212()
 	printf("0212: two sessions paced own (each frame through it, the lag asked back, stretched only at the window, the same states) and off\n");
 }
 
+// 0236: the room's check (Smash4Net::RoomCheckCompare: each PC's 'V' text compared on each PC, from its own side) and its words wrapped
+static void TestRoomCheck0236()
+{
+	// a PC's 'V' as the probe makes it (RvOwnTextLocked): the field run's host (the RAM-only Extended Memory pack) and guest (its pack
+	// with a content folder: 1410 files laid over /vol/content/patch; the code folder 7 files)
+	auto v = [](const char* cpu, const char* rb, const char* rbwhy, const char* files, const char* nPatch, const char* nGp, const char* code,
+		const char* nCode, const char* packsAll, bool hashes = true) {
+		std::string t = std::string("v=1\ncpu=") + cpu + "\ncpuforced=1\ncpuoptout=0\nrb=" + rb + "\nrbwhy=" + rbwhy + "\nproto=s4net2\npatches=0101-0206\n"
+			"build=Dec 19 2026 04:00:00\n~build=0236 abc1234\ngekkonet=5d7b05cd8cc0\n";
+		if (hashes)
+			t += std::string("exe=be400445:22210721:f3f8810d:0123456789abcdef\nfiles=") + files + "\n~code=" + code + "\n~files_regional=00000000000000aa\n"
+				"~content=00000000000000bb\n~code_files=" + nCode + "\n~patch_files=" + nPatch + "\n~patch_gp_files=" + nGp + "\n";
+		else
+			t += "~hashes=pending\n";
+		t += std::string("mem2=0x10000000-0x80000000\ngpacks=Super Smash Bros. for Wii U/Mods/Extended Memory [ram]\n~gpacks_all=") + packsAll +
+			"\nwindow=6\ninput=16\ntag=input\nlate=on\ncountdown=free:221\nlooptop=on\npads=remap\n";
+		return t;
+	};
+	const char* hostPacks = "Super Smash Bros. for Wii U/Graphics [Presets: 1920x1080]; Super Smash Bros. for Wii U/Mods/Extended Memory [ram]";
+	const char* guestPacks = "Super Smash Bros. for Wii U/Graphics [Presets: 2560x1440]; Super Smash Bros. for Wii U/Mods/Extended Memory [ram, content]";
+	const std::string host = v("Single-core recompiler", "ok", "", "b1815b1cfc9efa19", "10781", "0", "0b0e92113c61b829", "5", hostPacks);
+	const std::string guest = v("Single-core recompiler", "ok", "", "1d4085edf59e70b8", "12181", "1410", "3f08f9d81259c460", "7", guestPacks);
+	// the same set-up on both: nothing to show (the resolution presets don't matter)
+	{
+		const auto r = Smash4Net::RoomCheckCompare(host, v("Single-core recompiler", "ok", "", "b1815b1cfc9efa19", "10781", "0", "0b0e92113c61b829", "5",
+			"Super Smash Bros. for Wii U/Graphics [Presets: 3840x2160]; Super Smash Bros. for Wii U/Mods/Extended Memory [ram]"));
+		CHECK(r.screen.empty() && r.log.empty() && r.rbHere && r.rbThere);
+	}
+	// the field run's files, from the host's side and the guest's
+	{
+		const auto r = Smash4Net::RoomCheckCompare(host, guest);
+		CHECK(r.screen == "Your game files differ from the other player's: the mod files (/vol/content/patch: here 10781 files, there 12181 files, 1410 "
+			"of them from graphic packs); the graphic pack 'Extended Memory' differs (theirs replaces game files); also the code folder's other files "
+			"(here 5 files, there 7). Install the same mod pack and the same graphic packs on both PCs (copy the host's modpack graphic pack folder to "
+			"the other PC, deleting the old copy first).");
+		CHECK(r.log.find("files: here b1815b1cfc9efa19 (10781 files, 0 from graphic packs), there 1d4085edf59e70b8 (12181, 1410)") != std::string::npos &&
+			r.log.find("the code folder's other files (information: its xml names the region): here 0b0e92113c61b829 (5 files), there 3f08f9d81259c460 (7)")
+			!= std::string::npos);
+		const auto g = Smash4Net::RoomCheckCompare(guest, host);
+		CHECK(g.screen.find("the mod files (/vol/content/patch: here 12181 files, 1410 of them from graphic packs, there 10781 files)") != std::string::npos &&
+			g.screen.find("the graphic pack 'Extended Memory' differs (yours replaces game files)") != std::string::npos);
+	}
+	// the code folder alone differs (a US and an EU dump: not refused by a match): information only, nothing on screen
+	{
+		const auto r = Smash4Net::RoomCheckCompare(host, v("Single-core recompiler", "ok", "", "b1815b1cfc9efa19", "10781", "0", "3f08f9d81259c460", "7",
+			hostPacks));
+		CHECK(r.screen.empty() && r.log.find("the code folder's other files") != std::string::npos);
+	}
+	// a PC that can't run rollback (its own words), from both sides
+	{
+		const char* why = "the CPU mode is Multi-core recompiler (CEMU_SMASH4_CPU_MODE=profile keeps the game profile's): set CPU mode to Single-core "
+			"recompiler (right-click the game in Cemu's list, Edit game profile), or remove CEMU_SMASH4_CPU_MODE=profile, and restart Cemu";
+		const std::string bad = v("Multi-core recompiler", "no", why, "b1815b1cfc9efa19", "10781", "0", "0b0e92113c61b829", "5", hostPacks);
+		const auto r = Smash4Net::RoomCheckCompare(host, bad);
+		CHECK(!r.rbThere && r.rbHere && r.screen == std::string("The other player's Cemu can't run rollback: ") + why + ".");
+		CHECK(r.log.find("the CPU mode: here Single-core recompiler, there Multi-core recompiler") != std::string::npos);
+		const auto m = Smash4Net::RoomCheckCompare(bad, host);
+		CHECK(!m.rbHere && m.screen == std::string("This PC's Cemu can't run rollback: ") + why + ".");
+	}
+	// an older 'V' or the hashes not done yet on one PC: those keys aren't compared (no false warning)
+	{
+		const std::string pending = v("Single-core recompiler", "ok", "", "", "", "", "", "", hostPacks, false);
+		CHECK(Smash4Net::RoomCheckCompare(host, pending).screen.empty() && Smash4Net::RoomCheckCompare(pending, guest).screen.empty());
+		CHECK(Smash4Net::RoomCheckCompare(host, "v=1\nrb=ok\n").screen.empty() && Smash4Net::RoomCheckCompare("", host).screen.empty());
+	}
+	// the exe, the build, the Extended Memory pack, a pack on one PC only, a setting a match's hello compares
+	{
+		std::string other = host;
+		other.replace(other.find("exe=be400445:22210721"), 21, "exe=1c6828de:22210000");
+		auto r = Smash4Net::RoomCheckCompare(host, other);
+		CHECK(r.screen == "Your game's exe differs from the other player's (here be400445, 22210721 bytes; there 1c6828de, 22210000 bytes): both PCs "
+			"need the modpack's same exe (cross_f.rpx).");
+		other = host;
+		other.replace(other.find("patches=0101-0206"), 17, "patches=0101-0207");
+		r = Smash4Net::RoomCheckCompare(host, other);
+		CHECK(r.screen.find("The two PCs run different builds of this Cemu (here patches 0101-0236 (protocol 0101-0206), commit abc1234, there patches "
+			"0101-0236 (protocol 0101-0207), commit abc1234): install the same build on both PCs.") == 0);
+		other = host;
+		other.replace(other.find("mem2=0x10000000-0x80000000"), 26, "mem2=0x10000000-0x50000000");
+		other.replace(other.find("gpacks=Super Smash Bros. for Wii U/Mods/Extended Memory [ram]"), 61, "gpacks=none");
+		other.replace(other.find("~gpacks_all="), std::string("~gpacks_all=").size() + strlen(hostPacks), std::string("~gpacks_all=") +
+			"Super Smash Bros. for Wii U/Graphics [Presets: 1920x1080]");
+		r = Smash4Net::RoomCheckCompare(host, other);
+		CHECK(r.screen.find("Your game files differ from the other player's: the Extended Memory pack is on here, off there (MEM2 1792 MiB here, 1024 MiB "
+			"there); the graphic packs that change the game's memory or code differ (only here: 'Extended Memory'; only there: none)") == 0);
+		other = host;
+		other.replace(other.find("files=b1815b1cfc9efa19"), 22, "files=aaaaaaaaaaaaaaaa");
+		other.replace(other.find("~gpacks_all="), std::string("~gpacks_all=").size() + strlen(hostPacks), std::string("~gpacks_all=") + hostPacks +
+			"; Super Smash Bros. for Wii U/Mods/Edit [content]");
+		r = Smash4Net::RoomCheckCompare(host, other);
+		CHECK(r.screen.find("the graphic pack 'Edit' (it replaces game files) is only on the other PC") != std::string::npos);
+		other = host;
+		other.replace(other.find("looptop=on"), 10, "looptop=off");
+		r = Smash4Net::RoomCheckCompare(host, other);
+		CHECK(r.screen == "The two PCs' netplay settings differ (looptop: here on, there off): use the same settings on both PCs (the same "
+			"smash4_rollback.ini, or none).");
+	}
+	// the words wrapped for the notification corner
+	{
+		const std::string w = Smash4Net::WrapText("Room: Before you play: aaaa bbbb cccc dddd\nnext", 16);
+		CHECK(w == "Room: Before you\n  play: aaaa\n  bbbb cccc dddd\nnext");
+		const std::string l = Smash4Net::WrapText(std::string(200, 'x') + " y", 50);   // (a word longer than the width: on its own line)
+		CHECK(l == std::string(200, 'x') + "\n  y");
+	}
+	printf("0236: the room check compared (the field run's files and packs from both sides, a PC that can't run rollback, an older or partial 'V' "
+		"not compared, the exe, the build, the Extended Memory pack, a pack on one PC only, a setting), its words wrapped\n");
+}
+
 int main()
 {
 	TestClock0186();                                     // 0186
@@ -3831,6 +3939,7 @@ int main()
 	TestRulesTake0177();                             // 0177
 	TestPartsAll0225();                              // 0225
 	TestLingerOnFrames0231();                        // 0231
+	TestRoomCheck0236();                             // 0236
 	printf(s_fail ? "%d FAILED\n" : "net mapping test: all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }
