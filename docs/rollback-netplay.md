@@ -3249,7 +3249,10 @@ In priority order; a "round" is a patch plus a test run by the user (about half 
 **The feasibility study (2026-12-19): `docs/rollback-console.md`.** It covers what a console has in place of each Cemu patch, the
 memory and time budget at delay 2, cross-play with Cemu, 0228 / 0229 on a console, and a phased plan with go / no-go gates. Its
 first step, the measurement plugin, is `tools/wiiu_rb_probe/`. In short: feasible only with conditions, and on today's estimates
-only on short links, unless the rollback is skewed towards the Cemu side.
+only on short links, unless the rollback is skewed towards the Cemu side. **Run 1 on the user's console (2026-12-19):** the display
+runs at 59.94 Hz, and the best CPU copy of 1 - 4 MiB is 152 MB/s (6.5 ms a MiB, 5 - 10 times slower than estimated), so a
+page-granular save fits only if it is done by DMA beside the game or shrinks to a few hundred KiB a frame; k and the DMA copies
+are run 2 (plugin v0.2).
 
 Not planned work: the assumption above (PC only) still holds. If a Wii U version is tried later:
 - **1v1 only**, and **cross-compatible with Cemu**: a console player and a Cemu player in the same match.

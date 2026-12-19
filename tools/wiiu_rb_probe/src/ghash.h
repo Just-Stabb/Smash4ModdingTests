@@ -48,6 +48,9 @@ typedef struct {
 /* Writes " name=hash ..." (0105's field order) into fields (at most cap bytes, NUL-terminated) and returns the total. */
 uint64_t rbp_gline(const rbp_mem *m, char *fields, size_t cap, rbp_gworld *world);
 
+/* The live fighters only (rbp_gline's world.fighters), for a pass outside a battle: a few reads, no hashing. */
+uint32_t rbp_live_fighters(const rbp_mem *m);
+
 /* Value lines (0105's V line for the fighters): "f<i> kind=.. st=.. ..." for each live fighter, into out. */
 size_t rbp_vfighters(const rbp_mem *m, char *out, size_t cap);
 

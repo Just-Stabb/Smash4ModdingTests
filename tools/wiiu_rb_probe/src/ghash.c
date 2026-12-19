@@ -275,6 +275,15 @@ uint64_t rbp_gline(const rbp_mem *m, char *fields, size_t cap, rbp_gworld *world
     return a.total;
 }
 
+uint32_t rbp_live_fighters(const rbp_mem *m) {
+    uint32_t entries, count, live = 0;
+    if (!gmanager(m, 0, &entries, &count))
+        return 0;
+    for (uint32_t i = 0; i < count; i++)
+        live += gu8(m, entries + i * G_CAT[0].stride + 0x1E) >= 4;
+    return live;
+}
+
 static float bits_f(uint32_t u) {
     float f;
     memcpy(&f, &u, 4);

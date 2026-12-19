@@ -6,7 +6,8 @@
 #   ghcr.io/wiiu-env/devkitppc:20240505            (devkitPPC 45.2 + wut, under /opt/devkitpro)
 #   ghcr.io/wiiu-env/wiiupluginsystem:20240505     (WUPS 0.8.1: /artifacts -> $(DEVKITPRO))
 #   ghcr.io/wiiu-env/libmappedmemory:20230621      (Aroma's memory mapping module's API: /artifacts -> $(DEVKITPRO))
-# No FunctionPatcher and no kernel library: the plugin writes no code of the game (it replaces only the system's VPADRead).
+# No FunctionPatcher and no kernel library: the plugin writes no code of the game (it replaces only system library functions
+# for the game: VPADRead, and since v0.2 OSWaitEvent, OSWaitEventWithTimeout, GX2WaitForVsync and GX2WaitForFlip).
 # Then:  make        (rb_probe.wps)
 #-------------------------------------------------------------------------------
 .SUFFIXES:
