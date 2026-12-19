@@ -253,6 +253,11 @@ def main():
     check('T5 port_check W20: tico.c without yy_cut ERROR (yy_follow, yy_fp_follow); as is none',
           [[r[0] for r in w] for w in w20] == [['ERROR'], []] and 'yy_follow, yy_fp_follow' in w20[0][0][2],
           str([[r[:2] + (r[2][:120],) for r in w] for w in w20]))
+    no_restart = '\n'.join(x for x in tico_c.split('\n') if 'restart' not in x)
+    w21 = [run(PC.check_article_same_motion_restart, new, t) for t in (no_restart, tico_c)]
+    check('T5 port_check W21 (1219p): tico.c without its restart (an IASA into the same move) WARN (yy_follow, '
+          'yy_fp_follow); as is none', [[r[0] for r in w] for w in w21] == [['WARN'], []] and
+          'yy_follow, yy_fp_follow' in w21[0][0][2], str([[r[:2] + (r[2][:120],) for r in w] for w in w21]))
     print('%d failed' % KT.fails)
     sys.exit(1 if KT.fails else 0)
 

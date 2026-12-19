@@ -21,6 +21,10 @@ chains, Mario's jab, the dash"):
   (the previous step's victim, whose hitstun the new hit replaces on the same frame). It counts Yuya's own hits only
   (the hook looks for the attacker among the fighters' attack records): Highway Star's Stand-on steps take a smaller
   knockback cut instead (tico.c yy_ac_kb 0.75).
+  1219p (request 2026-12-19, "make Yuya's autocombo forward smash have 1.5x hitstun from normal and even deal less
+  knockback"): the smash's own values: VAR_20 == 0.4 (yuya.c yy_ac_kb_smash) -> x 3.75 (yy_ac_stun_smash): 0.4 x 3.75 =
+  1.5 x the smash's own hitstun. The tilt (attacks3) keeps 0.5 / x 2.4 (STUN). A script with the old values is
+  brought to its own (the tool can run over 1219n's output).
 
   python3 -I tools/yuya_autocombo_acmd.py BODY_GAME TICO_GAME OUT_BODY_GAME OUT_TICO_GAME
   python3 -I tools/yuya_autocombo_acmd.py --check BODY_GAME TICO_GAME     (exit 1 unless every change is there)
@@ -41,6 +45,9 @@ BODY_VAR = 0x0F000314            # Yuya's VAR_20: the chain / autocombo knockbac
 LASTHIT_HITSTUN_MUL = 0x0F000052
 AC_KB = 0.5                      # yuya.c yy_ac_kb()
 AC_STUN = 2.4                    # x the halved knockback's hitstun: 1.2 x the move's own
+# each autocombo step's (VAR_20 value it tests, hitstun multiplier): the tilt yy_ac_kb() x 2.4 (1.2 x its own), the
+# smash yy_ac_kb_smash() 0.4 x 3.75 (1.5 x its own; 1219p, was 0.5 x 2.4)
+STUN = {'attacks3': (AC_KB, AC_STUN), 'attacks4': (0.4, 3.75)}
 
 MARIO_JAB1 = dict(angle=361, kbg=100, fkb=15, bkb=0)      # vanilla mario attack11 box 0 (2.5 %, bone 0xF)
 # Special_Hitbox params: 3 Damage, 4 Angle, 5 KBG, 6 FKB, 7 BKB
@@ -52,17 +59,29 @@ BAIR_DONE = {v[0]: v for v in BAIR_RETUNE.values()}
 STUN_SCRIPTS = ('attacks3', 'attacks4')
 
 
+HIT_NAMES = ('Special_Hitbox', 'Extended_Special_Hitbox', 'Extra_Special_Hitbox')
+
+
 def boxes(sc):
-    return [c for c in sc if c.name in ('Special_Hitbox', 'Extended_Special_Hitbox')]
+    return [c for c in sc if c.name in HIT_NAMES]
 
 
-def stun_block():
-    yes = acmd.Command(SET_FLOAT, [AC_STUN, LASTHIT_HITSTUN_MUL])
-    return [acmd.Command(COMPARE, [BODY_VAR, 0, AC_KB]), acmd.Command(TRUE, [2 + yes.info['size']]), yes]
+def stun_block(kb=AC_KB, mul=AC_STUN):
+    yes = acmd.Command(SET_FLOAT, [mul, LASTHIT_HITSTUN_MUL])
+    return [acmd.Command(COMPARE, [BODY_VAR, 0, kb]), acmd.Command(TRUE, [2 + yes.info['size']]), yes]
 
 
 def has_stun(sc):
     return any(c.ident == SET_FLOAT and c.params[1] == LASTHIT_HITSTUN_MUL for c in sc)
+
+
+def stun_values(sc, kb, mul):
+    """every stun block's compare value / multiplier set to (kb, mul)"""
+    for i, c in enumerate(sc):
+        if c.ident == SET_FLOAT and c.params[1] == LASTHIT_HITSTUN_MUL and i >= 2 and sc[i - 2].ident == COMPARE and \
+                sc[i - 2].params[0] == BODY_VAR:
+            c.params[0] = mul
+            sc[i - 2].params[2] = kb
 
 
 def jab(sc, dmg):
@@ -104,27 +123,29 @@ def bair_ok(sc):
     return got == [(7.0, 95)] * 3 + [(12.0, 92)] * 3
 
 
-def stun(sc):
-    """after every hit frame's boxes: the autocombo's hitstun"""
+def stun(sc, name='attacks3'):
+    """after every hit frame's boxes: the autocombo's hitstun (the step's own values: STUN[name])"""
+    kb, mul = STUN[name]
     if has_stun(sc):
+        stun_values(sc, kb, mul)
         return
     out, i = [], 0
     while i < len(sc):
         out.append(sc[i])
-        if sc[i].name in ('Special_Hitbox', 'Extended_Special_Hitbox') and \
-                (i + 1 == len(sc) or sc[i + 1].name not in ('Special_Hitbox', 'Extended_Special_Hitbox')):
-            out.extend(stun_block())
+        if sc[i].name in HIT_NAMES and (i + 1 == len(sc) or sc[i + 1].name not in HIT_NAMES):
+            out.extend(stun_block(kb, mul))
         i += 1
     sc[:] = out
 
 
-def stun_ok(sc):
+def stun_ok(sc, name='attacks3'):
+    kb, mul = STUN[name]
     n = sum(1 for i, c in enumerate(sc) if c.ident == SET_FLOAT and c.params[1] == LASTHIT_HITSTUN_MUL and
-            abs(float(c.params[0]) - AC_STUN) < 1e-5 and sc[i - 2].ident == COMPARE and
-            list(sc[i - 2].params[:2]) == [BODY_VAR, 0] and abs(float(sc[i - 2].params[2]) - AC_KB) < 1e-6 and
-            sc[i - 3].name in ('Special_Hitbox', 'Extended_Special_Hitbox'))
-    groups = sum(1 for i, c in enumerate(sc) if c.name in ('Special_Hitbox', 'Extended_Special_Hitbox') and
-                 (i + 1 == len(sc) or sc[i + 1].name not in ('Special_Hitbox', 'Extended_Special_Hitbox')))
+            abs(float(c.params[0]) - mul) < 1e-5 and sc[i - 2].ident == COMPARE and
+            list(sc[i - 2].params[:2]) == [BODY_VAR, 0] and abs(float(sc[i - 2].params[2]) - kb) < 1e-6 and
+            sc[i - 3].name in HIT_NAMES)
+    groups = sum(1 for i, c in enumerate(sc) if c.name in HIT_NAMES and
+                 (i + 1 == len(sc) or sc[i + 1].name not in HIT_NAMES))
     return n >= 1 and n == groups
 
 
@@ -137,8 +158,8 @@ def check(body, tico):
             ('tico attack11: Mario\'s jab 1 knockback', jab_ok(get(tico, 'attack11'), JAB[('tico', 'attack11')])),
             ('body attackairhi: both boxes angle 90 BKB 10', uair_ok(get(body, UAIR))),
             ('body attackairb: 12 % KBG 92 / 7 % KBG 95', bair_ok(get(body, BAIR)))]
-    rows += [('body %s: the autocombo\'s hitstun after each hit frame' % n, stun_ok(get(body, n)))
-             for n in STUN_SCRIPTS]
+    rows += [('body %s: the autocombo\'s hitstun after each hit frame (VAR_20 == %g -> x %g)' % ((n,) + STUN[n]),
+              stun_ok(get(body, n), n)) for n in STUN_SCRIPTS]
     return rows
 
 
@@ -162,7 +183,7 @@ def main():
     if not bair_ok(get(body, BAIR)):
         bair(get(body, BAIR))
     for n in STUN_SCRIPTS:
-        stun(get(body, n))
+        stun(get(body, n), n)
     body.save(a[2])
     tico.save(a[3])
     bad = [w for w, g in check(acmd.ACMDFile.load(a[2]), acmd.ACMDFile.load(a[3])) if not g]

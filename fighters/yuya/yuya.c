@@ -1376,7 +1376,7 @@ int func_62()
     {
         return 0;
     }
-    if (global24 & 0x400000)
+    if (global24 & 0x400000 && yy_ad_ok())  // 1219p: not the Stand Rush's shield press (yy_ad_ok)
     {
         if (WorkModule(0x15, 0x1e00003d))
         {
@@ -7043,7 +7043,7 @@ void func_290()
 void func_291(int arg0)
 {
     float var1;
-    if (arg0 == 0x1)
+    if (arg0 == 0x1 && yy_s4_angled())      // 1219p: no angled forward smash (yy_s4_angled)
     {
         var1 = ControlModuleF(0x4);
         if (MotionModule(0xc, 0x5e) == 0x1 && var1 > WorkModuleF(0, 0x2000038))
@@ -11987,7 +11987,7 @@ void func_601()
     WorkModule(0x1b, 0x1e000062);
     WorkModule(0x1b, 0x1e000063);
     WorkModule(0x1b, 0x1e00003c);
-    if (WorkModule(0x6, 0x1300011b) == 0x1)
+    if (WorkModule(0x6, 0x1300011b) == 0x1 && yy_has_crawl())  // 1219p: no crawl (yy_has_crawl)
     {
         WorkModule(0x1b, 0x1e00002d);
         func_618();
@@ -12387,6 +12387,10 @@ void func_618()
 
 int func_619()
 {
+    if (yy_has_crawl() == 0)
+    {
+        return 0;                           // 1219p: no crawl (SquatF)
+    }
     if (WorkModule(0x15, 0x1e000037))
     {
         if (global31 & 0x400)
@@ -12408,6 +12412,10 @@ void func_620()
 
 int func_621()
 {
+    if (yy_has_crawl() == 0)
+    {
+        return 0;                           // 1219p: no crawl (SquatB)
+    }
     if (WorkModule(0x15, 0x1e000038))
     {
         if (global31 & 0x800)
@@ -36299,10 +36307,10 @@ void func_2241()
     global54 = 0xffffffff;
     global55 = 0xffffffff;
     global33 = 0;
-    global28 = 0;
-    global25 = 0;
-    global27 = 0;
-    global26 = 0;
+    global28 = yy_spec_ok;                  // 1219p: no special in a Stand Rush, from a status's first frame on (yy_spec_ok)
+    global25 = yy_spec_ok;
+    global27 = yy_spec_ok;
+    global26 = yy_spec_ok;
     global37 = 0;
     global11 = func_79;
     global12 = func_80;
@@ -37966,6 +37974,8 @@ int yy_hit_kinds()
 //   first hit 24 frames on) still connects. Jab 1 and the special: as they are.
 // - VAR_23 (yy_chain_shift / frame): + 256 the move hit a hurtbox, + 512 a shield, + 1024 the autocombo is live (attack
 //   held since the jab), + 2048 the move is an autocombo tilt / smash, + 4096 the step asked is the autocombo's.
+//   1219p: + 8192 the move is the autocombo's special (its startup cut: yy_ac_fn_cut); the Stand-off dash attack starts
+//   one as jab 1 does.
 float yy_ac_dmg()
 {
     return 0.4f;
@@ -37974,6 +37984,41 @@ float yy_ac_dmg()
 float yy_ac_kb()
 {
     return 0.5f;
+}
+
+// Request 2026-12-19 (1219p, "make Yuya's autocombo forward smash have 1.5x hitstun from normal and even deal less
+// knockback, as well as make the autocombo neutral special cut a few frames of startup. The special at the end often
+// doesn't connect"): Yuya's own (Stand-off) autocombo smash takes x yy_ac_kb_smash() knockback (0.5 before) and, in its
+// script (body attacks4: VAR_20 == yy_ac_kb_smash() -> LASTHIT_HITSTUN_MUL yy_ac_stun_smash(), tools/yuya_autocombo_acmd.py),
+// x 3.75 hitstun: 0.4 x 3.75 = 1.5 x the smash's own hitstun (1.2 before). The tilt keeps 0.5 / x 2.4. Highway Star's
+// (Stand on) knockback cut is his own (tico.c yy_ac_kb 0.75).
+float yy_ac_kb_smash()
+{
+    return 0.4f;
+}
+
+float yy_ac_stun_smash()
+{
+    return 3.75f;
+}
+
+// the autocombo step's knockback multiplier (VAR_20): ns its step (2 the tilt, 3 the smash)
+float yy_ac_kb_of(int ns)
+{
+    if (ns == 0x3)
+    {
+        return yy_ac_kb_smash();
+    }
+    return yy_ac_kb();
+}
+
+// ... and its neutral special (Stand off, VAR_23 + 8192: yy_chain_shift) comes out this many frames sooner: its
+// release is entered that much later in its clip (yy_fn_release), so the first hit lands 18 frames after the release
+// forward (24 before), 12 up / low (18). Highway Star's footprints are on Yuya's frame (tico.c yy_fp_neutral): theirs
+// too.
+float yy_ac_fn_cut()
+{
+    return 6.0f;
 }
 
 float yy_ac_rate()
@@ -38033,10 +38078,12 @@ void yy_chain_shift(int s)
     int ac;
     int live;
     int kinds;
+    int acsp;
     float mul;
     st = (int)WorkModuleF(0, 0x0f000317);
     step = st % 0x8;
     go = st / 0x20 % 0x8;
+    acsp = 0;
     ch = st / 0x10 % 0x2;
     hit = 0;
     kinds = 0;
@@ -38051,6 +38098,10 @@ void yy_chain_shift(int s)
             ac = 0x1;                       // ... the autocombo's tilt / smash
             live = 0x1;
         }
+        if (st / 0x1000 % 0x2 && ns == 0x4)
+        {
+            acsp = 0x1;                     // ... its special (1219p: its startup cut, yy_ac_fn_cut)
+        }
     }
     else if (ns == step && ns == 0x3 && step == 0x3)
     {
@@ -38062,19 +38113,20 @@ void yy_chain_shift(int s)
     else
     {
         ch = 0;
-        if (s == 0x25)
+        if (s == 0x25 || (s == 0x27 && ns == 0x1))
         {
-            live = 0x1;                     // jab 1: an autocombo can start (attack held, the ground: below)
-        }
+            live = 0x1;                     // jab 1: an autocombo can start (attack held, the ground: below); 1219p:
+        }                                   // the Stand-off dash attack too (step 1, as jab 1: yy_chain_step)
     }
     if (live && (ControlModule(0x2712, 0) == 0 || global18 != 0))
     {
         live = 0;
     }
-    WorkModule(0, (float)(ns + 0x8 * hit + 0x10 * ch + 0x100 * kinds + 0x400 * live + 0x800 * ac), 0x0f000317);
+    WorkModule(0, (float)(ns + 0x8 * hit + 0x10 * ch + 0x100 * kinds + 0x400 * live + 0x800 * ac + 0x2000 * acsp),
+               0x0f000317);
     if (ac)
     {
-        WorkModule(0, yy_ac_kb(), 0x0f000314);
+        WorkModule(0, yy_ac_kb_of(ns), 0x0f000314);   // 1219p: the smash's own (yy_ac_kb_smash)
         yy_chain_share(0x1, 0x1);
     }
     else if (ch && (ns == 0x2 || ns == 0x3))
@@ -38682,6 +38734,20 @@ void yy_s_charge()
         yy_s_ph = 0x2;
         MotionModule(0x4, 1.0f);
     }
+    MotionModule(0x4, yy_s_mh_rate(MotionModuleF(0x1)));   // 1219p: the multihit's frames slower (yy_s_mh_rate)
+}
+
+// Request 2026-12-19 (1219p, "make Stand On side special's multihit segment slightly longer in duration"): Highway
+// Star's rapid hits are on frames 16 - 35 of the pair, its finisher on 38 (tico game specials / hsspecialairs); from 16
+// to 38 the move runs at 0.8 (Yuya's motion here, Highway Star's on it: tico.c yy_s_mh_rate, the same values), so the
+// ten hits take 27.5 frames, not 22, and the move 5.5 frames longer
+float yy_s_mh_rate(float f)
+{
+    if (f > 16.0f - 0.001f && f < 38.0f)
+    {
+        return 0.8f;
+    }
+    return 1.0f;
 }
 
 // down special (0x155), Stand on: "Sniff sniff sniff!" (SPA_S_12): no gravity field (her article), Highway Star's hits
@@ -39102,6 +39168,50 @@ void yy_hi_loop()
 // group 0x1f00000d, Airdodge 0x1e00003d) is off from that press while the button stays held, and after it is let go
 // until the next press (a press that is held again is a new one: it dodges). The buffered old press can't fire after the
 // pause that way. Nothing else is touched: a grounded Stand Rush, the other air moves, the dodge on a fresh press.
+// Request 2026-12-19 (1219p, "Please remove Yuya's leftover crawl and angled forward smashes from Rosalina"): her
+// Squat main turned crawling on (SquatF 0x13 / SquatB 0x14: func_601's "Has Crawl" gate, fighter_param 0x1300011b, and
+// func_619 / func_621, the Squat loops' ways in) and her forward smash picked AttackS4Hi / AttackS4Lw (0x5E / 0x61) by
+// the stick when those motions exist (func_291). Yuya has neither (ASBR): 0 here, the gate and both ways in closed,
+// and the forward smash is always AttackS4S (0x5F), Stand on and off (Stand on maps it to his StandOnAttackS4S).
+int yy_has_crawl()
+{
+    return 0;
+}
+
+int yy_s4_angled()
+{
+    return 0;
+}
+
+// Request 2026-12-19 (1219p, "When doing a Stand Rush in the air, airdodge happens immediately as well"): the group
+// was turned off from the per-frame hook (func_82, before the status runs), but the Stand Rush's end asks Fall
+// (yy_rush_check: func_16(0xe)) and Fall's main turns its air groups back on (func_40: 0x1f00000d among them) and runs
+// its loop at once (func_78), on the same frame: the shield press, still in the buffer (it doesn't age while the World_Stop
+// pause holds the game), came out as the air dodge there. The air dodge's one way in (func_62, every air status' loop)
+// now asks this too: 0 while yy_rush_ad is on (the press is the Stand Rush's: held, or let go and not pressed again).
+// A new press still dodges (the hook puts yy_rush_ad to 0 on it before the status runs).
+int yy_ad_ok()
+{
+    if (yy_rush_ad)
+    {
+        return 0;
+    }
+    return 0x1;
+}
+
+// ... the same for the specials (the transition groups 0x1f000000 / 0x1f00000a this hook turns off, which a status's
+// main turns on again before its loop): every status' special ask goes through func_72(global25 - 28) (side, up, down,
+// neutral; Rosalina's were none: 1), and these now answer 0 while a Stand Rush blocks the specials (yy_specials_frame:
+// yy_rush_on, yy_rush_free() 0 or 2)
+int yy_spec_ok()
+{
+    if (yy_rush_on && yy_rush_free() != 0x1)
+    {
+        return 0;
+    }
+    return 0x1;
+}
+
 void yy_rush_ad_frame()
 {
     int m;
@@ -39545,6 +39655,7 @@ void yy_fn_release()
 {
     int m;
     int t;
+    float cut;
     m = 0x21d;
     if (global32 > yy_fn_stick())
     {
@@ -39563,7 +39674,12 @@ void yy_fn_release()
     {
         t = yy_fn_tap_f() + 0x1;
     }
-    MotionModule(0x2713, yy_fn_clip_hit(m) - 1.0f - yy_fn_first_hit(m) + (float)t);
+    cut = 0;
+    if ((int)WorkModuleF(0, 0x0f000317) / 0x2000 % 0x2)
+    {
+        cut = yy_ac_fn_cut();               // 1219p: the autocombo's: sooner (yy_ac_fn_cut)
+    }
+    MotionModule(0x2713, yy_fn_clip_hit(m) - 1.0f - yy_fn_first_hit(m) + (float)t + cut);
 }
 
 void yy_fn_loop()

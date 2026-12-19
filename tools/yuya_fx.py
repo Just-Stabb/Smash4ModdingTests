@@ -2224,7 +2224,9 @@ def rush_call(c, fk, slot, frame):
     if bone is None or anim is None:
         return acmd.Command(c.ident, [ID_RUSH] + list(c.params[1:]))
     p = fk.rig.world(anim, int(round(frame)))[bone][:3, 3]
-    return C('Graphic_Effect2', ID_RUSH, 0, 0.0, r2(p[1]), r2(p[2]), 0.0, 90.0, 0.0,
+    # 1219p: Terminate 0 places on the world axes (X along the facing, Y up, Z depth: README "Hit effects on the
+    # victim"), so the spine's forward offset (the model's Z) goes in X
+    return C('Graphic_Effect2', ID_RUSH, 0, r2(p[2]), r2(p[1]), 0.0, 0.0, 90.0, 0.0,
              1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)
 
 
@@ -2777,7 +2779,8 @@ def gion_items(rec, pose):
         p = pose.bone_at(fr, bone)
         if p is None:
             continue
-        out.append((fr, [C('Graphic_Effect2', gid, 0, 0.0, r2(p[1] - oy * GION_UNIT), r2(p[2] + ox * GION_UNIT),
+        # (1219p: forward in X, Terminate 0's world axes; it was in Z, the depth)
+        out.append((fr, [C('Graphic_Effect2', gid, 0, r2(p[2] + ox * GION_UNIT), r2(p[1] - oy * GION_UNIT), 0.0,
                            0.0, 90.0, 0.0, scale, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)]))
     return out
 
@@ -2807,7 +2810,7 @@ def rush_rework(cmds, pose, at_frames):
             p = pose.bone_at(at, SPINE1['body'])
             ge = list(body[0].params)
             if p is not None:
-                ge[2:5] = [0.0, r2(p[1]), r2(p[2])]
+                ge[2:5] = [r2(p[2]), r2(p[1]), 0.0]     # 1219p: forward in X (Terminate 0: world axes)
             body[0] = acmd.Command(body[0].ident, ge)
             body += [C('Color_Overlay', *RUSH_OVERLAY), C('Change_Overlay', RUSH_FADE, *(RUSH_OVERLAY[:3] + (0.0,)))]
             out += block([c], body)
