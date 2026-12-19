@@ -2368,9 +2368,9 @@ The textures are ASBR's, transposed and white:
 - **When the effect plays:** ACMD doesn't run during hitlag, so the effect plays on the frame after the hit, when the victim's hitlag ends.
   - From the window's first frame + 1 to its end + 1 (at most 24 frames), every frame runs `Float_Var_Compare(VAR_13, ==, 0) True{ Hit_Check(0, 0, 2) True{ the effects, QUAKE, VAR_13 = 1 } }`.
   - VAR_13 is set to 0 at the window's start.
-  - The effect is placed where the strongest box is that frame, by forward kinematics of the slot's own animation.
+  - The effect is placed where the strongest box is that frame, by forward kinematics of the slot's own animation. 1219o: that box is now only the input; the effect is drawn on the victim (below, "Hit effects on the victim").
   - VAR_13 (0x0F00030D) and VAR_14 (0x0F00030E) are free in both objects' scripts and MSC: body uses VAR_16 - 31, Highway Star VAR_0 - 3.
-- **Body 0x266** (StandOnAttackDashHit; its hits come from MSC on frames 16 - 30): heavy polls on frames 17 - 32, placed at the victim (`Position_Offset_Get(2, 0, 1, VAR_14)` as the forward offset, Y 9.5).
+- **Body 0x266** (StandOnAttackDashHit; its hits come from MSC on frames 16 - 30): heavy polls on frames 17 - 32, placed at the victim (`Position_Offset_Get(2, 0, 1, VAR_14)` as the forward offset, Y 9.5). 1219l: gone (the script is empty; yuya.c `yy_dh_impact` draws the impacts on the fighter hit).
 - **Results:**
   - AttackImpact is gone from both files.
   - Body: 283 polls (L 22, M 68, H 97, rush 96) in 47 scripts.
@@ -2464,7 +2464,7 @@ Everything is plain globals and effect state, with no RNG: deterministic.
     - `4hws01_spa_06` in the two SpecialHi scripts with no hit window (dummy bones; drawn in HsSpecialAirHi / SpecialHi, which have one);
     - the tech rolls' `bas_recovery` (Passive, PassiveStandF / B) and Highway Star's HsJumpAerialF: their slots have no effect script in the file, and hitfx only reworks existing ones.
   - Ids 53 - 55 are untested in game.
-- **The 0x266 polls:** Y is fixed at 9.5, and the forward offset is the victim's.
+- **The 0x266 polls:** (up to 1219k) Y was fixed at 9.5, and the forward offset the victim's; since 1219l drawn by yuya.c.
 - **The distortion:** its strength is Bayonetta's shader constant (CB4[0].x, not known), and `ecmn_normal01`'s mean is not exactly 128 (a slight constant shift).
 - **Foot flames:**
   - Their small turns about X are left out.
@@ -4017,3 +4017,88 @@ The launcher (third hit, 8 %, already an Extra hitbox) on DK, his % before the m
 - The throws' and the command grab's drain in ASBR (their damage blocks' hlthId wasn't decoded); the 0.5 steal is
   picked; the glow around the grabbed fighter is the chest mark.
 - The ring alpha x 1.6 is fitted to the clip.
+
+## Hit effects on the victim (report 2026-12-19; package `yuya_hitfx_on_victim_1219o`)
+
+The report: "many of Yuya and Highway Star's hit effects still happen on their bodies rather than the opponent being
+hit". Every hit effect of both objects (Yuya's and Highway Star's effect.bin: normals, aerials, specials, throws, the
+footprint carriers, Stand on and off) is now drawn on the fighter that was hit. No executable change and no new ACMD
+command: the lookup uses commands the release exe already has (position_vars, got_hit, acmd_vars).
+
+### Cause (from the executable)
+
+- **The axes.** Graphic_Effect2's handler (0x02BDEBAC) passes `Terminate != 0` as EffectModule's place flag (vt +0x4C,
+  through vt +0x54 0x02C2A040). Flag 0 puts the effect at the bone's world position plus the offsets on the world axes
+  (X times the owner's facing, PostureModule vt +0x74; Y up; Z the world depth) and turns it Y +90 x facing. Flag 1 uses
+  the bone's full matrix (Z forward). Vanilla bone-0 calls agree: with Terminate 0 the forward offset is in X, with 1
+  in Z. Every hit poll (`hitfx`) had Terminate 0 with the box's forward offset in Z, so the effect was drawn in the
+  camera's depth, horizontally at Yuya's (or Highway Star's) own origin: on his body, whatever the reach.
+- **The place.** Even along the facing, the strongest box's centre is often on the attacker (a big box, a box on his
+  arm) and says nothing about where the victim is.
+
+### Placement
+
+- Each poll (`hit_poll`) sets the box's centre in world units (forward x along the facing, up; FK of the slot's
+  animation x `BOX_SCALE` 1.15, the model's size) in VAR_14 / VAR_15, CALLs its file's victim script, and draws its
+  effects at `X=VAR_14, Y=VAR_15, Z=0`, Terminate 0 (acmd_vars: variables in Graphic_Effect2's offsets).
+- The victim scripts (no frames, no waits: a CALL returns at once) move VAR_14 / VAR_15 to the victim's body point
+  nearest the box: forward `Vf + clamp(Bf - Vf, -VICTIM_R, VICTIM_R)`, up `Vy + clamp(By - Vy, VICTIM_LO, VICTIM_HI)`
+  (3.5; 2 - 13 above his feet). The box inside him: its centre; beside him: his near side at the box's height.
+  - **YuyaHitFxVictim** (body): `Target_Slot_Get(2)`; the victim's `Position_Offset_Get` RelativeTo 1 (VAR_12 forward,
+    VAR_11 up). Target 2 is the newest record of his attack, else the fighter whose last attacker he is.
+  - **HsHitFxVictim** (Highway Star): Targets 1 / 2 / 12 find nobody from an article (position_vars' find_self matches
+    fighters only), so it asks each player slot 1 - 8 `Got_Hit_Check(slot, When, 513, 13)` (a body hit or a
+    projectile, by this article's owner) and takes that slot's offsets (slot targets work from an article). When 0
+    (since the victim's status began) first, then When 1 (this frame) over it.
+  - Nobody found: the box's centre is kept (along the facing now, not in depth).
+- **Two victims in one frame:** one effect per poll. Yuya: Target 2's fighter. Highway Star: the highest slot hit this
+  frame, else the highest slot hit since his status began.
+- **Multi-hits:** each window's poll fires once per window (VAR_13), as before, on its own victim at that frame.
+- **The frame after hitlag:** unchanged (ACMD doesn't run in hitlag); the victim lookup runs then.
+- **Facing / mirror:** both the box and the victim are read along the attacker's facing (RelativeTo 1 and X x facing),
+  so they turn with him.
+- **Body 0x266** (the Stand-on dash follow-up): its script is empty since 1219l; yuya.c `yy_dh_impact` draws the
+  impacts at the fighter hit (his position variables, chest height 9.5 x size): already on the victim, unchanged.
+- Variables: VAR_11, VAR_12, VAR_14, VAR_15 (and VAR_13, the poll's flag), free in both objects' scripts and MSC
+  (body uses VAR_16 - 31, Highway Star VAR_0 - 3).
+
+### Tools
+
+`tools/yuya_fx.py`: `hit_effect_cmds`, `hit_poll` (its `kind`), `box_world`, `victim_call`, `clamp_into`,
+`victim_offsets`, `victim_place`, `victim_script`, `add_victim_script`, `old_poll_at`, `victim_rework`; `hitfx` adds
+the victim script; `hitfx-victim IN OUT --kind body|tico` reworks an installed file's polls in place (any build's).
+`tools/yuya_fx_test.py`: a mock ACMD interpreter (`Sim`) runs every poll of both files with a victim beside, above and
+below each box, both facings.
+
+### Checks
+
+- `tools/yuya_fx_test.py --bank --hitfx --msc` over the install with this package: 156 ok, 0 failed (new: the polls'
+  structure, the victim scripts, 36 placement cases, every poll of both files: body 236, Highway Star 345, each effect
+  at the victim's nearest point, never at the box's centre outside him, never at the attacker's origin). `--scripts`
+  checks the `scripts` step's output, before `hitfx`: it fails the same on the installed 1219l files.
+- `tools/yuya_msc_test.py`: 588 ok, 0 failed. `tools/yuya_borrow_test.py`: 186 / 0 (with Highway Star's installed game.bin).
+  `tools/hitbox_plane_test.py --vanilla`: 0 failed. `tools/yuya_hs_twinkle.py --check`: 0 ON_FLAG left;
+  `tools/yuya_twinkle_test.py`: 0 failed.
+- Sm4shCommand round trip (SALT): body effect.bin 190 / 190, Highway Star's 57 / 57 byte-identical.
+- Against the installed files: only the polls changed (body 30 scripts, Highway Star 28; the same frames, levels, ink
+  and box centres), plus the one victim script each.
+- `tools/port_check.py` with this package last: 0 errors, 62 warnings, 20 notes (the same as without it).
+
+### Build
+
+    python3 -I tools/yuya_fx.py hitfx-victim INSTALLED/body/effect.bin OUT/body/effect.bin --kind body
+    python3 -I tools/yuya_fx.py hitfx-victim INSTALLED/weapon/tico/effect.bin OUT/tico/effect.bin --kind tico
+    python3 -I tools/yuya_hs_twinkle.py --check OUT/tico/effect.bin
+
+### Unconfirmed / approximated
+
+- Not seen in game. CALL from a weapon's effect agent: no vanilla weapon file uses CALL (fighters' and items' do; the
+  handler looks the hash up in the agent's own table).
+- Got_Hit_Check When 1 is cleared at the victim's motion step after its ACMD, so whether Highway Star's poll sees it
+  depends on the update order (When 0 covers it).
+- The victim's body box (3.5 wide, 2 - 13 up) is one size for every fighter; the victim's own size isn't read.
+- Highway Star's offsets may be scaled by his posture scale if his EffectModule byte +0x1D is set (some weapon inits
+  set it; not checked for Luma's); bone 0's offsets also scale by MotionModule +0xE8 (1.0 at init).
+- TransN (joint 0) is taken as the posture position (moved at a hit frame in one body window, Rosalina's AttackHi3).
+- The same axis mistake (forward offset in Z with Terminate 0) is likely in the onomatopoeia (`gion_items`) and the
+  Stand Rush flash at spine1 (`rush_rework`); not changed here.
