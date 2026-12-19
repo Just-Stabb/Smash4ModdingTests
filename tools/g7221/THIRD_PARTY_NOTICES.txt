@@ -1,0 +1,25 @@
+Third-party code in tools/g7221/
+
+g7221_lib.c, g7221_lib.h, g7221_data.h
+  From vgmstream (https://github.com/vgmstream/vgmstream), src/coding/libs/, branch master fetched 2026-12-19.
+  g7221_lib.c has one changed line (its AES include points at cipher_aes_stub.h); see VENDORED.md.
+  Licence: vgmstream's licence (ISC-style), reproduced in full in LICENSE next to this file:
+
+    Copyright (c) 2008-2025 Adam Gashlin, Fastelbja, Ronny Elfert, bnnm, Christopher Snowhill,
+    NicknineTheEagle, bxaimc, Thealexbarney, CyberBotX, EdnessP, et al
+    (and the portions listed in LICENSE)
+
+    Permission to use, copy, modify, and distribute this software for any purpose with or without fee is
+    hereby granted, provided that the above copyright notice and this permission notice appear in all copies.
+
+    THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE
+    INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+    ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE,
+    DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+    CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+  The decoder reads ITU-T G.722.1 Annex C (Siren14) frames; vgmstream's file notes it was reverse engineered from
+  game executables with information from Polycom's reference decoder.
+
+cipher_aes_stub.h, bnsf2pcm.c
+  Written for this repository (same terms as the rest of the repository).

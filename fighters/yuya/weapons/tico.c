@@ -5368,6 +5368,38 @@ float yy_sr_y(float ty)
     return ty + (yy_sr_ay - ty) * r;
 }
 
+// The down special's runner's footsteps (fighters/yuya/README.md "ASBR sound effects"): ASBR's 4fgm_skl_spa01_bullet
+// plays S_4fgm_walk (its common battle bank's, tools/yuya_asbr_sound.py: row 0x4A4 label 0x27, Rosalina's silent
+// Special_H04) in its search actions (0: running, 7: lost) with repeat 0 / interval 10: taken as "again every 10 skill
+// ticks" (a tick is 1/30 s: yuya_followups_acmd.py), so every yy_fd_walk_every() frames while the runner runs on the
+// ground, the one before stopped first (one at a time). A one-shot, stopped by yy_snd_guard (which runs after the
+// runner, yy_frame) on the first frame the runner doesn't step on the ground: its leap, the catch, its end, a mode
+// cut short, a reset (no PLAY_STATUS sound: his status never ends). Presentation only.
+int yy_fd_walk_every()
+{
+    return 20;
+}
+
+void yy_fd_walk_stop()
+{
+    if (SoundModule(0x271e, 0x4a40027))
+    {
+        SoundModule(0x2714, 0x4a40027);
+    }
+}
+
+void yy_fd_walk()
+{
+    yy_fd_sndon = 0x2;
+    if (yy_fd_snd <= 0)
+    {
+        yy_fd_walk_stop();
+        SoundModule(0x2710, 0x4a40027);
+        yy_fd_snd = yy_fd_walk_every();
+    }
+    yy_fd_snd -= 0x1;
+}
+
 // the per-frame hook (global14)
 // report 2026-12-19 ("Neutral special causes an infinitely whirling Luma sound"): Luma's rapid jab loop
 // snd_se_Chico_Attack100 (0x04A4004B), which his Attack100 sound script (motion 0xB, the Stand-off neutral's low
@@ -5380,6 +5412,14 @@ void yy_snd_guard()
     if (SoundModule(0x271e, 0x4a4004b))
     {
         SoundModule(0x2714, 0x4a4004b);
+    }
+    if (yy_fd_sndon > 0)
+    {
+        yy_fd_sndon -= 0x1;
+        if (yy_fd_sndon == 0)
+        {
+            yy_fd_walk_stop();              // no step on the ground this frame (leap, catch, end, cut short): silent
+        }
     }
 }
 
@@ -6923,6 +6963,8 @@ int yy_fd_lk;               // ... 1: the leap has reached its aim point and mis
 float yy_fd_vx;
 float yy_fd_vy;
 float yy_fd_dist;           // ... distance run
+int yy_fd_snd;              // ... frames to its next footstep sound (yy_fd_walk)
+int yy_fd_sndon;            // ... 2: stepped on the ground this frame (yy_snd_guard counts it down, stops the sound at 0)
 float yy_fd_y0;             // ... its start's height (fallen this far under it: gone)
 float yy_fd_py;             // ... the floor under it this frame (yy_fd_print_y)
 int yy_fd_hit;              // ... 1: the arrival's box is out (yy_fd_strike; cleared by the cling's hold)
@@ -7726,6 +7768,7 @@ void yy_fd_begin()
         yy_fd_air = 0;                      // walks the ground: sent from the air or over a platform, it starts there)
     }
     yy_fd_y0 = yy_fp_y;
+    yy_fd_snd = 0;                          // its first step sound on its first frame on the ground
     if (MotionModule(0x7) != yy_motion)
     {
         func_24(yy_motion, 0, 1.0f);        // no hits of his own: the catch is MSC's
@@ -8083,6 +8126,7 @@ void yy_fd_step()
     }
     else
     {
+        yy_fd_walk();                       // its footsteps while it runs on the ground (ASBR's actions 0 / 7)
         yy_fd_run();
     }
     if (yy_fd_vx > 0.05f || yy_fd_vx < -0.05f)

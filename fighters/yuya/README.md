@@ -829,7 +829,8 @@ effect / sound / expression files decompile and compile back to the same bytes; 
 Previews (`previews/`: the package's game.bin read back, the model posed with the slot's OMO at the hit's first live
 frame): jab, Stand-on forward tilt with Highway Star's box, forward smash, forward air, grab.
 
-**Still approximated.** Common effect / sound timings are Rosalina's (retimed); no Yuya swing sounds or voice; the
+**Still approximated.** Common effect / sound timings are Rosalina's (retimed); no Yuya swing sounds or voice (ASBR's swings since: "ASBR sound
+effects"); the
 smash charge animations are Rosalina's; the result faces are neutral; the 0.4 damage rule and the level knockback are
 mine (ASBR has no Smash knockback); his ASBR stagger hits (most of them, smashes included) are 361 stagger hits here,
 so his Stand-off smashes don't kill early.
@@ -3275,3 +3276,115 @@ sits on its mflr); check_loaded_words 0 ERROR; `tools/diag_yuya_reset4_test.py` 
 **A / B builds** (`tools/yuya_ab_variants.py`, TEST ONLY tico.mscsb): `nomodel` never shows Highway Star (every
 VisibilityModule show made 0), the effects as released; `nofx` shows him, no Stand effects (yy_fx_flash / gion / aura
 empty). `--check` replays the Stand on / off on each. Which one stops the hang says model or effects.
+
+## ASBR sound effects (request 2026-12-19)
+
+"Add his ASBR sound effects." Sound effects only: **ASBR's player bank is voice**. `4fgm01_pl.xfbin` (PL_4fgm01:
+`S_PL_atk*`, `skill_*`, `styleOn / Off`, `hha`, `dmg`, `dead`, `clash` ...) and Highway Star's `S_STA_atk*` are spoken
+lines (voiced runs at 150 - 450 Hz with gliding pitch, split by fricatives: syllables, in their spectrograms), and
+ASBR's sound event tables pair each move's battle SE with one of them. So the two separate cleanly: only ASBR's common
+battle bank (`sound_cpk/PC/battle.xfbin`) is used, and Yuya's voice bank and voice clips are unchanged.
+`tools/yuya_asbr_sound.py` does all of it (package `yuya_asbr_sounds_1219g`, after `yuya_borrowed_moves_1219d`).
+
+### Where each sound and frame comes from
+
+- **Sound event tables** (`4fgm01_ev.xfbin`, `4hws01_ev.xfbin`, the `player/*_ev.bin` chunk: 202-byte records,
+  strings obfuscated `~(c ^ "sndev.xfbin"[j % 11])` then each 4 bytes reversed): the SE name, the anm frame (u16 at
+  +0x2C, 30 fps), the anm, the event `PL_ANM_*`. The event names the clip; a slot whose `yuya_motions.json` entry is
+  that event takes the sound at game frame = sum of anm frames x 2 / rate over the slot's baked rates. Below, "ev N"
+  is the record number.
+- **Skill objects** (`data/spc` `4fgm_skl_*.xml`, `<SoundEffect>`): the side special's bullet, the neutral's release
+  bullets, the down special's footprints (`S_4fgm_walk`, repeat 0, interval 10 ticks; ticks are 1/30 s).
+- **The Stand's toggle**: ASBR's common `S_std_appear` / `S_std_disappear` (by name; his entry event plays
+  `std_appear` as Highway Star comes out).
+- **GUESS**: no ASBR event for the move (the borrowed moves, and the Stand-on dash attack, whose event is voice only):
+  an ASBR swing of the same weight on the frame the move's common swing had.
+- The smashes take their swing on the charge's release (where their hold sound stops), not ASBR's frame 1: ASBR has
+  no charge.
+
+| Script (body sound.bin) | Sound (battle.xfbin) | Game frame | Source |
+|---|---|---|---|
+| Attack11 / Attack12 | S_swing02 | 1 | ev 4fgm01 #9 ATK_5M |
+| AttackLw3 | S_swing02 | 1 | ev #15 ATK_2M |
+| AttackS4 | S_2jsp_swing3 | 7 | release (ev #11 ATK_5H) |
+| AttackLw4 | S_swing06 | 10 | release (ev #17 ATK_2H) |
+| AttackAirN / F / Lw | S_swing01 / S_swing06 / S_swing02 | 1 / 4 / 2 | ev #19 / #23 / #21 |
+| AttackS3, AttackHi3 | S_swing01, S_swing04 (in place of 0x6E) | 5, 8 | GUESS (Little Mac's / Bayonetta's) |
+| AttackHi4, AttackAirB, AttackAirHi | S_swing06, S_swing06, S_swing02 (in place of 0x6F) | 8, 7, 16 | GUESS (Fox's / DK's / Falcon's) |
+| Catch / CatchDash / CatchTurn | S_swing01 (common grab 0x6C and its stop dropped) | 1 | ev #25 / #25 / #29 |
+| EscapeF / B, Passive, PassiveStandF / B | S_swing10 | 2 | ev #2 / #3 / #5 |
+| SpecialHi | S_std_swing03 | 8 | ev #34 SPA_04 |
+| SpecialLw / SpecialAirLw | S_swing02 | 3 | ev #31 SPA_01 |
+| SpecialS / SpecialAirS | S_6jln_string3 | 23 | skill 4fgm_skl_spa02_bullet (sent on frame 23) |
+| SpecialNChargeStart / SpecialNReturn / SpecialAirNChargeStart | S_std_swing03 | 8 / 12 / 8 | skill spa03 bullets (spawned at anm 2) |
+| Final / FinalAir (new scripts) | S_change, S_6elm_swing, S_6jln_string3 | 30, 96, 118 | ev #42 / #45 / #44 HHA_01 |
+| StandOnAttack11 | S_std_swing04 | 1 | ev 4hws01 #0 ATK_S_5L |
+| StandOnAttackS3S / Lw3 | S_std_swing01 | 2 / 1 | ev #2 / #8 |
+| StandOnAttackS4S / Lw4 | S_std_swing03 | 7 / 10 | release (ev #4 / #10) |
+| StandOnAttackAirF | S_std_swing01, S_std_swing04 | 2, 20 | ev #14, #15 |
+| StandOnAttackAirLw / AirN | S_std_swing03 / S_std_swing04 | 2 / 1 | ev #17 / #12 |
+| StandOnAttackAirHi | S_std_swing04 (in place of 0x6E) | 4 | GUESS (ZSS's up air) |
+| StandOnAttackDash | S_std_swing01 | 1 | GUESS (ev SPA_S_15 is voice only) |
+| StandOnAttackHi3 / Hi4 / AirB | S_std_swing01 / S_std_swing03 / S_std_swing03 | 10 / 20 / 14 | GUESS (Peach's / Ganondorf's / Ganondorf's); Hi4 keeps its stop of 0x11C at 11 |
+| StandOnSpecialS / AirS | S_6elm_swing | 10 | ev #20 SPA_S_10 |
+| StandOnSpecialHi / AirHi | S_std_swing05 | 13 | ev #21 SPA_S_11 |
+| StandOnSpecialLw / AirLw | S_swing10, S_std_swing03 | 3, 15 | ev #22, #23 SPA_S_12 |
+| StandOnSpecialN / AirN | S_std_swing04 | 12 | ev #25 SPA_S_13 |
+| StandOnSpecialNHit | S_std_swing03, S_energy x 3 | 2, 52 / 76 / 100 | ev #27 - #30 SPA_S_14 |
+| StandOnAttackDashHit | S_change | 0 | ev #32 SPA_S_16 |
+
+Highway Star's sounds are on Yuya's StandOn body scripts (as the borrowed moves' are): his motion follow can skip a
+restart of his script, and his status is pinned (README "The endless whirl"), so nothing is added to tico's
+sound.bin; it only loses Luma's swings on the motions he plays beside the StandOn moves (`LUMA_SWINGS`: 0x48 - 0x4E and
+the side special's 0x32 x 3). The checks keep tico one-shot only (no Transient, no loop), `yy_snd_guard` and W18 as
+they were.
+
+**MSC** (the sounds no script frame can carry):
+- `yuya.c yy_snd_stand()`: `S_std_appear` (0x4A40028) / `S_std_disappear` (0x4A4002A) on both toggles
+  (`yy_toggle_step`, `yy_air_step`). The other ways the Stand goes away (KO, being hit, the end of a Stand attack,
+  `ME_STAND_DISAPPEARANCE`) stay silent.
+- `weapons/tico.c yy_fd_walk()`: the footprints' `S_4fgm_walk` (0x4A40027) every `yy_fd_walk_every()` = 20 frames
+  (10 ticks) while they run on the ground (`yy_fd_step`'s ground branch), the last one stopped (0x2714) by
+  `yy_snd_guard` on the first frame it isn't renewed (the leap's first frame, or the footprints ending).
+
+### The bank and the levels
+
+17 of Rosalina's silent 624-byte (0.02 s) placeholder tones in `snd_se_Yuya.nus3bank` (smash_H02 - S05, Special_H02 -
+L02; nothing of hers plays them) get the sounds in place (`lucario_spiritbomb_sound`'s swap): labels, bank id, tone
+order and soundlabeltable unchanged; the tool asserts each label's tone is the named placeholder and used once.
+Labels 0x16 - 0x2A of row 0x4A4. Each sound: decoded with `tools/g7221` (vgmstream's G.722.1 Annex C decoder,
+`VENDORED.md`; built with cc), mono, peak -0.5 dBFS, DSP-ADPCM (28 - 53 dB SNR against the decode), its tone volume =
+target - its loudness (RMS of the 50 ms windows over a tenth of the loudest). Targets come from Rosalina's tones of the
+same use measured the same way (loudness + volume): swing_s / m -20.6 / -20.1, swing_l -18.0, Escape -19.3,
+smash_S01 / H01 / L01 -13.0 / -16.8 / -15.1, Special_S01 / S02 -21.5 / -21.1, Special_L01 -20.0, Appear01 -21.8,
+AttackAir_N01 -18.5. Light swings -20.5, heavy -18 to -19.5, `2jsp_swing3` -16.5, the toggle -20, the footprints'
+steps -24. Every tone's loudness + volume comes out at its target.
+
+### Not done / guessed
+
+- Hit sounds: still the hitboxes' (game.bin, being changed by the hitbox fix).
+- Voice, code-played PL sounds: unchanged (asked for SE only).
+- Footsteps / landings: ASBR has no shoe type for him; `S_4fgm_warp`, the entry's `std_appear`, the air recovery /
+  step / body-fall events: not placed.
+- The guesses above; the footprints' interval read as 10 ticks of 2 frames (20 frames).
+
+### Checks
+
+- `python3 -I tools/yuya_asbr_sound.py check ...`: the three files as built (deterministic);
+  `tools/yuya_hs_sound.py --check` on the tico sound.bin: as written.
+- `tools/yuya_msc_test.py`: 519 ok, 0 failed (new: the ground toggle's and the air switch's sounds; the footprints'
+  steps on frames 1 and 21, each stopped before the next and the last on the leap's first frame).
+- `tools/msc_stack_check.py`: 0 problems (yuya 2467 scripts, tico 483; globals 112 / 128).
+- `tools/yuya_fx_test.py --hitfx`: 97 ok, 0 failed. `tools/yuya_borrow_test.py`: 177 checks, 0 failed (its sound
+  check now takes the common swings or ASBR's).
+- Sm4shCommand (SALT as in the tree): every script of the new body (249) and tico (33) sound.bin decompiles and
+  compiles back to the same bytes, and the files export byte-identical.
+- `tools/port_check.py` over the full install with the package: 0 errors, 62 warnings, 20 notes (as before).
+
+### Build
+
+    python3 -I tools/yuya_asbr_sound.py build BATTLE_XFBIN FIGHTER_DIR SOUNDLABELTABLE OUT --previews PREVIEWS
+    python3 -I tools/yuya_asbr_sound.py check BATTLE_XFBIN FIGHTER_DIR SOUNDLABELTABLE OUT
+
+FIGHTER_DIR is fighter/yuya as installed before this step: it runs after `yuya_borrow.py scripts` and
+`yuya_hs_sound.py`. The MSC is built from `fighters/yuya/yuya.c` and `weapons/tico.c` as usual.
