@@ -34980,13 +34980,20 @@ static void TestOverlayQuiet0226()
 					std::ifstream f(e.path());
 					bats[e.path().filename().string()] = std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 				}
-		size_t marked = 0, viaOther = 0;
+		size_t marked = 0, viaOther = 0, asNormal = 0;
 		std::vector<std::string> bad;
 		for (const auto& [name, text] : bats)
 		{
 			if (text.find("set CEMU_SMASH4_PROBE2_OFF=1") != std::string::npos)
 			{
 				marked++;
+				continue;
+			}
+			// a bat that plays as normal on purpose (R234: the input delay compared on normal play's settings) says so, and sets no
+			// marker: its run is normal play's, the debug text off
+			if (text.find("rem 0226: played as normal") != std::string::npos && text.find("CEMU_SMASH4_PROBE2_OFF=") == std::string::npos)
+			{
+				asNormal++;
 				continue;
 			}
 			bool other = false;
@@ -35004,7 +35011,7 @@ static void TestOverlayQuiet0226()
 			bats.count("F6_host_steam.bat"));
 		printf("0226: the on-screen debug text: normal play draws none (each logged as an [osd] line), a bat's run (environment or a Steam bat's "
 			"file) and CEMU_SMASH4_OVERLAY=on draw it, =off hides it; the player's messages drawn always; %zu bats with the marker, %zu "
-			"through one that has it\n", marked, viaOther);
+			"through one that has it, %zu played as normal on purpose (R234)\n", marked, viaOther, asNormal);
 	}
 
 	// back as the tests before found it
@@ -36270,6 +36277,118 @@ static void TestEdgeHitches0231()
 	printf("0231: the slow-pass diagnostic's lines\n");
 }
 
+// 0234: the AX hold's stall breaker (Cemu-Poyo's SKIP_DSP stall breaker): HoldAudio holds AX frames in a re-run frame until it has run
+// CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS, then lets them through until the next re-run frame starts; off with the hold off (the default)
+static void TestHoldAudio0234()
+{
+	const std::string logPath = ActiveSettings::GetUserDataPath("rbtest_0234_hold_audio.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(logPath, std::ios::out | std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(logPath);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto count = [&](const std::string& what) {
+		const std::string t = logText();
+		size_t n = 0;
+		for (size_t at = t.find(what); at != std::string::npos; at = t.find(what, at + 1))
+			n++;
+		return n;
+	};
+	const bool rerun0 = s_rbRerun, hold0 = s_rbHoldAudio;
+	const uint32 max0 = s_rbHaMaxMs;
+	const uint64 frame0 = s_frame;
+	s_rbHaTrips = 0; s_rbHaTripsAll = 0; s_rbHaThrough = 0; s_rbHaThroughAll = 0; s_rbHaHeldCalls = 0; s_rbHaWorstNs = 0;
+	s_frame = 100;
+	auto age = [](sint64 ms) { s_rbHaFrameNs.store(NowNs() - ms * 1'000'000); };
+
+	// the hold off (the default): never held, nothing counted, in a re-run or not
+	s_rbHoldAudio = false;
+	s_rbHaMaxMs = 20;
+	s_rbRerun = true;
+	RbHaFrameStart();
+	CHECK(!HoldAudio());
+	age(500);
+	CHECK(!HoldAudio());
+	s_rbRerun = false;
+	CHECK(!HoldAudio());
+	CHECK(s_rbHaHeldCalls.load() == 0 && s_rbHaThrough.load() == 0 && s_rbHaTrips.load() == 0);
+	RbHaLog("every 600 frames:");
+	CHECK(count("0234: the AX hold (") == 0);         // no line with the hold off
+
+	// the hold on, a live pass: not held
+	s_rbHoldAudio = true;
+	CHECK(!HoldAudio());
+
+	// the hold on, a re-run frame: held while it is young
+	s_rbRerun = true;
+	RbHaFrameStart();
+	CHECK(HoldAudio());
+	age(10);
+	CHECK(HoldAudio());
+	CHECK(s_rbHaHeldCalls.load() == 2 && s_rbHaThrough.load() == 0);
+	// ... let through once it has run 20 ms (a stalled frame), counted once per frame, every call let through
+	age(25);
+	CHECK(!HoldAudio());
+	CHECK(!HoldAudio());
+	CHECK(!HoldAudio());
+	CHECK(s_rbHaTrips.load() == 1 && s_rbHaThrough.load() == 3);
+	CHECK(s_rbHaWorstNs.load() >= 25'000'000);
+	CHECK(count("[rb] 0234: the AX hold let through: re-run frame 101 has run") == 1);
+	// the next re-run frame starts: held again
+	s_frame++;
+	RbHaFrameStart();
+	CHECK(HoldAudio());
+	age(40);
+	CHECK(!HoldAudio());
+	CHECK(s_rbHaTrips.load() == 2 && s_rbHaThrough.load() == 4);
+	CHECK(count("[rb] 0234: the AX hold let through: re-run frame 102") == 1);
+	// the batch ends: never held
+	s_rbRerun = false;
+	CHECK(!HoldAudio());
+	CHECK(s_rbHaThrough.load() == 4);
+
+	// the 600-frame line, then the totals carried
+	RbHaLog("every 600 frames:");
+	CHECK(count("[rb] every 600 frames: session") == 1);
+	CHECK(count("0234: the AX hold (CEMU_SMASH4_RB_HOLD_AUDIO=1, let through after 20 ms): AX update calls held 3; re-run frames let through 2 (4 calls") == 1);
+	CHECK(s_rbHaTripsAll.load() == 2 && s_rbHaThroughAll.load() == 4 && s_rbHaTrips.load() == 0 && s_rbHaThrough.load() == 0);
+
+	// CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS=0: the hold without a limit (as before 0234)
+	s_rbHaMaxMs = 0;
+	s_rbRerun = true;
+	RbHaFrameStart();
+	age(5000);
+	CHECK(HoldAudio());
+	CHECK(s_rbHaThrough.load() == 0 && s_rbHaTrips.load() == 0);
+	RbHaLog("end of");
+	CHECK(count("no limit: CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS=0") == 1);
+
+	// the log's rule: the first 8 let-throughs, then powers of two
+	s_rbHaMaxMs = 20;
+	s_rbHaTrips = 0; s_rbHaTripsAll = 0;
+	const size_t lines0 = count("[rb] 0234: the AX hold let through");
+	for (int i = 0; i < 20; i++)
+	{
+		s_frame++;
+		RbHaFrameStart();
+		age(30);
+		CHECK(!HoldAudio());
+	}
+	CHECK(s_rbHaTrips.load() == 20);
+	CHECK(count("[rb] 0234: the AX hold let through") - lines0 == 9); // 1 - 8 and 16
+
+	s_rbRerun = rerun0;
+	s_rbHoldAudio = hold0;
+	s_rbHaMaxMs = max0;
+	s_frame = frame0;
+	s_rbHaTrips = 0; s_rbHaTripsAll = 0; s_rbHaThrough = 0; s_rbHaThroughAll = 0; s_rbHaHeldCalls = 0; s_rbHaWorstNs = 0;
+	s_log.close();
+	printf("0234: the AX hold's stall breaker (held in a young re-run frame, let through after 20 ms until the next, off with the hold off or a limit of 0)\n");
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -36898,6 +37017,7 @@ int main()
 	TestLoopTop0229();                                   // 0229
 	TestSuddenDeathNet0230();                            // 0230
 	TestEdgeHitches0231();                               // 0231
+	TestHoldAudio0234();                                 // 0234
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

@@ -14,6 +14,7 @@ rem you): this bat fixes the delay for that start (CEMU_SMASH4_NET_DELAY, and th
 rem started from Steam). Your own Delay box setting is put back when Cemu closes. Put this file in the same folder as Cemu.exe (the
 rem build with patches 0101 to 0233 or later) on both PCs and double-click it. The logs are copied as R234H_... (the room's host)
 rem or R234J_... (the player who joins) and zipped for you to send; the originals stay where normal play keeps them.
+rem 0226: played as normal: this bat doesn't set CEMU_SMASH4_PROBE2_OFF, so the on-screen debug text stays off as in normal play
 setlocal
 cd /d "%~dp0"
 if not exist "Cemu.exe" (
