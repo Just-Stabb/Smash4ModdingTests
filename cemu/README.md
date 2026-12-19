@@ -4,10 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0235 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0236 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
-  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143, and run 86's crash family's fix (run 72's draw path by default for host / join, NU's command manager's update nodes retired once, the faces' measurement at the DMA'd block), 0144, and run 88's countdown without lockstep (the start held until a stable round trip and agreed, the auto delay decided there), 0145, and run 89's N13C crash fix (the effect manager's end marker kept off the pending display lists, the GPU's indirect buffers checked, the GPU waits bounded), 0146, and the friend kit for run 91 (two PCs over a VPN: each side's own controller, the results screen confirming only the local player, the hello's exe and mod files check, run 90's bad GPU call cut at its list's end), 0147; 0148 - 0227 each in its own section below; and two optimizations ported from Cemu-Poyo (`AlephZeroChill/Cemu-Poyo`, MPL 2.0, credited in `THIRD_PARTY_NOTICES.txt`): more of a re-run pass's draw side skipped, 0228, and the main loop's loop-top order, 0229; and R229 run 3's fix for Sudden Death's lost effects (0182's net at a session's start skipped when the battle carries on), 0230; and the stutter at a match's start and end with the slow-pass diagnostic, 0231; and a player who leaves never hanging the other PC, 0232; and the game paced at an even 60 a second on any refresh rate, 0233; and Cemu-Poyo's AX hold stall breaker, 0234; and Mii Fighters the same on both PCs in a room's rollback battle, 0235).
+  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143, and run 86's crash family's fix (run 72's draw path by default for host / join, NU's command manager's update nodes retired once, the faces' measurement at the DMA'd block), 0144, and run 88's countdown without lockstep (the start held until a stable round trip and agreed, the auto delay decided there), 0145, and run 89's N13C crash fix (the effect manager's end marker kept off the pending display lists, the GPU's indirect buffers checked, the GPU waits bounded), 0146, and the friend kit for run 91 (two PCs over a VPN: each side's own controller, the results screen confirming only the local player, the hello's exe and mod files check, run 90's bad GPU call cut at its list's end), 0147; 0148 - 0227 each in its own section below; and two optimizations ported from Cemu-Poyo (`AlephZeroChill/Cemu-Poyo`, MPL 2.0, credited in `THIRD_PARTY_NOTICES.txt`): more of a re-run pass's draw side skipped, 0228, and the main loop's loop-top order, 0229; and R229 run 3's fix for Sudden Death's lost effects (0182's net at a session's start skipped when the battle carries on), 0230; and the stutter at a match's start and end with the slow-pass diagnostic, 0231; and a player who leaves never hanging the other PC, 0232; and the game paced at an even 60 a second on any refresh rate, 0233; and Cemu-Poyo's AX hold stall breaker, 0234; and Mii Fighters the same on both PCs in a room's rollback battle, 0235; and Smash 4 forced onto the single-core recompiler, the two PCs' setups compared in the room before any match and a match whose rollback can't run on one PC ended on both, 0236).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -57,6 +57,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0233-smash4-pace-any-refresh.patch` | The user: "Can you fix the refresh rate issue?" Cemu's emulated vsync came from its own 60.12 Hz timer (VSync off / double / triple buffering: LatteTiming_HandleTimedVsync) or, with "match emulated display", from a ladder over the display's vblanks (LatteTiming_NotifyHostVSync: a vblank at least 16.63 ms after the last step), which on R229's 160 Hz display made frames 12.5 / 18.75 ms apart (never 16.7; 120 Hz: a short 8.3 ms frame every ~250) and queued frames in fifo without a limit. 0233 (`CEMU_SMASH4_PACE`: `auto` the default, `timer`, `display` = 0232's) paces Smash 4 in all play, not only netplay (0186's clock widened, its new `Smash4Pace.h`): Cemu's vblank thread is started whatever the VSync setting and measures the display (120 intervals at the game's start, again when the refresh moves 1 % or the window goes to another monitor); a refresh within 0.25 % of 60 / 120 / 180 / 240 Hz locks the clock to every Nth vblank (a phase lock), anything else (144, 160, 165, a variable refresh, no vblanks) gets a steady 60.000 Hz timer with absolute deadlines (no drift; a stall skips the missed frames, no burst). The present mode: mailbox when offered, else fifo with a present waiting for the one before it (one frame in flight); Cemu's VSync off keeps immediate; netplay keeps 0212's choice, `CEMU_SMASH4_VSYNC` 0143's. `[pace] 0233:` lines (the source and why, every 600 emulated vsyncs in normal play too) and `Smash 4 (0233)` in Cemu's log. Host-side only: nothing in the snapshot, no game code word hooked, no wire or hello change |
 | `patches/0234-smash4-hold-audio-stall-breaker.patch` | Ported from Cemu-Poyo's SKIP_DSP stall breaker (MPL 2.0, commit a5ace5d; credited in `THIRD_PARTY_NOTICES.txt`). With the AX hold on (`CEMU_SMASH4_RB_HOLD_AUDIO=1`, a test setting, off by default since 0008), a re-run frame that has run `CEMU_SMASH4_RB_HOLD_AUDIO_MAX_MS` (20 ms: a vsync and an AX period; `0` = no limit, as before) gets AX frames until it ends, so a step waiting for one can't hang the batch. With the hold off (the default) nothing changes. `[rb] 0234:` at the install (and in normal play: "nothing to break"), a line per let-through (the first 8, then powers of two) and a 600-frame line with the hold on. Host-side only: no snapshot, game word, wire or hello change. Cemu-Poyo's 50956fc (aborting a restore's abandoned GPU draws) and 23e2293 (thread / alarm graveyards) were looked at and not ported: see 0234's section |
 | `patches/0235-smash4-room-mii-fighters.patch` | The user: "Can you add Mii compatibility to Rollback?" ("if a Mii Fighter is picked in rollback there's a desync on frame 1"). A Mii Fighter's PLAYERINFO entry takes its Mii from this console's own Mii table ([0x102F7350], 0x03012D34 -> 0x033F7F14); the game's own copy of the other station's Mii needs FFL (0x029E9188 -> 0x0377DC00), which never starts in Cemu (no FFLResHigh.dat), so each PC built the other player's Mii Fighter from its own stale entry. Now each PC sends its own player's PLAYERINFO entry ('F' on the room link, in the waiting stage and right before 'S' / 's'); at M1 (phase 9's enter) and the input copy (P1) the other player's Mii Fighter's PLAYERINFO +0x168 - +0x29F (the Mii, id, equipment, specials, custom stats) and the table's entry for its id become its own PC's. A fighter kind that differs: nothing written (a WARNING). This PC's own data put back when the battle ends; the save is never written. No hook (45 code words checked, all or none), nothing in a battle frame: no input delay. No online files needed. `CEMU_SMASH4_ROOM_MII`: `owner` (the default), `game` (as before). `[rm] 0235` lines (the install, each 'F' sent / taken, each match's Mii Fighters, the restore) and a summary line |
+| `patches/0236-smash4-room-check-cpu-mode.patch` | The user, after a field run whose two PCs never got into a match (the guest's own game profile said Multi-core recompiler: its battle ran locally while the host waited for its hello; their mod files and graphic packs differed too): "Force and warn". Cemu runs Smash 4 (USA / EUR / JPN) with the single-core recompiler whatever the game profile says (`ActiveSettings::GetCPUMode`, `Smash4CpuMode.h`; `CEMU_SMASH4_CPU_MODE=profile` keeps the profile's; logged once). In a room the two PCs exchange a room check (`'V'` on the room link: the CPU mode, whether rollback can run, the build, 0147's hashes, the packs, the netplay settings) and each shows what a match would refuse in plain words ("Room: Before you play: ...", again every 10 s until fixed or the room is left). A PC whose rollback can't run in a room match says so at once (`'v'`): the other PC's session is asked to end (0190's Abort) or never starts, both play the battle alone with the reason on screen (no hang). An older build drops both (nothing shown). `CEMU_SMASH4_ROOM_CHECK=off` turns it off. Also a fix to the agreement found in 0236's testing (0158's Sudden Death session on a PC whose hello the other PC's still-open match link answered: the hello sent again, `HELLO_NUDGE_MS`). No hook, no game word, nothing in a battle frame |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -12759,6 +12760,168 @@ Not verified (needs the game): a room match with a Mii Fighter on each PC (and o
 G lines / `[det]`), both PCs show the same Mii and size for each player, the `[rm] 0235` lines above on both sides, the restore line
 after the results, and the select's own Mii Fighter unchanged afterwards (the save untouched). Also a rematch with a different Mii
 Fighter, and a Mii Fighter against a non-Mii fighter.
+
+### 0236: Smash 4 on the single-core recompiler, the room's check before any match (`CEMU_SMASH4_CPU_MODE`, `CEMU_SMASH4_ROOM_CHECK`; the user: "Force and warn")
+
+The field run (two PCs in a With Friends room; the user: "we could never get into a match"; the logs of both sides): the guest's own
+game profile said Multi-core recompiler, so at each room match its `Rb_SessionInit` logged "rollback OFF for this session: it needs the
+single-core recompiler" and its battle ran locally ("the rollback session isn't running: no netplay this battle, the pads are live"),
+while the host's session waited for the guest's hello on the battle channel, which never came, until the guest left the room. Neither
+screen said why. The two PCs' game files differed too: the guest's Extended Memory graphic pack had a content folder (12181 files under
+`/vol/content/patch`, 1410 of them from graphic packs, against the host's 10781; the code folder's other files 7 against 5). Only a
+match's own hello would have refused that, at the match. Asked what to do, the user chose "Force and warn". Constraints: nothing added
+to a match's frames (delay as low as possible), no online files to dump, no Nintendo or Pretendo servers.
+
+What was read (29f2f1f + 0101 - 0235):
+- **The CPU mode.** `ActiveSettings::GetCPUMode()` is the game profile's `cpuMode` (the default profiles for 0005000010144f00 /
+  10145000 say Singlecore-Recompiler; a user's own profile wins): Auto gives the multi-core recompiler on 4 physical cores or more, and
+  Dual-core reads as multi-core. Its readers: `PPCRecompiler_init` (in `PrepareForegroundTitle`, once `LoadAndMountForegroundTitle`
+  has set the title id and `gameProfile_load` has run), `_LaunchTitleThread` (`OSSchedulerBegin(3)` for multi-core), the log's
+  `CPU-Mode:` line, and the probe (0105's `Rb_SessionInit`, 0003's install line, the attribution). Every reader goes through
+  `GetCPUMode`, so forcing it there forces all of them before the guest's threads start. The command line's `--force-interpreter` /
+  `--force-multicore-interpreter` are read separately in CafeSystem and are left alone (a debugging switch passed on purpose).
+- **What can make rollback refuse to run on one PC.** In `Rb_SessionInit`'s order: the CPU mode; one scene step per pass
+  (`CEMU_SMASH4_ONE_STEP`); the snapshot's core regions (0151: MEM2's layout); the mirror's host memory. Before that, the probe's own
+  conditions: determinism (`s_detOn`), the rollback netplay set up, the room's match hooks (0189). Only the mirror's memory and the regions
+  are first known at the battle's first frame.
+- **The room link (0183)** is reliable and ordered (CH_ROOM on the room's iroh connection). `RbFp7Pump` dispatches its messages by their
+  first byte. An unknown letter only bumps a bad-message count, so an older build drops new letters (0235's `'F'` relies on the same).
+- **The hang.** The PC that can't run rollback never starts its GekkoNet session. The other PC's session waits in its agreement for a
+  hello that never comes. 0232's peer-gone applies only once the other PC was heard, and 0190's `Session::Abort` ends the agreement wait
+  at once but is forgotten by a later `Start`.
+
+The rule:
+- **Forced.** The foreground title is Smash 4 (USA 0005000010144F00, EUR 0005000010145000, JPN 0005000010110E00): Cemu runs the
+  single-core recompiler whatever the profile or Auto gives (`Smash4CpuMode::Resolve`, header-only; `ActiveSettings::GetCPUMode` calls
+  it). Other titles: untouched. Opt-out: `CEMU_SMASH4_CPU_MODE=profile` (the environment, else `smash4_rollback.ini` as Cemu started):
+  the profile's mode, logged with a WARNING when it isn't the single-core recompiler.
+- **The room check (`'V'`).** `[0]` 'V', `[1]` the version 1, then `key=value` lines:
+  - the CPU mode as Cemu runs the game, whether it was forced, the opt-out;
+  - `rb=ok|no` and `rbwhy`: what to do, in the sender's words (the conditions above that are known before a battle);
+  - the builds (the hello's `patches` / `build` / `~build`, GekkoNet's commit);
+  - 0147's hashes once its thread is done (`exe`, `files`, `~code`, the file counts);
+  - 0151's MEM2 and graphic packs (`mem2`, `gpacks`, `~gpacks_all` with each pack's flags);
+  - the netplay settings a match's hello compares (window, input, tag, late, countdown, looptop, pads).
+
+  It's sent when the room link comes up, again when it changes (looked at every second: the hashes come later) and after the other PC's
+  Cemu restarts. Each PC compares the two (`Smash4Net::RoomCheckCompare`, only the keys both PCs sent) while both are in one room
+  (`RbFp7Together`). Anything a match would refuse, or a PC that can't run rollback, is shown in plain words through 0226's
+  always-drawn path ("Room: Before you play: ..."), wrapped at 92 columns. It's shown again every 10 s until it's fixed (the other PC's
+  new `'V'`: "the other player's setup matches yours now: ready to play") or the room is left. The code folder's other files alone (a US
+  against an EU dump) and the resolution presets are logged only.
+- **A match that can't run on one PC (`'v'`).** `[0]` 'v', `[1]` 1, `[2, 6)` the room match's index, then the reason. The PC that can't
+  run rollback sends it at the match's mark (M1, `RmmEnter9`'s end) or when its `Rb_SessionInit` fails at the battle's first frame. The
+  other PC, on the room link's thread:
+  - when it has marked that match: its session is asked to end (0190's `Session::Abort`), so its agreement wait ends at once;
+  - before its session starts (`RbNetBoundary`): the session isn't started at all;
+  - a `'v'` that comes during the `Start`: the Abort right after it.
+
+  Both PCs then end the battle's netplay: each plays the battle alone (the other player's stand-in idle), the results are armed (0147:
+  the other player's results panel confirms itself), and the reason is on screen (0177's notice). There is no refusal's R1 (0200: an
+  asked end isn't a refusal), so the room stays.
+- No hook, no game word read or written, nothing in a battle frame, no new snapshot data. The protocol list stays `0101-0206` and the
+  hellos are unchanged: an older build connects as before, drops `'V'` / `'v'` (nothing shown: the 0236 PC logs one line after 5 s), and a
+  match against it still hangs as before 0236.
+- `CEMU_SMASH4_ROOM_CHECK`: `on` (the default) / `off` (nothing sent, compared or ended: 0235's behaviour).
+
+A fix to the agreement, found while testing 0236 (not caused by it: the store test's two-process Sudden Death case, 0158's, failed 3 of
+40 runs on 0235 and 3 of 40 on 0236 before this fix, 0 of 40 after):
+- **What was read.** In the failing runs the host said "GekkoNet's session didn't start in 8 s" and the guest "no agreement ... nothing
+  from 127.0.0.1:P yet (the hello sent 1 times)". The Sudden Death session starts at once after the match's on the host, while the guest
+  (300 ms behind in the test; a few frames in a real match) still runs the match's session on the same port. The host's new link sends
+  its hello and descriptor to that port. The guest's old link (`Link::Impl::OnText`) answers them (`'h'` / `'d'`: the same texts as the
+  match's), so the host's new link stops sending them (it sends until acknowledged, every 100 ms). The guest's new link then gets the
+  host's acknowledgement of its own hello but never the host's hello, and waits until its 8 s barrier. Inferred, not seen: a link over
+  the room's iroh channel (CH_BATTLE) would do the same.
+- **The rule** (`Smash4Net.cpp`'s Link, no new message or text, so an older build answers as before):
+  - a link whose hello was acknowledged but which has no hello from the other side `HELLO_NUDGE_MS` (300 ms) later sends its hello
+    again, every 300 ms;
+  - a link that gets the other side's same hello again after agreeing to it sends its own hello and descriptor again, at most every
+    300 ms.
+
+  Normal agreements send nothing extra (each side's hello comes within ~100 ms of its acknowledgement). `LinkStats` counts both
+  (`helloNudges`, `helloEchoes`).
+
+What a player sees (the field run's PCs, the host's screen):
+
+```
+Room: Before you play: Your game files differ from the other player's: the mod files
+  (/vol/content/patch: here 10781 files, there 12181 files, 1410 of them from graphic
+  packs); the graphic pack 'Extended Memory' differs (theirs replaces game files); also the
+  code folder's other files (here 5 files, there 7). Install the same mod pack and the same
+  graphic packs on both PCs (copy the host's modpack graphic pack folder to the other PC,
+  deleting the old copy first).
+```
+
+and, with a PC on the multi-core recompiler (`CEMU_SMASH4_CPU_MODE=profile`), on the other PC: "Room: Before you play: The other
+player's Cemu can't run rollback: the CPU mode is Multi-core recompiler (CEMU_SMASH4_CPU_MODE=profile keeps the game profile's): set CPU
+mode to Single-core recompiler (right-click the game in Cemu's list, Edit game profile), or remove CEMU_SMASH4_CPU_MODE=profile, and
+restart Cemu." The exe, the build, MEM2 and the packs that change memory or code, and the netplay settings each have their own sentence.
+
+Logs (normal play):
+- Cemu's log: `[net] 0236: CPU mode forced to single-core recompiler (the profile said Multi-core recompiler (the game profile's
+  cpuMode); ...)` once per title, and the `CPU-Mode: ...` line ends `(patch 0236: forced for Smash 4; the profile said Multi-core
+  recompiler)`. The probe log repeats the first line at its install.
+- `[net] 0236: the room check on: this PC's CPU mode (Single-core recompiler, forced by 0236: the profile said ...) ...`, or
+  `CEMU_SMASH4_ROOM_CHECK=off: ...`.
+- `[net] 0236 +T: this PC's room check SENT to the other PC ('V' 1, N bytes): CPU mode ..., rollback can run, build ..., exe be400445,
+  /vol/content/patch 10781 files (0 from graphic packs), ...`, and `the other PC's room check (...)` for the other PC's.
+- `[net] 0236 +T: the room check: WARNING (on screen until it's fixed or the room is left): "..."; every difference: ...`, then
+  `nothing a match would refuse differs now ... (the message on screen FIXED: off)` or `the room check's message off: ...`.
+- `[net] 0236 +T: no room check ('V') from the other PC 5 s after both were in one room (its build, ..., is before 0236): ...`.
+- `[net] 0236: this PC can't run rollback in the room match K (phase 9's enter (M1): ...): 'v' SENT to the other PC ...`, and on the
+  other PC `'v' from the other PC: it can't run rollback in the room match K (...): this PC's session asked to end now ...` or `kept for
+  that match`, then `session N: the room match K's session NOT started: the other PC can't run rollback (...)`.
+- The probe's summary: `0236 (the room check): on; 'V' sent N, from the other PC N (bad N); warnings shown N (pushed N), fixed N; 'v'
+  sent N, from the other PC N; sessions not started N, asked to end N; the last: ...`.
+
+Confirmed and inferred:
+- Confirmed from the logs: the guest's CPU mode turned rollback off at every room match, and the host waited on the battle channel
+  with 0 messages; the two PCs' file counts and the guest's pack's content folder.
+- Confirmed from the code: every reader of the CPU mode goes through `GetCPUMode` (the store test checks `Resolve`, not Cemu's start).
+- Inferred: forcing it at the start is safe for Smash 4 (it's what the default profiles already say, and what every rollback run so far
+  used). A pack's `content` flag means it lays files over the game's (0151's reading).
+- Not covered: a PC whose rollback can't run because of the mirror's host memory is known only at the battle's first frame (its `'v'`
+  then, the same clean end). The command line's interpreter switches only log a WARNING. The Smash-mode F2 - F4 test paths have no
+  room link (no `'V'` / `'v'`). A match against a build before 0236 still waits as before.
+
+Checked here (0236):
+- The chain 0101 - 0236 (132 patches) applies at `29f2f1f` in `LC_ALL=C` order (`git apply --whitespace=nowarn`), giving the same
+  `src/` as the tree the patch was made from.
+- `Smash4Probe.cpp`, `Smash4Net.cpp`, `ActiveSettings.cpp` and `CafeSystem.cpp` compile (g++ 13 `-fsyntax-only -std=c++20 -Wall
+  -Wextra`; no warning in 0236's lines).
+- `rollback_store_test` (TestRoomCheck0236):
+  - The CPU mode: forced for the three title ids from Multi-core, Auto, Dual-core and the interpreter. Other titles as before. The opt-out
+    and its log lines.
+  - The room, with the guest on the probe and the host over a real RoomLink: this PC's `'V'` at the link's start (and not again unchanged).
+    An older build's PC: nothing shown, one log line. The field run's files and Extended Memory pack: the message wrapped to 92 columns,
+    again after 10 s, off when fixed, off when the room is left, shown again back in the room.
+  - A PC that can't run rollback (`'V'` rb=no). `'v'` for the marked match: the session asked to end (`AbortAsked`), then not started
+    (`s_netGameOver`, the results armed, 0177's notice). `'v'` before the mark: kept, and the session not started. During the Start: ended
+    after it. Another match's `'v'`: nothing.
+  - This PC on the multi-core recompiler: its `'V'` says rb=no, its `'v'` at M1 (once per match) and at `Rb_SessionInit`'s failure in
+    `Rb_OnFrameStart` (the reason in the result line). The summary line.
+
+  Without the fix (`CEMU_SMASH4_ROOM_CHECK=off`, `CEMU_SMASH4_CPU_MODE=profile`) 5 expectations fail: nothing shown before the match,
+  no end on a `'v'` (the hang), the match started anyway, this PC never tells the other, the multi-core profile not forced. The whole store
+  test on the fresh tree, run alone: all passed, three runs in a row.
+- `net_mapping_test` (TestStaleLink0236): two links agreed, the host's replaced on its port while the guest's old link is still open (it
+  answers the new link), then the guest's replaced: both new links agree. Without the fix the guest's new link waits ("nothing from ... the
+  hello sent 1 times", the failing runs' words). A normal agreement sends nothing again. The store test's 0158 case alone (its two
+  processes): 0 of 40 runs failed (3 of 40 before the fix, on 0235 too).
+- `net_mapping_test` (TestRoomCheck0236): `RoomCheckCompare` on the field run's two texts from both sides ("theirs" / "yours replaces
+  game files"), the same set-up (nothing), the code folder alone (information only), can't-run from both sides, a pending or older `'V'`
+  (no false warning), the exe, the build, MEM2 and the packs, a pack on one PC only, a setting, `WrapText`: all passed.
+- `pace_test` (1252117 checks, 0 failed) and the iroh link test: all passed. `tools/bat_paren_check.py cemu`: 311 bats, 0 ERROR (no new
+  bat: 0236 is on in normal play).
+- `check_gameplay_sites.py` on cross_f v288, be400445 and the Yuya build's exe: 0 of 3676 sites differ (0236 adds no game word).
+
+Not verified (needs the game, two PCs):
+- Cemu's log shows the forced line with a multi-core profile, and the game runs normally.
+- In a room with different mod files or packs, both screens show the message before any match, and it goes away once they match.
+- With `CEMU_SMASH4_CPU_MODE=profile` and a multi-core profile on one PC, the other PC shows the can't-run message in the room. At a
+  match both PCs show "No rollback netplay this match: ...", play the battle alone and reach the results with no wait.
+- Against a build before 0236: no message, and the match as before.
 
 ## Updating the base
 

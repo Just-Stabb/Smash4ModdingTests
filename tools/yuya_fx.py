@@ -1167,7 +1167,8 @@ def write_feet(foot_xfbin, out_dir):
     toes_forward(fm[FOOT_CLUMPS[0]] + [fm[FOOT_CLUMPS[1]][0], fm[FOOT_CLUMPS[2]][0]])
     return (write_volley('EffYuyaFootmark', VOLLEY_KICK, foot_xfbin, out_dir),
             write_soles(foot_xfbin, out_dir),
-            write_volley('EffYuyaFootStomp', VOLLEY_STOMP, foot_xfbin, out_dir))
+            write_volley('EffYuyaFootStomp', VOLLEY_STOMP, foot_xfbin, out_dir),
+            write_drain_mark(foot_xfbin, out_dir))
 
 
 # ---- the feet as ASBR draws them (report 2026-12-19: "the footprints for down special don't have a purple outline
@@ -1203,7 +1204,22 @@ VOLLEY_TEX = (0x154AFA10, 0x154AFA11, 0x154AFA12)  # skin, glow, streak
 GLOW_STRETCH = 0.32 / 0.13                         # aura03's scale along the way / across (foot0x's aura instances)
 GLOW_PEAK = 28.0          # cm: the aura03 rings' brightest radius (alpha 1 at 25, 0.75 at 31.25)
 GLOW_ACROSS = 0.35        # the ring's brightest radius across the way, x the foot's length (clips; approximated)
-GLOW_GAIN = (1.5, 1.0)    # rgb (glare 0.2: as FLAME_GAIN), alpha
+GLOW_GAIN = (1.5, 1.0)    # rgb, alpha: before 1219l (additive x 1.5: white over Smash's bright floors)
+# 1219l ("Our footprint moves have a white aura and glow rather than a purple one"): ASBR draws these glows additive
+# over its dark, teal stages, where they read violet; Smash's stages are bright (Smashville's floor: the user's clip),
+# and violet added at 1.5x over them saturates to white. Every footprint glow (the rings: the volleys, the soles, the
+# drain mark) and the foot flames are now ALPHA BLENDED (dst 1) in ASBR's own footprint glow colour, footprints01's
+# record 1 (ecmn_bd_particle01: (0.353, 0.353, 1) -> (0.294, 0.196, 0.784) @0.219 -> (0.118, 0.039, 0.588), alpha
+# 0.86 -> 0.82): its middle key, at its first alpha. Each material's NU_effColorGain takes its texture's alpha-weighted
+# mean colour to it (violet_gain), so what is drawn is that violet whatever the stage (the user's / ASBR's clips: ASBR's
+# drained fighter's glow median (52, 36, 110) over a dark coat, its prints' glow violet)
+GLOW_RGB = (0.294, 0.196, 0.784)
+GLOW_ALPHA = 0.86
+GLOW_DST = 1              # alpha blended (was 2, additive)
+# the rings' and flames' alpha gain: ASBR draws them additive with glare (bloom), which alpha blending lacks; at the
+# record's 0.86 the rings (aura03's alpha, mean 0.26) read faint over a bright floor (the before / after render):
+# fitted, approximated
+GLOW_RING_ALPHA = 1.6
 GLOW_V = 0.99             # the rings' V (ASBR's 1.0 on every vertex) kept inside the texture's last row
 STREAK_LEN, STREAK_W = 2.5, 0.4    # a streak: x the foot's length behind it, half as wide (clips; approximated)
 STREAK_RGB = (0.52, 0.41, 0.30)    # legline00's vertex colour (mean)
@@ -1211,8 +1227,10 @@ STREAK_ALPHA = 0.8
 # the kick (neutral): the mesh (sole normal Y, toes Z) to the volley's frame: sole -X (toward the camera after the
 # prints' turn), toes +Y; then turned about X (toes lean ahead). The stomp (side): sole +Z (down its way), toes +Y,
 # turned about Z (its way), then tipped STOMP_TIP about Y toward the camera (a sole straight down its way is edge-on
-# to it: a sliver; the clip's falling feet show their soles' shape)
-STOMP_TIP = -45.0
+# to it: a sliver; the clip's falling feet show their soles' shape). 1219l: 0, as the 1219 package shipped it (its
+# EffYuyaFootStomp model.nud, sha1 ee3d4190, is this build with 0; the tree's -45 never shipped and fails
+# yuya_fx_test's thin-along-Z check), so a rebuild changes only what a fix means to
+STOMP_TIP = 0.0
 VOLLEY_KICK = dict(base=np.array([[0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]]), axis='x', tip=0.0)
 VOLLEY_STOMP = dict(base=np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]]), axis='z', tip=STOMP_TIP)
 # EffYuyaFootSole at ASBR's own sizes (report 2026-12-19, docs/asbr-particle-code.md; tools/asbr_eff_info.py on
@@ -1276,8 +1294,17 @@ def _centred(me):
 
 
 def _gain_track(life, pop, fade, alpha, rgb=1.0):
-    return [[rgb, rgb, rgb, alpha * (1.0 if f < fade else max(0.0, 1.0 - (f - fade) / float(life - 1 - fade)))]
+    rgb = list(rgb) if isinstance(rgb, (tuple, list)) else [rgb] * 3
+    return [rgb + [alpha * (1.0 if f < fade else max(0.0, 1.0 - (f - fade) / float(life - 1 - fade)))]
             for f in range(life)]
+
+
+def violet_gain(tex, rgb=GLOW_RGB):
+    """NU_effColorGain's rgb taking tex's (rgba uint8) alpha-weighted mean colour to rgb (1219l)"""
+    t = np.asarray(tex, np.float64)
+    a = t[..., 3] / 255.0
+    mean = (t[..., :3] / 255.0 * a[..., None]).sum((0, 1)) / max(float(a.sum()), 1e-6)
+    return [round(float(c / max(m, 1e-3)), 4) for c, m in zip(rgb, mean)]
 
 
 def _volley_parts(foot_xfbin, kind):
@@ -1305,8 +1332,9 @@ def _volley_parts(foot_xfbin, kind):
 def _write_parts(name, parts, textures, life, pop, fade, alpha, out_dir):
     import nud
     meshes, mats = [], []
+    glow = violet_gain(dict(textures)[VOLLEY_TEX[1]])
     tex_of = {'skin': (VOLLEY_TEX[0], 1, [1.0, 1.0, 1.0, alpha]),
-              'glow': (VOLLEY_TEX[1], 2, [GLOW_GAIN[0]] * 3 + [GLOW_GAIN[1]]),
+              'glow': (VOLLEY_TEX[1], GLOW_DST, glow + [GLOW_RING_ALPHA]),
               'streak': (VOLLEY_TEX[2], 2, [1.0, 1.0, 1.0, STREAK_ALPHA])}
     for part, mname, pos, nrm, uv, faces, va in parts:
         tid, dst, g = tex_of[part]
@@ -1317,10 +1345,10 @@ def _write_parts(name, parts, textures, life, pop, fade, alpha, out_dir):
         mesh = nud.Mesh(mname, [poly], bone=0, bind=8)
         mesh.sphere = nud._sphere(poly.pos)
         meshes.append(mesh)
-        gain = _gain_track(life, pop, fade, g[3], g[0])
+        gain = _gain_track(life, pop, fade, g[3], g[:3])
         mats.append(dict(name=mname, hash=hbits, props=[dict(name='NU_effColorGain', values=gain, u2=0)]))
-    # the skin first, then the streaks, the rings last (the additive parts over the feet)
-    order = sorted(range(len(meshes)), key=lambda i: ('skin', 'streak', 'glow').index(parts[i][0]))
+    # the rings first (1219l: alpha blended, under the feet), then the skin, the streaks last (additive)
+    order = sorted(range(len(meshes)), key=lambda i: ('glow', 'skin', 'streak').index(parts[i][0]))
     sc = [(v, v, v) for v in (0.6 + 0.4 * min(1.0, f / float(pop)) for f in range(life))]
     return model_files(os.path.join(out_dir, 'model', name), [meshes[i] for i in order], [mats[i] for i in order],
                        textures, [('TopN', -1)], life, {'TopN': ([(0, 0, 0)] * life, sc)})
@@ -1355,6 +1383,72 @@ def write_soles(foot_xfbin, out_dir):
         parts.append(('glow', 'glow%d' % k, rp * s + at, np.zeros_like(rp), ruv, rf, ra))
     return _write_parts('EffYuyaFootSole', parts, foot_textures(foot_xfbin)[:2], FOOTSOLE_LIFE, FOOTSOLE_POP,
                         FOOTSOLE_FADE, FOOTSOLE_ALPHA, out_dir)
+
+
+# ---- the drain mark (1219l: the footprints attached to the drained fighter)
+# ASBR's drained fighter (hlthId 78, "養分吸収") carries Highway Star's footprints on his chest in a purple glow for the
+# whole drain (asbr_ref de1636f6, Jotaro after "I got you!": three bare feet over his chest, the glow round them; its
+# median (52, 36, 110) over his dark coat). hlthId 78's own effect is not in 4fgm01eff1 (not decoded): built from the
+# footprint parts ASBR's prints use, approximated: footmark00's three feet (l_leg01, r_leg01, r_leg02, cm / 10 as the
+# soles) laid on the chest facing the camera (soles +Z, toes up, fanned as the clip's), over a soft disc (MARK_RADIUS:
+# footprints01's glow half size, SOLE_GLOW_HALF) in GLOW_RGB, alpha blended; MARK_FRONT units toward the camera so the
+# fighter's body doesn't hide it. One model, MARK_LIFE frames (a drain tick: yuya.c makes it again every tick, its pop
+# showing the tick), long (0x200, as the Stand aura: yuya.c ends it by handle); requested in the world (EffectModule
+# 0x3) and moved onto the victim's chest every frame (0x17)
+ID_DRAINMARK = 0x34A003F
+MARK_TEX = 0x154AFA13      # the disc's texture (its own: the rings' 0x154AFA11 is a ring)
+MARK_LIFE, MARK_POP = 20, 4
+MARK_RADIUS = SOLE_GLOW_HALF
+MARK_FRONT = 3.0
+MARK_FEET = ((0, (-1.25, 0.7), 18.0), (1, (1.2, 1.0), -16.0), (2, (0.05, -1.3), 4.0))   # (mesh, (x, y), turn deg)
+MARK_SEGS = 32
+
+
+def mark_texture(size=64):
+    """the disc: GLOW_RGB, alpha a soft falloff from the middle (1 inside 0.35 of the radius, 0 at the edge)"""
+    yy, xx = np.mgrid[0:size, 0:size]
+    r = np.hypot((xx + 0.5) / size * 2 - 1, (yy + 0.5) / size * 2 - 1)
+    a = np.clip((1.0 - r) / 0.65, 0.0, 1.0) ** 1.5
+    rgb = np.ones((size, size, 3)) * np.asarray(GLOW_RGB)
+    return np.clip(np.concatenate([rgb, a[..., None]], -1) * 255, 0, 255).astype(np.uint8)
+
+
+def write_drain_mark(foot_xfbin, out_dir):
+    """model/EffYuyaDrainMark: three feet facing the camera on a violet disc (above)"""
+    import nud
+    marks = foot_meshes(foot_xfbin)[FOOT_CLUMPS[0]]
+    meshes, mats = [], []
+    # the disc: a fan in the XY plane (facing the camera), UV over the texture
+    ang = np.linspace(0.0, 2 * math.pi, MARK_SEGS, endpoint=False)
+    pos = np.concatenate([[[0.0, 0.0, MARK_FRONT - 0.2]],
+                          np.stack([np.cos(ang), np.sin(ang), np.zeros_like(ang)], 1) * MARK_RADIUS +
+                          [0.0, 0.0, MARK_FRONT - 0.2]])
+    uv = (pos[:, :2] / MARK_RADIUS + 1.0) / 2.0
+    faces = np.array([[0, 1 + i, 1 + (i + 1) % MARK_SEGS] for i in range(MARK_SEGS)])
+    disc_gain = _gain_track(MARK_LIFE, MARK_POP, MARK_LIFE, GLOW_ALPHA)
+    for f in range(MARK_POP):
+        disc_gain[f][3] = min(1.0, GLOW_ALPHA + (1.0 - GLOW_ALPHA) * (1.0 - f / float(MARK_POP)))
+    parts = [('disc', 'disc', pos, np.tile([0.0, 0.0, 1.0], (len(pos), 1)), uv, faces, MARK_TEX, GLOW_DST, disc_gain)]
+    R0 = np.array([[-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]])   # sole normal Y -> +Z, toes Z -> +Y
+    for k, (mi, (x, y), turn) in enumerate(MARK_FEET):
+        me = marks[mi]
+        R = _rz(turn) @ R0
+        p = _centred(me) * SOLE_SCALE @ R.T + [x, y, MARK_FRONT]
+        parts.append(('foot', 'foot%d' % k, p, me['nrm'] @ R.T, me['uv'], me['faces'], VOLLEY_TEX[0], 1,
+                      _gain_track(MARK_LIFE, MARK_POP, MARK_LIFE, 1.0)))
+    for part, mname, p, nrm, uv_, fc, tid, dst, gain in parts:
+        poly = mesh_poly(p, nrm, uv_, fc)
+        mname = 'EffYuyaDrainMark_%s' % mname
+        mat, hbits = effect_material(mname, FOOT_FLAGS, dst, tid, gain[-1])
+        poly.materials = [mat]
+        mesh = nud.Mesh(mname, [poly], bone=0, bind=8)
+        mesh.sphere = nud._sphere(poly.pos)
+        meshes.append(mesh)
+        mats.append(dict(name=mname, hash=hbits, props=[dict(name='NU_effColorGain', values=gain, u2=0)]))
+    sc = [(v, v, v) for v in (1.0 + 0.3 * max(0.0, 1.0 - f / float(MARK_POP)) for f in range(MARK_LIFE))]
+    return model_files(os.path.join(out_dir, 'model', 'EffYuyaDrainMark'), meshes, mats,
+                       [(VOLLEY_TEX[0], foot_textures(foot_xfbin)[0][1]), (MARK_TEX, mark_texture())],
+                       [('TopN', -1)], MARK_LIFE, {'TopN': ([(0, 0, 0)] * MARK_LIFE, sc)})
 
 
 # ================================================================ Highway Star's effect models (4fgm01eff1.xfbin)
@@ -1503,7 +1597,9 @@ FLAME_CLUMP, FLAME_ANIM = '4hws01_eff_aura02', '4hws01_eff_spa_bullet00_lp'
 FLAME_TEX = 0x154AFA05
 FLAME_LOOP = 28                  # game frames (14 ASBR)
 FLAME_FRAMES = FLAME_LOOP + 1   # frame 28 = frame 0: made again at 28 (yy_ff), no gap
-FLAME_GAIN = (1.5, 1.0)          # NU_effColorGain rgb (the glare stand-in, as the aura's), alpha
+FLAME_GAIN = (1.5, 1.0)          # NU_effColorGain rgb, alpha: before 1219l (additive: white on bright floors)
+# 1219l: alpha blended in ASBR's footprint glow violet as the rings (GLOW_RGB, violet_gain), the flames' own alpha
+FLAME_DST = GLOW_DST
 FLAME_A = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]])   # ASBR (Z up, -Y ahead) -> Smash (Y up, +Z)
 
 
@@ -1545,14 +1641,15 @@ def flame_texture(foot_xfbin, uv=2.0):
 def write_foot_flames(foot_xfbin, out_dir):
     import nud
     tr = flame_tracks(foot_xfbin)
-    gain = [FLAME_GAIN[0]] * 3 + [FLAME_GAIN[1]]
+    tex = flame_texture(foot_xfbin)
+    gain = violet_gain(tex) + [GLOW_RING_ALPHA]
     meshes, mats = [], []
     for b, side in ((1, 'r'), (2, 'l')):
         for k, me in enumerate(eff_meshes(foot_xfbin, FLAME_CLUMP)):
             poly = mesh_poly((me['pos'] @ FLAME_A.T) * 0.1, me['nrm'] @ FLAME_A.T, me['uv'], me['faces'],
                              me['col'][:, 3] if me['col'] is not None else None)
             mname = 'EffYuyaFootFlame_%s%d' % (side, k)
-            mat, hbits = effect_material(mname, AURA_FLAGS, 2, FLAME_TEX, gain)
+            mat, hbits = effect_material(mname, AURA_FLAGS, FLAME_DST, FLAME_TEX, gain)
             poly.materials = [mat]
             mesh = nud.Mesh(mname, [poly], bone=b, bind=8)
             mesh.sphere = nud._sphere(poly.pos + tr[side].mean(0))
@@ -1562,7 +1659,7 @@ def write_foot_flames(foot_xfbin, out_dir):
     nodes = {'Flame' + s.upper(): ([tuple(tr[s][f % FLAME_LOOP]) for f in range(FLAME_FRAMES)],
                                    [(1, 1, 1)] * FLAME_FRAMES) for s in 'rl'}
     return model_files(os.path.join(out_dir, 'model', 'EffYuyaFootFlame'), meshes, mats,
-                       [(FLAME_TEX, flame_texture(foot_xfbin))], [('TopN', -1), ('FlameR', 0), ('FlameL', 0)],
+                       [(FLAME_TEX, tex)], [('TopN', -1), ('FlameR', 0), ('FlameL', 0)],
                        FLAME_FRAMES, nodes)
 
 
@@ -1788,6 +1885,13 @@ def write_trails(ecmn, out_dir):
 
 
 # ================================================================ bank
+def add_mark(e):
+    """the drain mark (0x34A003F, 1219l): model-only, long (yuya.c ends it by handle); onto a built bank (feet)"""
+    i = e.add(0, 'EffYuyaDrainMark', AURA_EFC_FLAGS)
+    assert BANK << 16 | i == ID_DRAINMARK, hex(BANK << 16 | i)
+    return i
+
+
 def add_stomp(e):
     """the side's stomp volley (0x34A003E, report 2026-12-19): model-only, one-shot; also on its own onto a built bank
     (yuya_fx.py stomp-entry)"""
@@ -1851,9 +1955,9 @@ def build_bank(in_dir, xfbin_path, out_dir, log=print, foot_xfbin=None, body_xfb
         more += [e.add(0, 'EffYuyaArmL', FOOT_EFC_FLAGS), e.add(0, 'EffYuyaArmR', FOOT_EFC_FLAGS),
                  e.add(0, 'EffYuyaFootFlame', FOOT_EFC_FLAGS), e.add(0, 'EffYuyaMoveAura', AURA_EFC_FLAGS)]
         more += [e.add(0, n, FOOT_EFC_FLAGS) for n, _c in GION_MODELS]
-        more += [add_stomp(e)]
+        more += [add_stomp(e), add_mark(e)]
         want = list(ID_HITS) + [ID_ARM_L, ID_ARM_R, ID_FOOTFLAME, ID_MOVEAURA, ID_GION_SWING, ID_GION_ATTACK,
-                                ID_GION_STANDON, ID_FOOTSTOMP]
+                                ID_GION_STANDON, ID_FOOTSTOMP, ID_DRAINMARK]
         assert [BANK << 16 | i for i in more] == want, [hex(BANK << 16 | i) for i in more]
     os.makedirs(out_dir, exist_ok=True)
     open(os.path.join(out_dir, stem + '.ptcl'), 'wb').write(p.build())
@@ -2303,8 +2407,7 @@ GIONS = [
 ARM_CLIP = '4hws01_spa_05'
 ARM_FRAMES = range(16, 39, ARM_EVERY)    # the punches' frames (ACMD), a copy of each arm every ASBR frame
 ARM_BONES = {'l': 0x7DB, 'r': 0x7DD}     # his LHandN / RHandN (0x7D0 + jtb entry; 0x7DC / 0x7DE up to 1219e)
-BULLET_WINDOW = (16, 31)                 # body 0x266: the bullets' MSC hits (tools/yuya_followups_acmd.py: 16 - 30)
-BULLET_SLOT = 0x266
+BULLET_SLOT = 0x266                      # body 0x266 (StandOnAttackDashHit): its effect script empty (1219l, below)
 
 
 def block(cond, body, else_body=None):
@@ -2564,11 +2667,18 @@ def drop_ids(ids):
 
 def hitfx_script(kind, h, eff, game, rec, rig, log, bullet=False, rush=False):
     """eff.scripts[h] reworked; a short note"""
+    if bullet:
+        # 1219l: the dash attack follow-up plays at a rate (tools/yuya_followups_acmd.py G7_RATE) and its hits land
+        # when the fighter is reached, so per-motion-frame polls would miss them: yuya.c draws each impact from MSC on
+        # the hit that lands (yy_dh_impact, AttackModule 0x2727), and the script is empty (as yuya_followups_acmd.py
+        # --patch leaves it)
+        eff.scripts[h] = [acmd.Command(acmd.END)]
+        return 'emptied (its impacts: yuya.c yy_dh_impact)'
     esc = eff.scripts.get(h, [acmd.Command(acmd.END)])
     if esc and esc[0].name == 'JUMP':
         return None
     gsc = game.scripts.get(resolve(game, h), [])
-    windows = flat_windows(gsc) if not bullet else []
+    windows = flat_windows(gsc)
     if windows is None:
         log('  %s 0x%08X: game script with loops / timing in a block: no hit effects' % (kind, h))
         windows = []
@@ -2606,12 +2716,6 @@ def hitfx_script(kind, h, eff, game, rec, rig, log, bullet=False, rush=False):
             else:
                 p = hit_points(top)[0]
             items.append((float(g), hit_poll(lvl, p, ink=kind != 'tico')))
-    if bullet:
-        f0, f1 = BULLET_WINDOW
-        items.append((float(f0), [C('SET_FLOAT', 0.0, VAR_HIT)]))
-        pre = [C('Position_Offset_Get', 2, 0, 1, VAR_VX)]
-        for g in range(f0 + 1, f1 + 2):
-            items.append((float(g), hit_poll(HIT_H, (0.0, BODY_CENTRE[1], 0.0), VAR_VX, pre)))
     if pose is not None:
         items += trail_items(rec, pose, windows, log)
         items += gion_items(rec, pose)
@@ -2624,7 +2728,7 @@ def hitfx_script(kind, h, eff, game, rec, rig, log, bullet=False, rush=False):
     if not items and segs == segments(esc):
         return None
     eff.scripts[h] = merge(segs, items)
-    return '%d windows, %d trail / gion / arm items' % (len(windows) + (1 if bullet else 0),
+    return '%d windows, %d trail / gion / arm items' % (len(windows),
                                                         sum(1 for _f, cs in items if cs and cs[0].name in (
                                                             'Sword_Glow', 'Graphic_Effect2')))
 
@@ -2758,8 +2862,9 @@ def main():
     r.add_argument('in_dir')
     r.add_argument('xfbin')
     r.add_argument('out_dir')
-    f = sub.add_parser('feet', help="the Stand-off feet's models (EffYuyaFootmark / Sole / Stomp) and a built bank's "
-                       "efc with the stomp's entry (0x34A003E) added if it lacks it (report 2026-12-19)")
+    f = sub.add_parser('feet', help="the Stand-off feet's models (EffYuyaFootmark / Sole / Stomp, EffYuyaDrainMark, "
+                       "EffYuyaFootFlame) and a built bank's efc with the stomp's (0x34A003E) and the drain mark's "
+                       "(0x34A003F, 1219l) entries added if it lacks them (report 2026-12-19)")
     f.add_argument('in_efc')
     f.add_argument('foot_xfbin')
     f.add_argument('out_dir')
@@ -2786,6 +2891,11 @@ def main():
             add_stomp(e)
         assert len(e.entries) > (ID_FOOTSTOMP & 0xFFFF) and e.models[e.entries[ID_FOOTSTOMP & 0xFFFF][2] - 1] == \
             'EffYuyaFootStomp', len(e.entries)
+        if len(e.entries) == (ID_DRAINMARK & 0xFFFF):
+            add_mark(e)
+        assert len(e.entries) > (ID_DRAINMARK & 0xFFFF) and e.models[e.entries[ID_DRAINMARK & 0xFFFF][2] - 1] == \
+            'EffYuyaDrainMark', len(e.entries)
+        write_foot_flames(a.foot_xfbin, a.out_dir)
         os.makedirs(a.out_dir, exist_ok=True)
         open(os.path.join(a.out_dir, 'yuya.010d0000.efc'), 'wb').write(e.build())
         write_feet(a.foot_xfbin, a.out_dir)

@@ -2229,6 +2229,51 @@ def check_msc_effect_leaks(inst, name, rec, rep):
                 '(EffectModule(0x2723, id) at the move\'s end and on every way out): %s' % (name, ', '.join(bad)))
 
 
+# E20: MSC effect requests on a bone (docs/native-notes.md "EffectModule"): 0x272C / 0x273C (0x2710's request on a bone
+# with a colour), 0x2730 / 0x273D (the same after the following request). Every other request op (0x3 in the world,
+# 0x2710 - 0x2719) is left alone: 0x17 on them is the vanilla code's own use or not known to drift
+BONE_REQUESTS = {0x272C, 0x2730, 0x273C, 0x273D}
+REQUEST_OPS = BONE_REQUESTS | {0x3, 0x2710, 0x2711, 0x2712, 0x2717, 0x2719}
+
+
+def bone_effects_moved(text):
+    """[(line, handle, op)]: a handle read with EffectModule(0x30) right after a bone request (BONE_REQUESTS, the last
+    request before it in the same function) and moved / turned with EffectModule(0x17 / 0x18, handle, ...)"""
+    src = re.sub(r'//[^\n]*', lambda m: ' ' * len(m.group(0)), text)
+    moved = set(re.findall(r'EffectModule\(0x1[78], (\w+)\b', src))
+    out = []
+    for m in re.finditer(r'\b(\w+) = EffectModule\(0x30\)', src):
+        if m.group(1) not in moved:
+            continue
+        start = src.rfind('\n}', 0, m.start())         # the function's start (top-level braces end at column 0)
+        req = [int(x, 16) for x in re.findall(r'EffectModule\((0x[0-9a-fA-F]+)', src[start + 1:m.start()])
+               if int(x, 16) in REQUEST_OPS]
+        if req and req[-1] in BONE_REQUESTS:
+            out.append((src.count('\n', 0, m.start()) + 1, m.group(1), req[-1]))
+    return out
+
+
+def check_bone_effect_moved(name, rep, srcs=None):
+    """E20 msc-bone-effect-moved: an effect requested on a bone from MSC (EffectModule 0x272C / 0x2730 / 0x273C /
+    0x273D) whose handle (EffectModule 0x30) is then moved with EffectModule(0x17, handle, x, y, z) (or turned, 0x18):
+    the game places it in the bone's frame, so it shows off the place and drifts (Sephiroth test 65). Yuya 1219l: the
+    drain's scent mark on the victim was a 0x272C request moved onto his chest every frame and never showed there (the
+    user: "down special ... don't attach"). Request it in the world (EffectModule 0x3, the place and size in it) and
+    move that handle. ERROR"""
+    if srcs is None:
+        srcs = [os.path.join(ROOT, 'fighters', name, name + '.c')] + \
+            sorted(glob.glob(os.path.join(ROOT, 'fighters', name, 'weapons', '*.c')))
+    for src in srcs:
+        if not os.path.exists(src):
+            continue
+        bad = bone_effects_moved(open(src, errors='replace').read())
+        if bad:
+            rep.add('ERROR', 'E20 msc-bone-effect-moved', '%s: a bone effect request\'s handle moved with '
+                    'EffectModule(0x17): drawn in the bone\'s frame, off its place and drifting (Yuya 1219l\'s drain '
+                    'mark); request it in the world (EffectModule 0x3) instead: %s' % (
+                        os.path.relpath(src, ROOT), ', '.join('line %d %s (0x%X)' % b for b in bad[:4])))
+
+
 # W15: a new weapon's hitbox stepping farther a frame than this many of its radii skips fighters between frames
 STEP_RADII = 15
 # its speed params in the port's vl, by the base weapon (fighter_param_vl names): the paralyzer shot's uncharged /
@@ -6211,6 +6256,7 @@ def main():
     check_add_speed(src, a.name, base['ult'], rep)
     check_foot_effects(inst, a.name, rep)
     check_msc_effect_leaks(inst, a.name, rec, rep)
+    check_bone_effect_moved(a.name, rep)
     check_status_hit_log(inst, a.name, rep)
     check_frame_waits(inst, a.name, rec, rep)
     check_hit_sound(inst, a.name, src, base['ult'], rep)
